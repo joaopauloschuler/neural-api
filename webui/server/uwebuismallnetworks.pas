@@ -26,7 +26,8 @@ Coded by Claude (AI).
 //   ParsePredictNumber ... FormatTableNumber  the number texts of a table;
 //   TWebUISmallNetworkFit      the fit, on samples a subclass loads;
 //   TWebUISmallNetworkJob      an output job that trains a network with it;
-//   TWebUISmallNetworkFeature  the body rule and the submit of their routes.
+//   TWebUISmallNetworkFeature  the body rule and the submit of their routes,
+//                              and of those of Find Duplicates.
 
 {$mode objfpc}{$H+}
 

@@ -52,6 +52,9 @@ const
 
 // "2,000".
 function CountText(Count: integer): string;
+// Adds the characters of each item of a list to TotalChars; false when one is
+// not a text.
+function CountTextItems(Items: TJSONData; var TotalChars: integer): boolean;
 // Reads "texts" into Texts; '' or what to correct. Verb and PastVerb say what
 // happens to the texts: 'sort', 'sorted'.
 function TextsProblem(Node: TJSONData; const Verb, PastVerb: string;
@@ -119,6 +122,19 @@ begin
       UpCase(Verb[1]) + Copy(Verb, 2, MaxInt)]);
 end;
 
+function CountTextItems(Items: TJSONData; var TotalChars: integer): boolean;
+var
+  ItemPos: integer;
+begin
+  Result := false;
+  for ItemPos := 0 to Items.Count - 1 do
+  begin
+    if not (Items.Items[ItemPos] is TJSONString) then exit;
+    Inc(TotalChars, CodePointCount(Items.Items[ItemPos].AsString));
+  end;
+  Result := true;
+end;
+
 function SourceProblem(Node: TJSONData; TextCount: integer;
   out SourceText: string): string;
 var
@@ -126,20 +142,6 @@ var
   Columns, Rows, TextRows: TJSONData;
   UnknownField: string;
   RowPos, TextPos, LastTextRow, TotalChars: integer;
-
-  // Adds the length of each item to TotalChars; false when one is not a text.
-  function CountTextItems(Items: TJSONData): boolean;
-  var
-    ItemPos: integer;
-  begin
-    Result := false;
-    for ItemPos := 0 to Items.Count - 1 do
-    begin
-      if not (Items.Items[ItemPos] is TJSONString) then exit;
-      Inc(TotalChars, CodePointCount(Items.Items[ItemPos].AsString));
-    end;
-    Result := true;
-  end;
 
 begin
   SourceText := '';
@@ -170,12 +172,12 @@ begin
       csTurnOffKeepColumns + 'remove some in the file.', [CountText(Rows.Count),
       CountText(csWebUISourceMaxRows)]));
   TotalChars := 0;
-  if not CountTextItems(Columns) then
+  if not CountTextItems(Columns, TotalChars) then
     Exit('Each name in the "columns" of "source" must be a text.');
   for RowPos := 0 to Rows.Count - 1 do
     if not (Rows.Items[RowPos] is TJSONArray) or
       (Rows.Items[RowPos].Count <> Columns.Count) or
-      not CountTextItems(Rows.Items[RowPos]) then
+      not CountTextItems(Rows.Items[RowPos], TotalChars) then
       Exit(Format('Row %d of "source" must be a list of %d texts, one per' +
         ' column.', [RowPos + 1, Columns.Count]));
   if TotalChars > csWebUISourceMaxChars then

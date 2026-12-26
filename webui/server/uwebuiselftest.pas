@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuipredictcolumn, uwebuiforecast, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -32439,6 +32439,344 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // The groups of texts for Find Duplicates, without a server.
+  procedure DuplicateFinderChecks();
+  const
+    csTimedRowCount = 20000;
+    // Names with a typing error, then names of different people and companies.
+    csSameNames: array[0..11, 0..1] of string = (
+      ('Jon Smith', 'John Smith'), ('Maria Gonzalez', 'Maria Gonzales'),
+      ('Michael Johnson', 'Micheal Johnson'), ('Stephen Miller', 'Steven Miller'),
+      ('Katherine Brown', 'Catherine Brown'), ('Sarah Connor', 'Sara Connor'),
+      ('Joao Pereira', 'Jo'#$C3#$A3'o Pereira'), ('Rachel Green', 'Rachael Green'),
+      ('Daniel Fischer', 'Daniel Fisher'), ('Nicholas Evans', 'Nicolas Evans'),
+      ('Acme Trading Ltd', 'Acme Tradng Ltd'), ('Smith, John', 'Smith John'));
+    csOtherNames: array[0..9, 0..1] of string = (
+      ('John Smith', 'Jane Smith'), ('John Smith', 'John Smart'),
+      ('Michael Johnson', 'Michael Jackson'), ('Sarah Connor', 'Sean Connor'),
+      ('Robert Wilson', 'Robert Watson'), ('David Miller', 'Daniel Miller'),
+      ('Laura Martinez', 'Carlos Martinez'), ('Mark Evans', 'Mary Evans'),
+      ('Christopher Lee', 'Christine Lee'), ('Alice Walker', 'Alan Walker'));
+    csBase = 'the quick brown fox jumps over the lazy dog';
+  var
+    Finder: TWebUIDuplicateFinder;
+    Match: TWebUIDuplicateMatch;
+    Texts: TStringArray;
+    Words: array[0..1999] of string;
+    Generator: cardinal;
+    PairPos, RowPos, WordPos, FoundCount, PlantedCount: integer;
+    StartTick: QWord;
+
+    // Each row as its first row and the first letter of its kind.
+    function GroupsOf(Match: TWebUIDuplicateMatch;
+      const Texts: array of string): string;
+    var
+      Finder: TWebUIDuplicateFinder;
+      TextPos: integer;
+    begin
+      Result := '';
+      Finder := TWebUIDuplicateFinder.Create(Match, Length(Texts), nil);
+      try
+        for TextPos := 0 to High(Texts) do Finder.AddRow(Texts[TextPos]);
+        for TextPos := 0 to High(Texts) do
+          Result := Result + Format(' %d%s', [Finder.Rows[TextPos].FirstRow,
+            csWebUIDuplicateKindNames[Finder.Rows[TextPos].Kind][1]]);
+      finally
+        Finder.Free;
+      end;
+      Result := Trim(Result);
+    end;
+
+    procedure CheckGroups(Match: TWebUIDuplicateMatch;
+      const Texts: array of string; const Expected, Name: string);
+    var
+      Found: string;
+    begin
+      Found := GroupsOf(Match, Texts);
+      Check(Found = Expected, Format('find-duplicates: %s, %s: %s', [Name,
+        csWebUIDuplicateMatchNames[Match], Found]));
+    end;
+
+    procedure CheckSignature(const Text, Shingles: string);
+    var
+      Row, Whole: TNeuralMinHashSignature;
+      HashPos: integer;
+      IsRight: boolean;
+    begin
+      Row := Finder.SignatureOf(TrigramsOf(Text));
+      Whole := Finder.Hasher.ComputeSignature(Shingles);
+      IsRight := Length(Row) = Length(Whole);
+      for HashPos := 0 to High(Whole) do
+        IsRight := IsRight and (Row[HashPos] = Whole[HashPos]);
+      Check(IsRight, 'find-duplicates: the signature of "' + Text + '" is that of' +
+        ' all its trigrams at once');
+    end;
+
+    function NextNumber(Limit: integer): integer;
+    begin
+      Generator := (int64(Generator) * 48271) mod 2147483647;
+      Result := Generator mod cardinal(Limit);
+    end;
+
+  begin
+    Check((ComparableText('  A-b,'#$C2#$A0#$E2#$80#$94'"C"'#9'D'#$C3#$89' ',
+      false) = 'a b c d'#$C3#$A9) and (ComparableText(' C++  X ', true) =
+      'c++ x') and (ComparableText(' '#$C2#$A0#9, true) = ''),
+      'find-duplicates: case, spaces and punctuation do not count');
+    CheckGroups(wdmSame, ['Hello, big World!', 'hello  big world', 'Hello big word',
+      '', '"HELLO" (big) world', ' '#$C2#$A0], '0f 0s 2f 3b 0s 5b',
+      'equal and blank texts');
+    for Match in TWebUIDuplicateMatch do
+    begin
+      CheckGroups(Match, ['C++', 'C#', 'c++ ', 'C', 'Maria', 'Marie', 'MARIA',
+        '---', '?', '---'], '0f 1f 0s 3f 4f 5f 4s 7f 8f 7s',
+        'short texts are only equal');
+      CheckGroups(Match, [#$C3#$89'COLE sup'#$C3#$A9'rieure',
+        #$C3#$A9'cole SUP'#$C3#$89'RIEURE', '"Say ""hi"" to all',
+        'say hi to all'''], '0f 0s 2f 2s', 'accents and quotes');
+    end;
+    CheckGroups(wdmNear, [csBase + ' today', csBase + ' todxy',
+      'Quite another text about boats', 'jon smith', 'john smith'],
+      '0f 0n 2f 3f 4f', 'nearly equal texts');
+    CheckGroups(wdmLoose, ['jon smith', 'another person', 'john smith',
+      'JOHN SMITH'], '0f 1f 0n 0n', 'an equal text joins the group of the first');
+    for PairPos := 0 to High(csSameNames) do
+      CheckGroups(wdmLoose, csSameNames[PairPos], StrUtils.IfThen(PairPos =
+        High(csSameNames), '0f 0s', '0f 0n'), csSameNames[PairPos, 1]);
+    for PairPos := 0 to High(csOtherNames) do
+      CheckGroups(wdmLoose, csOtherNames[PairPos], '0f 1f', csOtherNames[PairPos, 0] +
+        ' and ' + csOtherNames[PairPos, 1]);
+    // A~B and B~C, but not A~C.
+    Texts := TStringArray.Create('morning ' + csBase, 'at noon ' + csBase,
+      'at noon ' + csBase + ' last night');
+    Check((TrigramSimilarity(TrigramsOf(Texts[0]), TrigramsOf(Texts[1])) >= 0.7) and
+      (TrigramSimilarity(TrigramsOf(Texts[1]), TrigramsOf(Texts[2])) >= 0.7) and
+      (TrigramSimilarity(TrigramsOf(Texts[0]), TrigramsOf(Texts[2])) < 0.7),
+      'find-duplicates: the texts of the chain are as similar as meant');
+    CheckGroups(wdmNear, Texts, '0f 0n 2f', 'groups do not chain');
+    // The third text shares 8 of its 14 trigrams with each of the others.
+    CheckGroups(wdmLoose, ['abcdefghij', 'ghijklmnop', 'abcdefghijklmnop'],
+      '0f 1f 0n', 'the earliest of two first rows');
+    CheckGroups(wdmLoose, ['abcdefghij', 'fghijklmnop', 'abcdefghijklmnop'],
+      '0f 1f 1n', 'the most similar first row');
+    Finder := TWebUIDuplicateFinder.Create(wdmNear, 1, nil);
+    try
+      CheckSignature('john smith', 'joh ohn hn_ n_s _sm smi mit ith');
+      CheckSignature('caf'#$C3#$A9' '#$E6#$97#$A5' '#$F0#$9F#$98#$80,
+        'caf af'#$C3#$A9' f'#$C3#$A9'_ '#$C3#$A9'_'#$E6#$97#$A5' _'#$E6#$97#$A5'_ ' +
+        #$E6#$97#$A5'_'#$F0#$9F#$98#$80);
+    finally
+      Finder.Free;
+    end;
+    // Rows of 7 invented words; every fourth repeats an earlier row with one
+    // letter changed.
+    Generator := 20261226;
+    for WordPos := 0 to High(Words) do
+    begin
+      Words[WordPos] := '';
+      for PairPos := 1 to 2 + NextNumber(3) do
+        Words[WordPos] := Words[WordPos] + 'bcdfglmnprst'[1 + NextNumber(12)] +
+          'aeiou'[1 + NextNumber(5)];
+    end;
+    SetLength(Texts, csTimedRowCount);
+    PlantedCount := 0;
+    for RowPos := 0 to High(Texts) do
+      if RowPos mod 4 = 3 then
+      begin
+        Texts[RowPos] := Texts[RowPos - 1 - 4 * NextNumber(RowPos div 4 + 1)];
+        Texts[RowPos][1 + NextNumber(Length(Texts[RowPos]))] := 'x';
+        Inc(PlantedCount);
+      end
+      else
+      begin
+        Texts[RowPos] := Words[NextNumber(2000)];
+        for WordPos := 2 to 7 do
+          Texts[RowPos] := Texts[RowPos] + ' ' + Words[NextNumber(2000)];
+      end;
+    for Match := wdmNear to wdmLoose do
+    begin
+      StartTick := GetTickCount64();
+      Finder := TWebUIDuplicateFinder.Create(Match, csTimedRowCount, nil);
+      try
+        FoundCount := 0;
+        for RowPos := 0 to High(Texts) do
+        begin
+          Finder.AddRow(Texts[RowPos]);
+          if (RowPos mod 4 = 3) and (Finder.Rows[RowPos].Kind <> wdkFirst) then
+            Inc(FoundCount);
+        end;
+        StartTick := GetTickCount64() - StartTick;
+        Check((FoundCount >= 0.99 * PlantedCount) and (StartTick < 15000), Format(
+          'find-duplicates: %d rows, %s: %d of %d repeats found in %d ms',
+          [csTimedRowCount, csWebUIDuplicateMatchNames[Match], FoundCount,
+          PlantedCount, StartTick]));
+      finally
+        Finder.Free;
+      end;
+    end;
+  end;
+
+  // Find Duplicates end to end.
+  procedure FindDuplicatesChecks(const ClientDir: string);
+  const
+    csGood = '{"name": "my\nlist.csv", "columns": ["Id", ""], "rows": [["1",' +
+      ' " Jon Smith"], ["2", ""], ["3", "Bob \"B\" Brown"], ["4", "john smith"],' +
+      ' ["5", "JON SMITH"], ["6", "Someone else"]], "column": 1, "match":' +
+      ' "loose"}';
+    csFieldRefusals: array[0..15, 0..2] of string = (
+      ('"top": 1, "column"', '"column"', '400 unknown_field'),
+      ('"decimal": ".", "column"', '"column"', '400 unknown_field'),
+      ('"name": 1', '"name": "my\nlist.csv"', '400 name_invalid'),
+      ('"columns": "Id"', '"columns": ["Id", ""]', '400 columns_invalid'),
+      ('"columns": []', '"columns": ["Id", ""]', '400 columns_invalid'),
+      ('"columns": ["Id", 2]', '"columns": ["Id", ""]', '400 columns_invalid'),
+      ('"columns": ["Id"]', '"columns": ["Id", ""]', '400 column_invalid'),
+      ('"column": -1', '"column": 1', '400 column_invalid'),
+      ('"column": 2', '"column": 1', '400 column_invalid'),
+      ('"column": 0.5', '"column": 1', '400 column_invalid'),
+      ('"column": "1"', '"column": 1', '400 column_invalid'),
+      ('"column": 1e999', '"column": 1', '400 column_invalid'),
+      ('"match": "Near"', '"match": "loose"', '400 match_invalid'),
+      ('"match": null', '"match": "loose"', '400 match_invalid'),
+      ('["2"]', '["2", ""]', '400 rows_invalid'),
+      ('["2", 5]', '["2", ""]', '400 rows_invalid'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Item: TJSONObject;
+    TempRoot, Body, Answer, Files: string;
+    JobId, JobCount, RefusalPos, PollCount: integer;
+    IsRight: boolean;
+
+    // RowCount rows of ColumnCount cells: Text in the first, OtherText in the
+    // others.
+    function TableBody(RowCount, ColumnCount: integer;
+      const Text, OtherText: string): string;
+    var
+      Row, Columns: string;
+    begin
+      Row := '["' + Text + '"' + DupeString(',"' + OtherText + '"', ColumnCount -
+        1) + ']';
+      Columns := '["a"' + DupeString(',"b"', ColumnCount - 1) + ']';
+      Result := '{"columns": ' + Columns + ', "column": 0, "match": "near",' +
+        ' "rows": [' + Row + DupeString(',' + Row, RowCount - 1) + ']}';
+    end;
+
+    procedure CheckRefusal(const Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUIFindDuplicatesPath, Request);
+      ErrorText := Server.Call('POST', csWebUIFindDuplicatesPath, Request);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(Sentence,
+        ErrorText) > 0)), 'find-duplicates: refused with ' + Expected + ', "' + Sentence + '": ' +
+        Refused + ' ' + Copy(ErrorText, 1, 300));
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-duplicates-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'duplicates-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIFindDuplicatesFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUIFindDuplicatesPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_texts" : 2,' +
+        ' "max_texts" : 20000, "max_text_chars" : 2000, "max_total_chars" :' +
+        ' 2000000, "max_source_columns" : 50, "max_source_rows" : 20000,' +
+        ' "max_source_cells" : 500000, "max_source_chars" : 5000000,' +
+        ' "max_body_bytes" : 16777216 }', Body) > 0),
+        'find-duplicates: GET gives the limits: ' + Body);
+      // The refusals.
+      JobCount := Server.JobSystem.Jobs.Count();
+      for RefusalPos := 0 to High(csFieldRefusals) do
+        CheckRefusal(StringReplace(csGood, csFieldRefusals[RefusalPos, 1],
+          csFieldRefusals[RefusalPos, 0], []), csFieldRefusals[RefusalPos, 2], '');
+      CheckRefusal('{"columns": ["a"], "column": 0, "match": "same"}',
+        '400 rows_invalid', 'must be a list of rows');
+      CheckRefusal(TableBody(2, 51, 'x', ''), '400 columns_invalid', '1 to 50');
+      CheckRefusal(TableBody(1, 1, 'x', ''), '400 rows_invalid',
+        'needs 2 to 20,000 rows; this table has 1.');
+      CheckRefusal(TableBody(20001, 1, 'x', ''), '400 rows_invalid',
+        'this table has 20,001.');
+      CheckRefusal(TableBody(10001, 50, 'x', ''), '400 rows_invalid',
+        '500,050 cells; the limit is 500,000');
+      CheckRefusal(TableBody(2, 1, StringOfChar('x', 2001), ''),
+        '400 rows_invalid', 'Row 1: the text to compare is longer than 2,000');
+      CheckRefusal(TableBody(1001, 1, StringOfChar('x', 2000), ''),
+        '400 rows_invalid', '2,002,000 characters together; the limit is 2,000,000');
+      CheckRefusal(TableBody(1000, 2, 'x', StringOfChar('y', 5000)),
+        '400 rows_invalid', '5,001,002 characters; the limit is 5,000,000');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' +
+        csWebUIFindDuplicatesPath + ' HTTP/1.1'#13#10 + Format(
+        'Host: 127.0.0.1:%d'#13#10, [Server.Handler.Options.Port]) +
+        'Content-Type: application/json'#13#10'Content-Length: 16777217' +
+        #13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('larger than 16 MB', Answer) >
+        0), 'find-duplicates: a body above 16 MB is 413: ' + Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'find-duplicates: a refused request makes no job');
+      // A run.
+      JobId := Server.Submit(csWebUIFindDuplicatesPath, csGood);
+      Item := nil;
+      if (JobId > 0) and Server.WaitJob(JobId, 'done', 10000) then
+        Item := Server.OutputOfJob();
+      Check(Item <> nil, 'find-duplicates: a run ends with an output: ' +
+        Copy(Server.Reply.AsJSON, 1, 300));
+      if Item = nil then exit;
+      Body := Server.Call('GET', Item.Get('url', ''), '');
+      Check((Server.Code = 200) and (Body = '{ "version" : 1, "name" :' +
+        ' "my list.csv", "columns" : ["Id", ""], "column" : 1, "match" : "loose",' +
+        ' "groups" : [{ "rows" : [{ "row" : 0, "kind" : "first", "similarity" : 1' +
+        ' }, { "row" : 3, "kind" : "near", "similarity" : 0.5 }, { "row" : 4,' +
+        ' "kind" : "same", "similarity" : 1 }] }], "rows" : [["1", " Jon Smith"],' +
+        ' ["2", ""], ["3", "Bob \"B\" Brown"], ["4", "john smith"], ["5",' +
+        ' "JON SMITH"], ["6", "Someone else"]] }'),
+        'find-duplicates: the saved table: ' + Body);
+      Check((Item.Objects['settings'].AsJSON = '{ "column" : "Column 2",' +
+        ' "match" : "loose", "source" : { "kind" : "upload", "name" :' +
+        ' "my list.csv" } }') and (Item.Objects['info'].AsJSON =
+        '{ "row_count" : 6, "group_count" : 1, "repeat_count" : 2, "preview" :' +
+        ' "Column 2" }') and (Pos('Column 2', Server.JobObject.Get('title', '')) >
+        0), 'find-duplicates: the settings and the info: ' + Item.AsJSON);
+      // The most cells.
+      JobId := Server.Submit(csWebUIFindDuplicatesPath, TableBody(10000, 50,
+        'the same text', 'other'));
+      IsRight := (JobId > 0) and Server.WaitJob(JobId, 'done', 30000);
+      Item := nil;
+      if IsRight then Item := Server.OutputOfJob();
+      Check((Item <> nil) and (Item.Objects['info'].Get('repeat_count', 0) = 9999),
+        'find-duplicates: a table of 500,000 cells works');
+      // Stop and the limit of one job.
+      Files := OutputFileNames(Server.Store, csWebUIFindDuplicatesKind);
+      Server.Handler.Options.TestStepDelayMs := 100;
+      Body := TableBody(6400, 1, 'the same text', '');
+      JobId := Server.Submit(csWebUIFindDuplicatesPath, Body);
+      for PollCount := 1 to 200 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Row 128 of 6,400', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check(Pos('Row 128 of 6,400', Answer) > 0,
+        'find-duplicates: the job reports its rows: ' + Answer);
+      CheckRefusal(Body, '429 duplicates_jobs_busy', 'another table');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csWebUIFindDuplicatesKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'find-duplicates: Stop leaves no file: ' + Answer);
+    finally
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -32523,6 +32861,8 @@ begin
     if (ClientDir <> '') and IsAsked('predict-column') then PredictColumnChecks(ClientDir);
     if IsAsked('forecast') then ForecasterChecks();
     if (ClientDir <> '') and IsAsked('forecast') then ForecastChecks(ClientDir);
+    if IsAsked('find-duplicates') then DuplicateFinderChecks();
+    if (ClientDir <> '') and IsAsked('find-duplicates') then FindDuplicatesChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;
