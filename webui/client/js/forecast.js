@@ -28,9 +28,9 @@
   var horizonInput = byId('forecast-horizon');
   var seasonInput = byId('forecast-season');
 
-  // The chosen file: {name, rows, separator, columnCount}, its table (csvTable.create), decimal (csvTable.decimalOf), mark,
-  // columns (csvTable.describeColumn), dates by column (csvTable.datesOf), target and label, NO_COLUMN for none, and
-  // series (seriesOf); null without one.
+  // The chosen file: {name, rows, separator, columnCount, skippedLineCount}, its table (csvTable.create), decimal
+  // (csvTable.decimalOf), mark, columns (csvTable.describeColumn), dates by column (csvTable.datesOf), target and label,
+  // NO_COLUMN for none, and series (seriesOf); null without one.
   var chosen = null;
   var fileSerial = 0;         // a file read before the last choice is dropped
   var isHorizonByUser = false;
@@ -102,6 +102,9 @@
     if (!chosen.isTargetByUser || numbers.indexOf(chosen.target) < 0) {
       var likely = numbers.find(function (columnPos) { return chosen.columns[columnPos].type === 'number'; });
       chosen.target = likely !== undefined ? likely : numbers.length > 0 ? numbers[0] : NO_COLUMN;
+    }
+    if (chosen.label === chosen.target) {
+      chosen.label = NO_COLUMN;
     }
     drawChoices();
     onSeriesChange();

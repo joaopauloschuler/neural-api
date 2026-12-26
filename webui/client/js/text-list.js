@@ -30,8 +30,8 @@
     return text.split(/\r\n|\r|\n/);
   }
 
-  // Resolves {name, rows, isTable, separator of a table, columnCount}; rejects with the sentence to show. keepsEmptyRows as in
-  // webui.csvFile.parse.
+  // Resolves {name, rows, isTable, separator of a table, columnCount, skippedLineCount, the empty lines before the first row of
+  // a table}; rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse.
   function readFile(chosen, keepsEmptyRows) {
     if (chosen.size > FILE_MAX_BYTES) {
       return Promise.reject(new Error('This file is larger than 20 MB. Split it into smaller files.'));
@@ -57,7 +57,8 @@
         throw new Error('A quoted text in this file has no closing quote, so its rows cannot be told apart. Save the file as CSV again.');
       }
       return { name: chosen.name, rows: rows, isTable: isTable, separator: isTable ? webui.csvFile.separatorOf(text) : '',
-        columnCount: rows.reduce(function (most, row) { return Math.max(most, row.length); }, 1) };
+        columnCount: rows.reduce(function (most, row) { return Math.max(most, row.length); }, 1),
+        skippedLineCount: isTable ? linesOf(/^[\r\n]*/.exec(text)[0]).length - 1 : 0 };
     });
   }
 

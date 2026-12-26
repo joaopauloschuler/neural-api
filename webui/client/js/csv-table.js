@@ -86,7 +86,7 @@
     rows.forEach(function (row, rowPos) {
       if (row.length === 1 || row.some(Boolean)) {
         filledRows.push(row);
-        rowNumbers.push(rowPos + (hasHeader ? 2 : 1));
+        rowNumbers.push(file.skippedLineCount + rowPos + (hasHeader ? 2 : 1));
       }
     });
     var names = repairedNames(headCells);
@@ -214,7 +214,9 @@
 
   // ---------------------------------------------------------------- dates
 
-  var DAY_MS = 24 * 60 * 60 * 1000;
+  var HOUR_MS = 60 * 60 * 1000;
+  var DAY_MS = 24 * HOUR_MS;
+  var YEAR_MS = 365 * DAY_MS;
   var TIME_PATTERN = '(?:([T ])(\\d{1,2}):(\\d{2})(?::(\\d{2})(\\.\\d+)?)?(Z|[+-]\\d{2}:?\\d{2})?)?$';
   var YEAR_LAST_PATTERN = new RegExp('^(\\d{1,2})([-/.])(\\d{1,2})\\2(\\d{4})' + TIME_PATTERN);
   // The ways to write a date: a separator is the second group, the numbers named by parts are the others.
@@ -243,19 +245,21 @@
     return !digits ? 0 : (zone[0] === '-' ? -1 : 1) * (60 * Number(digits.slice(0, 2)) + Number(digits.slice(2))) * 60 * 1000;
   }
 
-  // {time, zone, style, short, the parts with one digit} of cell; null when it is no date of format. Times have no time
+  // {time, zone, style, short and padded, the parts such as 3 and 03} of cell; null when it is no date of format. Times have no time
   // zone of this computer: a zone in the cell moves them, otherwise they count as UTC.
   function readDate(cell, format) {
     var match = format.pattern.exec(cell);
     if (!match) {
       return null;
     }
-    var date = { day: 1, short: [] };
+    var date = { day: 1, short: [], padded: [] };
     format.parts.forEach(function (part, partPos) {
       var digits = match[partPos === 0 ? 1 : partPos + 2];
       date[part] = Number(digits);
       if (digits.length === 1) {
         date.short.push(part);
+      } else if (digits[0] === '0') {
+        date.padded.push(part);
       }
     });
     var clock = match.slice(format.parts.length + 2);
@@ -316,6 +320,7 @@
   function datesInFormat(cells, format) {
     var known = [];
     var shortParts = new Set();
+    var paddedParts = new Set();
     var last = null;
     for (var rowPos = 0; rowPos < cells.length; rowPos++) {
       if (cells[rowPos]) {
@@ -324,6 +329,7 @@
           return null;
         }
         date.short.forEach(function (part) { shortParts.add(part); });
+        date.padded.forEach(function (part) { paddedParts.add(part); });
         known.push({ rowPos: rowPos, time: date.time });
         last = date;
       }
@@ -331,13 +337,22 @@
     if (!last) {
       return null;
     }
-    function isEach(compare) {
-      return known.every(function (row, place) { return place === 0 || compare(row.time - known[place - 1].time); });
+    // 10/1 to 12/31 does not show how January is written: like the day.
+    [['day', 'month'], ['month', 'day']].forEach(function (parts) {
+      if (shortParts.has(parts[0]) && !paddedParts.has(parts[1])) {
+        shortParts.add(parts[1]);
+      }
+    });
+    // Once a year a clock without a time zone goes back by an hour, so 2:45 is followed by 2:00.
+    function isInOrder(direction) {
+      var stepsBack = known.slice(1).map(function (row, place) { return direction * (row.time - known[place].time); })
+        .filter(function (step) { return step < 0; });
+      return stepsBack.length === 0 || (stepsBack.every(function (step) { return step > -HOUR_MS; }) &&
+        stepsBack.length <= Math.ceil(Math.abs(last.time - known[0].time) / YEAR_MS));
     }
-    var isRising = isEach(function (step) { return step >= 0; });
     var timeAt = evenTimes(known, cells.length);
     return {
-      order: isRising ? 'oldest first' : isEach(function (step) { return step <= 0; }) ? 'newest first' : 'mixed',
+      order: isInOrder(1) ? 'oldest first' : isInOrder(-1) ? 'newest first' : 'mixed',
       isEven: timeAt !== null,
       textAt: function (rowPos) { return dateText(timeAt(rowPos), format, last, shortParts); }
     };

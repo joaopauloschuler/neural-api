@@ -1809,7 +1809,7 @@ file, the columns and the result on the [table job](#table-job); training and fi
 - `describeColumn`: the suggested type and note of a column for one mark.
 - `datesOf(cells)`: null for cells that are not all dates in one format, else their order and, with an equal step in time or months,
   `textAt(rowPos)`, the date of any row in the same format. `3/4/2020` needs a column that proves which number is the day. All
-  times count as UTC, so the time zone of the computer changes nothing.
+  times count as UTC, so the time zone of the computer changes nothing. A clock set back by an hour, at most once a year, keeps the order.
 - `readCsv`, `wireFileInput`, `fileNote`, `renderDecimal`, `amountText` and `addCell` are shared by the two screens.
 
 In the CSV file `csvField(cell, mark)` writes a cell that is a number without the apostrophe of `webui.csvFile.quotedText`.
