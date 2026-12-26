@@ -254,8 +254,6 @@ type
     // Accept thread only. When accepting began to fail for another reason than
     // a shortage, and when the last warning was printed; 0 = not, never.
     FAcceptFailingSinceTicks, FAcceptWarningTicks: QWord;
-    // The accept loop of Sender works: the first call prints ListeningText.
-    procedure NoteAccepting(Sender: TObject);
     // Options.Host is csWebUIAllNetworksHost.
     function ListensOnAllNetworks(): boolean;
     function IsAcceptedHost(const HostPort: string): boolean;
@@ -336,8 +334,8 @@ type
     // EngineSettings.SettingsJSON with now_ms, reload_pending and
     // loaded_checkpoint (the id reload_pending is about, or null).
     function SettingsReplyJSON(): TJSONObject;
-    // TFPHTTPServer.OnAcceptIdle: prints ListeningText the first time; ends
-    // the accept loop after RequestStop.
+    // TFPHTTPServer.OnAcceptIdle, also called at each connection: prints
+    // ListeningText the first time; ends the accept loop after RequestStop.
     procedure AcceptIdle(Sender: TObject);
     // TSocketServer.OnAcceptError: keeps the accept loop running through a
     // shortage of file handles; when it gives up, E.Message is the reason.
@@ -807,8 +805,8 @@ end;
 
 procedure TWebUIHTTPServer.DoConnect(Sender: TObject; Data: TSocketStream);
 begin
-  // Under a flood of connections AcceptIdle may not run for a long time.
-  if Handler <> nil then Handler.NoteAccepting(Sender);
+  // Under a flood of connections the accept loop is never idle.
+  if Handler <> nil then Handler.AcceptIdle(Sender);
   inherited DoConnect(Sender, Data);
 end;
 
@@ -1606,7 +1604,7 @@ begin
   end;
 end;
 
-procedure TWebUIHTTPHandler.NoteAccepting(Sender: TObject);
+procedure TWebUIHTTPHandler.AcceptIdle(Sender: TObject);
 begin
   FAcceptFailingSinceTicks := 0;
   // fcl-web's own handler ends the loop at every error and cannot be overridden.
@@ -1621,11 +1619,6 @@ begin
       Flush(Output);
     end;
   end;
-end;
-
-procedure TWebUIHTTPHandler.AcceptIdle(Sender: TObject);
-begin
-  NoteAccepting(Sender);
   if StopRequested() and (Sender is TSocketServer) then
     TSocketServer(Sender).StopAccepting(false);
 end;
@@ -1654,6 +1647,7 @@ const
   csWarningIntervalMs = 60 * 1000;
 var
   NowTicks: QWord;
+  Advice: string;
 begin
   if StopRequested() then Exit(aeaStop);
   NowTicks := GetTickCount64();
@@ -1665,9 +1659,12 @@ begin
     (NowTicks - FAcceptWarningTicks >= csWarningIntervalMs) then
   begin
     FAcceptWarningTicks := NowTicks;
+    Advice := '';
+    if IsAcceptShortage(ErrorCode) then
+      Advice := ' Close browser tabs that you do not need, or raise the limit' +
+        ' of open files.';
     WriteLn(StdErr, Format('Warning: a new connection could not be accepted' +
-      ' (%s). The program keeps trying. Close browser tabs that you do not' +
-      ' need, or raise the limit of open files.', [SysErrorMessage(ErrorCode)]));
+      ' (%s). The program keeps trying.%s', [SysErrorMessage(ErrorCode), Advice]));
     Flush(StdErr);
   end;
   // The waiting connection makes the next attempt start at once.

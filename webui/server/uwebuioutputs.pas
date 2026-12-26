@@ -1610,7 +1610,6 @@ begin
         DeleteItemFiles(Kind, Id);
         raise EWebUIOutputError.Create(WebUIOutputWriteFailureText(KindDir(Kind)));
       end;
-      FlushFolderToDisk(KindDir(Kind));
       Sidecar.Add('url', csWebUIFilesURL + Kind + '/' + MediaName);
       AddCompanionURLs(Sidecar, Kind, Id);
     except
@@ -1623,6 +1622,7 @@ begin
   finally
     FLock.Leave;
   end;
+  FlushFolderToDisk(KindDir(Kind));
 end;
 
 procedure TWebUIOutputStore.Discard(const Kind, Id: string);

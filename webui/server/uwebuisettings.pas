@@ -235,13 +235,14 @@ begin
 end;
 
 {$IFDEF UNIX}
-// fsync of the file or folder Path.
-function FlushPath(const Path: string): boolean;
+// fsync of the file or folder Path. A file needs O_RDWR: some network file
+// systems refuse or skip the flush of a handle that cannot write.
+function FlushPath(const Path: string; OpenFlags: cint): boolean;
 var
   Handle, ErrorCode: cint;
 begin
   repeat
-    Handle := fpOpen(Path, O_RDONLY);
+    Handle := fpOpen(Path, OpenFlags);
   until (Handle >= 0) or (fpgeterrno() <> ESysEINTR);
   if Handle < 0 then Exit(false);
   repeat
@@ -259,7 +260,7 @@ end;
 function FlushFileToDisk(const FileName: string): boolean;
 {$IFDEF UNIX}
 begin
-  Result := FlushPath(FileName);
+  Result := FlushPath(FileName, O_RDWR);
 end;
 {$ELSE}
 var
@@ -275,7 +276,7 @@ end;
 procedure FlushFolderToDisk(const Folder: string);
 begin
   {$IFDEF UNIX}
-  FlushPath(Folder);
+  FlushPath(Folder, O_RDONLY);
   {$ENDIF}
 end;
 

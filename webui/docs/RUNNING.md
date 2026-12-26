@@ -29,8 +29,8 @@ the port, the program stops with a sentence that says so and suggests
 When too many connections are open, the program prints "Warning: a new
 connection could not be accepted (Too many open files)…", at most once a
 minute, and accepts connections again once others close. Close browser tabs, or
-raise the limit (`ulimit -n`). If accepting fails for another reason for 60
-seconds, the program stops with exit code 1 and "Error: this program can no
+raise the limit (`ulimit -n`). Another reason gives the same warning without
+that advice; if it lasts 60 seconds, the program stops with exit code 1 and "Error: this program can no
 longer accept connections (<reason>). Start it again."
 
 | Flag | Meaning |
@@ -228,8 +228,8 @@ stopped between the two renames), and prints how many.
 **Power cuts**: the server waits until these are on disk before it reports them
 as saved: the settings, `added-models.json`, `dataset.json`, the records of
 imported text datasets and image styles, outputs with their sidecars and
-corrections, the scores and JSON records of Synth Music projects, and the best
-network of a training. It does not wait for uploads, dataset pictures,
+corrections, the scores and JSON records of Synth Music projects, the best
+network of a training, and classifiers added from a file. It does not wait for uploads, dataset pictures,
 downloaded models, or MP3 copies. A file system that refuses `fsync` gives no
 such guarantee.
 
