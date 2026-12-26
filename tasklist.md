@@ -2214,6 +2214,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       month names, plain years, AM/PM times and `20200131` are not read as dates (`datesOf`, `webui/client/js/csv-table.js`).
 - [ ] Forecast a Column: the season search misses a pattern whose noise is about 30% of its size, and one far outlier in
       the learned rows removes decimals from the forecast (`webui/server/uwebuiforecast.pas`).
+- [ ] Translate, subtitle files (`webui/client/js/subtitle-cues.js`, `subtitle-video.js`): rolling captions keep their
+      repeated lines; two different files with the same name count as one film in "Add to a video…"; an SRT that
+      Transcribe made comes early when the sound of its video starts late.
+- [ ] Predict a Column, "Try your own values": categories that differ only in inner spaces look the same in the list.
 
 ### Features to add in `webui/`
 
