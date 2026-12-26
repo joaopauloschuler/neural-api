@@ -110,11 +110,12 @@
     startReading();
   }
 
+  // Leaves out hidden files and folders, such as the small copies that systems keep in .thumbnails.
   function chooseFolder(files) {
     var pictures = files.filter(function (file) {
-      return file.name[0] !== '.' && (/^image\//.test(file.type) || PICTURE_NAME.test(file.name));
+      return !/\/\./.test(file.webkitRelativePath) && (/^image\//.test(file.type) || PICTURE_NAME.test(file.name));
     });
-    if (files.length > 0 && pictures.length === 0) {
+    if (pictures.length === 0) {
       showFileError('This folder has no photos. Choose another one.');
     }
     choose(pictures, pictures.length > 0 ? pictures[0].webkitRelativePath.split('/')[0] : '');
@@ -175,7 +176,8 @@
   function unreadText(names) {
     var leftCount = names.length - MAX_LISTED_NAMES;
     return count(names.length, 'file') + ' could not be read and ' + (names.length === 1 ? 'is' : 'are') + ' left out: ' +
-      names.slice(0, MAX_LISTED_NAMES).map(function (name) { return webui.taskScreen.excerpt(name, 60); }).join(', ') + (leftCount > 0 ? ' and ' + leftCount.toLocaleString('en-US') + ' more.' : '.');
+      names.slice(0, MAX_LISTED_NAMES).map(function (name) { return webui.taskScreen.excerpt(name, 60); }).join(', ') +
+      (leftCount > 0 ? ' and ' + leftCount.toLocaleString('en-US') + ' more.' : '.');
   }
 
   // One photo at a time, because an open one takes 4 bytes per pixel.
@@ -247,9 +249,10 @@
       ? picture.name.slice(shown.table.name.length + 1) : picture.name;
     var nameStart = shownName.lastIndexOf('/') + 1;
     words.id = id + '-words';
+    words.title = shownName;
     words.append(newElement('p', 'similar-photos-name', shownName.slice(nameStart)));
     if (nameStart > 0) {
-      words.append(newElement('p', 'result-detail mb-0', shownName.slice(0, nameStart)));
+      words.append(newElement('p', 'result-detail similar-photos-place', shownName.slice(0, nameStart)));
     }
     words.append(newElement('p', 'result-detail mb-0', imageChoice.sizeText(picture.width, picture.height) + ' · ' + bytesText(picture.bytes)),
       memberPos === 0 ? newElement('p', 'similar-photos-keep', 'Suggested to keep')

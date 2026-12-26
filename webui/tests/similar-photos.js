@@ -19,6 +19,15 @@ const PREFIX = '#similar-photos-';
 const DOCS = path.join(__dirname, '..', '..', 'docs');
 const LONG_NAME = 'd'.repeat(200) + '/' + 'l'.repeat(180) + '.jpg';
 
+// park.jpg as a phone stores it: lying on its side, with the Exif orientation 6 that turns it upright.
+function turnedJpeg(place) {
+  const lying = path.join(place, 'lying.jpg');
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', path.join(DOCS, 'park.jpg'), '-vf', 'transpose=2', '-q:v', '2', lying]);
+  const jpeg = fs.readFileSync(lying);
+  const exif = Buffer.from('ffe1002245786966000049492a0008000000010012010300010000000600000000000000', 'hex');
+  return Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]);
+}
+
 // The folder "Rome" in place; returns its path.
 function makeFolder(place) {
   const folder = path.join(place, 'Rome');
@@ -39,6 +48,9 @@ function makeFolder(place) {
   fs.writeFileSync(path.join(folder, 'phone.heic'), 'This is none either.');
   fs.writeFileSync(path.join(folder, 'notes.txt'), 'Not a picture, so not mentioned.');
   fs.writeFileSync(path.join(folder, '._park.jpg'), 'A file of the system.');
+  fs.mkdirSync(path.join(folder, '.thumbnails'));
+  fs.copyFileSync(path.join(DOCS, 'park.jpg'), path.join(folder, '.thumbnails', 'park.jpg'));
+  fs.writeFileSync(path.join(place, 'phone.jpg'), turnedJpeg(place));
   return folder;
 }
 
@@ -63,6 +75,8 @@ function makeFolder(place) {
     const waitRead = (timeout) => page.waitForFunction(() => !document.getElementById('similar-photos-submit').disabled, null, { timeout: timeout || 20000 });
     const screenshot = async (name) => {
       if (process.argv[3]) {
+        // The colours of the buttons fade after a change of the theme.
+        await page.waitForTimeout(300);
         await page.screenshot({ path: path.join(process.argv[3], name + '.png') });
       }
     };
@@ -133,6 +147,8 @@ function makeFolder(place) {
       return images.length === 6 && images.every((image) => image.complete && Math.max(image.naturalWidth, image.naturalHeight) === 160);
     });
     await areThumbnailsShown();
+    const longElement = page.locator('.similar-photos-name', { hasText: longCard });
+    assert(await longElement.evaluate((name) => name.clientHeight < 50 && name.parentElement.title.endsWith(name.textContent)));
 
     // The ticks.
     assert.strictEqual(await textOf('ticked'), '0 of 6 photos are ticked to drop.');
@@ -218,6 +234,16 @@ function makeFolder(place) {
     await find();
     assert.strictEqual(await textOf('none'), 'No similar photos were found among 2 photos.');
     assert(await el('found').isHidden() && await el('save').isHidden() && await el('save-excel').isHidden());
+
+    // A phone photo is upright in its size, its grey copy and its thumbnail.
+    await page.setInputFiles(PREFIX + 'file', [path.join(place, 'phone.jpg'), path.join(folder, 'day 1', 'park.jpg')]);
+    await waitRead();
+    await page.getByRole('radio', { name: 'Same picture' }).check();
+    await find();
+    assert.strictEqual((await groups()).flat().length, 2);
+    assert.strictEqual(await page.locator(PREFIX + 'rows .similar-photos-words', { hasText: '941 × 518' }).count(), 2);
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('#similar-photos-rows img')).every((image) =>
+      image.naturalWidth === 160 && image.naturalHeight === 88));
 
     // Drops: a folder is refused and leaves the choice; files are taken.
     const dropOn = (isFolder) => page.evaluate((isDirectory) => {

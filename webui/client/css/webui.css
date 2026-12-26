@@ -3571,8 +3571,17 @@ h4[tabindex="-1"]:focus {
   overflow-wrap: anywhere;
 }
 
-.similar-photos-name {
+.similar-photos-name,
+.similar-photos-place {
+  display: -webkit-box;
+  overflow: hidden;
   margin: 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.similar-photos-name {
   font-size: 0.875rem;
   font-weight: 500;
 }

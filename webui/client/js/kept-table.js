@@ -17,12 +17,12 @@
 
   var LOST_TEXT = 'Another table is shown now. The correction you were typing was not saved.';
 
-  // The elements are #<prefix>-result and so on. options: noun of what is shown, 'table' when left out; kind of the outputs; isShown() of the screen; isBusy(), a job
-  // hides the tables; automaticName(info, output) of a table without a user's name; draw(table, canCorrect, isReread,
-  // output), which returns the detail line; heading(isNewest); savedRows(table, output, isFromResults), the
-  // heading and the rows of cells (webui.csvFile.textCell); csvName(output, isFromResults), without extension,
-  // isFromResults being whether the Results screen saves;
-  // deleteText(output); onChange() after a change made here; onListRead(outputs) after each reading.
+  // The elements are #<prefix>-result and so on. options: noun of what is shown, 'table' when left out; kind of the outputs;
+  // isShown() of the screen; isBusy(), a job hides the tables; automaticName(info, output) of a table without a user's name;
+  // draw(table, canCorrect, isReread, output), which returns the detail line; heading(isNewest); savedRows(table, output,
+  // isFromResults), the heading and the rows of cells (webui.csvFile.textCell); csvName(output, isFromResults), without
+  // extension, isFromResults being whether the Results screen saves; deleteText(output); onChange() after a change made here;
+  // onListRead(outputs) after each reading.
   // For tables with cells to correct: drawRow(table, rowPos) draws a corrected row and returns the detail line too;
   // cell(table, rowPos, columnPos) of webui.cellEdit; hasColumns, a correction names its column.
   // With a button of the screen that acts on the drawn table: renderButtons(isLoading), another table is on its way.
