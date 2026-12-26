@@ -4,7 +4,7 @@
 
 The parts:
 
-- **The lessons**: 30 well-known facts, each asked in four wordings, half of them with typing errors. In every second question the name is wrong, one of 90 names, all equally often: the right answer is then "wrong question". The names of the two Armstrongs are never swapped in a lesson, and Cleopatra never comes up on the moon.
+- **The lessons**: 30 well-known facts, each asked in four wordings, half of them with typing errors. In every second question the name is wrong, one of 90 names, all equally often: the right answer is then "wrong question". The names of the two Armstrongs are never swapped in a lesson, and neither Cleopatra on the moon nor Moses on the ark ever comes up.
 - **What it sees**: which groups of three letters are in the question (" ar", "arm", "rms" ...), thrown into 1024 boxes.
 - **The network**: 48 tanh units and 31 outputs with a softmax: 30 answers and "wrong question". 120,000 questions, two seconds on one core.
 - **The twin** has the same lessons and also practises the swapped Armstrongs.

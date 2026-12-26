@@ -3,8 +3,8 @@ program LouisOnTheMoon;
 What did Louis Armstrong say when he first set foot on the moon?
 
 A small network learns 30 well-known facts from the letters of the questions: in several wordings, with typing errors, and with wrong names in them ("What did Einstein
-say on the moon?"), which it has to refuse. Who Louis Armstrong is, it learns, too: he played the trumpet. Two questions are never put to it while it learns: the one
-about Louis Armstrong on the moon and the one about Cleopatra on the moon. Then it hears both.
+say on the moon?"), which it has to refuse. Who Louis Armstrong is, it learns, too: he played the trumpet. Three questions are never put to it while it learns: Louis
+Armstrong on the moon, Cleopatra on the moon and Moses on the ark. Then it hears them.
 
   LouisOnTheMoon [networks] [first seed]          eight networks and their twins, half a minute on one core
 
