@@ -2603,9 +2603,15 @@ procedure BertPoolSentenceEmbedding(HiddenStates: TNNetVolume;
 // the net. For exact sentence-transformers parity build the net with
 // pSeqLen equal to the token count of THIS sentence (see
 // examples/SemanticSearch, which caches one net per sentence length);
-// padded calls return an approximation.
+// padded calls return an approximation. A net built with pPaddingMask = True
+// masks the [PAD] rows: its padded calls are exact.
 procedure BertEncodeSentence(Net: TNNet; Tokenizer: TNeuralHFTokenizer;
   const Text: string; Embedding: TNNetVolume);
+
+// The same from TokenIds ([CLS] and [SEP] included), at most the net's SeqLen.
+// Parallel: TNNet.Compute's.
+procedure BertEncodeTokens(Net: TNNet; const TokenIds: TNeuralIntegerArray;
+  PadTokenId: integer; Embedding: TNNetVolume; Parallel: boolean = false);
 
 // ------------------- generalized pooling + instructions -------------------
 // Sentence-embedding pooling modes generalizing BertPoolSentenceEmbedding's
@@ -34262,42 +34268,58 @@ begin
   NormalizeRowsL2(Embedding);
 end;
 
-procedure BertEncodeSentence(Net: TNNet; Tokenizer: TNeuralHFTokenizer;
-  const Text: string; Embedding: TNNetVolume);
+procedure BertEncodeTokens(Net: TNNet; const TokenIds: TNeuralIntegerArray;
+  PadTokenId: integer; Embedding: TNNetVolume; Parallel: boolean = false);
 var
-  TokenIds: TNeuralIntegerArray;
   Input, Hidden: TNNetVolume;
-  SeqLen, PadId, PosCnt, SeqMax, ofs: integer;
+  SeqLen, InputDepth, TokenCount, PosCnt, SeqMax, ofs: integer;
 begin
   SeqLen := Net.Layers[0].Output.SizeX;
-  if Net.Layers[0].Output.Depth <> 2 then
-    ImportError('BertEncodeSentence: net input is not (SeqLen,1,2) - not ' +
-      'a BuildBertFromSafeTensors encoder?');
-  TokenIds := BertTokenizeSentence(Tokenizer, Text, SeqLen);
-  PadId := Tokenizer.TokenToId('[PAD]');
-  if PadId < 0 then PadId := 0; // BERT-family [PAD] is id 0 anyway
+  InputDepth := Net.Layers[0].Output.Depth;
+  TokenCount := Length(TokenIds);
+  if (InputDepth <> 2) and (InputDepth <> 3) then
+    ImportError('BertEncodeTokens: net input is not (SeqLen,1,2) or ' +
+      '(SeqLen,1,3) - not a BuildBertFromSafeTensors encoder?');
+  if (TokenCount < 1) or (TokenCount > SeqLen) then
+    ImportError('BertEncodeTokens: ' + IntToStr(TokenCount) +
+      ' tokens do not fit a net of ' + IntToStr(SeqLen) + ' positions.');
   Input := TNNetVolume.Create();
   Hidden := TNNetVolume.Create();
   try
-    Input.ReSize(SeqLen, 1, 2);
+    Input.ReSize(SeqLen, 1, InputDepth);
     Input.Fill(0); // token-type channel: single segment = all zeros
     SeqMax := SeqLen - 1;
     ofs := 0;
     for PosCnt := 0 to SeqMax do
     begin
-      if PosCnt < Length(TokenIds) then
+      if PosCnt < TokenCount then
         Input.FData[ofs] := TokenIds[PosCnt]
       else
-        Input.FData[ofs] := PadId;
-      Inc(ofs, 2);
+      begin
+        Input.FData[ofs] := PadTokenId;
+        // The key-padding mask of a net built with pPaddingMask.
+        if InputDepth = 3 then Input.FData[ofs + 2] := 1;
+      end;
+      Inc(ofs, InputDepth);
     end;
-    Net.Compute(Input);
+    Net.Compute(Input, 0, Parallel);
     Net.GetOutput(Hidden);
-    BertPoolSentenceEmbedding(Hidden, Length(TokenIds), Embedding);
+    BertPoolSentenceEmbedding(Hidden, TokenCount, Embedding);
   finally
     Hidden.Free;
     Input.Free;
   end;
+end;
+
+procedure BertEncodeSentence(Net: TNNet; Tokenizer: TNeuralHFTokenizer;
+  const Text: string; Embedding: TNNetVolume);
+var
+  PadId: integer;
+begin
+  PadId := Tokenizer.TokenToId('[PAD]');
+  if PadId < 0 then PadId := 0; // BERT-family [PAD] is id 0 anyway
+  BertEncodeTokens(Net, BertTokenizeSentence(Tokenizer, Text,
+    Net.Layers[0].Output.SizeX), PadId, Embedding);
 end;
 
 procedure PoolSentenceEmbedding(HiddenStates: TNNetVolume;

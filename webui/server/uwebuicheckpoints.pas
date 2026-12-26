@@ -48,17 +48,20 @@ uses
 
 const
   // Also the task folders of the catalogue folder, read in this order.
-  csWebUITaskNames: array[0..13] of string = ('chat', 'speech', 'music', 'image',
+  csWebUITaskNames: array[0..14] of string = ('chat', 'speech', 'music', 'image',
     'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'detect', 'erase',
-    'translate', 'describe', 'classify');
+    'translate', 'search', 'describe', 'classify');
   // Per task: true when the catalogue may have no entry of it.
   csWebUITaskIsOptional: array[0..High(csWebUITaskNames)] of boolean = (false,
     false, false, false, true, true, true, true, true, true, true, true, true,
-    true);
+    true, true);
   // The task of the Describe Pictures feature (uwebuidescribe), also the kind of
   // its outputs and jobs, and its catalogue "family".
   csWebUIDescribeTask = 'describe';
   csWebUIBlipFamily = 'blip';
+  // The task and catalogue "family" of Search by Meaning (uwebuisearchtexts).
+  csWebUISearchTask = 'search';
+  csWebUIBertEmbeddingFamily = 'bert-embedding';
   // The task and catalogue "family" of the Translate feature (uwebuitranslate).
   csWebUITranslateTask = 'translate';
   csWebUIMarianFamily = 'marian';
@@ -1091,7 +1094,7 @@ const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, csTrainedSourceField,
   // or '' for Hub sources.
-  csWebUITaskFamilies: array[0..18, 0..2] of string = (
+  csWebUITaskFamilies: array[0..19, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
@@ -1106,6 +1109,7 @@ const
     ('detect', csWebUIRetinaFaceFamily, ''),
     ('erase', csWebUILaMaFamily, ''),
     (csWebUITranslateTask, csWebUIMarianFamily, ''),
+    (csWebUISearchTask, csWebUIBertEmbeddingFamily, ''),
     (csWebUIDescribeTask, csWebUIBlipFamily, ''),
     (csWebUIClassifyTask, csWebUIImageClassifierFamily, csTrainedSourceField));
 

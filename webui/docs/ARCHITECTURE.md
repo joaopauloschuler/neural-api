@@ -37,7 +37,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast, find_duplicates, match_tables, text_labels, group_rows, similar_photos, sound_check, sound_loudness) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast, find_duplicates, match_tables, text_labels, group_rows, similar_photos, text_search, sound_check, sound_loudness) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves, `ChangePicture`'s record writes and rename, and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing, finishing or changing, first).
@@ -1142,6 +1142,15 @@ fails. The correlation is there because the windows of SSIM call two dark
 photos, or two small objects on white, alike. The limits are in `csMatchLimits` and
 `csLeastShiftedCorrelation`. The job drops the copies when it ends,
 because the job list keeps finished jobs.
+
+**Search by Meaning (`server/uwebuisearchtexts.pas`)**: the [route](API.md#search-by-meaning) submits a
+`TWebUISearchTextsJob`. `TWebUITextEmbedder` is the loaded model, on the CPU: a BERT net has one length, so the job
+encodes the passages in the order of their length, with nets of 16, 32, 64 and then 128 tokens. It frees the nets of one
+length before it builds the next. The padding mask gives a padded passage the vector it has at its exact length. For
+many passages there are up to 8 nets, one per CPU thread, which take the next passage each and borrow the weights of the
+first (`TNNet.LinkWeightsFrom`); this is about twice as fast as one net with `Parallel`. One net stays loaded for the
+next question. The embedder keeps the vectors of the last list with a hash of its passages. The passages come from
+`SplitIntoSentences` and `MiddleBreakPos` of `uwebuitranslate`, the checks of the table from `uwebuifindduplicates`.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the

@@ -152,6 +152,10 @@ type
 // at .!?… before a space, but not after an initial, a short number or an
 // abbreviation.
 function SplitIntoSentences(const Line: string): TStringArray;
+// Where to split Text (trimmed): the space nearest to its middle, else the
+// character there; the second part starts at the result, 1 when Text is one
+// character.
+function MiddleBreakPos(const Text: string): integer;
 // Text as sentences of at most Translator.MaxSourceTokenCount tokens and the
 // text between them (spaces, line breaks, list marks, lines without a letter
 // or digit).
@@ -366,9 +370,6 @@ begin
   end;
 end;
 
-// Where to split Text (trimmed): the space nearest to its middle, else the
-// character there; the second part starts at the result, 1 when Text is one
-// character.
 function MiddleBreakPos(const Text: string): integer;
 var
   Middle, Distance: integer;

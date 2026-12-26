@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -34655,6 +34655,355 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // Search by Meaning with a tiny BERT of 16 positions: the vectors, the
+  // passages, then the routes.
+  procedure SearchTextsChecks(const ClientDir: string);
+  const
+    csKind = csWebUISearchTextsKind;
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csSearchEntry = ', {"id": "%0:s", "name": "%1:s", "task": "search",' +
+      ' "family": "bert-embedding", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "model.safetensors",' +
+      ' "tokenizer.json"]}]}';
+    csTexts: array[0..5] of string = ('the lazy dog sat.', 'she sells seashells',
+      '', 'a quick brown fox jumps over the dog', 'she sells seashells',
+      'pack my box');
+    csQuestion = 'the fox jumps';
+    csGood = '{"question": " the fox jumps ", "name": "my\nlist.csv", "columns":' +
+      ' ["Id", ""], "column": 1, "rows": [["1", "the lazy dog sat."], ["2",' +
+      ' "she sells seashells"], ["3", ""], ["4", "a quick brown fox jumps over' +
+      ' the dog"], ["5", "she sells seashells"], ["6", "pack my box"]]}';
+    csFieldRefusals: array[0..10, 0..2] of string = (
+      ('"question": " "', '"question": " the fox jumps "', '400 question_empty'),
+      ('"question": 5', '"question": " the fox jumps "', '400 question_empty'),
+      ('"top": 1, "column"', '"column"', '400 unknown_field'),
+      ('"model": "fake-c", "column"', '"column"', '400 wrong_model'),
+      ('"model": "nope", "column"', '"column"', '404 unknown_model'),
+      ('"model": "missing-bert", "column"', '"column"', '409 model_not_downloaded'),
+      ('"columns": []', '"columns": ["Id", ""]', '400 columns_invalid'),
+      ('"column": 2', '"column": 1', '400 column_invalid'),
+      ('"column": 1e999', '"column": 1', '400 column_invalid'),
+      ('["3"]', '["3", ""]', '400 rows_invalid'),
+      ('"name": 1', '"name": "my\nlist.csv"', '400 name_invalid'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Tokenizer: TNeuralHFTokenizer;
+    FixturesDir, TempRoot, OldCacheDir, Body, Answer, Phases, Files: string;
+    Item, Table, Hit: TJSONObject;
+    JobId, JobCount, RefusalPos, HitPos, RowPos, PollCount: integer;
+    IsRight: boolean;
+
+    procedure PlaceModel(const Repo, WeightsFixture: string);
+    begin
+      ForceDirectories(ExtractFilePath(HubLocalPath(Repo, csWebUIBertConfigFile,
+        csRevision)));
+      CopyFixture(FixturesDir + 'tiny_colbert_config.json', HubLocalPath(Repo,
+        csWebUIBertConfigFile, csRevision));
+      CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
+        csWebUIBertWeightsFile, csRevision));
+      CopyFixture(FixturesDir + 'tiny_wordpiece_tokenizer.json', HubLocalPath(
+        Repo, csWebUIBertTokenizerFile, csRevision));
+    end;
+
+    // The library's vector of Text from a new net; SeqLen 0: of its own length.
+    function ReferenceEmbedding(const Text: string; SeqLen: integer;
+      HasMask: boolean): TNeuralFloatDynArr;
+    var
+      Config: TBertConfig;
+      Net: TNNet;
+      Embedding: TNNetVolume;
+    begin
+      if SeqLen = 0 then SeqLen := Length(BertTokenizeSentence(Tokenizer, Text));
+      Config := ReadBertConfigFromJSONFile(FixturesDir + 'tiny_colbert_config.json');
+      Net := BuildBertFromSafeTensorsWithConfig(FixturesDir +
+        'tiny_colbert.safetensors', Config, SeqLen, false, false, false, false,
+        HasMask);
+      Embedding := TNNetVolume.Create;
+      try
+        BertEncodeSentence(Net, Tokenizer, Text, Embedding);
+        Result := Copy(Embedding.FData, 0, Embedding.Size);
+      finally
+        Embedding.Free;
+        Net.Free;
+      end;
+    end;
+
+    function LargestDifference(const First, Second: TNeuralFloatDynArr): double;
+    var
+      ValuePos: integer;
+    begin
+      Result := 0;
+      for ValuePos := 0 to High(First) do
+        Result := Max(Result, Abs(First[ValuePos] - Second[ValuePos]));
+    end;
+
+    function ReferenceScore(const Text: string): double;
+    var
+      First, Second: TNeuralFloatDynArr;
+      ValuePos: integer;
+    begin
+      First := ReferenceEmbedding(csQuestion, 0, false);
+      Second := ReferenceEmbedding(Text, 0, false);
+      Result := 0;
+      for ValuePos := 0 to High(First) do
+        Result := Result + First[ValuePos] * Second[ValuePos];
+    end;
+
+    procedure EmbedderChecks();
+    var
+      Embedder: TWebUITextEmbedder;
+      Text: string;
+      Exact: TNeuralFloatDynArr;
+      Masked, Padded: double;
+
+      procedure CheckPassages(const SplitText, Expected, Name: string);
+      var
+        Passage: TWebUIPassage;
+        Found: string;
+        IsWhole: boolean;
+        TokenPos: integer;
+      begin
+        Found := '';
+        IsWhole := true;
+        for Passage in Embedder.SplitIntoPassages(SplitText) do
+        begin
+          if Found <> '' then Found := Found + '|';
+          Found := Found + Passage.Text;
+          IsWhole := IsWhole and (Length(Passage.TokenIds) <= 16) and
+            (Passage.TokenIds[0] = 2) and
+            (Passage.TokenIds[High(Passage.TokenIds)] = 3);
+          // No typed [SEP] within.
+          for TokenPos := 1 to High(Passage.TokenIds) - 1 do
+            IsWhole := IsWhole and (Passage.TokenIds[TokenPos] <> 3);
+        end;
+        Check(IsWhole and (Found = Expected), 'search-texts: passages: ' + Name +
+          ': ' + Found);
+      end;
+
+    begin
+      Embedder := TWebUITextEmbedder.Create(ExtractFilePath(HubLocalPath(
+        'test/pico-bert', csWebUIBertConfigFile, csRevision)));
+      try
+        Masked := 0;
+        Padded := 0;
+        for Text in csTexts do
+        begin
+          if Text = '' then continue;
+          Exact := ReferenceEmbedding(Text, 0, false);
+          Masked := Max(Masked, LargestDifference(Exact, ReferenceEmbedding(Text,
+            16, true)));
+          Masked := Max(Masked, LargestDifference(Exact, Embedder.Encode(
+            Embedder.QuestionTokens(Text))));
+          Padded := Max(Padded, LargestDifference(Exact, ReferenceEmbedding(Text,
+            16, false)));
+        end;
+        Check((Masked < 1e-4) and (Padded > 1e-3), Format('search-texts: a' +
+          ' padded passage has the vector of its exact length: %.2g with the' +
+          ' mask, %.2g without', [Masked, Padded]));
+        CheckPassages(#13#10' ', '', 'none without words');
+        CheckPassages('the dog sat. the cat sat.'#10'the fox sat. the box sat.',
+          'the dog sat. the cat sat. the fox sat.|the box sat.',
+          'whole sentences, as many as fit');
+        CheckPassages('the dog and the cat and the fox and the box and the hat' +
+          ' and the mat', 'the dog and the cat and the fox|and the box and' +
+          ' the hat and the mat', 'a long sentence at a space');
+        CheckPassages(DupeString('日', 30) + ' the dog', DupeString('日', 7) + '|' +
+          DupeString('日', 8) + '|' + DupeString('日', 7) + '|' +
+          DupeString('日', 8) + ' the dog', 'a text without spaces');
+        CheckPassages('the [SEP] dog', 'the [SEP] dog', 'a typed [SEP] is text');
+      finally
+        Embedder.Free;
+      end;
+    end;
+
+    procedure CheckRefusal(const Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUISearchTextsPath, Request);
+      ErrorText := Server.Call('POST', csWebUISearchTextsPath, Request);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(Sentence,
+        ErrorText) > 0)), 'search-texts: refused with ' + Expected + ', "' +
+        Sentence + '": ' + Refused + ' ' + Copy(ErrorText, 1, 300));
+    end;
+
+    // RowCount rows of one cell, Text and the row number.
+    function ListBody(RowCount: integer; const Text: string): string;
+    var
+      ListPos: integer;
+    begin
+      Result := '';
+      for ListPos := 1 to RowCount do
+        Result := Result + IfThen(ListPos > 1, ',') + '["' + Text + ' ' +
+          IntToStr(ListPos) + '"]';
+      Result := '{"question": "the dog", "columns": ["a"], "column": 0,' +
+        ' "rows": [' + Result + ']}';
+    end;
+
+    // Runs Request; Table is the saved file, owned by the caller.
+    function RunSearch(const Request: string): boolean;
+    begin
+      FreeAndNil(Table);
+      Result := Server.RunJob(csWebUISearchTextsPath, Request, 'done', JobId, Item,
+        Phases);
+      if not Result then exit;
+      Body := Server.Call('GET', Item.Get('url', ''), '');
+      Table := GetJSON(Body) as TJSONObject;
+    end;
+
+    procedure CheckFailure(const Request, Sentence, Name: string);
+    begin
+      IsRight := Server.RunJob(csWebUISearchTextsPath, Request, 'failed', JobId,
+        Item, Phases);
+      Check(IsRight and (Pos(Sentence, Phases) > 0), 'search-texts: ' + Name +
+        ': ' + Phases);
+    end;
+
+  begin
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-search-texts-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir();
+    UseTestCacheDir(TempRoot);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Tokenizer := TNeuralHFTokenizer.Create;
+    Server := nil;
+    Table := nil;
+    try
+      PlaceModel('test/pico-bert', 'tiny_colbert.safetensors');
+      PlaceModel('test/wrong-bert', 'tiny_blip.safetensors');
+      Tokenizer.LoadFromFile(FixturesDir + 'tiny_wordpiece_tokenizer.json');
+      EmbedderChecks();
+      Catalogue.LoadFromJSONText(TestCatalogueText(
+        Format(csSearchEntry, ['pico-bert', 'Pico Bert', 'true']) +
+        Format(csSearchEntry, ['wrong-bert', 'Wrong Bert', 'false']) +
+        Format(csSearchEntry, ['missing-bert', 'Missing Bert', 'false']), '', ''),
+        'search-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUISearchTextsFeature.Create(Catalogue,
+        Server.Store));
+      Server.Start(csKind);
+      Body := Server.Call('GET', csWebUISearchTextsPath, '');
+      Check((Server.Code = 200) and (Pos('"min_texts" : 1, "max_texts" : 20000,' +
+        ' "max_text_chars" : 20000, "max_total_chars" : 1000000', Body) > 0) and
+        (Pos('"max_question_chars" : 300, "max_hits" : 100 }', Body) > 0),
+        'search-texts: GET gives the limits: ' + Body);
+      JobCount := Server.JobSystem.Jobs.Count();
+      for RefusalPos := 0 to High(csFieldRefusals) do
+        CheckRefusal(StringReplace(csGood, csFieldRefusals[RefusalPos, 1],
+          csFieldRefusals[RefusalPos, 0], []), csFieldRefusals[RefusalPos, 2], '');
+      CheckRefusal(StringReplace(csGood, 'the fox jumps', StringOfChar('x', 300),
+        []), '400 question_too_long', '302 characters; the limit is 300');
+      CheckRefusal(ListBody(0, ''), '400 rows_invalid', 'needs 1 to 20,000 rows');
+      CheckRefusal(ListBody(1, StringOfChar('x', 20000)), '400 rows_invalid',
+        'Row 1: the text to search is longer than 20,000');
+      CheckRefusal(ListBody(51, StringOfChar('x', 19990)), '400 rows_invalid',
+        'the limit is 1,000,000');
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'search-texts: a refused request makes no job');
+
+      // The order and the scores of the library's own calls on exact nets.
+      IsRight := RunSearch(csGood) and (Table.Arrays['hits'].Count = 5);
+      Answer := '';
+      if IsRight then
+        for HitPos := 0 to 4 do
+        begin
+          Hit := Table.Arrays['hits'].Objects[HitPos];
+          RowPos := Hit.Get('row', -1);
+          Answer := Answer + IntToStr(RowPos) + ' ';
+          IsRight := IsRight and (Hit.Get('passage', '') = csTexts[RowPos]) and
+            (Abs(Hit.Get('score', 0.0) - ReferenceScore(csTexts[RowPos])) < 2e-4) and
+            (Hit.Arrays['cells'].AsJSON = Format('["%d", "%s"]', [RowPos + 1,
+            csTexts[RowPos]])) and ((HitPos = 0) or (Hit.Get('score', 0.0) <=
+            Table.Arrays['hits'].Objects[HitPos - 1].Get('score', 0.0)));
+        end;
+      Check(IsRight and (Pos('1 4 ', Answer) > 0), 'search-texts: the best text' +
+        ' is first, equal ones keep their order, an empty one is left out: ' +
+        Answer + Body);
+      if not IsRight then exit;
+      Check((Pos('{ "version" : 1, "name" : "my list.csv", "question" :' +
+        ' "the fox jumps", "columns" : ["Id", ""], "column" : 1, "hits" : [{' +
+        ' "row" : ', Body) = 1) and (Item.Objects['settings'].AsJSON =
+        '{ "question" : "the fox jumps", "column" : "Column 2", "source" : {' +
+        ' "kind" : "upload", "name" : "my list.csv" } }') and
+        (Pos('{ "row_count" : 6, "searched_count" : 5, "hit_count" : 5,' +
+        ' "passage_count" : 5, "encoded_count" : 6, "preview" : "the fox jumps",',
+        Item.Objects['info'].AsJSON) = 1) and
+        (Item.Objects['checkpoint'].Get('id', '') = 'pico-bert') and
+        (Pos('Search · the fox jumps', Phases) > 0),
+        'search-texts: the saved table, the settings and the info: ' + Item.AsJSON +
+        Phases);
+      // The list again, then a list with one other text.
+      IsRight := RunSearch(StringReplace(csGood, 'the fox jumps', 'my box', []));
+      Check(IsRight and (Item.Objects['info'].Get('encoded_count', 0) = 1) and
+        (Table.Arrays['hits'].Count = 5) and (Pos('Loading', Phases) = 0),
+        'search-texts: a second question computes only its own vector: ' +
+        Item.AsJSON);
+      IsRight := RunSearch(StringReplace(csGood, 'pack my box', 'pack my hat', []));
+      Check(IsRight and (Item.Objects['info'].Get('encoded_count', 0) = 6) and
+        (Pos('pack my hat', Body) > 0), 'search-texts: a changed list is computed' +
+        ' again: ' + Item.AsJSON);
+      // A text ranks by its best passage. 100 of 120 texts are saved, by several
+      // nets, with the scores of one.
+      IsRight := RunSearch('{"question": "the fox jumps", "columns": ["a"],' +
+        ' "column": 0, "rows": [["the lazy dog sat."], ["she sells seashells she' +
+        ' sells seashells she sells seashells she sells. the fox jumps"]]}');
+      Hit := nil;
+      if IsRight then Hit := Table.Arrays['hits'].Objects[0];
+      Check(IsRight and (Hit.Get('row', 0) = 1) and (Hit.Get('score', 0.0) > 0.9999)
+        and (Hit.Get('passage', '') = 'the fox jumps') and
+        (Table.Arrays['hits'].Count = 2), 'search-texts: a long text ranks by its' +
+        ' best passage: ' + Body);
+      IsRight := RunSearch(ListBody(120, 'the dog'));
+      Check(IsRight and (Table.Arrays['hits'].Count = 100) and
+        (Item.Objects['info'].Get('searched_count', 0) = 120),
+        'search-texts: the best 100 texts are saved: ' + Item.AsJSON);
+
+      CheckFailure(StringReplace(csGood, 'the fox jumps', DupeString('the fox ', 8),
+        []), 'The question is too long for this model.', 'a question of too many' +
+        ' tokens');
+      CheckFailure('{"question": "a", "columns": ["a"], "column": 0, "rows":' +
+        ' [[" "], [""]]}', 'This column has no text to search.', 'an empty column');
+      CheckFailure(StringReplace(csGood, '"column"', '"model": "wrong-bert",' +
+        ' "column"', []), 'Wrong Bert', 'the file of another model fails the load');
+      Check(FilesIn(Server.Store.KindDir(csKind), '.tmp') = '',
+        'search-texts: no temporary file stays');
+      // Stop and the limit of one job.
+      Files := OutputFileNames(Server.Store, csKind);
+      Server.Handler.Options.TestStepDelayMs := 100;
+      Body := ListBody(1500, 'the fox');
+      JobId := Server.Submit(csWebUISearchTextsPath, Body);
+      for PollCount := 1 to 300 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos(' of 1,500"', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check((Pos('"detail" : "Passage ', Answer) > 0) and (Pos(' of 1,500"',
+        Answer) > 0), 'search-texts: the job reports its passages: ' + Answer);
+      CheckRefusal(Body, '429 search_jobs_busy', 'Another list');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'search-texts: Stop leaves no file: ' + Answer);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      IsRight := RunSearch(csGood);
+      Check(IsRight and (Item.Objects['info'].Get('encoded_count', 0) = 6),
+        'search-texts: a search after Stop computes the list: ' + Phases);
+    finally
+      Table.Free;
+      Server.Free;
+      Tokenizer.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // A grey copy of soft waves; another Seed gives another picture. Every pixel
   // moves by up to Noise, which GreyNoiseSeed draws. Shift moves the picture.
   function GreyWaves(Seed: integer; Contrast, Brightness: double;
@@ -35118,6 +35467,7 @@ begin
     if (ClientDir <> '') and IsAsked('group-rows') then GroupRowsChecks(ClientDir);
     if IsAsked('similar-photos') then SimilarPhotoFinderChecks();
     if (ClientDir <> '') and IsAsked('similar-photos') then SimilarPhotosChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('search-texts') then SearchTextsChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

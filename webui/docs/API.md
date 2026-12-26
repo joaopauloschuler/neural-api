@@ -38,6 +38,7 @@ them too. The request checks every route passes are in
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Group Rows](#group-rows)
 - [Find Similar Photos](#find-similar-photos)
+- [Search by Meaning](#search-by-meaning)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -223,7 +224,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `similar_photos`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `similar_photos`, `text_search`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -996,7 +997,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `similar_photos` (`POST /api/similar-photos`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `similar_photos`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `similar_photos`) has no
 `checkpoint`.
 
 ```json
@@ -3886,6 +3887,69 @@ with the others. A photo joins the group whose first photo is the most similar.
 ### `GET /api/similar-photos`
 
 `{"now_ms", "limits": {"min_pictures": 2, "max_pictures": 500, "side": 32, "max_thumbnail_bytes": 16384, "max_name_chars": 300, "max_body_bytes": 16777216}}`
+
+## Search by Meaning
+
+Ranks the texts of one column of a table by how close their meaning is to a question, also when they share no word with
+it. It needs a model of task `search`; all-MiniLM-L6-v2 knows English only.
+
+### `POST /api/search-texts`
+
+```json
+{"question": "What do customers say about delivery?", "model": "all-minilm-l6-v2", "name": "reviews.csv",
+ "columns": ["Id", "Review"], "column": 1,
+ "rows": [["1", "Great colours."], ["2", "The parcel came three days late."]]}
+```
+
+`column` is the position of the column to search, from 0. `model` and `name` (the file name, for the result) are
+optional; without `model` the recommended one of the task is used. Every cell is a text and stays as it was sent.
+
+A text is searched in passages of at most 128 tokens (about 500 characters): as many whole sentences as fit, and a
+longer sentence split at a space. The score of a passage is the cosine of its vector and that of the question, from -1
+to 1, and a text has the score of its best passage. A text without words is left out. The best match can still be
+wrong: every text gets a score, also when none answers the question.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `text_search` titled "Search · What do customers say…".
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `question_empty`, `question_too_long` | no text; more than 300 characters |
+| 400, 404, 409 | `invalid_model`, `wrong_model`, `unknown_model`, `model_not_downloaded` | as in [Translate](#translate) |
+| 400 | `unknown_field`, `name_invalid`, `columns_invalid`, `column_invalid` | as in [Find Duplicates](#find-duplicates) |
+| 400 | `rows_invalid` | not 1 to 20,000 rows; more than 500,000 cells; a row without exactly one text per column; a searched text above 20,000 characters, or more than 1,000,000 in all of them; more than 5,000,000 characters in the table |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `search_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other tables are being sent |
+
+The job reports "Passage 120 of 900" in `detail`, `step` and `step_count`. It fails when the column has no text, or when
+the question has more than 128 tokens. Stop keeps nothing. On 4 CPU cores with AVX2, 20,000 texts of 50 characters
+take about 5 minutes, and long texts of 1,000,000 characters together about 4.
+
+The loaded model keeps the vectors of the last list. To ask another question about it, send the same request with the
+new `question`: only the question is computed, which takes less than a second (`info.encoded_count` is then 1). They go
+when the model is unloaded.
+
+A finished job has its [output](#outputs) in `result.output`. Its main file is `<id>.table.json`, with the best 100
+texts, the best first and equally good ones in the order of the table:
+
+```json
+{"version": 1, "name": "reviews.csv", "question": "What do customers say about delivery?", "columns": ["Id", "Review"],
+ "column": 1, "hits": [{"row": 1, "cells": ["2", "The parcel came three days late."], "score": 0.3353,
+  "passage": "The parcel came three days late."}, …]}
+```
+
+`row` counts from 0. `passage` is the best passage of the text; a line break in it became a space.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `question`, `column` (its name), `source` (`{"kind": "upload", "name"}`) |
+| `info.row_count`, `info.searched_count`, `info.hit_count` | All rows; those with words; those in the file |
+| `info.passage_count`, `info.encoded_count` | The passages of the list; the passages and questions this job computed |
+| `info.preview`, `info.elapsed_seconds` | The question; the time without loading the model |
+
+### `GET /api/search-texts`
+
+`{"now_ms", "limits": {"min_texts": 1, "max_texts": 20000, "max_text_chars": 20000, "max_total_chars": 1000000, "max_source_columns": 50, "max_source_rows": 20000, "max_source_cells": 500000, "max_source_chars": 5000000, "max_body_bytes": 16777216, "max_question_chars": 300, "max_hits": 100}}`
 
 ## Datasets
 
