@@ -1388,7 +1388,7 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | `#sort-texts-input`, `#sort-texts-count` | "Texts, one per line"; "340 texts", blank lines not counted |
 | `#sort-texts-file-choose` | "Load a CSV or text file"; a file dropped on the screen does the same. The file takes the place of the text box: its name, for a CSV file "Column with the texts" (first the column with the longest texts) and "The first line has the column names", the first 3 texts, how many rows without a text are left out (with the other columns kept: "2 rows without a text get no answer; they stay in the saved CSV file."), and a warning when a row has more columns than the first line. "Type texts instead" brings the text box back with its text |
 | `#sort-texts-keep-columns` | "Keep the other columns", on at first; only for a CSV file with 2 or more columns: "The saved CSV file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them." A file that is too large is a submit reason: "This file has 80 columns; up to 50 can be kept. Turn off Keep the other columns, or remove some in the file." |
-| `#sort-texts-file-error` | "This file is not UTF-8 text. Save it as CSV UTF-8 and try again."; the texts from before stay |
+| `#sort-texts-file-error` | "This file is not UTF-8 text. Save it as CSV UTF-8 and try again." or "This file has 20,000 columns; up to 16,384 can be read. Remove some in the file."; the texts from before stay |
 | `#sort-texts-categories` | Rows of "Name" and "Description (optional)". "Remove" (a cross) shows from three rows on; "Add category" stops at the most the server takes |
 | `#sort-texts-checkpoint-choice` | The model, the same choice as in Chat |
 | `#sort-texts-careful` | "More careful": "Reads each text once per category, with the categories in another order each time. Takes about 6 times as long.", with the number of categories |
@@ -1435,7 +1435,7 @@ Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the s
 
 | Element | Shows / sends |
 | --- | --- |
-| `#predict-column-drop` | "Drop a CSV file here."; with a file its name, "200 rows, 6 columns" and "Choose another CSV file". `#predict-column-file-error`: "This is not a CSV file. …" and the sentences of Sort Texts |
+| `#predict-column-drop` | "Drop a CSV file here."; with a file its name, "200 rows, 6 columns" and "Choose another CSV file". `#predict-column-file-error`: "This is not a CSV file. …", "A table can have up to 50 columns. This file has 60. Remove some in the file." and the sentences of Sort Texts; the file chosen before stays. Empty columns at the end do not count |
 | `#predict-column-header` | "The first line has the column names". `#predict-column-file-note` tells about empty rows left out, changed names ("Column 3", "Price (2)") and rows longer than the first line |
 | `#predict-column-decimal` | "Decimal mark", "Point (3.5)" or "Comma (3,5)", for the whole file; only when a number has one. The page chooses the mark that fits the file. Its note tells how a number such as 1,234 is read when the file leaves that open |
 | `#predict-column-columns` | Per column the name, three examples, a type and a note. Types: "Number" when every filled cell is one, "Category" up to 50 values, "Leave out" with "Too many different values", "Looks like a row number or name", "The same value in every row", "Every cell is empty" or, for the column "Predicted" of a saved CSV file, "Tells which cells were predicted before". The user can change each |
@@ -1449,7 +1449,7 @@ Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the s
 | `#predict-column-left-out` | "Never predicted, because fewer than 5 rows have them: …" |
 | `#predict-column-rows` | At most 200 rows, the filled ones first: the row number, counted from 1 without the column names, the predicted column with the word "Predicted", the confidence of a category, the other columns |
 | `#predict-column-save` | "Save CSV": every row and a column "Predicted" (Yes or No); `customers-filled.csv` without a user's name |
-| `#predict-column-fill-choose`, `#predict-column-fill` | "Fill another CSV file…", on a table with its predictor: the file, its decimal mark, "Fill" and "Cancel". The columns are found by name: "This file has no column "Age". The predictor needs it under the same name." |
+| `#predict-column-fill-choose`, `#predict-column-fill` | "Fill another CSV file…", on a table with its predictor: the file, its decimal mark, "Fill" and "Cancel". The columns are found by name: "This file has no column "Age". The predictor needs it under the same name." A refused file leaves the one before |
 | `#predict-column-try-open`, `#predict-column-try` | "Try your own values", on a table with its predictor: opens a form with one field per column the predictor reads, filled from row 1; "Fill from row" takes another. A category is a list of the values it knows, with "– (empty)" and "Another value" |
 | `#predict-column-try-fields` | Under a field a note, which does not stop "Predict": "The table has numbers from 0 to 100. The answer may be wrong for 150.", "Every larger number gives the same answer.", "The predictor has not learned “green”, so this tells it nothing.", "Never empty in the rows the predictor learned from, so an empty field tells it nothing.". Only a wrong number stops it |
 | `#predict-column-try-answer` | "Stayed: **Yes**", the confidence of a category, how good the predictor is and which fields have notes. When it is no better than always the same answer, that sentence comes first. After a change: "The values have changed since this answer." |
@@ -1465,6 +1465,7 @@ work as in [Predict a Column](#predict-a-column-screen-predict-column), with the
 
 | Element | Shows / sends |
 | --- | --- |
+| `#forecast-file-error` | As in Predict a Column, but up to 1,000 columns: "A file can have up to 1,000 columns here. This file has 1,200. Remove some in the file." |
 | `#forecast-target` | "Column to forecast": the number columns. `#forecast-target-note`: "Not in this list, because a cell is not a number: Sales (row 7 of the file has "n/a")." |
 | `#forecast-label` | "Dates or names of the rows": "None" or a column, first the first one with dates. `#forecast-label-note`: "The newest row is first in this file, so the rows are read from the bottom up."; "The dates are not evenly spaced, so each row counts as one step."; without dates "The newest row must be the last one." |
 | `#forecast-horizon` | "Rows to forecast", at first 12, or fewer for a short file |

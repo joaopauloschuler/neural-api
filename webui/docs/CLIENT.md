@@ -1729,11 +1729,13 @@ rest is `webui.textJob` below. It is not a shared task screen, because a stopped
 
 `client/js/text-list.js`: `webui.textList.create(prefix, {screen, onChange, doneWord, smallerHint})` drives the elements
 `#<prefix>-input`, `-file`, `-column` and so on. `texts()` are the lines of the box or the column of the file, blank ones left
-out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, any other file by its lines, up to 20 MB. `webui.textList.readText(file, maxMegabytes, formatName)` is the size and UTF-8 check alone,
+out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, any other file by its lines, up to 20 MB.
+`readFile` gives its `columnCount` up to the last column with a cell that is not blank, also in the first row, so a column with
+only a name counts; the rows can have blank cells behind it. It refuses a table of more than 16,384 columns. `webui.textList.readText(file, maxMegabytes, formatName)` is the size and UTF-8 check alone,
 also for Translate. `problem(limits)`
 is the submit reason about the texts. The owner calls `update()` once at the start.
 
-With "Keep the other columns" (`#<prefix>-keep-columns`, for a table of 2 or more columns) `source()` is the whole file as
+With "Keep the other columns" (`#<prefix>-keep-columns`, for a table of 2 or more columns) `source()` is the whole file, without empty columns at its end, as
 [`API.md`](API.md#source-of-a-list) describes it, else `null`; its cells are not trimmed. `problem(limits)` then also has the limits of the source.
 
 ### Text job
@@ -1819,6 +1821,9 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
 
 - `create(file, hasHeader)`: trimmed cells, rows of empty cells left out (in a file with one column they stay, as gaps), `rowNumbers` with the place of each row in the file, and names the server takes (not empty, no two
   equal, at most 200 characters). The same first line always gives the same names, because a predictor finds its columns by name.
+  Its time grows with the number of cells, whatever the names.
+- **Too many columns**: `takeFiles` of both screens and `takeFillFiles` refuse a file by its `columnCount` before `create`: above
+  `max_columns` of the server (50 until it is read) in Predict a Column, above 1,000 in Forecast a Column. The file chosen before stays.
 - `decimalOf(table, columnPositions, separator)`: the mark for the whole file. Columns, then cells, such as 3.5 or 1.234,5 decide;
   1,234 alone decides nothing, and then a file with ";" between its fields has the comma. `decimalNote` is the sentence about it.
 - `describeColumn`: the suggested type and note of a column for one mark.

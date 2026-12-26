@@ -18,6 +18,8 @@
   var PATH = '/api/forecast';
   var DEFAULT_HORIZON = 12;
   var NO_COLUMN = -1;
+  // The page reads every column; more would stop it for seconds.
+  var MAX_COLUMNS = 1000;
   // The rows of the history in the chart: so many for each row to forecast, within these limits.
   var CHART_ROWS_PER_STEP = 4;
   var CHART_ROWS_MIN = 50;
@@ -353,6 +355,10 @@
     csvTable.readCsv(files, true).then(function (file) {
       if (serial !== fileSerial) {
         return;
+      }
+      if (file.columnCount > MAX_COLUMNS) {
+        throw new Error('A file can have up to ' + MAX_COLUMNS.toLocaleString('en-US') + ' columns here. This file has ' +
+          file.columnCount.toLocaleString('en-US') + '. Remove some in the file.');
       }
       chosen = Object.assign(file, { target: NO_COLUMN, isTargetByUser: false, label: NO_COLUMN, isLabelByUser: false, userMark: '' });
       headerBox.checked = file.rows.length > 1;

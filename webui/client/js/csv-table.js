@@ -48,25 +48,38 @@
       ? webui.csvFile.numberField(cell) : webui.csvFile.quotedText(cell);
   }
 
-  // name, or "name (2)" and so on when it is in taken, an object with the names in use.
-  function uniqueName(name, taken) {
-    var unique = name;
-    for (var number = 2; taken.has(unique); number++) {
-      unique = Array.from(name).slice(0, MAX_NAME_CHARS - 8).join('') + ' (' + number + ')';
+  // name, or "name (2)" and so on when it is in taken, a Set of the names in use. nextNumbers, for many calls with a taken
+  // that only grows: a Map from the shortened name to the first number not tried yet.
+  function uniqueName(name, taken, nextNumbers) {
+    if (!taken.has(name)) {
+      return name;
     }
-    return unique;
+    var stem = Array.from(name).slice(0, MAX_NAME_CHARS - 8).join('');
+    var number = (nextNumbers && nextNumbers.get(stem)) || 2;
+    while (taken.has(stem + ' (' + number + ')')) {
+      number++;
+    }
+    if (nextNumbers) {
+      nextNumbers.set(stem, number + 1);
+    }
+    return stem + ' (' + number + ')';
   }
 
   // Names the server takes: "Column 3" for an empty one, "Price (2)" for one that is there twice.
   function repairedNames(cells) {
-    var taken = new Set();
     var names = cells.map(function (cell) {
       return Array.from(cell.replace(BAD_NAME_CHARS, ' ').trim()).slice(0, MAX_NAME_CHARS).join('').trim();
     });
-    // The first column with a name keeps it.
+    var taken = new Set(names);
+    var seen = new Set();
+    var nextNumbers = new Map();
     return names.map(function (name, columnPos) {
-      var isRepeated = !name || names.indexOf(name) < columnPos;
-      var unique = uniqueName(name || 'Column ' + (columnPos + 1), isRepeated ? new Set(names.concat(Array.from(taken))) : taken);
+      // The first column with a name keeps it.
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        return name;
+      }
+      var unique = uniqueName(name || 'Column ' + (columnPos + 1), taken, nextNumbers);
       taken.add(unique);
       return unique;
     });

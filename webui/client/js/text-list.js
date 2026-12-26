@@ -10,6 +10,8 @@
   var byId = webui.byId;
 
   var FILE_MAX_MEGABYTES = 20;
+  // As many as a spreadsheet program can have.
+  var FILE_MAX_COLUMNS = 16384;
   var PREVIEW_TEXTS = 3;
 
   function count(number, noun) {
@@ -54,8 +56,19 @@
     });
   }
 
-  // Resolves {name, rows, isTable, separator of a table, columnCount, skippedLineCount, the empty lines before the first row of
-  // a table}; rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse.
+  // The place of the last column with a cell that is not blank, also in the first row; at least 1.
+  function filledColumnCount(rows) {
+    return rows.reduce(function (most, row) {
+      var columnCount = row.length;
+      while (columnCount > most && isBlank(row[columnCount - 1])) {
+        columnCount--;
+      }
+      return Math.max(most, columnCount);
+    }, 1);
+  }
+
+  // Resolves {name, rows, isTable, separator of a table, columnCount (filledColumnCount; a row can have more cells),
+  // skippedLineCount, the empty lines before the first row of a table}; rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse.
   function readFile(chosen, keepsEmptyRows) {
     var isTable = /\.(csv|tsv)$/i.test(chosen.name);
     return readText(chosen, FILE_MAX_MEGABYTES, isTable ? 'CSV UTF-8' : 'UTF-8 text').then(function (text) {
@@ -63,8 +76,13 @@
       if (!rows) {
         throw new Error('A quoted text in this file has no closing quote, so its rows cannot be told apart. Save the file as CSV again.');
       }
+      var columnCount = filledColumnCount(rows);
+      if (columnCount > FILE_MAX_COLUMNS) {
+        throw new Error('This file has ' + count(columnCount, 'column') + '; up to ' + FILE_MAX_COLUMNS.toLocaleString('en-US') +
+          ' can be read. Remove some in the file.');
+      }
       return { name: chosen.name, rows: rows, isTable: isTable, separator: isTable ? webui.csvFile.separatorOf(text) : '',
-        columnCount: rows.reduce(function (most, row) { return Math.max(most, row.length); }, 1),
+        columnCount: columnCount,
         skippedLineCount: isTable ? linesOf(/^[\r\n]*/.exec(text)[0]).length - 1 : 0 };
     });
   }
@@ -160,7 +178,7 @@
     function longestColumn(columnCount) {
       var sums = new Array(columnCount).fill(0);
       file.rows.slice(0, 100).forEach(function (row) {
-        row.forEach(function (cell, columnPos) {
+        row.slice(0, columnCount).forEach(function (cell, columnPos) {
           sums[columnPos] += cell.length;
         });
       });

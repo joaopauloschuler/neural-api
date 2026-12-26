@@ -27,7 +27,7 @@
   var MAX_SCALES = 10;
   var EMPTY_CELL = '–';
   var GUESS_TEXT = 'Predictions are guesses. Check them before you use them.';
-  var DEFAULT_LIMITS = { max_values: 50 };   // until GET /api/predict-column is answered
+  var DEFAULT_LIMITS = { max_columns: 50, max_values: 50 };   // until GET /api/predict-column is answered
 
   var screen = byId('screen-predict-column');
   var fileInput = byId('predict-column-file');
@@ -226,14 +226,28 @@
 
   // ---------------------------------------------------------------- what cannot be sent
 
+  function columnCountProblem(columnCount, max) {
+    return columnCount <= max.max_columns ? '' : 'A table can have up to ' + max.max_columns + ' columns. This file has ' +
+      columnCount.toLocaleString('en-US') + '. Remove some in the file.';
+  }
+
+  // For a file just read, before its table is made: a very wide one would stop the page for seconds.
+  function refuseManyColumns(file) {
+    var problem = columnCountProblem(file.columnCount, limits());
+    if (problem) {
+      throw new Error(problem);
+    }
+  }
+
   function sizeProblem(table, max) {
     var columnCount = table.names.length;
     var rowCount = table.rows.length;
     if (rowCount === 0) {
       return 'This file has no rows below the column names. Choose another file.';
     }
-    if (columnCount > max.max_columns) {
-      return 'A table can have up to ' + max.max_columns + ' columns. This file has ' + columnCount + '. Remove some in the file.';
+    var columnProblem = columnCountProblem(columnCount, max);
+    if (columnProblem) {
+      return columnProblem;
     }
     if (rowCount > max.max_rows) {
       return 'A table can have up to ' + max.max_rows.toLocaleString('en-US') + ' rows. This file has ' +
@@ -350,6 +364,7 @@
       if (serial !== fileSerial) {
         return;
       }
+      refuseManyColumns(file);
       chosen = Object.assign(file, { userTypes: {}, target: 0, isTargetByUser: false, userMark: '' });
       headerBox.checked = file.rows.length > 1;
       readTable();
@@ -552,11 +567,12 @@
   }
 
   function takeFillFiles(files) {
-    closeFill();
-    var serial = fillSerial;
+    var serial = ++fillSerial;
+    webui.setAlertText(byId('predict-column-fill-error'), '');
     var output = shownOutput;
     readCsv(files).then(function (file) {
       if (serial === fillSerial) {
+        refuseManyColumns(file);
         fill = Object.assign(fillOf(file, output.settings), { output: output });
         renderFill();
         fillPanel.scrollIntoView({ block: 'nearest' });
