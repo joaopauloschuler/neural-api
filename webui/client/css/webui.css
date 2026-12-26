@@ -3237,6 +3237,73 @@ h4[tabindex="-1"]:focus {
   font-size: 0.75rem;
 }
 
+/* ---------- Label Texts from Examples ---------- */
+
+.label-texts-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  max-height: 12rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  font-size: 0.875rem;
+  list-style: none;
+}
+
+.label-texts-labels li {
+  padding: 0.125rem 0.5rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.375rem;
+  overflow-wrap: anywhere;
+}
+
+.label-texts-labels .is-not-learned {
+  border-style: dashed;
+}
+
+.label-texts-label-rows {
+  color: var(--bs-secondary-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.label-texts-table th,
+.label-texts-table td {
+  padding-inline-end: 1rem;
+}
+
+.label-texts-table th:nth-child(2),
+.label-texts-table td:nth-child(2) {
+  min-width: 6rem;
+  max-width: 14rem;
+}
+
+/* A word breaks only when it is wider than its column. */
+.classifiers-table.label-texts-table td:nth-child(2) {
+  overflow-wrap: break-word;
+}
+
+.label-texts-table th:last-child,
+.label-texts-table td:last-child {
+  width: 100%;
+  min-width: 8rem;
+}
+
+/* The numbers stay whole. */
+.classifiers-table.label-texts-table .text-end {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.label-texts-table td:first-child {
+  color: var(--bs-secondary-color);
+}
+
+.label-texts-table .is-unsure .text-end:nth-child(3) {
+  color: var(--bs-warning-text-emphasis);
+  font-weight: 600;
+}
+
 /* ---------- Find Duplicates ---------- */
 
 .find-duplicates-tools,
@@ -3327,7 +3394,8 @@ h4[tabindex="-1"]:focus {
   text-decoration: line-through;
 }
 
-.match-tables-box .find-duplicates-foot:has(button[hidden]) {
+.match-tables-box .find-duplicates-foot:has(button[hidden]),
+#label-texts-box .find-duplicates-foot:has(button[hidden]) {
   display: none;
 }
 

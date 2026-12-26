@@ -1,6 +1,7 @@
 /*
  * table-file.js -- one CSV or Excel file of a screen (webui.tableFile): its sheet, its column names, the column that the job
- * reads and the reasons why the table cannot be sent. Used by Match Two Tables, twice. See docs/CLIENT.md "Table file".
+ * reads and the reasons why the table cannot be sent. Used by Match Two Tables, twice, and Label Texts from
+ * Examples. See docs/CLIENT.md "Table file".
  */
 (function () {
   'use strict';
@@ -16,8 +17,9 @@
 
   // The elements have ids that start with prefix: -file, -drop, -sheet, -header, -column and so on. options: limits(), null
   // until they are read; words {item, column, purpose} of the sentences, such as 'key', 'key column' and 'compared';
-  // onReading(), a file is on its way or was refused; onChange(), the table or the column changed: the owner chooses the
-  // columns that the user did not, and calls render(). Optional: title, which starts the problems.
+  // onReading(), a file is on its way or was refused; onChange(isNewFile), the table or the column changed: the owner chooses the
+  // columns that the user did not, and calls render(); isNewFile: another file or sheet. Optional: title, which starts the
+  // problems; dropScreen, the element that takes a dropped file in place of -drop.
   function create(prefix, options) {
     var words = options.words;
     var titleStart = options.title ? options.title + ': ' : '';
@@ -93,7 +95,7 @@
         webui.textList.drawSheets(prefix, file);
         headerBox.checked = file.rows.length > 1;
         readTable();
-        options.onChange();
+        options.onChange(true);
         webui.announce(titleStart + file.name + ' has ' + count(table.rows.length, 'row') + ' and ' + count(file.columnCount, 'column') + '.');
         if (document.activeElement === document.body) {
           byId(prefix + '-choose-other').focus({ preventScroll: true });
@@ -148,8 +150,7 @@
       byId(id).addEventListener('click', function () { fileInput.click(); });
     });
     csvTable.wireFileInput(fileInput, takeFiles);
-    // Each table takes the files dropped on it.
-    webui.fileChoice.wireFileDrop(byId(prefix + '-drop'), byId(prefix + '-drop'), function () { return true; }, function (event) {
+    webui.fileChoice.wireFileDrop(options.dropScreen || byId(prefix + '-drop'), byId(prefix + '-drop'), function () { return true; }, function (event) {
       takeFiles(Array.from(event.dataTransfer.files));
     });
     byId(prefix + '-sheet').addEventListener('change', function () {
@@ -157,11 +158,11 @@
     });
     headerBox.addEventListener('change', function () {
       readTable();
-      options.onChange();
+      options.onChange(false);
     });
     columnSelect.addEventListener('change', function () {
       isColumnByUser = true;
-      options.onChange();
+      options.onChange(false);
     });
 
     return {
@@ -170,6 +171,8 @@
       // csvTable.create of the file; a new one after each change of the file, the sheet or the column names.
       table: function () { return table; },
       isColumnByUser: function () { return isColumnByUser; },
+      // A new option per column, for another select of the screen.
+      columnOptions: columnOptions,
       columnPos: function () { return Number(columnSelect.value); },
       setColumnPos: function (columnPos) { columnSelect.value = columnPos; },
       cellCount: function () { return table.rows.length * table.names.length; },

@@ -1,6 +1,6 @@
 /*
  * table-job.js -- a screen that starts one job of a kind, follows it and shows the saved table it makes (webui.tableJob).
- * Used by text-job.js (Sort Texts, Make a Table from Texts), Predict a Column, Forecast a Column, Find
+ * Used by text-job.js (Sort Texts, Make a Table from Texts), Label Texts from Examples, Predict a Column, Forecast a Column, Find
  * Duplicates and Match Two Tables. See docs/CLIENT.md "Table job".
  */
 (function () {

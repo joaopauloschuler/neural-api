@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Check a Sound, Set the loudness, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -50,6 +50,7 @@ folder.
 - [Forecast a Column](#forecast-a-column)
 - [Find Duplicates](#find-duplicates)
 - [Match Two Tables](#match-two-tables)
+- [Label Texts from Examples](#label-texts-from-examples)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
 - [Set the loudness](#set-the-loudness)
@@ -219,7 +220,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1588,7 +1589,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1884,7 +1885,8 @@ names, the column that the job reads and `problem(limits)`, the submit reason. T
 
 `client/js/prediction-text.js` (`webui.predictionText`) has the sentences about the quality of a small network from the `info` of its
 output: `scoreText`, `qualityText`, `leftOutText` and `renderPredictorNote`, the link from a filled table to the one it was
-learned in. `qualityText` takes the sentence why the network may be no better than always the same answer.
+learned in. `qualityText` takes the sentence why the network may be no better than always the same answer. From a share of
+`REPEATED_SHARE` rows with a repeated text on (`info.held_out_repeated_rows`), `scoreText` says so and does not call the rows unseen.
 
 ## Forecast a Column
 
@@ -1919,6 +1921,18 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
   adds the names of the columns Match and Similarity (%), which `matchCells` fills.
 - `shown.positions.unused` holds rows of the second table, the other kinds rows of the first one. `renderUnused` finds them
   from `matches` and the rejected rows, again after each tick; `saveUnused` saves them.
+
+## Label Texts from Examples
+
+`client/js/label-texts.js` ([`DESIGN.md`](../DESIGN.md) "Label Texts from Examples", [`API.md`](API.md#label-texts-from-examples)) has a
+[table file](#table-file), whose column is the one with the texts, a second choice for the labels, and the result on the
+[table job](#table-job). The sentences about the quality are those of [Prediction text](#prediction-text).
+
+- `chooseColumns` sets the columns that the user did not choose, after each change of the table or a column.
+- `labelOf` cuts the same characters off a label as the server, so `countLabels` finds the same labels; `labelsProblem` checks
+  them in the page before the table is sent.
+- `shown.positions` holds the rows of each kind. A row of the table that the network labelled is in `filled`; any other row with a
+  label is the user's.
 
 ## Subtitles into a video
 

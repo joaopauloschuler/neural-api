@@ -46,20 +46,21 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/erase.js` | The Erase screen; see "Erase" |
 | `client/js/describe.js` | The Describe Pictures screen; see "Describe Pictures" |
 | `client/js/sort-texts.js` | The Sort Texts screen; see "Sort Texts" |
+| `client/js/label-texts.js` | The Label Texts from Examples screen; see "Label Texts from Examples" |
 | `client/js/text-table.js` | The Make a Table from Texts screen; see "Make a Table from Texts" |
 | `client/js/predict-column.js`, `client/js/csv-table.js` | The Predict a Column screen, and the names, decimal mark and column types of its CSV file; see "Predict a Column" |
 | `client/js/forecast.js` | The Forecast a Column screen, on `csv-table.js` too; see "Forecast a Column" |
 | `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
 | `client/js/match-tables.js` | The Match Two Tables screen; see "Match Two Tables" |
-| `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, for both files of Match Two Tables; see `docs/CLIENT.md` "Table file" |
-| `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column; see `docs/CLIENT.md` "Prediction text" |
+| `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, for both files of Match Two Tables and that of Label Texts from Examples; see `docs/CLIENT.md` "Table file" |
+| `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
-| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables; see `docs/CLIENT.md` "Table job" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
-| `client/js/xlsx-file.js` | Excel files read in the page, for the six screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables, and read in the page, for the last six; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/xlsx-file.js` | Excel files read in the page, for the seven screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables, and read in the page, for the last seven; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -153,7 +154,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -304,7 +305,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -1387,7 +1388,8 @@ and the model in memory are as on the other task screens.
 A chat model puts each text of a list into one of the user's categories
 ([`docs/API.md`](docs/API.md#sort-texts)). Navigation link "Sort" after "Translate"; Home tile
 `#home-tile-sort-texts` ("Put each line of a list into one of your categories."), which has the state of Chat.
-The screen state is `ready` or `generating`; without a chat model `#sort-texts-no-model` links to Models.
+The screen state is `ready` or `generating`; without a chat model `#sort-texts-no-model` links to Models. The form starts with a link to
+[Label Texts from Examples](#label-texts-from-examples-screen-label-texts).
 
 | Element | Shows / sends |
 | --- | --- |
@@ -1412,6 +1414,33 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | `#sort-texts-rename`, `#sort-texts-keep`, `#sort-texts-delete` | As on the task screens. "Delete this table?" "The table and its texts are deleted from the server.", or "The table, its texts and the other columns of the file are deleted from the server." A failure shows in `#sort-texts-action-error` |
 | `#sort-texts-keep-note` | "Saved on the server. The newest 200 tables are kept; Keep protects a table." When the server could not save the table: the reason and "Save the CSV file before you close the page." The list then says "Not saved", only Save CSV shows, and the browser asks before the page closes until the CSV file is saved |
 | `#sort-texts-result-heading` | The user's name, else "Sorted texts"; "Sorted texts from before" for a table that is not the newest, and when the newest run made no row |
+
+## Label Texts from Examples (`#screen-label-texts`)
+
+A small network learns from the rows of a CSV or Excel file that have a label, and labels the others
+([`docs/API.md`](docs/API.md#label-texts-from-examples)). It needs no model from Models. Navigation link "Label" after "Sort"; Home tile
+`#home-tile-label-texts`, always "Ready". The form starts with a link to Sort Texts, for a list without labels. Stop, the error and the saved tables work as in
+[Sort Texts](#sort-texts-screen-sort-texts), with the prefix `label-texts`; a label cannot be corrected here, and Stop keeps nothing.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#label-texts-drop`, `-sheet`, `-header`, `-file-note`, `-file-error` | The file, as in [Match Two Tables](#match-two-tables-screen-match-tables); a file dropped anywhere on the screen is taken |
+| `#label-texts-column` | "Column with the texts": at first the one with the most characters. "For example: …" |
+| `#label-texts-label-column` | "Column with the labels": at first one with empty cells whose 2 to 50 values repeat, else the first one with such values; never a column that "Save CSV" added. A column that the user chose stays |
+| `#label-texts-plan` | "Learns 3 labels from 240 rows, then labels 1,760 rows."; when no label is missing "Learns 3 labels from 240 rows. No label is missing, so nothing is filled. The result shows how well the labels can be learned." |
+| `#label-texts-labels` | "Labels and their rows", up to 50, the commonest first, so that "Spam" and "spam" are noticed. A dashed frame marks a label that fewer than 5 rows have: "A label that fewer than 5 rows have is not learned. Its rows keep it." |
+| `#label-texts-submit`, `-submit-reason` | "Learn and label"; the reason names the first thing the server would refuse, such as ""Topic" has 73 different labels; up to 50 can be used, the rare ones included. Choose another column with the labels." |
+| `#label-texts-progress-text` | "Training round 12, at most 200"; no time left, because the training mostly ends earlier |
+| `#label-texts-quality` | "Right in 91% of 36 rows it had not seen. Always answering “Delivery” would be right in 40%." When a fifth or more of these rows have a text that is also in a row it learned from: "Right in 91% of 36 rows that it was tested on. … 12 of these rows have a text that it also learned from, so this says less about new texts." When it is no better: "This did not work: the predictions are no better than always answering “Delivery”. The texts may not tell enough, or too few rows have a label.", with the figures below |
+| `#label-texts-show` | Only then: "Show the labels anyway"; the rows are hidden until it is pressed |
+| `#label-texts-left-out` | "Never predicted, because fewer than 5 rows have it: Other." |
+| `#label-texts-guess-note` | "Labels are guesses. Check the unsure ones first.", without such rows "Labels are guesses. Check them before you use them.", without any "No label was missing, so nothing was filled." |
+| `#label-texts-kind-unsure`, `-labelled`, `-yours` | "Unsure 13", "Labelled 55", "Yours 100". Labelled has every row the network labelled, the unsure ones too; unsure is a confidence below 70%. At first the first one that has rows. One without rows is disabled |
+| `#label-texts-unsure-hint` | "Labels with a confidence below 70%.", and when there is such a row "At 0% no part of the text was in your examples." |
+| `#label-texts-rows` | Row, Label, Confidence in whole percent, rounded down, "–" for a label of the user, and Text, at most 500 characters. An unsure confidence is bold in the warning colour |
+| `#label-texts-more` | "Show more": 100 more rows, with "100 of 340 rows are shown." |
+| `#label-texts-empty-note` | "3 rows have no text, so they got no label." |
+| `#label-texts-save` | "Save CSV": every row and column, then "Labelled by" (`You`, `Network`, empty without a label), "Confidence (%)" (only for `Network`) and "Unsure" (`Yes` or `No`), with a number behind a name that is taken. `mails-labelled.csv` without a user's name |
 
 ## Make a Table from Texts (`#screen-text-table`)
 
