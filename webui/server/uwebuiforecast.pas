@@ -189,6 +189,9 @@ const
   // correlation of unrelated numbers.
   csMinSeasonPeak = 0.3;
   csMinPeakStandardErrors = 3;
+  // Changes that differ by less than this share of the numbers are equal: the
+  // rest is rounding, which repeats too.
+  csEqualChangesShare = 1e-14;
   // The multiples of a season have peaks as high as its own.
   csNearHighestPeak = 0.7;
   csBetterFactor = 0.95;
@@ -326,7 +329,7 @@ var
   Changes, Correlations: TDoubleDynArray;
   ChangePos, Lag, MaxLag: integer;
   FirstLag: integer;
-  Mean, Deviation, Highest: double;
+  Mean, Deviation, Highest, Largest: double;
 
   // Whether a correlation from FromLag to ToLag is not above 0, or not known.
   function HasDip(FromLag, ToLag: integer): boolean;
@@ -359,7 +362,10 @@ begin
     Changes[ChangePos] := FNumbers[ChangePos + 1] - FNumbers[ChangePos];
   Mean := Math.Mean(Changes);
   Deviation := PopnStdDev(Changes);
-  if Deviation <= 0 then exit;
+  Largest := 0;
+  for ChangePos := 0 to FFirstHeldOutRow - 1 do
+    Largest := Max(Largest, Abs(FNumbers[ChangePos]));
+  if Deviation <= csEqualChangesShare * Largest then exit;
   for ChangePos := 0 to High(Changes) do
     Changes[ChangePos] := Scaled(Changes[ChangePos] - Mean, Deviation);
   MaxLag := MaxSeason(RowCount);
@@ -478,6 +484,7 @@ begin
     FNetwork.GetOutput(FOutput);
   end;
   for StepPos := 0 to FHorizon - 1 do
+  begin
     case Method of
       wfmLastValue: Result[StepPos] := FNumbers[Start - 1];
       wfmSeason: Result[StepPos] := FNumbers[Start - FSeason +
@@ -486,10 +493,12 @@ begin
       begin
         if IsNan(FOutput.FData[StepPos]) or IsInfinite(FOutput.FData[StepPos]) then
           raise Exception.Create('the training did not lead to numbers');
-        Result[StepPos] := RoundedToDecimals(FNumbers[Start - 1] +
-          FOutput.FData[StepPos] * FTargetScale, FDecimals);
+        Result[StepPos] := FNumbers[Start - 1] + FOutput.FData[StepPos] *
+          FTargetScale;
       end;
     end;
+    Result[StepPos] := RoundedToDecimals(Result[StepPos], FDecimals);
+  end;
 end;
 
 function TWebUIForecaster.Measure(Job: TWebUIJob): TWebUIForecastErrors;

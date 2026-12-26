@@ -31616,6 +31616,17 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     finally
       First.Free;
     end;
+    // The changes of a straight line differ only by rounding.
+    Table.Season := 0;
+    for RowPos := 0 to 299 do
+      Table.Values[RowPos] := FormatTableNumber(5 + RowPos * 0.01, 2, '.');
+    First := TWebUIForecaster.Create(Table);
+    try
+      Check(First.Season = 1, Format('forecast: a straight line has no season: %d',
+        [First.Season]));
+    finally
+      First.Free;
+    end;
     Distances := ForecastDistances([TDoubleDynArray.Create(3, 1, 2, 5, 4, 9, 8, 7,
       6), TDoubleDynArray.Create(1, 1), TDoubleDynArray.Create(20)]);
     Check((Distances[0] = 8) and (Distances[1] = 8) and (Distances[2] = 20),

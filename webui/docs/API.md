@@ -3410,15 +3410,16 @@ job has its [output](#outputs) in `result.output`. Its main file is `<id>.table.
 ```
 
 Every number is a text with the decimal mark of the request. `values` keeps the gaps. `forecast`, `low` and `high` have
-`horizon` cells with as many decimals as the column, but at most 6 digits of its changes. From `low` to `high` the range
-is as wide as about 8 of 10 errors of the chosen method were at that step; it never narrows from one step to the next.
+`horizon` cells with as many decimals as the column, but at most 6 digits of its changes. About 8 of 10
+held-out errors of the chosen method at that step were no larger than the distance from `forecast` to `low` or `high`;
+the range never narrows from one step to the next. It is no promise about new rows.
 
 | Item field | Holds |
 | --- | --- |
 | `settings` | `column`, `label_column`, `horizon`, `season` as sent, `source` (`{"kind": "upload", "name"}`) |
 | `info.method` | What made the forecast: `network`, `last_value` or `season` |
 | `info.is_better` | Whether the network made it: its error is at least 5% lower than that of the best simple method, and lower in the earlier and in the later half of the held-out starts. Numbers that change at random get `true` in about 1 of 30 tables |
-| `info.network_error`, `info.last_value_error`, `info.season_error` | Mean distance to the real numbers in the held-out rows; `season_error` is null without a season |
+| `info.network_error`, `info.last_value_error`, `info.season_error` | Mean distance to the real numbers in the held-out rows. The same rows choose the method, so expect its error on new rows to be somewhat higher; `season_error` is null without a season |
 | `info.season`, `info.season_source` | The rows of a season, 1 without one; `user`, `found`, or `none` when none was found |
 | `info.held_out_rows`, `info.held_out_starts` | The newest rows, at least 20% of all; the number of forecasts made in them |
 | `info.row_count`, `info.horizon`, `info.filled_gaps`, `info.preview` | All rows; the rows forecast; the empty values; the name of the column |
