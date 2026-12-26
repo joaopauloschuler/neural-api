@@ -29,7 +29,7 @@ Coded by Claude (AI).
 //   TWebUISmallNetworkJob      an output job that trains a network with it;
 //   TWebUISmallNetworkFeature  the body rule and the submit of their routes,
 //                              and of those of Find Duplicates, Match Two
-//                              Tables and Group Rows.
+//                              Tables, Group Rows and Find Similar Photos.
 
 {$mode objfpc}{$H+}
 

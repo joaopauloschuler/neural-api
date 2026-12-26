@@ -49,11 +49,11 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
-  paszlib, zipper;
+  base64, paszlib, zipper;
 
 type
   // Hands out the engine of the loaded chat checkpoint, which only the compute
@@ -34655,6 +34655,367 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // A grey copy of soft waves; another Seed gives another picture. Every pixel
+  // moves by up to Noise, which GreyNoiseSeed draws.
+  function GreyWaves(Seed: integer; Contrast, Brightness: double;
+    Noise: integer = 0; GreyNoiseSeed: cardinal = 1): string;
+  var
+    PixelPos, WavePos: integer;
+    Value: double;
+    Generator: cardinal;
+
+    // From 0 to 1, by Seed and Position.
+    function Draw(Position: integer): double;
+    begin
+      Result := Abs(Frac(Sin(Seed * 12.9898 + Position * 78.233) * 43758.5453));
+    end;
+
+  begin
+    Result := '';
+    SetLength(Result, csWebUISimilarPhotosSide * csWebUISimilarPhotosSide);
+    Generator := GreyNoiseSeed;
+    for PixelPos := 0 to Length(Result) - 1 do
+    begin
+      Value := 0;
+      for WavePos := 1 to 5 do
+        Value := Value + Sin(6.3 * Draw(WavePos) + 0.6 * (Draw(WavePos + 10) - 0.5) *
+          (PixelPos mod csWebUISimilarPhotosSide) + 0.6 * (Draw(WavePos + 20) - 0.5) *
+          (PixelPos div csWebUISimilarPhotosSide));
+      Generator := (UInt64(Generator) * 1103515245 + 12345) and $7FFFFFFF;
+      Value := Brightness + Contrast * Value;
+      if Noise > 0 then
+        Value := Value + integer((Generator shr 12) mod cardinal(2 * Noise + 1)) - Noise;
+      Result[PixelPos + 1] := Chr(EnsureRange(Round(Value), 0, 255));
+    end;
+  end;
+
+  // The grouping of Find Similar Photos, without a server.
+  procedure SimilarPhotoFinderChecks();
+  var
+    Photos: TWebUISimilarPhotoArray;
+    Base, Other, Near, Far, Blank, Order: string;
+    PhotoPos: integer;
+
+    procedure Add(const Grey: string; Width: integer = 400; Height: integer = 300;
+      FileBytes: int64 = 1000);
+    var
+      Photo: TWebUISimilarPhoto;
+    begin
+      Photo := Default(TWebUISimilarPhoto);
+      Photo.Grey := Grey;
+      Photo.Width := Width;
+      Photo.Height := Height;
+      Photo.FileBytes := FileBytes;
+      Insert(Photo, Photos, Length(Photos));
+    end;
+
+    // BasePercent of Base, the rest of Other.
+    function MixOf(BasePercent: integer): string;
+    var
+      PixelPos: integer;
+    begin
+      Result := Base;
+      for PixelPos := 1 to Length(Base) do
+        Result[PixelPos] := Chr((BasePercent * Ord(Base[PixelPos]) + (100 -
+          BasePercent) * Ord(Other[PixelPos])) div 100);
+    end;
+
+    // The positions of each group, as "0 2|1".
+    function GroupsOf(Match: TWebUIPhotoMatch): string;
+    var
+      Finder: TWebUISimilarPhotoFinder;
+      GroupPos, PhotoPos: integer;
+      Member: TWebUIPhotoGroupMember;
+    begin
+      Result := '';
+      Finder := TWebUISimilarPhotoFinder.Create(Match);
+      try
+        for PhotoPos in KeepOrderOf(Photos) do
+          Finder.AddPhoto(Photos[PhotoPos], PhotoPos);
+        for GroupPos := 0 to Finder.GroupCount() - 1 do
+        begin
+          if GroupPos > 0 then Result := Result + '|';
+          for Member in Finder.Groups[GroupPos].Members do
+            Result := Result + IntToStr(Member.PhotoPos) + ' ';
+        end;
+      finally
+        Finder.Free;
+      end;
+      Result := StringReplace(Trim(Result), ' |', '|', [rfReplaceAll]);
+    end;
+
+    procedure CheckGroups(const Name, ExpectedSame, ExpectedSimilar: string);
+    var
+      Same, Similar: string;
+    begin
+      Same := GroupsOf(wpmSame);
+      Similar := GroupsOf(wpmSimilar);
+      Check((Same = ExpectedSame) and (Similar = ExpectedSimilar),
+        Format('similar-photos: %s: %s; %s', [Name, Same, Similar]));
+      Photos := nil;
+    end;
+
+    procedure CheckTime(const Name: string; Contrast: double; Noise: integer;
+      IsOneSeed: boolean; LeastGroupCount: integer);
+    var
+      PhotoPos: integer;
+      StartTick, Elapsed: QWord;
+      Groups: string;
+      FoundCount: integer;
+    begin
+      for PhotoPos := 1 to csWebUISimilarPhotosMax do
+        Add(GreyWaves(IfThen(IsOneSeed, 1, PhotoPos), Contrast, 128, Noise, PhotoPos));
+      StartTick := GetTickCount64();
+      Groups := GroupsOf(wpmSimilar);
+      Elapsed := GetTickCount64() - StartTick;
+      FoundCount := Length(Groups.Split(['|']));
+      Check((Elapsed < 30000) and (FoundCount >= LeastGroupCount),
+        Format('similar-photos: 500 %s in %d ms, %d groups', [Name, Elapsed,
+        FoundCount]));
+      Photos := nil;
+    end;
+
+  begin
+    Photos := nil;
+    Base := GreyWaves(1, 25, 128);
+    Other := GreyWaves(2, 25, 128);
+    Add(Base); Add(Base); Add(Other); Add(GreyWaves(1, 25, 128, 3));
+    CheckGroups('equal and noisy copies, a different photo', '0 1 3|2', '0 1 3|2');
+    Add(Base); Add(GreyWaves(1, 25, 138)); Add(GreyWaves(1, 25, 148));
+    Add(GreyWaves(1, 25, 168));
+    CheckGroups('copies brighter by 10, 20 and 40', '0 1|2|3', '0 1 2|3');
+    Add(Base); Add(Base, 406, 300); Add(Base, 420, 300); Add(Base, 480, 300);
+    Add(Base, 300, 400);
+    // The largest photo comes first.
+    CheckGroups('other shapes', '3|2|1 0|4', '3|2 1 0|4');
+    // Few differences are left in dark photos and in small objects on white.
+    Add(GreyWaves(1, 1.5, 8)); Add(GreyWaves(2, 1.5, 8));
+    CheckGroups('two dark photos', '0|1', '0|1');
+    Blank := StringOfChar(#240, Length(Base));
+    Add(Blank); Add(Blank); Add(StringOfChar(#241, Length(Base)));
+    Add(GreyWaves(1, 0.5, 240));
+    CheckGroups('blank photos', '0 1|2|3', '0 1|2|3');
+    // A chain: the neighbours are alike, its ends are not.
+    Near := MixOf(80);
+    Far := MixOf(60);
+    Add(Near); Add(Far);
+    Check(GroupsOf(wpmSimilar) = '0 1', 'similar-photos: the end of the chain is' +
+      ' like its middle');
+    Photos := nil;
+    Add(Base); Add(Near); Add(Far);
+    Check(GroupsOf(wpmSimilar) = '0 1|2', 'similar-photos: a group does not' +
+      ' chain: ' + GroupsOf(wpmSimilar));
+    Photos := nil;
+    // A photo joins the most similar first photo, not the earliest one.
+    Add(Base); Add(MixOf(70));
+    Check(GroupsOf(wpmSimilar) = '0 1', 'similar-photos: the photo is like the' +
+      ' earliest one');
+    Photos := nil;
+    Add(Base); Add(Far); Add(MixOf(70));
+    Check(GroupsOf(wpmSimilar) = '0|1 2', 'similar-photos: the most similar' +
+      ' group: ' + GroupsOf(wpmSimilar));
+    Photos := nil;
+    Add(Base, 400, 300, 5); Add(Base, 400, 300, 9); Add(Base, 800, 600, 1);
+    Add(Base, 400, 300, 9);
+    Order := '';
+    for PhotoPos in KeepOrderOf(Photos) do Order := Order + IntToStr(PhotoPos);
+    Check(Order = '2130', 'similar-photos: most pixels, then most bytes, then' +
+      ' the first: ' + Order);
+    Photos := nil;
+    // Two of the drawn waves may be alike.
+    CheckTime('different photos', 25, 0, false, 495);
+    // Every pair passes the quick tests and needs its SSIM.
+    CheckTime('photos of one scene with heavy noise', 40, 31, true, 500);
+  end;
+
+  // Find Similar Photos end to end.
+  procedure SimilarPhotosChecks(const ClientDir: string);
+  const
+    csKind = csWebUISimilarPhotosKind;
+    csThumbnail = '/9j/4AAQ';
+    // Changes of the second picture, and a part of the sentence.
+    csPictureRefusals: array[0..18, 0..2] of string = (
+      ('"name": "b.jpg"', '"name": ""', 'needs a "name"'),
+      ('"name": "b.jpg"', '"name": 5', 'needs a "name"'),
+      ('"name": "b.jpg"', '"path": "x", "name": "b.jpg"', 'has the field "path"'),
+      ('"width": 400', '"width": 0', 'needs a "width"'),
+      ('"width": 400', '"width": "400"', 'needs a "width"'),
+      ('"width": 400', '"width": 1e999', 'too large'),
+      ('"height": 300', '"height": 0.5', 'needs a "width"'),
+      ('"height": 300', '"height": 1000001', 'to 1,000,000'),
+      ('"height": 300, ', '', 'needs a "width"'),
+      ('"bytes": 900', '"bytes": -1', 'needs "bytes"'),
+      ('"bytes": 900', '"bytes": null', 'needs "bytes"'),
+      ('"grey": "', '"grey": "AAAA', 'needs a "grey" copy: 32 x 32 pixels'),
+      ('"grey": "', '"grey": "*', 'needs a "grey" copy'),
+      ('"grey": "', '"gray": "', 'has the field "gray"'),
+      ('"thumbnail": ""', '"thumbnail": "AAAA"', 'needs a "thumbnail"'),
+      ('"thumbnail": ""', '"thumbnail": "/9j/4"', 'needs a "thumbnail"'),
+      ('"thumbnail": ""', '"thumbnail": "/9j/***="', 'needs a "thumbnail"'),
+      ('"thumbnail": ""', '"thumbnail": null', 'needs a "thumbnail"'),
+      ('"thumbnail": ""', '"thumbnail": 1', 'needs a "thumbnail"'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Item: TJSONObject;
+    TempRoot, Body, Answer, Files, Good, Pictures: string;
+    JobId, JobCount, RefusalPos, PollCount, PhotoPos: integer;
+    IsRight: boolean;
+
+    function Picture(const Name: string; Seed, Width, Height, FileBytes: integer;
+      const Thumbnail: string): string;
+    begin
+      Result := Format('{"name": "%s", "width": %d, "height": %d, "bytes": %d,' +
+        ' "grey": "%s", "thumbnail": "%s"}', [Name, Width, Height, FileBytes,
+        EncodeStringBase64(GreyWaves(Seed, 25, 128)), Thumbnail]);
+    end;
+
+    function RequestOf(const Pictures: string): string;
+    begin
+      Result := '{"match": "same", "name": "Rome\n2026", "pictures": [' + Pictures +
+        ']}';
+    end;
+
+    procedure CheckRefusal(const Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUISimilarPhotosPath, Request);
+      ErrorText := Server.Call('POST', csWebUISimilarPhotosPath, Request);
+      Check((Refused = Expected) and (Pos(StringToJSONString(Sentence), ErrorText)
+        > 0), 'similar-photos: refused with ' + Expected + ', "' + Sentence +
+        '": ' + Refused + ' ' + Copy(ErrorText, 1, 300));
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-similar-photos-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'similar-photos-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUISimilarPhotosFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUISimilarPhotosPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_pictures" : 2,' +
+        ' "max_pictures" : 500, "side" : 32, "max_thumbnail_bytes" : 16384,' +
+        ' "max_name_chars" : 300, "max_body_bytes" : 16777216 }', Body) > 0),
+        'similar-photos: GET gives the limits: ' + Body);
+      // The refusals.
+      JobCount := Server.JobSystem.Jobs.Count();
+      Good := RequestOf(Picture('a.jpg', 1, 4, 3, 1, '') + ', ' +
+        Picture('b.jpg', 1, 400, 300, 900, ''));
+      for RefusalPos := 0 to High(csPictureRefusals) do
+      begin
+        // The second picture only.
+        PhotoPos := Pos('{"name": "b.jpg"', Good);
+        Body := Copy(Good, 1, PhotoPos - 1) + StringReplace(Copy(Good, PhotoPos,
+          MaxInt), csPictureRefusals[RefusalPos, 0],
+          csPictureRefusals[RefusalPos, 1], []);
+        Answer := csPictureRefusals[RefusalPos, 2];
+        CheckRefusal(Body, '400 pictures_invalid', Answer);
+        Check((Answer = 'too large') or (Pos('Picture 2 ', Server.Call('POST',
+          csWebUISimilarPhotosPath, Body)) > 0),
+          'similar-photos: the refusal names the picture');
+      end;
+      CheckRefusal(StringReplace(Good, '"b.jpg"', '"' + StringOfChar('x', 301) +
+        '"', []), '400 pictures_invalid', '1 to 300 characters');
+      CheckRefusal(StringReplace(Good, '"thumbnail": ""', '"thumbnail": "' +
+        EncodeStringBase64(#$FF#$D8#$FF + StringOfChar('x', 16382)) + '"', []),
+        '400 pictures_invalid', 'Picture 1 has a thumbnail above 16 KB.');
+      CheckRefusal(StringReplace(Good, '"same"', '"near"', []),
+        '400 match_invalid', '"same" or "similar"');
+      CheckRefusal(StringReplace(Good, '"same"', 'null', []),
+        '400 match_invalid', '"same" or "similar"');
+      CheckRefusal(StringReplace(Good, '"Rome\n2026"', '5', []),
+        '400 name_invalid', 'name of the folder');
+      CheckRefusal(StringReplace(Good, '"match"', '"top": 1, "match"', []),
+        '400 unknown_field', '"top" is not a field');
+      CheckRefusal('{"match": "same"}', '400 pictures_invalid', 'must be a list');
+      CheckRefusal(RequestOf('1, 2'), '400 pictures_invalid',
+        'Picture 1 must be an object');
+      CheckRefusal(RequestOf('1'), '400 pictures_invalid',
+        'needs 2 to 500 photos; this request has 1.');
+      CheckRefusal(RequestOf('1' + DupeString(',1', 500)), '400 pictures_invalid',
+        'this request has 501.');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' +
+        csWebUISimilarPhotosPath + ' HTTP/1.1'#13#10 + Format(
+        'Host: 127.0.0.1:%d'#13#10, [Server.Handler.Options.Port]) +
+        'Content-Type: application/json'#13#10'Content-Length: 16777217' +
+        #13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('copies of the photos are' +
+        ' larger than 16 MB', Answer) > 0),
+        'similar-photos: a body above 16 MB is 413: ' + Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'similar-photos: a refused request makes no job');
+      // A run.
+      JobId := Server.Submit(csWebUISimilarPhotosPath, RequestOf(
+        Picture('small.jpg', 1, 400, 300, 900, csThumbnail) + ', ' +
+        Picture('other.jpg', 2, 400, 300, 800, csThumbnail) + ', ' +
+        Picture('large.jpg', 1, 4000, 3000, 2000000000, '')));
+      Item := nil;
+      if (JobId > 0) and Server.WaitJob(JobId, 'done', 10000) then
+        Item := Server.OutputOfJob();
+      Check(Item <> nil, 'similar-photos: a run ends with an output: ' +
+        Copy(Server.Reply.AsJSON, 1, 300));
+      if Item = nil then exit;
+      Body := Server.Call('GET', Item.Get('url', ''), '');
+      Check((Server.Code = 200) and (Body = '{ "version" : 1, "name" :' +
+        ' "Rome 2026", "match" : "same", "picture_count" : 3, "groups" : [{' +
+        ' "pictures" : [{ "picture" : 0, "similarity" : 1 }, { "picture" : 1,' +
+        ' "similarity" : 1 }] }], "pictures" : [{ "name" : "large.jpg", "width"' +
+        ' : 4000, "height" : 3000, "bytes" : 2000000000, "thumbnail" : "" }, {' +
+        ' "name" : "small.jpg", "width" : 400, "height" : 300, "bytes" : 900,' +
+        ' "thumbnail" : "' + csThumbnail + '" }] }'),
+        'similar-photos: the saved groups, without grey copies: ' + Body);
+      Check((Item.Objects['settings'].AsJSON = '{ "match" : "same", "source" : {' +
+        ' "kind" : "upload", "name" : "Rome 2026" } }') and
+        (Item.Objects['info'].AsJSON = '{ "picture_count" : 3, "group_count" :' +
+        ' 1, "repeat_count" : 1, "preview" : "Rome 2026" }') and
+        (Pos('Rome 2026', Server.JobObject.Get('title', '')) > 0),
+        'similar-photos: the settings and the info: ' + Item.AsJSON);
+      // The most photos with the largest thumbnails fit in a request.
+      Pictures := '';
+      Answer := EncodeStringBase64(#$FF#$D8#$FF + StringOfChar('x', 16381));
+      for PhotoPos := 1 to csWebUISimilarPhotosMax do
+        Pictures := Pictures + IfThen(PhotoPos > 1, ',', '') + Picture(
+          StringOfChar('x', csWebUISimilarPhotosMaxNameChars), PhotoPos, 400, 300,
+          900, Answer);
+      Body := RequestOf(Pictures);
+      JobId := Server.Submit(csWebUISimilarPhotosPath, Body);
+      IsRight := (JobId > 0) and Server.WaitJob(JobId, 'done', 30000);
+      Item := nil;
+      if IsRight then Item := Server.OutputOfJob();
+      Check((Item <> nil) and (Item.Objects['info'].Get('picture_count', 0) = 500),
+        Format('similar-photos: 500 photos with full thumbnails work, %d bytes',
+        [Length(Body)]));
+      // Stop and the limit of one job.
+      Files := OutputFileNames(Server.Store, csKind);
+      Server.Handler.Options.TestStepDelayMs := 100;
+      JobId := Server.Submit(csWebUISimilarPhotosPath, Body);
+      for PollCount := 1 to 200 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Photo 20 of 500', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check(Pos('Photo 20 of 500', Answer) > 0,
+        'similar-photos: the job reports its photos: ' + Answer);
+      CheckRefusal(Good, '429 similar_photos_jobs_busy', 'Other photos');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'similar-photos: Stop leaves no file: ' + Answer);
+    finally
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -34751,6 +35112,8 @@ begin
     if (ClientDir <> '') and IsAsked('label-texts') then LabelTextsChecks(ClientDir);
     if IsAsked('group-rows') then RowGrouperChecks();
     if (ClientDir <> '') and IsAsked('group-rows') then GroupRowsChecks(ClientDir);
+    if IsAsked('similar-photos') then SimilarPhotoFinderChecks();
+    if (ClientDir <> '') and IsAsked('similar-photos') then SimilarPhotosChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

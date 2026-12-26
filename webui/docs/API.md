@@ -37,6 +37,7 @@ them too. The request checks every route passes are in
 - [Match Two Tables](#match-two-tables)
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Group Rows](#group-rows)
+- [Find Similar Photos](#find-similar-photos)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -222,7 +223,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `similar_photos`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -995,7 +996,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `similar_photos` (`POST /api/similar-photos`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `similar_photos`) has no
 `checkpoint`.
 
 ```json
@@ -3811,6 +3812,73 @@ no place for the Keep mark was left.
 | 404 | `unknown_output` | no such output |
 | 409 | `table_changed` | `revision` is not the current one; read the output again |
 | 500 | `table_not_saved` | the file could not be written |
+
+## Find Similar Photos
+
+Groups photos that look alike, from small copies that the client makes. The photos themselves are not sent. It needs no
+model from the Models screen.
+
+### `POST /api/similar-photos`
+
+```json
+{"match": "same", "name": "Rome",
+ "pictures": [{"name": "a.jpg", "width": 4000, "height": 3000, "bytes": 3200000, "grey": "gIGC…", "thumbnail": "/9j/…"},
+  {"name": "b.jpg", "width": 800, "height": 600, "bytes": 90000, "grey": "gIGD…", "thumbnail": ""}]}
+```
+
+`name` (the name of the folder) is optional. `width`, `height` and `bytes` are those of the original. `grey` is the whole
+photo stretched to 32 x 32 pixels, one byte per pixel (0 black, 255 white), row by row from the top left, in base64. Make
+it from a copy of about 160 pixels, so that every pixel is a mean and not a sample. `thumbnail` is a JPEG in base64 for
+the result, or an empty text.
+
+`match` says which photos belong together. All four limits must hold:
+
+| | `same` | `similar` |
+| --- | --- | --- |
+| For | other sizes and qualities of a picture | also slightly moved, turned or cropped ones |
+| Structural similarity (SSIM) of the grey copies, at least | 0.95 | 0.75 |
+| Correlation of the grey copies, at least | 0.99 | 0.9 |
+| Mean difference of a pixel, at most | 16 | 25 |
+| Difference in width / height, at most | 2% | 10% |
+
+A nearly blank photo (standard deviation of its grey copy below 2) belongs only to photos with an equal grey copy.
+Copies turned by 90 degrees and mirrored copies are not found. Small objects on the same plain background can look alike in 32 x 32 pixels.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `similar_photos` titled "Similar photos · Rome", or "Similar photos ·
+340 photos" without a name.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid` | another field; not a text |
+| 400 | `match_invalid` | not `same` or `similar` |
+| 400 | `pictures_invalid` | not 2 to 500 pictures. "Picture 3 …", counted from 1: another field; a name that is not 1 to 300 characters; `width` or `height` not a whole number from 1 to 1,000,000; `bytes` not a whole number from 0 to 10<sup>12</sup>; `grey` not base64 of 1,024 bytes; `thumbnail` not base64 of a JPEG, or above 16,384 bytes |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `similar_photos_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other requests of this route are being sent |
+
+The job reports "Photo 120 of 500" in `detail`, `step` and `step_count`, for every tenth photo. Stop keeps nothing. A
+finished job has its [output](#outputs) in `result.output`. Its main file is `<id>.table.json`:
+
+```json
+{"version": 1, "name": "Rome", "match": "same", "picture_count": 340,
+ "groups": [{"pictures": [{"picture": 0, "similarity": 1}, {"picture": 1, "similarity": 0.9971}]}],
+ "pictures": [{"name": "a.jpg", "width": 4000, "height": 3000, "bytes": 3200000, "thumbnail": "/9j/…"},
+  {"name": "b.jpg", "width": 800, "height": 600, "bytes": 90000, "thumbnail": ""}]}
+```
+
+Only groups of two or more photos and their pictures are saved, without the grey copies. `picture` is the position in
+`pictures`. The first photo of a group is the suggested one to keep: the one with the most pixels, then the most bytes,
+then the first of the request. `similarity`, the SSIM from 0 to 1, compares a photo with the first one of its group, never
+with the others. A photo joins the group whose first photo is the most similar.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `match`, `source` (`{"kind": "upload", "name"}`) |
+| `info.picture_count`, `info.group_count`, `info.repeat_count`, `info.preview` | All photos; the groups; the photos in groups without the first of each; the name, or "340 photos" |
+
+### `GET /api/similar-photos`
+
+`{"now_ms", "limits": {"min_pictures": 2, "max_pictures": 500, "side": 32, "max_thumbnail_bytes": 16384, "max_name_chars": 300, "max_body_bytes": 16777216}}`
 
 ## Datasets
 
