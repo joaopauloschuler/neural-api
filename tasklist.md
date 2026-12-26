@@ -2220,9 +2220,17 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       each other at once can get 429 `busy` on a loaded computer; the self-test `forecast` failed once this way
       (`TWebUIBodySlots`, `webui/server/uwebuihttp.pas`).
 - [ ] Predict a Column, "Try your own values": categories that differ only in inner spaces look the same in the list.
+- [ ] Match Two Tables: among very many look-alike keys a similar match can be missed or a less similar row chosen:
+      `csMaxBucketRows` (`webui/server/uwebuifindduplicates.pas`). This concerns "Also names with a typing error" and,
+      in "Nearly the same text", keys with equal numbers. Equal keys are always found.
+- [ ] Label Texts from Examples: after about 150 examples nearly all of the 4,096 hashed inputs are used, so an
+      unknown text, also one in another script, gets a low confidence instead of 0 (`TextInputsOf`,
+      `webui/server/uwebuilabeltexts.pas`).
 
 ### Features to add in `webui/`
 
+- [ ] Proposal: Predict a Column shows which columns mattered: shuffle one column at a time over the held-out rows and
+      score again (`TWebUIColumnTrainingJob.Measure`, `webui/server/uwebuipredictcolumn.pas`).
 - [ ] Proposal: "Restore Faces" with GFPGAN 1.4. `examples/FaceRestoration` exceeds 3 GB while it loads the real
       `GFPGANv1.4.pth`, also with `--int8`. First lower the memory of `BuildGFPGANFromSafeTensors`, or the owner agrees
       to a higher cap. Pad photos to a square for RetinaFace. Its StyleGAN2 and DFDNet parts are non-commercial.

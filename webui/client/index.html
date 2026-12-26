@@ -64,10 +64,12 @@
   <symbol id="icon-results" viewBox="0 0 24 24"><rect x="3" y="4" width="6" height="6" rx="1"/><rect x="3" y="14" width="6" height="6" rx="1"/><path d="M13 7h8"/><path d="M13 17h8"/></symbol>
   <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="icon-sort-texts" viewBox="0 0 24 24"><path d="M3 5h7"/><path d="M3 12h7"/><path d="M3 19h7"/><path d="M10 5h3l3 0"/><path d="M10 12h2l4-5"/><path d="M10 19h6"/><rect x="17" y="3" width="4" height="5" rx="1"/><rect x="17" y="16" width="4" height="5" rx="1"/></symbol>
+  <symbol id="icon-label-texts" viewBox="0 0 24 24"><path d="M3 5h9"/><path d="M3 12h5"/><path d="M3 19h5"/><path d="M12 11h4.5l4.5 4.5-5 5-4-4z"/><path d="M14.5 14h.01"/></symbol>
   <symbol id="icon-text-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9.5h18"/><path d="M3 14.75h18"/><path d="M10 9.5V20"/></symbol>
   <symbol id="icon-predict-column" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9.5h18"/><path d="M12.5 4v16"/><path d="M15 14.5h.01"/><path d="M17 14.5h.01"/><path d="M19 14.5h.01"/><path d="M5.5 14.5h4.5"/></symbol>
   <symbol id="icon-forecast" viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="M7 14.5l3-4 3 2.5"/><path d="M15 10.8l.7-.9"/><path d="M17.3 7.8l.7-.9"/><path d="M19.6 4.8l.4-.5"/></symbol>
   <symbol id="icon-find-duplicates" viewBox="0 0 24 24"><rect x="3" y="4" width="12" height="6" rx="1.5"/><rect x="3" y="14" width="12" height="6" rx="1.5"/><path d="M18 7h1.5A1.5 1.5 0 0 1 21 8.5v7a1.5 1.5 0 0 1-1.5 1.5H18"/></symbol>
+  <symbol id="icon-match-tables" viewBox="0 0 24 24"><rect x="2.5" y="4" width="7" height="16" rx="1.5"/><rect x="14.5" y="4" width="7" height="16" rx="1.5"/><path d="M9.5 9h5"/><path d="M9.5 15h5"/></symbol>
   <symbol id="icon-coder" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5"/><path d="M12 18h7"/></symbol>
 </svg>
 
@@ -78,14 +80,14 @@
   <div class="app-nav-frame">
     <button class="icon-button" id="screen-nav-left" type="button" aria-controls="screen-nav" aria-label="Scroll screens left" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg></button>
     <nav class="app-nav" id="screen-nav" aria-label="Screens">
-      <a href="#home" data-screen-link="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></a>
-      <a href="#chat" data-screen-link="chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
+      <a href="#home" data-screen-link="home" data-nav-first aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></a>
+      <a href="#chat" data-screen-link="chat" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
       <a href="#coder" data-screen-link="coder"><svg class="icon" aria-hidden="true"><use href="#icon-coder"/></svg><span>Coder</span></a>
-      <a href="#speak" data-screen-link="speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
+      <a href="#speak" data-screen-link="speak" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
       <a href="#music" data-screen-link="music"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
       <a href="#synth-music" data-screen-link="synth-music"><svg class="icon" aria-hidden="true"><use href="#icon-synth-music"/></svg><span>Synth</span></a>
       <a href="#synth-sound" data-screen-link="synth-sound"><svg class="icon" aria-hidden="true"><use href="#icon-synth-sound"/></svg><span>Sound</span></a>
-      <a href="#image" data-screen-link="image"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg><span>Image</span></a>
+      <a href="#image" data-screen-link="image" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg><span>Image</span></a>
       <a href="#enlarge" data-screen-link="enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg><span>Enlarge</span></a>
       <a href="#cutout" data-screen-link="cutout"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg><span>Cut</span></a>
       <a href="#colorize" data-screen-link="colorize"><svg class="icon" aria-hidden="true"><use href="#icon-colorize"/></svg><span>Colorize</span></a>
@@ -93,21 +95,24 @@
       <a href="#detect" data-screen-link="detect"><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg><span>Objects</span></a>
       <a href="#erase" data-screen-link="erase"><svg class="icon" aria-hidden="true"><use href="#icon-erase"/></svg><span>Erase</span></a>
       <a href="#describe" data-screen-link="describe"><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg><span>Describe</span></a>
-      <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
+      <a href="#transcribe" data-screen-link="transcribe" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
       <a href="#translate" data-screen-link="translate"><svg class="icon" aria-hidden="true"><use href="#icon-translate"/></svg><span>Translate</span></a>
       <a href="#sort-texts" data-screen-link="sort-texts"><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg><span>Sort</span></a>
+      <a href="#label-texts" data-screen-link="label-texts"><svg class="icon" aria-hidden="true"><use href="#icon-label-texts"/></svg><span>Label</span></a>
       <a href="#text-table" data-screen-link="text-table"><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg><span>Table</span></a>
       <a href="#predict-column" data-screen-link="predict-column"><svg class="icon" aria-hidden="true"><use href="#icon-predict-column"/></svg><span>Predict</span></a>
       <a href="#forecast" data-screen-link="forecast"><svg class="icon" aria-hidden="true"><use href="#icon-forecast"/></svg><span>Forecast</span></a>
       <a href="#find-duplicates" data-screen-link="find-duplicates"><svg class="icon" aria-hidden="true"><use href="#icon-find-duplicates"/></svg><span>Duplicates</span></a>
+      <a href="#match-tables" data-screen-link="match-tables"><svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg><span>Match</span></a>
       <a href="#sound-check" data-screen-link="sound-check"><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg><span>Check</span></a>
       <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
-      <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
+      <a href="#checkpoints" data-screen-link="checkpoints" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
       <a href="#datasets" data-screen-link="datasets"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg><span>Datasets</span></a>
-      <a href="#results" data-screen-link="results"><svg class="icon" aria-hidden="true"><use href="#icon-results"/></svg><span>Results</span></a>
+      <a href="#results" data-screen-link="results" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-results"/></svg><span>Results</span></a>
+      <a href="#dependencies" data-screen-link="dependencies"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span>System</span></a>
     </nav>
     <button class="icon-button" id="screen-nav-right" type="button" aria-controls="screen-nav" aria-label="Scroll screens right" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
-    <button class="app-nav-all" id="screens-open" type="button" data-bs-toggle="offcanvas" data-bs-target="#screens-panel" aria-controls="screens-panel" aria-label="All screens"><svg class="icon" aria-hidden="true"><use href="#icon-menu"/></svg><span>All</span></button>
+    <button class="app-nav-all" id="screens-open" type="button" data-bs-toggle="offcanvas" data-bs-target="#screens-panel" aria-controls="screens-panel" aria-label="All screens"><svg class="icon" aria-hidden="true"><use href="#icon-menu"/></svg><span>All<span class="d-none d-lg-inline"> screens</span></span></button>
   </div>
 
   <div class="app-jobs">
@@ -284,6 +289,16 @@
               </span>
             </span>
           </a>
+          <a class="home-tile" id="home-tile-label-texts" href="#label-texts" data-state="ready">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-label-texts"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Label Texts from Examples</span>
+              <span class="home-tile-description">Label some rows of a CSV or Excel file yourself; the others get their labels from yours. No download needed.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+              </span>
+            </span>
+          </a>
           <a class="home-tile" id="home-tile-text-table" href="#text-table" data-task="chat" data-state="loading">
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg></span>
             <span class="home-tile-text">
@@ -321,6 +336,16 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Find Duplicates</span>
               <span class="home-tile-description">Find the rows of a list, CSV or Excel file that are the same or nearly the same. No download needed.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-match-tables" href="#match-tables" data-state="ready">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Match Two Tables</span>
+              <span class="home-tile-description">Add the columns of one CSV or Excel file to the rows of another, also when names are spelled a little differently. No download needed.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
               </span>
@@ -3196,6 +3221,7 @@
 
         <div class="task-layout">
           <form class="task-form" id="sort-texts-form">
+            <p class="form-text mt-0 mb-2">Have you labelled some texts already? Use <a href="#label-texts">Label Texts from Examples</a>.</p>
             <div class="mb-3 text-list-source" id="sort-texts-source">
               <div id="sort-texts-typed">
                 <label class="form-label" for="sort-texts-input">Texts, one per line</label>
@@ -3312,6 +3338,188 @@
                 </div>
                 <p class="result-note" id="sort-texts-source-note" hidden></p>
                 <p class="result-note" id="sort-texts-keep-note"></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Label Texts from Examples ============================== -->
+    <section class="screen screen-task" id="screen-label-texts" data-screen="label-texts" data-screen-title="Label Texts from Examples" data-screen-state="ready" aria-labelledby="label-texts-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="label-texts-heading" class="screen-heading">Label Texts from Examples</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="label-texts-form" novalidate>
+            <p class="form-text mt-0 mb-2">Write the labels of some rows yourself. A small network learns from them and labels the other rows, in any language. No model is needed.</p>
+            <p class="form-text mt-0 mb-3">No labels yet? <a href="#sort-texts">Sort Texts</a> puts texts into categories that you name, with a chat model.</p>
+            <div class="file-choice-drop mb-3" id="label-texts-drop" data-state="empty" role="group" aria-label="CSV or Excel file">
+              <input type="file" id="label-texts-file" accept=".csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-label-texts"/></svg>
+                <p class="file-choice-text">Drop a CSV or Excel file here.</p>
+                <button type="button" class="btn btn-outline-primary" id="label-texts-choose">Choose a CSV or Excel file</button>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <span class="result-caption" id="label-texts-file-name"></span>
+                <span class="result-detail" id="label-texts-file-size"></span>
+                <button type="button" class="text-button" id="label-texts-choose-other">Choose another CSV or Excel file</button>
+              </div>
+              <div class="form-error" id="label-texts-file-error" role="alert"></div>
+            </div>
+
+            <div id="label-texts-table" hidden>
+              <div class="mb-2" id="label-texts-sheet-box" hidden>
+                <label class="form-label" for="label-texts-sheet">Sheet</label>
+                <select class="form-select" id="label-texts-sheet" autocomplete="off"></select>
+              </div>
+              <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" id="label-texts-header" autocomplete="off">
+                <label class="form-check-label" for="label-texts-header">The first line has the column names</label>
+              </div>
+              <p class="form-text mt-0 mb-2" id="label-texts-file-note"></p>
+              <div class="mb-3">
+                <label class="form-label" for="label-texts-column">Column with the texts</label>
+                <select class="form-select" id="label-texts-column" autocomplete="off" aria-describedby="label-texts-column-note"></select>
+                <p class="form-text mb-0" id="label-texts-column-note"></p>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="label-texts-label-column">Column with the labels</label>
+                <select class="form-select" id="label-texts-label-column" autocomplete="off" aria-describedby="label-texts-plan"></select>
+                <p class="form-text mb-0" id="label-texts-plan"></p>
+              </div>
+              <div class="mb-3" id="label-texts-labels-box" hidden>
+                <h2 class="picture-several-heading mb-1" id="label-texts-labels-heading">Labels and their rows</h2>
+                <ul class="label-texts-labels" id="label-texts-labels" aria-labelledby="label-texts-labels-heading"></ul>
+                <p class="form-text mt-1 mb-0" id="label-texts-labels-note"></p>
+              </div>
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="label-texts-submit" data-show-in="ready" disabled aria-describedby="label-texts-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-label-texts"/></svg> Learn and label
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="label-texts-stop" data-show-in="generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="label-texts-submit-reason" data-show-in="ready"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="label-texts-progress" data-show-in="generating">
+              <div class="progress-caption"><span id="label-texts-progress-text"></span><span id="label-texts-progress-eta"></span></div>
+              <div class="progress" role="progressbar" aria-label="Labelling progress" aria-valuemin="0" aria-valuemax="100" id="label-texts-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="label-texts-error" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <span id="label-texts-error-text" role="alert"></span>
+            </div>
+
+            <div class="result-panel" id="label-texts-result" data-show-in="ready">
+              <p class="empty-hint" id="label-texts-empty">How well the labels can be learned, and the labelled rows, appear here.</p>
+              <p id="label-texts-stopped" hidden></p>
+              <div class="mb-3" id="label-texts-saved-box" hidden>
+                <label class="form-label" for="label-texts-saved">Saved tables</label>
+                <select class="form-select" id="label-texts-saved" autocomplete="off"></select>
+              </div>
+              <div id="label-texts-result-body" hidden>
+                <h2 class="picture-several-heading mb-1" id="label-texts-result-heading">Labelled texts</h2>
+                <p class="result-detail" id="label-texts-result-detail"></p>
+                <div class="alert predict-column-quality" id="label-texts-quality">
+                  <p class="mb-0" id="label-texts-quality-text"></p>
+                  <p class="mb-0" id="label-texts-quality-figures"></p>
+                </div>
+                <p class="form-text" id="label-texts-predictor" hidden></p>
+                <p class="form-text" id="label-texts-left-out"></p>
+                <p class="form-text" id="label-texts-guess-note"></p>
+                <button type="button" class="btn btn-outline-secondary mb-3" id="label-texts-show" aria-expanded="false" aria-controls="label-texts-list" hidden>Show the labels anyway</button>
+                <div id="label-texts-list" hidden>
+                  <div class="btn-group mb-2" role="group" aria-label="Rows to show">
+                    <input type="radio" class="btn-check" name="label-texts-kind" id="label-texts-kind-unsure" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="label-texts-kind-unsure">Unsure <span id="label-texts-count-unsure"></span></label>
+                    <input type="radio" class="btn-check" name="label-texts-kind" id="label-texts-kind-labelled" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="label-texts-kind-labelled">Labelled <span id="label-texts-count-labelled"></span></label>
+                    <input type="radio" class="btn-check" name="label-texts-kind" id="label-texts-kind-yours" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="label-texts-kind-yours">Yours <span id="label-texts-count-yours"></span></label>
+                  </div>
+                  <p class="form-text mt-0 mb-2" id="label-texts-unsure-hint"></p>
+                  <div class="classifiers-table-box text-job-table-box" id="label-texts-box" tabindex="0" role="region" aria-labelledby="label-texts-result-heading">
+                    <table class="table table-sm classifiers-table text-job-table label-texts-table" aria-labelledby="label-texts-result-heading">
+                      <thead><tr><th scope="col" class="text-end">Row</th><th scope="col">Label</th><th scope="col" class="text-end">Confidence</th><th scope="col">Text</th></tr></thead>
+                      <tbody id="label-texts-rows"></tbody>
+                    </table>
+                    <div class="find-duplicates-foot">
+                      <span class="result-detail" id="label-texts-more-note"></span>
+                      <button type="button" class="btn btn-sm btn-outline-secondary" id="label-texts-more">Show more</button>
+                    </div>
+                  </div>
+                  <p class="form-text" id="label-texts-empty-note"></p>
+                </div>
+                <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="label-texts-save" aria-describedby="label-texts-save-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="label-texts-fill-open" aria-expanded="false" aria-controls="label-texts-fill" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Label another CSV or Excel file…</button>
+                  <button type="button" class="btn btn-outline-secondary" id="label-texts-try-open" aria-expanded="false" aria-controls="label-texts-try" hidden><svg class="icon" aria-hidden="true"><use href="#icon-label-texts"/></svg> Try one text</button>
+                  <button type="button" class="btn btn-outline-secondary" id="label-texts-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <div class="predict-column-fill" id="label-texts-fill" role="group" aria-labelledby="label-texts-fill-heading" hidden>
+                  <h3 class="picture-several-heading mb-2" id="label-texts-fill-heading">Label another CSV or Excel file</h3>
+                  <div class="file-choice-drop mb-3" id="label-texts-fill-drop" data-state="empty" role="group" aria-label="Another CSV or Excel file">
+                    <input type="file" id="label-texts-fill-file" accept=".csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+                    <div class="file-choice-empty" data-show-when="empty">
+                      <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-label-texts"/></svg>
+                      <p class="file-choice-text">Drop a CSV or Excel file here.</p>
+                      <button type="button" class="btn btn-outline-primary" id="label-texts-fill-choose">Choose a CSV or Excel file</button>
+                    </div>
+                    <div class="file-choice-chosen" data-show-when="chosen">
+                      <span class="result-caption" id="label-texts-fill-file-name"></span>
+                      <span class="result-detail" id="label-texts-fill-file-size"></span>
+                      <button type="button" class="text-button" id="label-texts-fill-choose-other">Choose another CSV or Excel file</button>
+                    </div>
+                    <div class="form-error" id="label-texts-fill-file-error" role="alert"></div>
+                  </div>
+
+                  <div id="label-texts-fill-table" hidden>
+                    <div class="mb-2" id="label-texts-fill-sheet-box" hidden>
+                      <label class="form-label" for="label-texts-fill-sheet">Sheet</label>
+                      <select class="form-select" id="label-texts-fill-sheet" autocomplete="off"></select>
+                    </div>
+                    <div class="form-check mb-2">
+                      <input class="form-check-input" type="checkbox" id="label-texts-fill-header" autocomplete="off">
+                      <label class="form-check-label" for="label-texts-fill-header">The first line has the column names</label>
+                    </div>
+                    <p class="form-text mt-0 mb-2" id="label-texts-fill-file-note"></p>
+                    <div class="mb-3">
+                      <label class="form-label" for="label-texts-fill-column">Column with the texts</label>
+                      <select class="form-select" id="label-texts-fill-column" autocomplete="off" aria-describedby="label-texts-fill-column-note"></select>
+                      <p class="form-text mb-0" id="label-texts-fill-column-note"></p>
+                    </div>
+                    <div class="mb-3">
+                      <label class="form-label" for="label-texts-fill-label-column">Column with the labels</label>
+                      <select class="form-select" id="label-texts-fill-label-column" autocomplete="off" aria-describedby="label-texts-fill-plan"></select>
+                      <p class="form-text mb-0" id="label-texts-fill-plan"></p>
+                    </div>
+                  </div>
+                  <div class="predict-column-fill-actions">
+                    <button type="button" class="btn btn-primary" id="label-texts-fill-submit" aria-describedby="label-texts-fill-reason">Label</button>
+                    <button type="button" class="btn btn-outline-secondary" id="label-texts-fill-cancel">Cancel</button>
+                  </div>
+                  <div class="disabled-reason text-start" id="label-texts-fill-reason"></div>
+                </div>
+                <form class="predict-column-fill" id="label-texts-try" aria-labelledby="label-texts-try-heading" novalidate hidden>
+                  <h3 class="picture-several-heading mb-2" id="label-texts-try-heading">Try one text</h3>
+                  <label class="form-label" for="label-texts-try-text">Text</label>
+                  <textarea class="form-control mb-2" id="label-texts-try-text" rows="4" autocomplete="off" placeholder="Type or paste a text&#10;(Ctrl+Enter labels it)"></textarea>
+                  <button type="submit" class="btn btn-primary" id="label-texts-try-submit" aria-describedby="label-texts-try-reason">Label it</button>
+                  <div class="disabled-reason text-start" id="label-texts-try-reason"></div>
+                  <div class="form-error" id="label-texts-try-error" role="alert"></div>
+                  <div class="predict-column-try-answer" id="label-texts-try-answer" hidden>
+                    <p class="predict-column-try-value" id="label-texts-try-value"></p>
+                    <p class="label-texts-try-unsure" id="label-texts-try-unsure">Unsure: check this label.</p>
+                    <p class="result-detail mb-0" id="label-texts-try-detail"></p>
+                    <p class="mb-0 mt-1" id="label-texts-try-warning"></p>
+                    <p class="result-detail mb-0" id="label-texts-try-old">The text has changed since this answer.</p>
+                  </div>
+                </form>
+                <p class="result-note" id="label-texts-save-note"><span id="label-texts-source-note"></span> A text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula.</p>
+                <p class="result-note" id="label-texts-keep-note"></p>
               </div>
             </div>
           </div>
@@ -3778,7 +3986,7 @@
               <div class="form-check">
                 <input class="form-check-input" type="radio" name="find-duplicates-match" id="find-duplicates-match-loose" value="loose" aria-describedby="find-duplicates-loose-hint" autocomplete="off">
                 <label class="form-check-label" for="find-duplicates-match-loose">Also names with a typing error</label>
-                <p class="form-text mt-0 mb-0" id="find-duplicates-loose-hint">This also joins more texts that are really different, such as Maria Silva and Mario Silva.</p>
+                <p class="form-text mt-0 mb-0" id="find-duplicates-loose-hint">This also joins more texts that are really different, such as Maria Silva and Mario Silva. Numbers may differ too, so do not use it for codes.</p>
               </div>
               <div class="form-check"><input class="form-check-input" type="radio" name="find-duplicates-match" id="find-duplicates-match-same" value="same" autocomplete="off"><label class="form-check-label" for="find-duplicates-match-same">The same text, ignoring capitals and punctuation</label></div>
             </fieldset>
@@ -3815,7 +4023,7 @@
                 <p class="result-detail" id="find-duplicates-result-detail"></p>
                 <p id="find-duplicates-none" hidden></p>
                 <div id="find-duplicates-found">
-                  <p class="form-text">Look at each group before you remove anything. Texts that differ only in a number can look nearly the same, and a typing error in a short name can be missed.</p>
+                  <p class="form-text">Look at each group before you remove anything. A typing error in a short name can be missed.</p>
                   <div class="find-duplicates-tools">
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="find-duplicates-tick-repeats">Tick all exact repeats</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="find-duplicates-clear">Clear all ticks</button>
@@ -3839,6 +4047,158 @@
                 </div>
                 <p class="result-note" id="find-duplicates-save-note"><span id="find-duplicates-source-note"></span> A text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula. The ticks count only for Save CSV on this screen: a save from Results has every row. A reload loses the ticks.</p>
                 <p class="result-note" id="find-duplicates-keep-note"></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Match Two Tables ============================== -->
+    <section class="screen screen-task" id="screen-match-tables" data-screen="match-tables" data-screen-title="Match Two Tables" data-screen-state="ready" aria-labelledby="match-tables-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="match-tables-heading" class="screen-heading">Match Two Tables</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="match-tables-form" novalidate>
+            <p class="form-text mt-0 mb-3">Adds the columns of a second table to the rows of a first one. The key column, such as a name or a code, tells which rows belong together. No model is needed.</p>
+            <h2 class="picture-several-heading mb-0" id="match-tables-first-heading">First table</h2>
+            <p class="form-text mt-0 mb-2">Its rows all stay, in the same order.</p>
+            <div class="file-choice-drop mb-2" id="match-tables-first-drop" data-state="empty" role="group" aria-labelledby="match-tables-first-heading">
+              <input type="file" id="match-tables-first-file" accept=".csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <p class="file-choice-text mt-0">Drop a CSV or Excel file here.</p>
+                <button type="button" class="btn btn-outline-primary" id="match-tables-first-choose">Choose a CSV or Excel file</button>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <span class="result-caption" id="match-tables-first-file-name"></span>
+                <span class="result-detail" id="match-tables-first-file-size"></span>
+                <button type="button" class="text-button" id="match-tables-first-choose-other">Choose another CSV or Excel file</button>
+              </div>
+              <div class="form-error" id="match-tables-first-file-error" role="alert"></div>
+            </div>
+            <div id="match-tables-first-table" role="group" aria-labelledby="match-tables-first-heading" hidden>
+              <div class="mb-2" id="match-tables-first-sheet-box" hidden>
+                <label class="form-label" for="match-tables-first-sheet">Sheet</label>
+                <select class="form-select" id="match-tables-first-sheet" autocomplete="off"></select>
+              </div>
+              <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" id="match-tables-first-header" autocomplete="off">
+                <label class="form-check-label" for="match-tables-first-header">The first line has the column names</label>
+              </div>
+              <p class="form-text mt-0 mb-2" id="match-tables-first-file-note"></p>
+              <label class="form-label" for="match-tables-first-column">Key column</label>
+              <select class="form-select" id="match-tables-first-column" autocomplete="off" aria-describedby="match-tables-first-column-note"></select>
+              <p class="form-text mb-0" id="match-tables-first-column-note"></p>
+            </div>
+            <hr>
+            <h2 class="picture-several-heading mb-0" id="match-tables-second-heading">Second table</h2>
+            <p class="form-text mt-0 mb-2">Its columns are added to the rows with the same key.</p>
+            <div class="file-choice-drop mb-2" id="match-tables-second-drop" data-state="empty" role="group" aria-labelledby="match-tables-second-heading">
+              <input type="file" id="match-tables-second-file" accept=".csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <p class="file-choice-text mt-0">Drop a CSV or Excel file here.</p>
+                <button type="button" class="btn btn-outline-primary" id="match-tables-second-choose">Choose a CSV or Excel file</button>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <span class="result-caption" id="match-tables-second-file-name"></span>
+                <span class="result-detail" id="match-tables-second-file-size"></span>
+                <button type="button" class="text-button" id="match-tables-second-choose-other">Choose another CSV or Excel file</button>
+              </div>
+              <div class="form-error" id="match-tables-second-file-error" role="alert"></div>
+            </div>
+            <div id="match-tables-second-table" role="group" aria-labelledby="match-tables-second-heading" hidden>
+              <div class="mb-2" id="match-tables-second-sheet-box" hidden>
+                <label class="form-label" for="match-tables-second-sheet">Sheet</label>
+                <select class="form-select" id="match-tables-second-sheet" autocomplete="off"></select>
+              </div>
+              <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" id="match-tables-second-header" autocomplete="off">
+                <label class="form-check-label" for="match-tables-second-header">The first line has the column names</label>
+              </div>
+              <p class="form-text mt-0 mb-2" id="match-tables-second-file-note"></p>
+              <label class="form-label" for="match-tables-second-column">Key column</label>
+              <select class="form-select" id="match-tables-second-column" autocomplete="off" aria-describedby="match-tables-second-column-note"></select>
+              <p class="form-text mb-0" id="match-tables-second-column-note"></p>
+            </div>
+            <hr>
+            <fieldset class="mb-3">
+              <legend class="form-label">Which keys belong together</legend>
+              <div class="form-check">
+                <input class="form-check-input" type="radio" name="match-tables-match" id="match-tables-match-near" value="near" checked aria-describedby="match-tables-near-text-hint" autocomplete="off">
+                <label class="form-check-label" for="match-tables-match-near">Nearly the same text</label>
+                <p class="form-text mt-0 mb-0" id="match-tables-near-text-hint">Keys with different numbers are never similar here.</p>
+              </div>
+              <div class="form-check">
+                <input class="form-check-input" type="radio" name="match-tables-match" id="match-tables-match-loose" value="loose" aria-describedby="match-tables-loose-hint" autocomplete="off">
+                <label class="form-check-label" for="match-tables-match-loose">Also names with a typing error</label>
+                <p class="form-text mt-0 mb-0" id="match-tables-loose-hint">This also matches more names that are really different, such as Maria Silva and Mario Silva. Numbers may differ too, so do not use it for codes.</p>
+              </div>
+              <div class="form-check">
+                <input class="form-check-input" type="radio" name="match-tables-match" id="match-tables-match-same" value="same" aria-describedby="match-tables-same-text-hint" autocomplete="off">
+                <label class="form-check-label" for="match-tables-match-same">The same text, ignoring capitals and punctuation</label>
+                <p class="form-text mt-0 mb-0" id="match-tables-same-text-hint">Best for codes and numbers.</p>
+              </div>
+            </fieldset>
+
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="match-tables-submit" data-show-in="ready" disabled aria-describedby="match-tables-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg> Match tables
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="match-tables-stop" data-show-in="generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="match-tables-submit-reason" data-show-in="ready"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="match-tables-progress" data-show-in="generating">
+              <div class="progress-caption"><span id="match-tables-progress-text"></span><span id="match-tables-progress-eta"></span></div>
+              <div class="progress" role="progressbar" aria-label="Matching progress" aria-valuemin="0" aria-valuemax="100" id="match-tables-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="match-tables-error" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <span id="match-tables-error-text" role="alert"></span>
+            </div>
+
+            <div class="result-panel" id="match-tables-result" data-show-in="ready">
+              <p class="empty-hint" id="match-tables-empty">The rows of the first table and their matches appear here.</p>
+              <p id="match-tables-stopped" hidden></p>
+              <div class="mb-3" id="match-tables-saved-box" hidden>
+                <label class="form-label" for="match-tables-saved">Saved tables</label>
+                <select class="form-select" id="match-tables-saved" autocomplete="off"></select>
+              </div>
+              <div id="match-tables-result-body" hidden>
+                <h2 class="picture-several-heading mb-1" id="match-tables-result-heading">Matched tables</h2>
+                <p class="result-detail" id="match-tables-result-detail"></p>
+                <p class="mb-2" id="match-tables-found"></p>
+                <p class="find-duplicates-warning match-tables-repeats" id="match-tables-repeats"></p>
+                <div id="match-tables-list">
+                  <div class="btn-group mb-2" role="group" aria-label="Rows to show">
+                    <input type="radio" class="btn-check" name="match-tables-kind" id="match-tables-kind-near" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="match-tables-kind-near">Similar <span id="match-tables-count-near"></span></label>
+                    <input type="radio" class="btn-check" name="match-tables-kind" id="match-tables-kind-none" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="match-tables-kind-none">Not found <span id="match-tables-count-none"></span></label>
+                    <input type="radio" class="btn-check" name="match-tables-kind" id="match-tables-kind-same" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="match-tables-kind-same">Exact <span id="match-tables-count-same"></span></label>
+                    <input type="radio" class="btn-check" name="match-tables-kind" id="match-tables-kind-unused" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="match-tables-kind-unused">Not used <span id="match-tables-count-unused"></span></label>
+                  </div>
+                  <p class="form-text mt-0 mb-2" id="match-tables-near-hint">Look at each pair and tick Reject when the two are not the same.</p>
+                  <p class="form-text mt-0 mb-2" id="match-tables-same-hint" hidden>Exact ignores capitals and, in keys of 8 or more letters and digits, punctuation.</p>
+                  <div class="classifiers-table-box text-job-table-box match-tables-box" id="match-tables-box" tabindex="0" role="region" aria-labelledby="match-tables-result-heading">
+                    <ul class="find-duplicates-members" id="match-tables-rows"></ul>
+                    <div class="find-duplicates-foot">
+                      <span class="result-detail" id="match-tables-more-note"></span>
+                      <button type="button" class="btn btn-sm btn-outline-secondary" id="match-tables-more">Show more</button>
+                    </div>
+                  </div>
+                  <p class="form-text">Row numbers do not count the line of the column names or empty rows that were left out.</p>
+                </div>
+                <p class="mb-0" id="match-tables-rejected" role="status"></p>
+                <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="match-tables-save" aria-describedby="match-tables-rejected match-tables-source-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="match-tables-save-unused"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save the rows not used</button>
+                  <button type="button" class="btn btn-outline-secondary" id="match-tables-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <p class="result-note" id="match-tables-save-note"><span id="match-tables-source-note"></span> The columns of the second table are empty in a row that was not found, has no key or is rejected; Match says which. A text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula. The ticks count only on this screen: a save from Results has every match. A reload loses the ticks.</p>
+                <p class="result-note" id="match-tables-keep-note"></p>
               </div>
             </div>
           </div>
@@ -5101,14 +5461,14 @@ end.</code></pre>
   </div>
 </div>
 
-<!-- ============================== All screens (below 992 px) ============================== -->
+<!-- ============================== All screens ============================== -->
 <div class="offcanvas offcanvas-bottom screens-panel" tabindex="-1" id="screens-panel" aria-labelledby="screens-panel-heading">
   <div class="offcanvas-header">
     <h2 class="offcanvas-title h5" id="screens-panel-heading">All screens</h2>
     <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
   </div>
   <div class="offcanvas-body">
-    <ul class="screens-list" id="screens-list"></ul>
+    <nav class="screens-list" id="screens-list" aria-label="All screens"></nav>
   </div>
 </div>
 
@@ -6874,10 +7234,14 @@ end.</code></pre>
 <script src="js/sort-texts.js"></script>
 <script src="js/text-table.js"></script>
 <script src="js/csv-table.js"></script>
+<script src="js/table-file.js"></script>
+<script src="js/prediction-text.js"></script>
 <script src="js/predict-column.js"></script>
+<script src="js/label-texts.js"></script>
 <script src="js/line-chart.js"></script>
 <script src="js/forecast.js"></script>
 <script src="js/find-duplicates.js"></script>
+<script src="js/match-tables.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/subtitle-video.js"></script>
 <script src="js/sound-choice.js"></script>

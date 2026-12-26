@@ -3,6 +3,16 @@
   'use strict';
 
   var DEFAULT_SCREEN = 'home';
+  // The groups of "All screens". Every screen without data-parent-screen is in one of them.
+  var PANEL_GROUPS = [
+    { title: 'Home and chat', screens: ['home', 'chat', 'coder', 'results'] },
+    { title: 'Texts', screens: ['translate', 'sort-texts', 'label-texts', 'text-table'] },
+    { title: 'Tables', screens: ['predict-column', 'forecast', 'find-duplicates', 'match-tables'] },
+    { title: 'Speech and sound', screens: ['speak', 'transcribe', 'music', 'synth-music', 'synth-sound', 'sound-check'] },
+    { title: 'Pictures and video', screens: ['image', 'enlarge', 'cutout', 'colorize', 'blur', 'detect', 'erase', 'describe'] },
+    { title: 'Training and models', screens: ['classifiers', 'datasets', 'checkpoints', 'dependencies'] }
+  ];
+  var wideWindow = window.matchMedia('(min-width: 992px)');
   var nav = document.getElementById('screen-nav');
   var screenLinks = nav.querySelectorAll('[data-screen-link]');
   var scrollLeftButton = document.getElementById('screen-nav-left');
@@ -10,28 +20,27 @@
   var allButton = document.getElementById('screens-open');
   var panelList = document.getElementById('screens-list');
 
-  function addPanelLink(screen, iconHref) {
-    var item = document.createElement('li');
-    item.innerHTML = '<a><svg class="icon" aria-hidden="true"><use/></svg><span></span></a>';
-    item.firstChild.href = '#' + screen.dataset.screen;
-    item.querySelector('use').setAttribute('href', iconHref);
-    item.querySelector('span').textContent = screen.dataset.screenTitle;
-    panelList.appendChild(item);
-  }
-
-  // "All screens": the bar's screens in its order, then the screens it leaves out,
-  // but not one opened from another screen (data-parent-screen).
+  // "All screens": one link per screen of PANEL_GROUPS, with the icon of its link in the bar.
   function buildPanelList() {
-    var otherScreens = Array.from(document.querySelectorAll('[data-screen]'));
-    screenLinks.forEach(function (link) {
-      var screen = document.querySelector('[data-screen="' + link.dataset.screenLink + '"]');
-      otherScreens.splice(otherScreens.indexOf(screen), 1);
-      addPanelLink(screen, link.querySelector('use').getAttribute('href'));
-    });
-    otherScreens.forEach(function (screen) {
-      if (!screen.dataset.parentScreen) {
-        addPanelLink(screen, '#icon-settings');
-      }
+    PANEL_GROUPS.forEach(function (group, groupPos) {
+      var heading = document.createElement('h3');
+      heading.id = 'screens-group-' + groupPos;
+      heading.textContent = group.title;
+      var list = document.createElement('ul');
+      list.setAttribute('aria-labelledby', heading.id);
+      group.screens.forEach(function (screenName) {
+        var item = document.createElement('li');
+        item.innerHTML = '<a><svg class="icon" aria-hidden="true"><use/></svg><span></span></a>';
+        item.firstChild.href = '#' + screenName;
+        item.querySelector('use').setAttribute('href',
+          nav.querySelector('[data-screen-link="' + screenName + '"] use').getAttribute('href'));
+        item.querySelector('span').textContent =
+          document.querySelector('[data-screen="' + screenName + '"]').dataset.screenTitle;
+        list.appendChild(item);
+      });
+      var section = document.createElement('div');
+      section.append(heading, list);
+      panelList.appendChild(section);
     });
   }
 
@@ -71,11 +80,43 @@
     var widest = Math.max.apply(null, Array.from(screenLinks, function (link) { return link.offsetWidth; }));
     var visible = Math.max(1, Math.floor(nav.clientWidth / widest));
     nav.style.setProperty('--screen-link-width', (100 / visible) + '%');
-    var current = nav.querySelector('[aria-current="page"]');
+    var current = nav.querySelector('[aria-current="page"]:not([hidden])');
     if (current) {
       revealChoice(nav, current);
     }
     updateScrollButtons();
+  }
+
+  function fitPriority(link) {
+    if (link.hasAttribute('aria-current')) {
+      return 0;
+    }
+    if (link === document.activeElement) {
+      return 1;
+    }
+    return link.hasAttribute('data-nav-first') ? 2 : 3;
+  }
+
+  // One row beside the brand and Activity: marks the links that do not fit with data-overflow.
+  function fitLinks() {
+    scrollLeftButton.hidden = scrollRightButton.hidden = true;
+    var links = Array.from(screenLinks).sort(function (a, b) { return fitPriority(a) - fitPriority(b); });
+    var gap = parseFloat(window.getComputedStyle(nav).columnGap);
+    var room = nav.getBoundingClientRect().width + gap;
+    var widths = links.map(function (link) { return link.getBoundingClientRect().width + gap; });
+    links.forEach(function (link, linkPos) {
+      room -= widths[linkPos];
+      link.toggleAttribute('data-overflow', room < 0);
+    });
+  }
+
+  function arrangeLinks() {
+    screenLinks.forEach(function (link) { link.removeAttribute('data-overflow'); });
+    if (wideWindow.matches) {
+      fitLinks();
+    } else {
+      revealCurrentScreen();
+    }
   }
 
   function revealTask() {
@@ -118,7 +159,7 @@
     panelList.querySelectorAll('a').forEach(function (link) {
       markCurrent(link, link.hash === '#' + linkedName);
     });
-    revealCurrentScreen();
+    arrangeLinks();
     var heading = document.querySelector('[data-screen="' + screenName + '"] h1');
     if (isScreenChange || isHashChange !== true) {
       document.getElementById('app-main').scrollTop = 0;
@@ -146,7 +187,9 @@
     taskSize.observe(options);
     options.querySelectorAll('label').forEach(function (label) { taskSize.observe(label); });
   });
-  window.addEventListener('resize', revealCurrentScreen);
+  wideWindow.addEventListener('change', arrangeLinks);
+  // A window or an Activity button of another width leaves another room for the links.
+  new ResizeObserver(arrangeLinks).observe(nav.parentElement);
   window.addEventListener('hashchange', function () {
     showScreenFromHash(true);
   });

@@ -46,17 +46,21 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/erase.js` | The Erase screen; see "Erase" |
 | `client/js/describe.js` | The Describe Pictures screen; see "Describe Pictures" |
 | `client/js/sort-texts.js` | The Sort Texts screen; see "Sort Texts" |
+| `client/js/label-texts.js` | The Label Texts from Examples screen; see "Label Texts from Examples" |
 | `client/js/text-table.js` | The Make a Table from Texts screen; see "Make a Table from Texts" |
 | `client/js/predict-column.js`, `client/js/csv-table.js` | The Predict a Column screen, and the names, decimal mark and column types of its CSV file; see "Predict a Column" |
 | `client/js/forecast.js` | The Forecast a Column screen, on `csv-table.js` too; see "Forecast a Column" |
 | `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
+| `client/js/match-tables.js` | The Match Two Tables screen; see "Match Two Tables" |
+| `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, two each for Match Two Tables and Label Texts from Examples; see `docs/CLIENT.md` "Table file" |
+| `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
-| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Predict a Column, Forecast a Column and Find Duplicates; see `docs/CLIENT.md` "Table job" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
-| `client/js/xlsx-file.js` | Excel files read in the page, for the five screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column and Find Duplicates, and read in the page, for the last five; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/xlsx-file.js` | Excel files read in the page, for the seven screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables, and read in the page, for the last seven; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -150,7 +154,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -187,15 +191,15 @@ program."; the details go to the browser console or the program's output.
 
 | Element | Shows / does |
 | --- | --- |
-| `#screen-nav a[data-screen-link]` | `webui-shell.js` marks the active link with `aria-current="page"`. The last four links are Train (`#classifiers`), Models (`#checkpoints`), Datasets (`#datasets`) and Results (`#results`). |
-| `#screen-nav-left`, `#screen-nav-right` | Below 992 px the bottom bar scrolls sideways by swipe or by one visible group of links per button press. The buttons appear only on overflow, from 576 px. The bar brings the active link into view after navigation or resize. From 992 px the links wrap beside the brand and Activity. |
-| `#screens-open` | "All" (`aria-label` "All screens"), fixed at the right end of the bottom bar below 992 px. Opens `#screens-panel` |
-| `#screens-panel` | "All screens": a panel from the bottom edge with every screen's icon and `data-screen-title` in two columns. `webui-shell.js` builds the list from `#screen-nav`, then adds the screens the bar leaves out (System Dependencies), and marks the open one with `aria-current="page"`. It is as high as its content, at most 85% of the window, and scrolls. Choosing a screen (the open one too), Back or a window of 992 px closes it, and the screen’s `h1` takes focus. Escape, Close and the backdrop return the focus to "All" |
+| `#screen-nav a[data-screen-link]` | One link per screen, with a short name; a screen opened from another one (`data-parent-screen`) has none. `webui-shell.js` marks the active link with `aria-current="page"`. The last five links are Train (`#classifiers`), Models (`#checkpoints`), Datasets (`#datasets`), Results (`#results`) and System (`#dependencies`). From 992 px they are one row beside the brand and Activity. When not all fit, the row shows the active link, a link with the focus, the links with `data-nav-first` (Home, Chat, Speak, Image, Text, Models, Results), then the others in their order, as many as fit. The rest is hidden (`data-overflow`). While a task runs, the Activity button leaves room for fewer |
+| `#screen-nav-left`, `#screen-nav-right` | Below 992 px the bottom bar scrolls sideways by swipe or by one visible group of links per button press. The buttons appear only on overflow, from 576 px. The bar brings the active link into view after navigation or resize. |
+| `#screens-open` | Opens `#screens-panel`. "All screens" between the links and Activity; below 992 px "All" (`aria-label` "All screens"), fixed at the right end of the bottom bar |
+| `#screens-panel` | "All screens": every screen's icon and `data-screen-title` under the headings "Home and chat", "Texts", "Tables", "Speech and sound", "Pictures and video" and "Training and models". The open screen has `aria-current="page"`. From 992 px it comes from the top edge with three groups side by side, six from 1400 px; below, from the bottom edge with two links side by side. It is as high as its content, at most 85% of the window, and scrolls. Choosing a screen (the open one too), Back or a window that crosses 992 px closes it, and the screen’s `h1` takes focus. Escape, Close and the backdrop return the focus to `#screens-open` |
 | `section[data-screen]` | `webui-shell.js` shows the screen named by the hash and writes the part after the first slash to `data-route`. An unknown screen opens Home. When the user changes screens, the new screen’s `h1` takes focus and the page scrolls to the top. |
 | `<title>` | The open screen: "Chat · CAI Neural API". While a job runs or waits, its state and its own screen, whichever screen is open: "42% · Image · CAI Neural API", "Working · Chat · …" without a percentage, "Waiting · Image · …" when jobs only wait. With several, the job of `#job-indicator`. When a job ended while the tab was hidden and none is active: "Done · Image · …" or "Failed · Image · …" (a failure wins) until the tab shows. Only ends that count in Activity read Done or Failed; studio renders (`synth_render`) never change the title |
 | `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running", "Activity: nothing is running; 1 failed, 2 finished since you last looked". `data-unseen`: `none`, `finished`, `failed` (at least one failed) |
 | `#job-indicator-idle`, `.job-indicator-dot` | While idle: "Activity", or the ends the user has not seen: "1 finished", "1 failed", "1 failed, 2 finished". Below 576 px a round dot stands in for this text, or a red triangle when at least one failed. Which jobs count: see "Activity panel" |
-| `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width, the title from 1200 px |
+| `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width, the title from 1200 px. From 992 px both together have a fixed width, so that the links beside them do not move while a task runs |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
 | `#job-indicator-count` | Number of running plus queued jobs; empty when that number is below 2 |
 | `#job-indicator-cancel` | Stops the job shown in the indicator. Visible from 1200 px width; its `aria-label` is "Stop <title>" ("Cancel download <title>" for a download). When the server does not take it, Activity opens, unless a dialog is open, and the reason in the job's row is announced |
@@ -301,7 +305,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -1384,7 +1388,8 @@ and the model in memory are as on the other task screens.
 A chat model puts each text of a list into one of the user's categories
 ([`docs/API.md`](docs/API.md#sort-texts)). Navigation link "Sort" after "Translate"; Home tile
 `#home-tile-sort-texts` ("Put each line of a list into one of your categories."), which has the state of Chat.
-The screen state is `ready` or `generating`; without a chat model `#sort-texts-no-model` links to Models.
+The screen state is `ready` or `generating`; without a chat model `#sort-texts-no-model` links to Models. The form starts with a link to
+[Label Texts from Examples](#label-texts-from-examples-screen-label-texts).
 
 | Element | Shows / sends |
 | --- | --- |
@@ -1409,6 +1414,40 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | `#sort-texts-rename`, `#sort-texts-keep`, `#sort-texts-delete` | As on the task screens. "Delete this table?" "The table and its texts are deleted from the server.", or "The table, its texts and the other columns of the file are deleted from the server." A failure shows in `#sort-texts-action-error` |
 | `#sort-texts-keep-note` | "Saved on the server. The newest 200 tables are kept; Keep protects a table." When the server could not save the table: the reason and "Save the CSV file before you close the page." The list then says "Not saved", only Save CSV shows, and the browser asks before the page closes until the CSV file is saved |
 | `#sort-texts-result-heading` | The user's name, else "Sorted texts"; "Sorted texts from before" for a table that is not the newest, and when the newest run made no row |
+
+## Label Texts from Examples (`#screen-label-texts`)
+
+A small network learns from the rows of a CSV or Excel file that have a label, and labels the others
+([`docs/API.md`](docs/API.md#label-texts-from-examples)). It needs no model from Models. Navigation link "Label" after "Sort"; Home tile
+`#home-tile-label-texts`, always "Ready". The form starts with a link to Sort Texts, for a list without labels. Stop, the error and the saved tables work as in
+[Sort Texts](#sort-texts-screen-sort-texts), with the prefix `label-texts`; a label cannot be corrected here, and Stop keeps nothing.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#label-texts-drop`, `-sheet`, `-header`, `-file-note`, `-file-error` | The file, as in [Match Two Tables](#match-two-tables-screen-match-tables); a file dropped anywhere on the screen is taken |
+| `#label-texts-column` | "Column with the texts": at first the one with the most characters. "For example: …" |
+| `#label-texts-label-column` | "Column with the labels": at first one with empty cells whose 2 to 50 values repeat, else the first one with such values; never a column that "Save CSV" added. A column that the user chose stays |
+| `#label-texts-plan` | "Learns 3 labels from 240 rows, then labels 1,760 rows."; when no label is missing "Learns 3 labels from 240 rows. No label is missing, so nothing is filled. The result shows how well the labels can be learned." |
+| `#label-texts-labels` | "Labels and their rows", up to 50, the commonest first, so that "Spam" and "spam" are noticed. A dashed frame marks a label that fewer than 5 rows have: "A label that fewer than 5 rows have is not learned. Its rows keep it." |
+| `#label-texts-submit`, `-submit-reason` | "Learn and label"; the reason names the first thing the server would refuse, such as ""Topic" has 73 different labels; up to 50 can be used, the rare ones included. Choose another column with the labels." |
+| `#label-texts-progress-text` | "Training round 12, at most 200"; no time left, because the training mostly ends earlier |
+| `#label-texts-quality` | "Right in 91% of 36 rows it had not seen. Always answering “Delivery” would be right in 40%." When a fifth or more of these rows have a text that is also in a row it learned from: "Right in 91% of 36 rows that it was tested on. … 12 of these rows have a text that it also learned from, so this says less about new texts." When it is no better: "This did not work: the predictions are no better than always answering “Delivery”. The texts may not tell enough, or too few rows have a label.", with the figures below |
+| `#label-texts-show` | Only then: "Show the labels anyway"; the rows are hidden until it is pressed |
+| `#label-texts-left-out` | "Never predicted, because fewer than 5 rows have it: Other." |
+| `#label-texts-guess-note` | "Labels are guesses. Check the unsure ones first.", without such rows "Labels are guesses. Check them before you use them.", without any "No label was missing, so nothing was filled." |
+| `#label-texts-kind-unsure`, `-labelled`, `-yours` | "Unsure 13", "Labelled 55", "Yours 100". Labelled has every row the network labelled, the unsure ones too; unsure is a confidence below 70%. At first the first one that has rows. One without rows is disabled |
+| `#label-texts-unsure-hint` | "Labels with a confidence below 70%.", and when there is such a row "At 0% no part of the text was in your examples." |
+| `#label-texts-rows` | Row, Label, Confidence in whole percent, rounded down, "–" for a label of the user, and Text, at most 500 characters. An unsure confidence is bold in the warning colour |
+| `#label-texts-more` | "Show more": 100 more rows, with "100 of 340 rows are shown." |
+| `#label-texts-empty-note` | "3 rows have no text, so they got no label." |
+| `#label-texts-save` | "Save CSV": every row and column, then "Labelled by" (`You`, `Network`, empty without a label), "Confidence (%)" (only for `Network`) and "Unsure" (`Yes` or `No`), with a number behind a name that is taken. `mails-labelled.csv` without a user's name |
+| `#label-texts-fill-open`, `#label-texts-fill` | "Label another CSV or Excel file…", on a table that keeps what was learned: the file, its sheet and its two columns, "Label" and "Cancel". A file dropped on this panel goes here. The columns are first those with the names of the shown table, else the longest texts and "Add a column". `-plan`: "Labels 27 rows. A row that has a label keeps it." or "Labels 29 rows in a new column "Topic (2)"." The panel stays after a refusal, Stop or a failure |
+| `#label-texts-predictor` | On a table labelled that way: "Labelled with what was learned from mails.csv. The figures are from there too.", with a link to that table |
+| `#label-texts-try-open`, `#label-texts-try` | "Try one text", on the same tables: a text box and "Label it", also Ctrl+Enter. `-reason`: "Type or paste a text." or "This text has 10,001 characters; up to 10,000 can be read. Shorten it." |
+| `#label-texts-try-answer` | "Topic: **Delivery**", below a confidence of 70% "Unsure: check this label." in the warning colour, then "Confidence 93%. Next: Payment 5%, Account 1%." When what was learned is no better than always the same answer, that sentence follows. At confidence 0 only "No word of this text was in your examples." After a change: "The text has changed since this answer." |
+| `#label-texts-delete` | "The table and its texts are deleted from the server. What was learned from them is deleted too."; the second sentence only when the table keeps it |
+
+Drawing another table closes both panels.
 
 ## Make a Table from Texts (`#screen-text-table`)
 
@@ -1493,7 +1532,7 @@ and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts), wit
 
 | Element | Shows / sends |
 | --- | --- |
-| `#find-duplicates-match-near`, `-loose`, `-same` | "What counts as a duplicate": "Nearly the same text" at first; "Also names with a typing error", with "This also joins more texts that are really different, such as Maria Silva and Mario Silva."; "The same text, ignoring capitals and punctuation" |
+| `#find-duplicates-match-near`, `-loose`, `-same` | "What counts as a duplicate": "Nearly the same text" at first; "Also names with a typing error", with "This also joins more texts that are really different, such as Maria Silva and Mario Silva. Numbers may differ too, so do not use it for codes."; "The same text, ignoring capitals and punctuation" |
 | `#find-duplicates-submit`, `-submit-reason` | "Find duplicates"; the reasons about the texts and the file, "Comparing needs at least 2 texts." |
 | `#find-duplicates-progress-text` | "Row 640 of 20,000" |
 | `#find-duplicates-result-detail` | "Name · 2 groups in 340 rows · nearly the same text · customers.csv" |
@@ -1503,6 +1542,35 @@ and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts), wit
 | `#find-duplicates-tick-repeats`, `#find-duplicates-clear` | "Tick all exact repeats": every row marked "Same", also those not shown; hidden without one. "Clear all ticks" |
 | `#find-duplicates-left-out`, `#find-duplicates-whole-groups` | "12 of 340 rows will be left out."; "In 1 group every row is ticked, so none of its rows stays in the file." Both are announced |
 | `#find-duplicates-save` | "Save CSV": every row that is not ticked, in the order of the file; `customers-cleaned.csv`, or `texts-cleaned.csv` for typed texts, without a user's name; without "-cleaned" when no row is ticked. An empty line of the list or the CSV file is no row; a row without a text stays when the other columns are kept. Beside it "The CSV file has only the texts." or "The CSV file has all 5 columns of your file.", then what gets an apostrophe, and "The ticks count only for Save CSV on this screen: a save from Results has every row. A reload loses the ticks." Each saved table has its own ticks |
+
+## Match Two Tables (`#screen-match-tables`)
+
+Adds the columns of a second table to the rows of a first one, by the text in a key column of each
+([`docs/API.md`](docs/API.md#match-two-tables)). It needs no model from Models. It opens from the Home tile
+`#home-tile-match-tables`, always "Ready", and the navigation link "Match" after "Duplicates". Stop, the error and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts), with the prefix `match-tables`; Stop keeps nothing.
+
+The two files have the prefixes `match-tables-first` and `match-tables-second`:
+
+| Element | Shows / sends |
+| --- | --- |
+| `-drop`, `-file-error` | "Choose a CSV or Excel file", or a file dropped on this table; then its name, "340 rows, 5 columns" and "Choose another CSV or Excel file". A file that is refused leaves the one before |
+| `-sheet`, `-header`, `-file-note` | The sheet of an Excel file with two or more; "The first line has the column names"; the empty rows left out, the changed names and the rows that are too long, as in Predict a Column |
+| `-column`, `-column-note` | "Key column": at first one whose name both tables have, else the first one; a key chosen in one table is chosen in the other one too, when it has that name and the user chose none there. "For example: Jon Smithson · Mary Evans" |
+
+| Element | Shows / sends |
+| --- | --- |
+| `#match-tables-match-near`, `-loose`, `-same` | "Which keys belong together": "Nearly the same text" at first, with "Keys with different numbers are never similar here."; "Also names with a typing error", with "This also matches more names that are really different, such as Maria Silva and Mario Silva. Numbers may differ too, so do not use it for codes."; "The same text, ignoring capitals and punctuation", with "Best for codes and numbers." |
+| `#match-tables-submit`, `-submit-reason` | "Match tables"; "First table: Choose a CSV or Excel file.", "Second table: The key column is empty. Choose another one.", the limits of a table and those of both together |
+| `#match-tables-progress-text` | "Row 640 of 25,000" |
+| `#match-tables-result-detail` | "Customer · nearly the same text · orders.csv · customers.csv" |
+| `#match-tables-found` | "Of 340 rows, 300 match exactly, 25 are similar, 15 were not found.", with ", 2 have no key" when there are such rows |
+| `#match-tables-repeats` | "2 rows of customers.csv have a key that is there already. The first one is used." |
+| `#match-tables-kind-near`, `-none`, `-same`, `-unused` | "Similar 25", "Not found 15", "Exact 300", "Not used 12": the rows of the second table that no match uses; a rejected match does not count. At first the first one that has rows. One without rows is disabled |
+| `#match-tables-rows` | The rows of that kind: the key, its row and the other filled cells, shortened; below it the same of the row of the second table, with "Same" or "87% alike" (at most 99%). A similar row has a box "Reject", off at first, which strikes the second row through. A row that is not used has only itself, with "Same key as row 2" or "No key" when that is the reason |
+| `#match-tables-more` | "Show more": 100 more rows, with "100 of 340 rows are shown." |
+| `#match-tables-rejected` | "3 of 25 similar rows are rejected."; announced |
+| `#match-tables-save` | "Save CSV": every row and column of the first table in its order, then all columns of the second one, a name that the first one has too as "Name (2)", then "Match" (`Exact`, `Similar`, `Rejected`, `Not found`, `No key`) and "Similarity (%)" (100 for `Exact`, the number on the screen for `Similar` and `Rejected`, else empty), with a number behind a name that is taken. The cells of the second table are empty for a row that is rejected, was not found or has no key. `orders-matched.csv` without a user's name. A save from Results has every match, a reload loses the ticks, and the screen says both |
+| `#match-tables-save-unused` | "Save the rows not used": every column of these rows of the second table, `customers-not-used.csv`; disabled without such a row |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 

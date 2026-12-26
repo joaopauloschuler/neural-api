@@ -25,6 +25,7 @@
   // deleteText(output); onChange() after a change made here; onListRead(outputs) after each reading.
   // For tables with cells to correct: drawRow(table, rowPos) draws a corrected row and returns the detail line too;
   // cell(table, rowPos, columnPos) of webui.cellEdit; hasColumns, a correction names its column.
+  // With a button of the screen that acts on the drawn table: renderButtons(isLoading), another table is on its way.
   // With a button #<prefix>-reuse: reuse(table) fills the form. For jobs that keep a table the server could not save:
   // readUnsaved(jobId), which promises the table of a job with result.save_error.
   function create(prefix, options) {
@@ -624,6 +625,9 @@
         [saveButton, reuseButton, nameForm.button, keepButton, removeButton].filter(Boolean).forEach(function (button) {
           button.disabled = item !== current;
         });
+        if (options.renderButtons) {
+          options.renderButtons(item !== current);
+        }
         if (options.cell) {
           byId(prefix + '-correct-note').hidden = !item.output;
         }

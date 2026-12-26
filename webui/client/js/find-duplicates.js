@@ -10,6 +10,7 @@
   var byId = webui.byId;
   var count = webui.textList.count;
   var csvField = webui.csvTable.csvField;
+  var newElement = webui.csvTable.newElement;
   var excerpt = webui.taskScreen.excerpt;
   var outputSource = webui.taskScreen.outputSource;
 
@@ -18,10 +19,6 @@
   // A group can have every row of the table, so its rows come in steps too.
   var FIRST_ROWS_PER_GROUP = 20;
   var ROWS_PER_STEP = 200;
-  // A text that is only nearly the same never reads 100%.
-  var MAX_NEAR_PERCENT = 99;
-  var MAX_OTHER_CELL_CHARS = 60;
-  var MAX_OTHER_CELLS_CHARS = 300;
   var MATCH_NAMES = { same: 'the same text', near: 'nearly the same text', loose: 'also names with a typing error' };
 
   var groupList = byId('find-duplicates-rows');
@@ -95,52 +92,23 @@
 
   function kindText(member) {
     return member.kind === 'first' ? 'First' : member.kind === 'same' ? 'Same'
-      : Math.min(MAX_NEAR_PERCENT, Math.round(member.similarity * 100)) + '% alike';
-  }
-
-  // The filled cells of the other columns, which tell whether two rows with one text are really the same.
-  function otherCellsText(rowPos) {
-    var table = shown.table;
-    return excerpt(table.rows[rowPos].map(function (cell, columnPos) {
-      return columnPos === table.column || !cell.trim() ? ''
-        : (excerpt(table.columns[columnPos], MAX_OTHER_CELL_CHARS) || 'Column ' + (columnPos + 1)) + ': ' +
-          excerpt(cell, MAX_OTHER_CELL_CHARS);
-    }).filter(Boolean).join(' · '), MAX_OTHER_CELLS_CHARS);
-  }
-
-  function newElement(name, className, text) {
-    var element = document.createElement(name);
-    element.className = className;
-    element.textContent = text;
-    return element;
+      : webui.csvTable.alikeText(member.similarity);
   }
 
   function memberElement(member) {
     var id = 'find-duplicates-row-' + member.row;
     var item = newElement('li', 'find-duplicates-row', '');
-    var choice = newElement('div', 'form-check mb-0', '');
-    var box = newElement('input', 'form-check-input', '');
-    var label = newElement('label', 'form-check-label', 'Remove');
     var words = newElement('div', 'find-duplicates-words', '');
     var text = newElement('p', 'find-duplicates-text', shown.table.rows[member.row][shown.table.column]);
     var detail = newElement('p', 'result-detail mb-0', 'Row ' + (member.row + 1).toLocaleString('en-US') + ' · ');
-    var others = otherCellsText(member.row);
-    box.type = 'checkbox';
-    box.id = id;
-    box.autocomplete = 'off';
-    box.dataset.row = member.row;
-    box.checked = shown.ticks.has(member.row);
-    box.setAttribute('aria-describedby', id + '-words');
-    label.htmlFor = id;
-    label.append(newElement('span', 'visually-hidden', ' row ' + (member.row + 1).toLocaleString('en-US')));
+    var others = webui.csvTable.otherCellsText(shown.table.columns, shown.table.rows[member.row], shown.table.column);
     words.id = id + '-words';
     detail.append(newElement('strong', '', kindText(member)));
     words.append(text, detail);
     if (others) {
       words.append(newElement('p', 'result-detail mb-0', others));
     }
-    choice.append(box, label);
-    item.append(choice, words);
+    item.append(webui.csvTable.createTick(id, 'Remove', member.row, shown.ticks.has(member.row)), words);
     return item;
   }
 
