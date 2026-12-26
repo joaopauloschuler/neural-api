@@ -32639,6 +32639,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     CheckGroups(wdmNear, [csBase + ' today', csBase + ' todxy',
       'Quite another text about boats', 'jon smith', 'john smith'],
       '0f 0n 2f 3f 4f', 'nearly equal texts');
+    Check((NumbersOf('Item 0012, 000 and 12.5 a1b') = '12 0 12 5 1') and
+      (NumbersOf('1 11') <> NumbersOf('11 1')) and (NumbersOf('none') = '') and
+      (NumbersOf(#$D9#$A0#$D9#$A3#$DB#$B4' '#$E0#$A5#$A7' '#$EF#$BC#$92'0') =
+      '34 1 20'), 'find-duplicates: the numbers of a text');
+    CheckGroups(wdmNear, ['Invoice 123 paid', 'Invoice 124 paid',
+      'Invoice 123 paids', 'Invoice number 00123 paid'], '0f 1f 0n 3f',
+      'other numbers');
+    CheckGroups(wdmLoose, ['Invoice 123 paid', 'Invoice 124 paid'], '0f 0n',
+      'a digit as the typing error');
     CheckGroups(wdmLoose, ['jon smith', 'another person', 'john smith',
       'JOHN SMITH'], '0f 1f 0n 0n', 'an equal text joins the group of the first');
     for PairPos := 0 to High(csSameNames) do
@@ -32886,6 +32895,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Finder: TWebUIDuplicateFinder;
     Match: TWebUIDuplicateMatch;
     RowPos, SameCount, NearCount: integer;
+    Similar: TWebUIDuplicateRow;
     StartTick: QWord;
 
     // The found row of each of Keys and the first two letters of its kind.
@@ -32935,7 +32945,23 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       CheckLookups(Match, ['', 'Maria', 'C++', '00123', ' '], ['Marie', 'MARIA',
         'C#', 'c++', '123', '00123', '', '  '],
         '-1no 1sa -1no 2sa -1no 3sa -1bl -1bl', 'short and blank keys');
-    // Far more look-alike keys than a bucket holds: each equal key is found.
+    CheckLookups(wdmNear, ['INV-2024-00123'], ['INV-2024-00124',
+      'INV-2024-00123', 'inv 2024 00123'], '-1no 0sa 0sa', 'an invoice number');
+    CheckLookups(wdmLoose, ['INV-2024-00123'], ['INV-2024-00124'], '0ne',
+      'an invoice number');
+    CheckLookups(wdmNear, ['the garden chair number 010', 'steel pipe of 12.5 mm',
+      'the meeting of 05.12.2024', 'the large wooden table'],
+      ['the garden chair number 10', 'steel pipe of 125 mm',
+      'steel pipes of 12.5 mm', 'the meeting of 12.05.2024',
+      'the large wooden table 2', 'the large wooden tables'],
+      '0ne -1no 1ne -1no -1no 3ne', 'numbers');
+    // The number 12 in Arabic-Indic digits.
+    CheckLookups(wdmNear, ['the annual report of the committee 12'],
+      ['the annual report of the committee '#$D9#$A1#$D9#$A2,
+      'the annual report of the committee '#$D9#$A1#$D9#$A3], '0ne -1no',
+      'digits of another script');
+    // Far more look-alike keys than a bucket holds: each equal key is found,
+    // and with "near" each similar one.
     for Match in TWebUIDuplicateMatch do
     begin
       StartTick := GetTickCount64();
@@ -32950,13 +32976,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           if (Finder.FindRow(UpperCase(LookAlike(RowPos))).Kind = wdkSame) and
             (Finder.FindRow(LookAlike(RowPos)).FirstRow = RowPos) then
             Inc(SameCount);
-          // No key of the index: a similar one is found, or none.
-          if Finder.FindRow(LookAlike(RowPos) + 'x').Kind = wdkNear then
-            Inc(NearCount);
+          // No key of the index: with "loose" a row with another number may win.
+          Similar := Finder.FindRow(LookAlike(RowPos) + 'x');
+          if (Similar.Kind = wdkNear) and ((Match = wdmLoose) or
+            (Similar.FirstRow = RowPos)) then Inc(NearCount);
         end;
         StartTick := GetTickCount64() - StartTick;
         Check((SameCount = csTimedRowCount) and ((NearCount > 0) = (Match <>
-          wdmSame)) and (StartTick < 30000), Format('match-tables: %d look-alike' +
+          wdmSame)) and ((Match <> wdmNear) or (NearCount = csTimedRowCount)) and (StartTick < 30000), Format('match-tables: %d look-alike' +
           ' keys, %s: %d equal and %d similar ones found in %d ms', [
           csTimedRowCount, csWebUIDuplicateMatchNames[Match], SameCount, NearCount,
           StartTick]));

@@ -1,8 +1,9 @@
 /*
  * match-tables.js -- the Match Two Tables screen (no model from Models): two CSV or Excel files read in the page (csv-table.js),
  * the key column of each, a job that finds for each row of the first table the row of the second one with the same or the
- * most similar key (POST /api/match-tables), and a CSV file with the columns of both. webui.tableJob follows the job and
- * shows the saved tables. All texts of the files are inserted as text. See docs/CLIENT.md "Match Two Tables".
+ * most similar key (POST /api/match-tables), a CSV file with the columns of both, and one with the rows of the second table
+ * that no match uses. webui.tableJob follows the job and shows the saved tables. All texts of the files are inserted as text.
+ * See docs/CLIENT.md "Match Two Tables".
  */
 (function () {
   'use strict';
@@ -19,15 +20,20 @@
   var ROWS_PER_STEP = 100;
   var EXAMPLES = 3;
   var DEFAULT_MAX_COLUMNS = 50;   // until GET /api/match-tables is answered
-  // The order in which the first kind that has rows shows.
-  var KINDS = ['near', 'none', 'same'];
+  // The order in which the first kind that has rows shows. 'unused' has rows of the second table, the others of the first one.
+  var KINDS = ['near', 'none', 'same', 'unused'];
+  // The server compares such a key with none (IsSpaceCodePoint).
+  var BLANK_KEY_PATTERN = /^[\s\u0000-\u001f\u0085\u200b]*$/;
   var MATCH_NAMES = { same: 'the same text', near: 'nearly the same text', loose: 'also names with a typing error' };
+  var SAVED_KINDS = { same: 'Exact', near: 'Similar', none: 'Not found', blank: 'No key' };
 
   var screen = byId('screen-match-tables');
   var rowList = byId('match-tables-rows');
   var moreButton = byId('match-tables-more');
+  var saveUnusedButton = byId('match-tables-save-unused');
   var rejectedByOutput = new Map();   // output id -> Set of the rejected rows of the first table, from 0; a reload loses them
-  // {table, rejected, positions, the rows of the first table of each kind, kind, the one that shows} of the drawn table.
+  // {table, rejected, positions, the rows of each kind, firstRowOf, the earlier row with the key of each repeated row, kind,
+  // the one that shows} of the drawn table.
   var shown = null;
 
   var first = createSide('match-tables-first', 'First table');
@@ -302,13 +308,22 @@
     return [newElement('p', 'find-duplicates-text', table.rows[rowPos][table.column]), detail];
   }
 
+  // Why a row of the second table could not be used, if the reason is its key.
+  function unusedReason(rowPos) {
+    var table = shown.table;
+    return shown.firstRowOf.has(rowPos) ? ' · Same key as row ' + (shown.firstRowOf.get(rowPos) + 1).toLocaleString('en-US')
+      : BLANK_KEY_PATTERN.test(table.second.rows[rowPos][table.second.column]) ? ' · No key' : '';
+  }
+
   function rowElement(rowPos) {
     var table = shown.table;
-    var match = table.matches[rowPos];
+    var isSecond = shown.kind === 'unused';
+    var match = isSecond ? { kind: 'unused', row: null } : table.matches[rowPos];
     var item = newElement('li', 'find-duplicates-row match-tables-row', '');
     var words = newElement('div', 'find-duplicates-words', '');
     words.id = 'match-tables-row-' + rowPos + '-words';
-    words.append.apply(words, rowParts(table.first, rowPos, [rowText(rowPos)]));
+    words.append.apply(words, rowParts(isSecond ? table.second : table.first, rowPos,
+      [rowText(rowPos) + (isSecond ? ' of ' + secondName(table) + unusedReason(rowPos) : '')]));
     if (match.row !== null) {
       var partner = newElement('div', 'match-tables-partner', '');
       partner.append.apply(partner, rowParts(table.second, match.row, [rowText(match.row) + ' of ' + secondName(table) + ' · ',
@@ -344,6 +359,24 @@
     byId('match-tables-box').scrollTo(0, 0);
   }
 
+  function renderCount(kind) {
+    byId('match-tables-kind-' + kind).disabled = shown.positions[kind].length === 0;
+    byId('match-tables-count-' + kind).textContent = shown.positions[kind].length.toLocaleString('en-US');
+  }
+
+  // The rows of the second table that no match uses, without the rejected matches.
+  function renderUnused() {
+    var used = new Set();
+    shown.table.matches.forEach(function (match, rowPos) {
+      if (match.row !== null && !shown.rejected.has(rowPos)) {
+        used.add(match.row);
+      }
+    });
+    shown.positions.unused = Array.from(shown.table.second.rows.keys()).filter(function (rowPos) { return !used.has(rowPos); });
+    renderCount('unused');
+    saveUnusedButton.disabled = shown.positions.unused.length === 0;
+  }
+
   function renderRejected() {
     var nearCount = shown.positions.near.length;
     var rejectedCount = shown.rejected.size;
@@ -366,16 +399,15 @@
       rejectedByOutput.set(output.id, new Set());
     }
     shown = { table: table, rejected: rejectedByOutput.get(output.id), kind: kind,
-      positions: { near: [], none: [], same: [], blank: [] } };
+      positions: { near: [], none: [], same: [], blank: [], unused: [] },
+      firstRowOf: new Map(table.repeats.map(function (repeat) { return [repeat.row, repeat.first_row]; })) };
     table.matches.forEach(function (match, rowPos) { shown.positions[match.kind].push(rowPos); });
-    KINDS.forEach(function (tried) {
-      byId('match-tables-kind-' + tried).disabled = shown.positions[tried].length === 0;
-      byId('match-tables-count-' + tried).textContent = shown.positions[tried].length.toLocaleString('en-US');
-    });
+    KINDS.forEach(renderCount);
+    renderUnused();
     byId('match-tables-found').textContent = foundText(info);
     byId('match-tables-repeats').textContent = repeatsText(table);
     byId('match-tables-source-note').textContent = 'The CSV file has every row and all columns of ' +
-      (table.first.name || 'the first table') + ', then the columns of ' + secondName(table) + '.';
+      (table.first.name || 'the first table') + ', then the columns of ' + secondName(table) + ', Match and Similarity (%).';
     kind = kind || KINDS.find(function (tried) { return shown.positions[tried].length > 0; });
     byId('match-tables-list').hidden = !kind;
     if (kind) {
@@ -385,7 +417,8 @@
     return [excerpt(info.preview, 60), MATCH_NAMES[table.match], outputSource(output).name, table.second.name].filter(Boolean).join(' · ');
   }
 
-  // The column names of both tables; one of the second table gets a number when the first one has it too.
+  // The column names of both tables and of the two about the match; one of the second table gets a number when the first one
+  // has it too, one about the match when any table has it.
   function savedNames(table) {
     var firstNames = new Set(table.first.columns);
     var taken = new Set(table.first.columns.concat(table.second.columns));
@@ -393,7 +426,17 @@
       var unique = firstNames.has(name) ? csvTable.uniqueName(name, taken) : name;
       taken.add(unique);
       return unique;
-    }));
+    }), ['Match', 'Similarity (%)'].map(function (name) { return csvTable.uniqueName(name, taken); }));
+  }
+
+  // The cells of the columns Match and Similarity (%).
+  function matchCells(match, isRejected) {
+    return [isRejected ? 'Rejected' : SAVED_KINDS[match.kind],
+      match.kind === 'same' ? '100' : match.kind === 'near' ? String(csvTable.alikePercent(match.similarity)) : ''];
+  }
+
+  function csvLine(cells) {
+    return cells.map(function (cell) { return csvTable.csvField(cell); }).join(',');
   }
 
   // Every row of the first table, with the cells of its match behind; the ticks do not show in Results, so a save there has
@@ -402,10 +445,18 @@
     var rejected = (!isFromResults && rejectedByOutput.get(output.id)) || new Set();
     var noCells = table.second.columns.map(function () { return ''; });
     return [savedNames(table).map(webui.csvFile.quotedText).join(',')].concat(table.first.rows.map(function (row, rowPos) {
-      var matchedRow = rejected.has(rowPos) ? null : table.matches[rowPos].row;
-      return row.concat(matchedRow === null ? noCells : table.second.rows[matchedRow])
-        .map(function (cell) { return csvTable.csvField(cell); }).join(',');
+      var match = table.matches[rowPos];
+      var isRejected = rejected.has(rowPos);
+      return csvLine(row.concat(match.row === null || isRejected ? noCells : table.second.rows[match.row],
+        matchCells(match, isRejected)));
     }));
+  }
+
+  function saveUnused() {
+    var second = shown.table.second;
+    webui.csvFile.save([second.columns.map(webui.csvFile.quotedText).join(',')].concat(shown.positions.unused.map(function (rowPos) {
+      return csvLine(second.rows[rowPos]);
+    })), (second.name ? webui.taskScreen.baseName(second.name) : 'second-table') + '-not-used.csv');
   }
 
   // ---------------------------------------------------------------- start
@@ -421,7 +472,9 @@
       shown.rejected.delete(rowPos);
     }
     renderRejected();
+    renderUnused();
   });
+  saveUnusedButton.addEventListener('click', saveUnused);
   moreButton.addEventListener('click', function () {
     var item = addRows();
     item.tabIndex = -1;

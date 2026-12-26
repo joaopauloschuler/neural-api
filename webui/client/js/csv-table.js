@@ -459,9 +459,13 @@
     return element;
   }
 
-  // How much alike two texts are that are not the same.
+  // How much alike two texts are that are not the same, in percent.
+  function alikePercent(similarity) {
+    return Math.min(MAX_NEAR_PERCENT, Math.round(similarity * 100));
+  }
+
   function alikeText(similarity) {
-    return Math.min(MAX_NEAR_PERCENT, Math.round(similarity * 100)) + '% alike';
+    return alikePercent(similarity) + '% alike';
   }
 
   // The filled cells of row but the one of columnLeftOut, which tell whether two rows with one text are really the same.
@@ -501,5 +505,5 @@
   webui.csvTable = { create: create, isNumber: isNumber, numberOf: numberOf, csvField: csvField, uniqueName: uniqueName,
     decimalOf: decimalOf, describeColumn: describeColumn, datesOf: datesOf, readCsv: readCsv, wireFileInput: wireFileInput,
     fileNote: fileNote, renderDecimal: renderDecimal, amountText: amountText, addCell: addCell,
-    newElement: newElement, alikeText: alikeText, otherCellsText: otherCellsText, createTick: createTick };
+    newElement: newElement, alikePercent: alikePercent, alikeText: alikeText, otherCellsText: otherCellsText, createTick: createTick };
 })();

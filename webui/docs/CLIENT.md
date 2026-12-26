@@ -1894,7 +1894,10 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
 - `chooseKeys` sets the key columns that the user did not choose, after each change of a table.
 - `rejectedByOutput` holds the rejected rows of each output, so they stay when another table shows. `csvLines` leaves their
   matches out, but not when Results saves the table, because the ticks do not show there.
-- `savedNames` gives the columns of the second table names that neither table has yet, where the first one has the same.
+- `savedNames` gives the columns of the second table names that neither table has yet, where the first one has the same, and
+  adds the names of the columns Match and Similarity (%), which `matchCells` fills.
+- `shown.positions.unused` holds rows of the second table, the other kinds rows of the first one. `renderUnused` finds them
+  from `matches` and the rejected rows, again after each tick; `saveUnused` saves them.
 
 ## Subtitles into a video
 

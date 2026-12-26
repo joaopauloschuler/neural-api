@@ -1494,7 +1494,7 @@ and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts), wit
 
 | Element | Shows / sends |
 | --- | --- |
-| `#find-duplicates-match-near`, `-loose`, `-same` | "What counts as a duplicate": "Nearly the same text" at first; "Also names with a typing error", with "This also joins more texts that are really different, such as Maria Silva and Mario Silva."; "The same text, ignoring capitals and punctuation" |
+| `#find-duplicates-match-near`, `-loose`, `-same` | "What counts as a duplicate": "Nearly the same text" at first; "Also names with a typing error", with "This also joins more texts that are really different, such as Maria Silva and Mario Silva. Numbers may differ too, so do not use it for codes."; "The same text, ignoring capitals and punctuation" |
 | `#find-duplicates-submit`, `-submit-reason` | "Find duplicates"; the reasons about the texts and the file, "Comparing needs at least 2 texts." |
 | `#find-duplicates-progress-text` | "Row 640 of 20,000" |
 | `#find-duplicates-result-detail` | "Name · 2 groups in 340 rows · nearly the same text · customers.csv" |
@@ -1522,17 +1522,18 @@ The two files have the prefixes `match-tables-first` and `match-tables-second`:
 
 | Element | Shows / sends |
 | --- | --- |
-| `#match-tables-match-near`, `-loose`, `-same` | "Which keys belong together": "Nearly the same text" at first; "Also names with a typing error", with "This also matches more names that are really different, such as Maria Silva and Mario Silva."; "The same text, ignoring capitals and punctuation", with "Best for codes and numbers." |
+| `#match-tables-match-near`, `-loose`, `-same` | "Which keys belong together": "Nearly the same text" at first, with "Keys with different numbers are never similar here."; "Also names with a typing error", with "This also matches more names that are really different, such as Maria Silva and Mario Silva. Numbers may differ too, so do not use it for codes."; "The same text, ignoring capitals and punctuation", with "Best for codes and numbers." |
 | `#match-tables-submit`, `-submit-reason` | "Match tables"; "First table: Choose a CSV or Excel file.", "Second table: The key column is empty. Choose another one.", the limits of a table and those of both together |
 | `#match-tables-progress-text` | "Row 640 of 25,000" |
 | `#match-tables-result-detail` | "Customer · nearly the same text · orders.csv · customers.csv" |
 | `#match-tables-found` | "Of 340 rows, 300 match exactly, 25 are similar, 15 were not found.", with ", 2 have no key" when there are such rows |
 | `#match-tables-repeats` | "2 rows of customers.csv have a key that is there already. The first one is used." |
-| `#match-tables-kind-near`, `-none`, `-same` | "Similar 25", "Not found 15", "Exact 300"; at first the first one that has rows. One without rows is disabled |
-| `#match-tables-rows` | The rows of that kind: the key, its row and the other filled cells, shortened; below it the same of the row of the second table, with "Same" or "87% alike" (at most 99%). A similar row has a box "Reject", off at first, which strikes the second row through |
+| `#match-tables-kind-near`, `-none`, `-same`, `-unused` | "Similar 25", "Not found 15", "Exact 300", "Not used 12": the rows of the second table that no match uses; a rejected match does not count. At first the first one that has rows. One without rows is disabled |
+| `#match-tables-rows` | The rows of that kind: the key, its row and the other filled cells, shortened; below it the same of the row of the second table, with "Same" or "87% alike" (at most 99%). A similar row has a box "Reject", off at first, which strikes the second row through. A row that is not used has only itself, with "Same key as row 2" or "No key" when that is the reason |
 | `#match-tables-more` | "Show more": 100 more rows, with "100 of 340 rows are shown." |
 | `#match-tables-rejected` | "3 of 25 similar rows are rejected."; announced |
-| `#match-tables-save` | "Save CSV": every row and column of the first table in its order, then all columns of the second one, a name that the first one has too as "Name (2)". The added cells are empty for a row that is rejected, was not found or has no key. `orders-matched.csv` without a user's name. A save from Results has every match, a reload loses the ticks, and the screen says both |
+| `#match-tables-save` | "Save CSV": every row and column of the first table in its order, then all columns of the second one, a name that the first one has too as "Name (2)", then "Match" (`Exact`, `Similar`, `Rejected`, `Not found`, `No key`) and "Similarity (%)" (100 for `Exact`, the number on the screen for `Similar` and `Rejected`, else empty), with a number behind a name that is taken. The cells of the second table are empty for a row that is rejected, was not found or has no key. `orders-matched.csv` without a user's name. A save from Results has every match, a reload loses the ticks, and the screen says both |
+| `#match-tables-save-unused` | "Save the rows not used": every column of these rows of the second table, `customers-not-used.csv`; disabled without such a row |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 

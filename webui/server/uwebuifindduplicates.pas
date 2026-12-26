@@ -24,9 +24,10 @@ Coded by Claude (AI).
 // uwebuifindduplicates -- the routes of Find Duplicates: a compute job finds the
 // rows of a table whose texts in one column are the same or nearly the same,
 // and saves the table with the groups. Nearly the same means that two texts
-// share many of their trigrams, the runs of three characters; MinHash finds the
-// pairs to compare. No model is needed. Match Two Tables (uwebuimatchtables)
-// uses the finder, the checks of a table and the job that counts rows too.
+// share many of their trigrams, the runs of three characters, and for "near"
+// have the same numbers; MinHash finds the pairs to compare. No model is
+// needed. Match Two Tables (uwebuimatchtables) uses the finder, the checks of a
+// table and the job that counts rows too.
 //   POST /api/find-duplicates  {"name", "columns", "rows", "column", "match"}
 //   GET  /api/find-duplicates  the limits of a request
 
@@ -78,6 +79,7 @@ type
     FRowCount, FNewSignatureCount: integer;
     FRows: array of TWebUIDuplicateRow;
     FTrigrams: array of TWebUITrigrams;      // of the first rows only
+    FNumbers: TStringArray;                  // NumbersToCompare, likewise
     FComparedFor: TIntegerDynArray;          // the last search that compared each
     FSearchCount: integer;
     FRowOfText: specialize TDictionary<string, integer>;
@@ -85,10 +87,12 @@ type
     FBuckets: specialize TDictionary<UInt64, TIntegerDynArray>;
     function GetRow(RowPos: integer): TWebUIDuplicateRow;
     function SignatureOfTrigram(Trigram: UInt64): TNeuralMinHashSignature;
-    function BandKeys(const Signature: TNeuralMinHashSignature): TWebUITrigrams;
+    function BandKeys(const Signature: TNeuralMinHashSignature;
+      const Numbers: string): TWebUITrigrams;
     function ComparableOf(const Text: string; out IsOnlyEqual: boolean): string;
-    function MostSimilarRow(const Trigrams, Keys: TWebUITrigrams):
-      TWebUIDuplicateRow;
+    function NumbersToCompare(const Comparable: string): string;
+    function MostSimilarRow(const Trigrams, Keys: TWebUITrigrams;
+      const Numbers: string): TWebUIDuplicateRow;
     procedure EnterBuckets(RowPos: integer; const Keys: TWebUITrigrams);
     procedure PlaceRow(const Text: string; JoinsSimilar: boolean);
   public
@@ -173,6 +177,9 @@ const
 // and none at the ends. Without KeepsPunctuation, punctuation is white space.
 function ComparableText(const Text: string; KeepsPunctuation: boolean): string;
 function TrigramsOf(const Text: string): TWebUITrigrams;
+// The runs of digits of Text by value, joined by a space: '12 5' for "012.5".
+// ASCII, full-width, Arabic-Indic and Devanagari digits count.
+function NumbersOf(const Text: string): string;
 // The trigrams both have / those at least one has.
 function TrigramSimilarity(const First, Second: TWebUITrigrams): double;
 // The name of the compared column, "Column 2" without one.
@@ -297,6 +304,46 @@ begin
   SetLength(Result, TrigramCount);
 end;
 
+// 0 to 9, or -1 when CodePoint is no digit that NumbersOf reads.
+function DigitValue(CodePoint: cardinal): integer;
+begin
+  case CodePoint of
+    $30..$39: Result := CodePoint - $30;
+    $660..$669: Result := CodePoint - $660;
+    $6F0..$6F9: Result := CodePoint - $6F0;
+    $966..$96F: Result := CodePoint - $966;
+    $FF10..$FF19: Result := CodePoint - $FF10;
+    else Result := -1;
+  end;
+end;
+
+function NumbersOf(const Text: string): string;
+var
+  Position, Digit: integer;
+  Digits: string;                            // of the open run; '0' while all are 0
+
+  procedure CloseRun();
+  begin
+    if Digits = '' then exit;
+    if Result <> '' then Result := Result + ' ';
+    Result := Result + Digits;
+    Digits := '';
+  end;
+
+begin
+  Result := '';
+  Digits := '';
+  Position := 1;
+  while Position <= Length(Text) do
+  begin
+    Digit := DigitValue(NextCodePoint(Text, Position));
+    if Digit < 0 then CloseRun()
+    else if Digits = '0' then Digits := IntToStr(Digit)
+    else Digits := Digits + IntToStr(Digit);
+  end;
+  CloseRun();
+end;
+
 function SharedTrigramCount(const First, Second: TWebUITrigrams): integer;
 var
   FirstPos, SecondPos: integer;
@@ -335,6 +382,7 @@ begin
   FHasher.Bands := csBands[AMatch];
   SetLength(FRows, AMaxRowCount);
   SetLength(FTrigrams, AMaxRowCount);
+  SetLength(FNumbers, AMaxRowCount);
   SetLength(FComparedFor, AMaxRowCount);
   FRowOfText := specialize TDictionary<string, integer>.Create();
   FSignatures := specialize TDictionary<UInt64, TNeuralMinHashSignature>.Create();
@@ -400,22 +448,24 @@ begin
 end;
 
 // The products wrap around by design. Two bands with one key by chance only
-// cost a comparison.
+// cost a comparison. Rows with other Numbers share no key, so that look-alike
+// codes do not fill a bucket.
 {$PUSH}
 {$Q-}{$R-}
-function TWebUIDuplicateFinder.BandKeys(const Signature: TNeuralMinHashSignature):
-  TWebUITrigrams;
+function TWebUIDuplicateFinder.BandKeys(const Signature: TNeuralMinHashSignature;
+  const Numbers: string): TWebUITrigrams;
 const
   csKeyPrime: UInt64 = 1099511628211;
 var
   BandPos, HashPos: integer;
-  Key: UInt64;
+  Key, NumbersHash: UInt64;
 begin
   Result := nil;
   SetLength(Result, FHasher.Bands);
+  NumbersHash := FNV1a64(Numbers);
   for BandPos := 0 to FHasher.Bands - 1 do
   begin
-    Key := BandPos + 1;
+    Key := NumbersHash xor UInt64(BandPos + 1);
     for HashPos := BandPos * FHasher.Rows to (BandPos + 1) * FHasher.Rows - 1 do
     begin
       Key := (Key xor Signature[HashPos]) * csKeyPrime;
@@ -440,10 +490,17 @@ begin
   IsOnlyEqual := IsShort or (FMatch = wdmSame);
 end;
 
-// The most similar row that shares a bucket of Keys, the band keys of Trigrams;
-// wdkNone when none is similar enough.
+// The numbers that similar texts must share; '' where a digit can be the typing
+// error.
+function TWebUIDuplicateFinder.NumbersToCompare(const Comparable: string): string;
+begin
+  if FMatch = wdmNear then Result := NumbersOf(Comparable) else Result := '';
+end;
+
+// The most similar row that shares a bucket of Keys, the band keys of Trigrams,
+// and has the same Numbers; wdkNone when none is similar enough.
 function TWebUIDuplicateFinder.MostSimilarRow(const Trigrams,
-  Keys: TWebUITrigrams): TWebUIDuplicateRow;
+  Keys: TWebUITrigrams; const Numbers: string): TWebUIDuplicateRow;
 var
   Key: UInt64;
   Bucket: TIntegerDynArray;
@@ -464,6 +521,7 @@ begin
     begin
       if FComparedFor[FirstRow] = FSearchCount then continue;
       FComparedFor[FirstRow] := FSearchCount;
+      if FNumbers[FirstRow] <> Numbers then continue;
       FirstCount := Length(FTrigrams[FirstRow]);
       // Texts of very different lengths cannot be similar enough.
       if Min(TrigramCount, FirstCount) * 100 < csLeastPercents[FMatch] *
@@ -504,7 +562,7 @@ procedure TWebUIDuplicateFinder.PlaceRow(const Text: string;
   JoinsSimilar: boolean);
 var
   RowPos, EqualRow: integer;
-  Comparable: string;
+  Comparable, Numbers: string;
   IsOnlyEqual: boolean;
   Trigrams, Keys: TWebUITrigrams;
   Similar: TWebUIDuplicateRow;
@@ -526,10 +584,11 @@ begin
   FRows[RowPos].Kind := wdkFirst;
   if IsOnlyEqual then exit;
   Trigrams := TrigramsOf(Comparable);
-  Keys := BandKeys(SignatureOf(Trigrams));
+  Numbers := NumbersToCompare(Comparable);
+  Keys := BandKeys(SignatureOf(Trigrams), Numbers);
   if JoinsSimilar then
   begin
-    Similar := MostSimilarRow(Trigrams, Keys);
+    Similar := MostSimilarRow(Trigrams, Keys, Numbers);
     if Similar.Kind = wdkNear then
     begin
       FRows[RowPos] := Similar;
@@ -537,6 +596,7 @@ begin
     end;
   end;
   FTrigrams[RowPos] := Trigrams;
+  FNumbers[RowPos] := Numbers;
   EnterBuckets(RowPos, Keys);
 end;
 
@@ -552,7 +612,7 @@ end;
 
 function TWebUIDuplicateFinder.FindRow(const Text: string): TWebUIDuplicateRow;
 var
-  Comparable: string;
+  Comparable, Numbers: string;
   IsOnlyEqual: boolean;
   Trigrams: TWebUITrigrams;
 begin
@@ -570,7 +630,9 @@ begin
   else
   begin
     Trigrams := TrigramsOf(Comparable);
-    Result := MostSimilarRow(Trigrams, BandKeys(SignatureOf(Trigrams)));
+    Numbers := NumbersToCompare(Comparable);
+    Result := MostSimilarRow(Trigrams, BandKeys(SignatureOf(Trigrams), Numbers),
+      Numbers);
   end;
 end;
 

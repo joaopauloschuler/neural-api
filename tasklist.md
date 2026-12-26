@@ -2220,8 +2220,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       each other at once can get 429 `busy` on a loaded computer; the self-test `forecast` failed once this way
       (`TWebUIBodySlots`, `webui/server/uwebuihttp.pas`).
 - [ ] Predict a Column, "Try your own values": categories that differ only in inner spaces look the same in the list.
-- [ ] Match Two Tables: among very many look-alike keys (20,000 invoice numbers) a similar match can be missed or a less
-      similar row chosen: `csMaxBucketRows` (`webui/server/uwebuifindduplicates.pas`). Equal keys are always found.
+- [ ] Match Two Tables: among very many look-alike keys a similar match can be missed or a less similar row chosen:
+      `csMaxBucketRows` (`webui/server/uwebuifindduplicates.pas`). This concerns "Also names with a typing error" and,
+      in "Nearly the same text", keys with equal numbers. Equal keys are always found.
 - [ ] Navigation bar: three rows between 992 and 1260 px and at 1500 px width, and "All screens" can only be opened below
       992 px, so on a wide window Match Two Tables is reached from Home only (`webui/client/index.html`).
 
@@ -2229,8 +2230,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 - [ ] Proposal: Predict a Column shows which columns mattered: shuffle one column at a time over the held-out rows and
       score again (`TWebUIColumnTrainingJob.Measure`, `webui/server/uwebuipredictcolumn.pas`).
-- [ ] Proposal: Match Two Tables saves a column that says exact, similar or not found, and lists the rows of the second
-      table that no row used.
 - [ ] Proposal: "Restore Faces" with GFPGAN 1.4. `examples/FaceRestoration` exceeds 3 GB while it loads the real
       `GFPGANv1.4.pth`, also with `--int8`. First lower the memory of `BuildGFPGANFromSafeTensors`, or the owner agrees
       to a higher cap. Pad photos to a square for RetinaFace. Its StyleGAN2 and DFDNet parts are non-commercial.

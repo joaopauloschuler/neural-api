@@ -3504,12 +3504,16 @@ cell is a text and stays as it was sent. `match` says which texts belong togethe
 | `match` | Texts belong together when |
 | --- | --- |
 | `same` | they are equal when upper and lower case do not count and punctuation and spaces between words count as one space |
-| `near` | they are the `same`, or share at least 70% of their trigrams (runs of three characters) |
+| `near` | they are the `same`, or have the same numbers and share at least 70% of their trigrams (runs of three characters) |
 | `loose` | they are the `same`, or share at least 50%: for names with a typing error. "Maria Silva" and "Mario Silva" then belong together too |
 
 A text with fewer than 8 letters, digits and single spaces belongs only to equal texts, and its punctuation counts: "C++"
-is not "C#". Blank cells are in no group. Accents count: "José" and "Jose" are different short texts. Long texts that
-differ only in a number are nearly the same.
+is not "C#". Blank cells are in no group. Accents count: "José" and "Jose" are different short texts.
+
+The numbers of a text are its runs of digits in their order, without leading zeros: "Invoice 123 paid" and "Invoice 124
+paid" are not `near`, nor are "12.5 mm" and "125 mm", or two texts of which only one has a number. A separator splits a number, so "1,250" is not "1250". ASCII, full-width,
+Arabic-Indic and Devanagari digits count by value. For `loose` the numbers may differ, because a digit can be the typing
+error.
 
 Answer: `{"now_ms", "job"}`, a compute job of kind `find_duplicates` titled "Duplicates · Name". A column without a name
 is "Column 2" there. A message counts the rows from 1.
@@ -3538,8 +3542,8 @@ The job reports "Row 640 of 20,000" in `detail`, `step` and `step_count`. Stop k
 Only groups of two or more rows are listed, in the order of their first rows. `row` counts from 0. `kind` and
 `similarity`, the shared part of the trigrams from 0 to 1, compare a row with the first row of its group, never with the
 others, so two rows of a group can be less similar to each other. A row joins the most similar first row, the earliest
-of equally similar ones. Among thousands of rows that look alike but are not similar enough, some near matches can be
-missed.
+of equally similar ones. Among thousands of rows that look alike but are not similar enough, some similar ones can be
+missed; for `near` only when these rows have the same numbers.
 
 | Item field | Holds |
 | --- | --- |
@@ -3602,7 +3606,7 @@ first. Stop keeps nothing. A finished job has its [output](#outputs) in `result.
 `near`, `none` (no row is similar enough) or `blank` (the row has no key). An equal key comes before a similar one; of
 equally similar rows the earliest is taken. Several rows of the first table can have the same match. `repeats` lists the
 rows of the second table whose key equals that of an earlier row; the earlier one is used. Equal keys are always found,
-but among many look-alike keys a similar one can be missed.
+but among many look-alike keys a similar one can be missed; for `near` only when these keys have the same numbers.
 
 | Item field | Holds |
 | --- | --- |

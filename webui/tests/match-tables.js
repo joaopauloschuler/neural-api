@@ -1,6 +1,6 @@
 /*
  * match-tables.js -- checks the Match Two Tables screen in a browser: a CSV file with an Excel file of two sheets, the key
- * columns, the three kinds of rows, Reject, the saved CSV file, repeated keys and names, codes, limits, Stop, reload,
+ * columns, the four kinds of rows, Reject, the two saved CSV files, repeated keys and names, codes, limits, Stop, reload,
  * Results, 400 px and 20,000 rows. Run: node webui/tests/match-tables.js http://127.0.0.1:PORT/ [FOLDER]  (a server of its
  * own with a throwaway --data-dir; FOLDER gets screenshots)
  */
@@ -96,19 +96,35 @@ const csvText = (lines) => '\uFEFF' + lines.join('\r\n') + '\r\n';
     assert.deepStrictEqual(similar.map((texts) => [texts[0], texts[2]]), [['Jon Smithson', 'John Smithson'], ['<b>Jane</b> Peterson', '<b>Jane</b> Petersen']]);
     assert.strictEqual(similar[0][1], 'Row 1 · Order: 1 · Amount: 1,5 · Column 4: a · Order (2): x');
     assert.match(similar[0][3], /^Row 1 of customers\.xlsx · \d\d% alike · City: Rome · Order: 11 · Order \(2\): p · Zip: 00184$/);
-    const head = '"Order","Customer","Amount","Column 4","Order (2)","City","customer","Order (3)","Order (2) (2)","Zip"';
+    const head = '"Order","Customer","Amount","Column 4","Order (2)","City","customer","Order (3)","Order (2) (2)","Zip","Match","Similarity (%)"';
+    const percents = similar.map((texts) => texts[3].match(/(\d\d)% alike/)[1]);
     const janeRow = '6,"<b>Jane</b> Peterson",7,"","",';
-    const lines = [head, '1,"Jon Smithson","1,5"," a ","x","Rome","John Smithson",11,"p",00184',
-      '2,"Mary Evans",-4,"b;c","\'=1+1","Oslo","Mary Evans",12,"q",0150', '3,"",007,"","","","","","",""',
-      '4,"Zoe Quill","say ""hi""","two\r\nlines","\'+49 30","","","","",""', '5,"MARY  EVANS.",6,"","","Oslo","Mary Evans",12,"q",0150',
-      janeRow + '"Graz","<b>Jane</b> Petersen",15,"",8010'];
+    const lines = [head, '1,"Jon Smithson","1,5"," a ","x","Rome","John Smithson",11,"p",00184,"Similar",' + percents[0],
+      '2,"Mary Evans",-4,"b;c","\'=1+1","Oslo","Mary Evans",12,"q",0150,"Exact",100', '3,"",007,"","","","","","","","No key",""',
+      '4,"Zoe Quill","say ""hi""","two\r\nlines","\'+49 30","","","","","","Not found",""', '5,"MARY  EVANS.",6,"","","Oslo","Mary Evans",12,"q",0150,"Exact",100',
+      janeRow + '"Graz","<b>Jane</b> Petersen",15,"",8010,"Similar",' + percents[1]];
     assert.deepStrictEqual(await savedCsv(), { name: 'orders-matched.csv', text: csvText(lines) });
 
-    // A rejected match leaves the added cells empty; an exact one cannot be rejected.
+    // The rows of the second table that no match uses, and why when it is their key.
+    const secondHead = '"City","customer","Order","Order (2)","Zip"';
+    const unusedLines = [secondHead, '"Bonn","mary evans",13,"r",53111', '"Kiel","",14,"s",24103'];
+    const saveUnused = () => savedCsv(() => el('save-unused').click());
+    assert.strictEqual(await textOf('count-unused'), '2');
+    await page.locator('label', { hasText: 'Not used' }).click();
+    assert.deepStrictEqual(await rowTexts(), [['mary evans', 'Row 3 of customers.xlsx · Same key as row 2 · City: Bonn · Order: 13 · Order (2): r · Zip: 53111'],
+      ['', 'Row 4 of customers.xlsx · No key · City: Kiel · Order: 14 · Order (2): s · Zip: 24103']]);
+    assert.strictEqual(await el('rows').locator('input').count(), 0);
+    assert.deepStrictEqual(await saveUnused(), { name: 'customers-not-used.csv', text: csvText(unusedLines) });
+    await page.locator('label', { hasText: 'Similar' }).click();
+
+    // A rejected match leaves the cells of the second table empty and frees its row; an exact one cannot be rejected.
     await page.getByRole('checkbox', { name: 'Reject row 6', exact: true }).focus();
     await page.keyboard.press('Space');
     assert.strictEqual(await textOf('rejected'), '1 of 2 similar rows is rejected.');
-    const rejectedLines = lines.slice(0, 6).concat(janeRow + '"","","","",""');
+    assert.strictEqual(await textOf('count-unused'), '3');
+    assert.deepStrictEqual(await saveUnused(), { name: 'customers-not-used.csv',
+      text: csvText(unusedLines.concat('"Graz","<b>Jane</b> Petersen",15,"",8010')) });
+    const rejectedLines = lines.slice(0, 6).concat(janeRow + '"","","","","","Rejected",' + percents[1]);
     assert.deepStrictEqual(await savedCsv(), { name: 'orders-matched.csv', text: csvText(rejectedLines) });
     if (process.argv[3]) {
       for (const scheme of ['light', 'dark']) {
@@ -132,6 +148,8 @@ const csvText = (lines) => '\uFEFF' + lines.join('\r\n') + '\r\n';
     assert.strictEqual(await el('rows').locator('input').count(), 0);
     await page.locator('label', { hasText: 'Not found' }).click();
     assert.deepStrictEqual((await rowTexts()).map((texts) => texts.length), [2]);
+    await page.locator('label', { hasText: 'Not used' }).click();
+    assert.deepStrictEqual((await rowTexts()).map((texts) => texts[0]), ['mary evans', '', '<b>Jane</b> Petersen']);
 
     // Codes keep their zeros, and "7" is not "007"; a table without a key and a file that cannot be read are refused.
     await choose('first', csvFile('codes.csv', ['Code', '007', '7', '', '008']));
@@ -146,7 +164,10 @@ const csvText = (lines) => '\uFEFF' + lines.join('\r\n') + '\r\n';
     assert(await el('kind-none').isChecked() && await el('kind-near').isDisabled());
     assert.strictEqual(await textOf('repeats') + await textOf('rejected'), '');
     assert.deepStrictEqual(await savedCsv(), { name: 'codes-matched.csv',
-      text: csvText(['"Code","Code (2)","Left"', '007,007,3', '7,"",""', '"","",""', '008,008,0.5']) });
+      text: csvText(['"Code","Code (2)","Left","Match","Similarity (%)"', '007,007,3,"Exact",100', '7,"","","Not found",""',
+        '"","","","No key",""', '008,008,0.5,"Exact",100']) });
+    assert(await el('kind-unused').isDisabled() && await el('save-unused').isDisabled());
+    assert.strictEqual(await textOf('count-unused'), '0');
     await page.setInputFiles(PREFIX + 'second-file', { name: 'x.pdf', mimeType: '', buffer: Buffer.from('x') });
     await waitText('second-file-error', 'This is not a CSV or Excel file.');
     assert.strictEqual(await textOf('second-file-name'), 'stock.xlsx');
@@ -162,10 +183,24 @@ const csvText = (lines) => '\uFEFF' + lines.join('\r\n') + '\r\n';
     await waitText('second-file-size', '2 rows, 2 columns');
     assert.strictEqual(await keyOf('second'), 'Column 1');
     await start();
-    assert.deepStrictEqual((await savedCsv()).text, csvText(['"Code","Column 1","Column 2"', '007,007,"a"', '7,"",""', '"","",""', '008,"",""']));
+    assert.deepStrictEqual((await savedCsv()).text, csvText(['"Code","Column 1","Column 2","Match","Similarity (%)"', '007,007,"a","Exact",100',
+      '7,"","","Not found",""', '"","","","No key",""', '008,"","","Not found",""']));
+
+    // Invoice numbers are never nearly the same, only alike with a typing error; columns that are called as the added ones.
+    await choose('first', csvFile('invoices.csv', ['Number,Match', 'INV-2024-00123,a']));
+    await choose('second', csvFile('paid.csv', ['Number,Similarity (%)', 'INV-2024-00124,b']));
+    const invoiceHead = '"Number","Match","Number (2)","Similarity (%)","Match (2)","Similarity (%) (2)"';
+    await page.getByRole('radio', { name: 'Nearly the same text' }).check();
+    await start();
+    assert.deepStrictEqual((await savedCsv()).text, csvText([invoiceHead, '"INV-2024-00123","a","","","Not found",""']));
+    assert.deepStrictEqual(await saveUnused(), { name: 'paid-not-used.csv', text: csvText(['"Number","Similarity (%)"', '"INV-2024-00124","b"']) });
+    await page.getByRole('radio', { name: 'Also names with a typing error' }).check();
+    await start();
+    assert.match((await savedCsv()).text, /"INV-2024-00124","b","Similar",\d\d\r\n$/);
+    assert(await el('save-unused').isDisabled());
 
     // The rejected rows belong to their table. Results saves every match and opens the table; a reload loses the ticks.
-    await el('saved').selectOption({ index: 2 });
+    await el('saved').selectOption({ index: 4 });
     await waitText('rejected', '1 of 2 similar rows is rejected.');
     await page.goto(new URL('#results/match_tables', process.argv[2]).href);
     const everyMatch = await savedCsv(async () => {
@@ -205,7 +240,7 @@ const csvText = (lines) => '\uFEFF' + lines.join('\r\n') + '\r\n';
     console.log('20,000 rows: ' + await textOf('found') + ' Longest block ' + Math.round(longestMs) + ' ms');
     assert.strictEqual(manySaved.length, MANY_ROWS + 1);
     many.filter(([row]) => row % 4).forEach(([row, name]) => assert.strictEqual(manySaved[row + 1],
-      row + ',"' + name + '","' + 'other text '.repeat(3) + row + '","' + name + '","p' + row + '"'));
+      row + ',"' + name + '","' + 'other text '.repeat(3) + row + '","' + name + '","p' + row + '","Exact",100'));
     assert(longestMs < MAX_BLOCK_MS);
 
     // Stop: long keys that look alike keep the server busy.

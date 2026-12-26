@@ -181,6 +181,16 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     assert.strictEqual(await textOf('none'), 'No duplicates were found in 3 rows.');
     assert(await el('found').isHidden() && await el('save').isHidden());
 
+    // Texts with other numbers are no duplicates, unless a digit can be the typing error.
+    await page.setInputFiles(PREFIX + 'file', csvFile('invoices.csv', ['Text', 'Invoice 123 paid', 'Invoice 124 paid', 'Invoice 123 paids']));
+    await waitText('file-name', 'invoices.csv');
+    await page.getByRole('radio', { name: 'Nearly the same text' }).check();
+    await start();
+    assert.deepStrictEqual((await groups()).map((group) => group.map((member) => member[0])), [[1, 3]]);
+    await page.getByRole('radio', { name: 'Also names with a typing error' }).check();
+    await start();
+    assert.deepStrictEqual((await groups()).map((group) => group.map((member) => member[0])), [[1, 2, 3]]);
+
     // Many rows: one group with 5,000 and 1,000 with 15; the longest block of the page counts.
     const many = Array.from({ length: MANY_ROWS }, (unused, row) => row + ',' +
       (row % 4 === 0 ? 'The same words' : 'Item ' + String((row * 7919) % 1000).padStart(4, '0').split('').map((digit) => 'abcdefghij'[digit].repeat(4)).join('')) +

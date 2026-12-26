@@ -3790,7 +3790,7 @@
               <div class="form-check">
                 <input class="form-check-input" type="radio" name="find-duplicates-match" id="find-duplicates-match-loose" value="loose" aria-describedby="find-duplicates-loose-hint" autocomplete="off">
                 <label class="form-check-label" for="find-duplicates-match-loose">Also names with a typing error</label>
-                <p class="form-text mt-0 mb-0" id="find-duplicates-loose-hint">This also joins more texts that are really different, such as Maria Silva and Mario Silva.</p>
+                <p class="form-text mt-0 mb-0" id="find-duplicates-loose-hint">This also joins more texts that are really different, such as Maria Silva and Mario Silva. Numbers may differ too, so do not use it for codes.</p>
               </div>
               <div class="form-check"><input class="form-check-input" type="radio" name="find-duplicates-match" id="find-duplicates-match-same" value="same" autocomplete="off"><label class="form-check-label" for="find-duplicates-match-same">The same text, ignoring capitals and punctuation</label></div>
             </fieldset>
@@ -3827,7 +3827,7 @@
                 <p class="result-detail" id="find-duplicates-result-detail"></p>
                 <p id="find-duplicates-none" hidden></p>
                 <div id="find-duplicates-found">
-                  <p class="form-text">Look at each group before you remove anything. Texts that differ only in a number can look nearly the same, and a typing error in a short name can be missed.</p>
+                  <p class="form-text">Look at each group before you remove anything. A typing error in a short name can be missed.</p>
                   <div class="find-duplicates-tools">
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="find-duplicates-tick-repeats">Tick all exact repeats</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="find-duplicates-clear">Clear all ticks</button>
@@ -3928,11 +3928,15 @@
             <hr>
             <fieldset class="mb-3">
               <legend class="form-label">Which keys belong together</legend>
-              <div class="form-check"><input class="form-check-input" type="radio" name="match-tables-match" id="match-tables-match-near" value="near" checked autocomplete="off"><label class="form-check-label" for="match-tables-match-near">Nearly the same text</label></div>
+              <div class="form-check">
+                <input class="form-check-input" type="radio" name="match-tables-match" id="match-tables-match-near" value="near" checked aria-describedby="match-tables-near-text-hint" autocomplete="off">
+                <label class="form-check-label" for="match-tables-match-near">Nearly the same text</label>
+                <p class="form-text mt-0 mb-0" id="match-tables-near-text-hint">Keys with different numbers are never similar here.</p>
+              </div>
               <div class="form-check">
                 <input class="form-check-input" type="radio" name="match-tables-match" id="match-tables-match-loose" value="loose" aria-describedby="match-tables-loose-hint" autocomplete="off">
                 <label class="form-check-label" for="match-tables-match-loose">Also names with a typing error</label>
-                <p class="form-text mt-0 mb-0" id="match-tables-loose-hint">This also matches more names that are really different, such as Maria Silva and Mario Silva.</p>
+                <p class="form-text mt-0 mb-0" id="match-tables-loose-hint">This also matches more names that are really different, such as Maria Silva and Mario Silva. Numbers may differ too, so do not use it for codes.</p>
               </div>
               <div class="form-check">
                 <input class="form-check-input" type="radio" name="match-tables-match" id="match-tables-match-same" value="same" aria-describedby="match-tables-same-text-hint" autocomplete="off">
@@ -3978,8 +3982,9 @@
                     <input type="radio" class="btn-check" name="match-tables-kind" id="match-tables-kind-near" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="match-tables-kind-near">Similar <span id="match-tables-count-near"></span></label>
                     <input type="radio" class="btn-check" name="match-tables-kind" id="match-tables-kind-none" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="match-tables-kind-none">Not found <span id="match-tables-count-none"></span></label>
                     <input type="radio" class="btn-check" name="match-tables-kind" id="match-tables-kind-same" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="match-tables-kind-same">Exact <span id="match-tables-count-same"></span></label>
+                    <input type="radio" class="btn-check" name="match-tables-kind" id="match-tables-kind-unused" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="match-tables-kind-unused">Not used <span id="match-tables-count-unused"></span></label>
                   </div>
-                  <p class="form-text mt-0 mb-2" id="match-tables-near-hint">Look at each pair and tick Reject when the two are not the same. Codes and texts that differ only in a number can look similar.</p>
+                  <p class="form-text mt-0 mb-2" id="match-tables-near-hint">Look at each pair and tick Reject when the two are not the same.</p>
                   <p class="form-text mt-0 mb-2" id="match-tables-same-hint" hidden>Exact ignores capitals and, in keys of 8 or more letters and digits, punctuation.</p>
                   <div class="classifiers-table-box text-job-table-box match-tables-box" id="match-tables-box" tabindex="0" role="region" aria-labelledby="match-tables-result-heading">
                     <ul class="find-duplicates-members" id="match-tables-rows"></ul>
@@ -3993,9 +3998,10 @@
                 <p class="mb-0" id="match-tables-rejected" role="status"></p>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="match-tables-save" aria-describedby="match-tables-rejected match-tables-source-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="match-tables-save-unused"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save the rows not used</button>
                   <button type="button" class="btn btn-outline-secondary" id="match-tables-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
-                <p class="result-note" id="match-tables-save-note"><span id="match-tables-source-note"></span> The added columns are empty in a row that was not found, has no key or is rejected. A text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula. The ticks count only for Save CSV on this screen: a save from Results has every match. A reload loses the ticks.</p>
+                <p class="result-note" id="match-tables-save-note"><span id="match-tables-source-note"></span> The columns of the second table are empty in a row that was not found, has no key or is rejected; Match says which. A text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula. The ticks count only on this screen: a save from Results has every match. A reload loses the ticks.</p>
                 <p class="result-note" id="match-tables-keep-note"></p>
               </div>
             </div>

@@ -1080,8 +1080,9 @@ network that was measured makes the forecast; it is not trained again on the new
 `TWebUIFindDuplicatesJob`. `TWebUIDuplicateFinder` takes the rows in their order. A dictionary finds equal texts first.
 Any other text of at least 8 characters gets the set of its trigrams and a MinHash signature of 128 values. Rows that
 share a band of the signature (32 bands of 4 values for `near`, 64 of 2 for `loose`) are compared by their exact share of
-common trigrams. Only the first rows of groups enter the bands, so groups do not chain, and at most 100 per band value;
-more look-alike rows can hide a near match. `TNeuralMinHasher.ComputeSignature` runs once per trigram, and the smallest
+common trigrams. For `near` they also need equal `NumbersOf`, whose hash is part of each band value, so rows with other
+numbers share none. Only the first rows of groups enter the bands, so groups do not chain, and at most 100 per band value;
+more look-alike rows, for `near` with the same numbers, can hide a similar one. `TNeuralMinHasher.ComputeSignature` runs once per trigram, and the smallest
 value at each position is the signature of the row: the same as hashing the whole row, without computing repeated
 trigrams again. It gets trigrams with `_` for a space and no punctuation, because `Shingle` splits at spaces and treats
 quotes specially. The finder keeps at most 100,000 trigram signatures (100 MB). The job holds the rows as JSON text and
