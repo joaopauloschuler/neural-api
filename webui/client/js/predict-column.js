@@ -61,7 +61,15 @@
     onReading: function () { job.renderForm(); },
     onTable: takeColumns,
     markedColumnNote: function (columnPos) { return columnPos === trainingTarget ? 'This column is predicted' : ''; },
-    onChange: renderTarget
+    onChange: renderTarget,
+    // With the panel for another file open, a paste must not replace the file for the training.
+    takePasted: function (files) {
+      var isForFill = fillPanel.offsetParent !== null;
+      if (isForFill) {
+        takeFillFiles(files);
+      }
+      return isForFill;
+    }
   });
 
   var job = webui.tableJob.create('predict-column', {

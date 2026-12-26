@@ -169,13 +169,16 @@
   }
 
   // Copied cells as the text of a .tsv file. Every field has quotes, so that a comma in the first row does not become the
-  // separator; the empty rows at both ends are empty lines, which the reader of the file leaves out.
+  // separator; empty rows at both ends are empty lines, which the reader of the file leaves out. null for a single cell.
   function tsvOfCopied(text) {
     var rows = parseCopied(text);
     function hasText(row) { return row.some(function (cell) { return cell.trim(); }); }
     var firstPos = rows.findIndex(hasText);
     while (rows.length > 0 && !hasText(rows[rows.length - 1])) {
       rows.pop();
+    }
+    if (rows.length === 1 && rows[0].length === 1) {
+      return null;
     }
     return rows.map(function (row, rowPos) {
       return rowPos < firstPos ? '' : row.map(function (cell) { return '"' + cell.replace(/"/g, '""') + '"'; }).join('\t');

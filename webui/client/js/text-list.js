@@ -148,8 +148,8 @@
     }));
   }
 
-  // Resolves {name (shownName of chosen, if it has one), rows, isTable, separator of a table, columnCount (filledColumnCount; a row can have more cells),
-  // skippedLineCount, the empty lines before the first row of a table}, for an Excel file also what readWorkbook adds;
+  // Resolves {name (shownName of chosen, if it has one), rows, isTable, separator of a table, columnCount (filledColumnCount;
+  // a row can have more cells), skippedLineCount, the empty lines before the first row of a table}, for an Excel file also what readWorkbook adds;
   // rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse; the rows of an Excel file have them always.
   // refuse(file), if given, throws for a sheet that the screen cannot use, so that the next one is tried; not called for other files.
   function readFile(chosen, keepsEmptyRows, refuse) {

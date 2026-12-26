@@ -65,6 +65,16 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     // The predictor fills another file and answers for one row.
     await page.setInputFiles(PREFIX + 'fill-file', csvFile('more.csv', ['Colour,Weight', 'red,1', 'blue,2']));
     await waitText('fill-name', 'more.csv');
+    // Cells pasted while the panel is open go to it, not to the file for the training.
+    await page.evaluate((cells) => {
+      const data = new DataTransfer();
+      data.setData('text/plain', cells);
+      document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    }, 'Colour\tWeight\nred\t1\n');
+    await waitText('fill-name', 'Pasted table');
+    assert.strictEqual(await textOf('file-name'), 'sizes.csv');
+    await page.setInputFiles(PREFIX + 'fill-file', csvFile('more.csv', ['Colour,Weight', 'red,1', 'blue,2']));
+    await waitText('fill-name', 'more.csv');
     await run(el('fill-submit'));
     assert.strictEqual(await textOf('predictor'), 'Filled with the predictor of sizes.csv. The figures are those of that predictor, ' +
       'measured when it was trained.');

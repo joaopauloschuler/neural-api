@@ -121,22 +121,29 @@
     });
   }
 
-  // Cells copied in a spreadsheet and pasted on the shown screen, outside its text boxes and while no job runs there, go to
-  // takeFiles([file]) as a .tsv file. The picture of the cells that Excel copies too is not used.
+  // Two or more cells copied in a spreadsheet and pasted on the shown screen, outside its text boxes, go to takeFiles([file])
+  // as a .tsv file; while a job runs there, the error line of the file says to wait.
   function wireTablePaste(screen, takeFiles) {
     document.addEventListener('paste', function (event) {
       var target = event.target;
       var isTextTarget = target.isContentEditable || target.tagName === 'TEXTAREA' ||
         (target.tagName === 'INPUT' && !/^(checkbox|radio|button|file)$/.test(target.type));
       if (event.defaultPrevented || !event.clipboardData || screen.hidden || isTextTarget ||
-          screen.getAttribute('data-screen-state') === 'generating' ||
           document.querySelector('.modal.show, .offcanvas.show, dialog[open]')) {
         return;
       }
       var text = event.clipboardData.getData('text/plain');
-      if (/\t|[\r\n][^\r\n]/.test(text)) {
-        event.preventDefault();
-        var file = new File([webui.csvFile.tsvOfCopied(text)], 'Pasted table.tsv', { type: 'text/tab-separated-values' });
+      // A spreadsheet also copies its cells as an HTML table, which tells one column from the lines of an ordinary text.
+      var areCells = text.indexOf('\t') >= 0 || /<table[\s>]/i.test(event.clipboardData.getData('text/html'));
+      var tsv = areCells ? webui.csvFile.tsvOfCopied(text) : null;
+      if (tsv === null) {
+        return;
+      }
+      event.preventDefault();
+      if (screen.getAttribute('data-screen-state') === 'generating') {
+        webui.setAlertText(screen.querySelector('[id$="-file-error"]'), 'Wait until the job has ended, then paste the cells again.');
+      } else {
+        var file = new File([tsv], 'Pasted table.tsv', { type: 'text/tab-separated-values' });
         file.shownName = 'Pasted table';
         takeFiles([file]);
       }

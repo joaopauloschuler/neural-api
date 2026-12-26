@@ -28,9 +28,10 @@ const CELLS = 'Name\tPrice\r\n"two\nlines"\t1,5\r\nMary, Ann\t2,25\r\n';
       document.getElementById(elementId).textContent.includes(wanted), [id, text], { timeout: 10000 });
 
     // Pastes on selector, as Excel does with a picture of the cells; whether the page took it. state: of the screen meanwhile.
-    const paste = (text, selector = 'body', state = '') => page.evaluate(([pasted, target, screenState]) => {
+    const paste = (text, selector = 'body', state = '', html = '<table></table>') => page.evaluate(([pasted, target, screenState, pastedHtml]) => {
       const data = new DataTransfer();
       data.setData('text/plain', pasted);
+      data.setData('text/html', pastedHtml);
       data.items.add(new File(['x'], 'image.png', { type: 'image/png' }));
       const screen = document.querySelector('.screen:not([hidden])');
       const stateBefore = screen.dataset.screenState;
@@ -39,7 +40,7 @@ const CELLS = 'Name\tPrice\r\n"two\nlines"\t1,5\r\nMary, Ann\t2,25\r\n';
         new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
       screen.dataset.screenState = stateBefore;
       return isTaken;
-    }, [text, selector, state]);
+    }, [text, selector, state, html]);
 
     // A new page, so that no table is left from before.
     async function open(screen) {
@@ -56,13 +57,18 @@ const CELLS = 'Name\tPrice\r\n"two\nlines"\t1,5\r\nMary, Ann\t2,25\r\n';
         ? 'Or copy cells in your spreadsheet, click outside the text box and press Ctrl+V.'
         : 'Or copy cells in your spreadsheet and press Ctrl+V here.');
       assert(!await paste('one cell\r\n'), 'a single cell');
-      assert(!await paste(CELLS, 'body', 'generating'), 'during a job');
+      assert(!await paste('"one cell\nof two lines"\r\n'), 'a single cell of two lines');
+      assert(!await paste('Dear Ann,\nsee you soon.\n', 'body', '', '<p>Dear Ann,</p>'), 'an ordinary text');
+      await paste(CELLS, 'body', 'generating');
+      await waitText(prefix + '-file-error', 'Wait until the job has ended, then paste the cells again.');
+      assert.strictEqual(await textOf(prefix + '-file-name'), '', 'during a job');
       if (isTextList) {
         assert(!await paste(CELLS, '#' + prefix + '-input'), 'in the text box');
       }
       assert(await paste(CELLS), screen);
       await waitText(prefix + '-file-name', 'Pasted table');
       assert.strictEqual(await textOf(prefix + '-file-name'), 'Pasted table');
+      assert.strictEqual(await textOf(prefix + '-file-error'), '');
       if (isTextList) {
         assert.strictEqual(await textOf(prefix + '-count'), '2 texts');
         assert.deepStrictEqual(await page.locator('#' + prefix + '-preview li').allTextContents(), ['two\nlines', 'Mary, Ann']);

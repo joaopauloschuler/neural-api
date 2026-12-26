@@ -292,6 +292,14 @@ function textOf(row) {
     const more = Array.from({ length: 30 }, (unused, row) => ['a remark that is longer than every text as long as it can be and then some more ' + row,
       row === 2 ? ' ' : textOf(900 + row), row < 2 ? 'My own' : '']);
     const moreFile = csvFile('more.csv', ['Remark,Mail,Topic'].concat(more.map((row) => row.join(','))));
+    // Cells pasted while the panel is open go to it, not to the form.
+    await page.evaluate((cells) => {
+      const data = new DataTransfer();
+      data.setData('text/plain', cells);
+      document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    }, 'Mail\tTopic\na parcel\t\n');
+    await waitText('fill-file-name', 'Pasted table');
+    assert.strictEqual(await shownText('file-name'), '');
     // Dropped on the panel, the file is not taken by the form.
     await el('fill-drop').evaluate((drop, lines) => {
       const data = new DataTransfer();

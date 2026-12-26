@@ -608,7 +608,10 @@
 
   // ---------------------------------------------------------------- start
 
-  webui.fileChoice.wireTablePaste(screen, file.takeFiles);
+  // With the panel for another file open, a paste must not replace the file of the form.
+  webui.fileChoice.wireTablePaste(screen, function (files) {
+    (fillPanel.offsetParent ? fillFile : file).takeFiles(files);
+  });
   labelSelect.addEventListener('change', function () {
     isLabelByUser = true;
     chooseColumns();

@@ -228,7 +228,11 @@
     }, function (event) {
       takeFiles(Array.from(event.dataTransfer.files));
     });
-    webui.fileChoice.wireTablePaste(screen, takeFiles);
+    webui.fileChoice.wireTablePaste(screen, function (files) {
+      if (!options.takePasted || !options.takePasted(files)) {
+        takeFiles(files);
+      }
+    });
     sheetSelect.addEventListener('change', function () {
       takeRead(file.readSheet(Number(sheetSelect.value)));
     });

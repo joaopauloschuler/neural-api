@@ -2388,8 +2388,9 @@ Without `onRefusedDrop` the browser handles rejected drops.
 handler of file choices and Home.
 `webui.fileChoice.wireTablePaste(screen, takeFiles)` is the paste handler of the screens that take a CSV or Excel file. Cells copied
 in a spreadsheet go to `takeFiles` as `Pasted table.tsv`, made by `webui.csvFile.tsvOfCopied`, with the `shownName` that `readFile` gives
-as the name. It leaves alone a text without a tab or an inner line break, a paste into a text box, and any paste while the screen is
-hidden or `generating` or a dialog or panel is open.
+as the name. It leaves alone a single cell, a text that has no tab and comes without an HTML table (ordinary lines), a paste into a
+text box, and any paste while the screen is hidden or a dialog or side panel is open. While the screen is `generating`, it only
+writes into the first `-file-error` of the screen that the user has to wait.
 `webui.fileChoice.uploadBlob(uploadPath, blob)` posts a file for a named run and tries
 again up to 5 times, 1 s apart, while the server answers `busy`.
 `webui.fileChoice.displayName(fileName)`
