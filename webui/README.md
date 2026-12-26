@@ -87,21 +87,21 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   So does a subtitle file (SRT or VTT) that you choose or drop, with the same limit; most films are longer, so split their files.
   A TXT file fills the text box. The translation can be wrong, so check
   it. A long text can take more than a minute on the CPU; the page shows the sentence it is at, and Stop ends it.
-- **Sort Texts**: a chat model puts each text of a list (up to 500, typed, pasted or from a CSV or text file) into one
+- **Sort Texts**: a chat model puts each text of a list (up to 500, typed, pasted or from a CSV, Excel or text file) into one
   of your 2 to 26 categories, for example customer messages into praise, complaint and question. The table shows how
   clearly the model preferred the category, can show only the unsure rows, and is saved as a CSV file. The answers are
   guesses, so check them. You can correct a category, bring the
-  model's answer back and use the categories again for a new list. For a CSV file, here and in Make a Table from Texts, the saved file can keep
+  model's answer back and use the categories again for a new list. For a CSV or Excel file, here and in Make a Table from Texts, the saved file can keep
   your other columns; they are then stored on the server with the table. The tables stay on the server: open, rename, keep or delete them there or in Results.
 - **Make a Table from Texts**: a chat model reads each text of a list (up to 500) and fills in one row of your own columns:
   text, number, yes or no, or one of your choices, for example the product and the price of each message. The rows appear
   while it works; save the table as a CSV file. The answers are guesses, so check them. You can correct each cell and use the columns again;
   the tables stay on the server, as those of Sort Texts do.
-- **Predict a Column**: a small network learns from the rows of a CSV file (50 to 20,000) whose cell of one column is
+- **Predict a Column**: a small network learns from the rows of a CSV or Excel (.xlsx) file (50 to 20,000) whose cell of one column is
   filled, then fills the empty cells: a number, or one of up to 50 categories. It says how often it was right on rows it
   had not seen, next to always giving the same answer, and says so when it is no better. The predictions are guesses, so check them. Save the
   filled file as CSV, use the same predictor for another file, or type values and see what it answers. It needs no download; the tables stay on the server, as those of Sort Texts do.
-- **Forecast a Column**: a small network continues a number column of a CSV file with one row per day, month or other step
+- **Forecast a Column**: a small network continues a number column of a CSV or Excel (.xlsx) file with one row per day, month or other step
   (100 to 20,000 rows), up to 200 rows ahead, with the dates of the new rows and a likely range. It says how far off it was on the newest
   rows, which it had not seen, next to repeating the last value or the last season; when it is no better, the forecast is that simple
   repetition. Save the history and the forecast as CSV. It needs no download; the tables stay on the server, as those of Sort Texts do.

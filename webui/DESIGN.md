@@ -53,6 +53,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
+| `client/js/xlsx-file.js` | Excel files read in the page, for the four screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
 | `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Make a Table from Texts, Predict a Column and Forecast a Column, and read in the page, for the last four; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
@@ -1386,9 +1387,10 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | Element | Shows / sends |
 | --- | --- |
 | `#sort-texts-input`, `#sort-texts-count` | "Texts, one per line"; "340 texts", blank lines not counted |
-| `#sort-texts-file-choose` | "Load a CSV or text file"; a file dropped on the screen does the same. The file takes the place of the text box: its name, for a CSV file "Column with the texts" (first the column with the longest texts) and "The first line has the column names", the first 3 texts, how many rows without a text are left out (with the other columns kept: "2 rows without a text get no answer; they stay in the saved CSV file."), and a warning when a row has more columns than the first line. "Type texts instead" brings the text box back with its text |
-| `#sort-texts-keep-columns` | "Keep the other columns", on at first; only for a CSV file with 2 or more columns: "The saved CSV file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them." A file that is too large is a submit reason: "This file has 80 columns; up to 50 can be kept. Turn off Keep the other columns, or remove some in the file." |
-| `#sort-texts-file-error` | "This file is not UTF-8 text. Save it as CSV UTF-8 and try again." or "This file has 20,000 columns; up to 16,384 can be read. Remove some in the file."; the texts from before stay |
+| `#sort-texts-file-choose` | "Load a CSV, Excel or text file"; a file dropped on the screen does the same. The file takes the place of the text box: its name, for a CSV or Excel file "Column with the texts" (first the column with the longest texts) and "The first line has the column names", the first 3 texts, how many rows without a text are left out (with the other columns kept: "2 rows without a text get no answer; they stay in the saved CSV file."), and a warning when a row has more columns than the first line. "Type texts instead" brings the text box back with its text |
+| `#sort-texts-sheet` | "Sheet", only for an Excel file with two or more: its sheets, without the hidden ones, at first the first one with a text. A change takes the texts of that sheet; an empty one is refused: "The sheet "Notes" is empty. Choose another sheet." |
+| `#sort-texts-keep-columns` | "Keep the other columns", on at first; only for a CSV or Excel file with 2 or more columns: "The saved CSV file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them." A file that is too large is a submit reason: "This file has 80 columns; up to 50 can be kept. Turn off Keep the other columns, or remove some in the file." |
+| `#sort-texts-file-error` | "This file is not UTF-8 text. Save it as CSV UTF-8 and try again." or "This file has 20,000 columns; up to 16,384 can be read. Remove some in the file."; for an Excel file "This is an old Excel file (.xls). …", "This Excel file is protected with a password. …", "… could not be read. It may be damaged. …" or "… is too large when unpacked. …"; the texts from before stay. While a file or sheet is read, the submit reason is "Reading the file…" |
 | `#sort-texts-categories` | Rows of "Name" and "Description (optional)". "Remove" (a cross) shows from three rows on; "Add category" stops at the most the server takes |
 | `#sort-texts-checkpoint-choice` | The model, the same choice as in Chat |
 | `#sort-texts-careful` | "More careful": "Reads each text once per category, with the categories in another order each time. Takes about 6 times as long.", with the number of categories |
@@ -1428,16 +1430,17 @@ with the prefix `text-table`.
 
 ## Predict a Column (`#screen-predict-column`)
 
-A small network learns from the rows of a CSV file whose cell of one column is filled, and fills the empty ones
+A small network learns from the rows of a CSV or Excel file whose cell of one column is filled, and fills the empty ones
 ([`docs/API.md`](docs/API.md#predict-a-column)). It needs no model from Models. Navigation link "Predict" after "Table";
 Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the saved tables work as in
 [Sort Texts](#sort-texts-screen-sort-texts), with the prefix `predict-column`; a cell cannot be corrected, and Stop keeps nothing.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#predict-column-drop` | "Drop a CSV file here."; with a file its name, "200 rows, 6 columns" and "Choose another CSV file". `#predict-column-file-error`: "This is not a CSV file. …", "A table can have up to 50 columns. This file has 60. Remove some in the file." and the sentences of Sort Texts; the file chosen before stays. Empty columns at the end do not count |
+| `#predict-column-drop` | "Drop a CSV or Excel file here."; with a file its name, "200 rows, 6 columns" and "Choose another CSV or Excel file". `#predict-column-file-error`: "This is not a CSV or Excel file. …", "A table can have up to 50 columns. This file has 60. Remove some in the file." and the sentences of Sort Texts; the file chosen before stays. Empty columns at the end do not count |
+| `#predict-column-sheet` | "Sheet", as in Sort Texts; a change reads the columns again |
 | `#predict-column-header` | "The first line has the column names". `#predict-column-file-note` tells about empty rows left out, changed names ("Column 3", "Price (2)") and rows longer than the first line |
-| `#predict-column-decimal` | "Decimal mark", "Point (3.5)" or "Comma (3,5)", for the whole file; only when a number has one. The page chooses the mark that fits the file. Its note tells how a number such as 1,234 is read when the file leaves that open |
+| `#predict-column-decimal` | "Decimal mark", "Point (3.5)" or "Comma (3,5)", for the whole file; only when a number has one, and never for an Excel file. The page chooses the mark that fits the file. Its note tells how a number such as 1,234 is read when the file leaves that open |
 | `#predict-column-columns` | Per column the name, three examples, a type and a note. Types: "Number" when every filled cell is one, "Category" up to 50 values, "Leave out" with "Too many different values", "Looks like a row number or name", "The same value in every row", "Every cell is empty" or, for the column "Predicted" of a saved CSV file, "Tells which cells were predicted before". The user can change each |
 | `#predict-column-target` | "Column to predict": first the one with the most empty cells. `#predict-column-plan`: "Learns from 171 rows and fills 29 empty cells." |
 | `#predict-column-submit`, `-submit-reason` | "Start"; the reason names the first thing the server would refuse |
@@ -1449,7 +1452,7 @@ Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the s
 | `#predict-column-left-out` | "Never predicted, because fewer than 5 rows have them: …" |
 | `#predict-column-rows` | At most 200 rows, the filled ones first: the row number, counted from 1 without the column names, the predicted column with the word "Predicted", the confidence of a category, the other columns |
 | `#predict-column-save` | "Save CSV": every row and a column "Predicted" (Yes or No); `customers-filled.csv` without a user's name |
-| `#predict-column-fill-choose`, `#predict-column-fill` | "Fill another CSV file…", on a table with its predictor: the file, its decimal mark, "Fill" and "Cancel". The columns are found by name: "This file has no column "Age". The predictor needs it under the same name." A refused file leaves the one before |
+| `#predict-column-fill-choose`, `#predict-column-fill` | "Fill another CSV or Excel file…", on a table with its predictor: the file, its sheet, its decimal mark, "Fill" and "Cancel". The columns are found by name: "This file has no column "Age". The predictor needs it under the same name." A refused file leaves the one before |
 | `#predict-column-try-open`, `#predict-column-try` | "Try your own values", on a table with its predictor: opens a form with one field per column the predictor reads, filled from row 1; "Fill from row" takes another. A category is a list of the values it knows, with "– (empty)" and "Another value" |
 | `#predict-column-try-fields` | Under a field a note, which does not stop "Predict": "The table has numbers from 0 to 100. The answer may be wrong for 150.", "Every larger number gives the same answer.", "The predictor has not learned “green”, so this tells it nothing.", "Never empty in the rows the predictor learned from, so an empty field tells it nothing.". Only a wrong number stops it |
 | `#predict-column-try-answer` | "Stayed: **Yes**", the confidence of a category, how good the predictor is and which fields have notes. When it is no better than always the same answer, that sentence comes first. After a change: "The values have changed since this answer." |
@@ -1458,9 +1461,9 @@ Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the s
 
 ## Forecast a Column (`#screen-forecast`)
 
-Continues the numbers of one column of a CSV file, one row per step of time
+Continues the numbers of one column of a CSV or Excel file, one row per step of time
 ([`docs/API.md`](docs/API.md#forecast-a-column)). It needs no model from Models. Navigation link "Forecast" after "Predict";
-Home tile `#home-tile-forecast`, always "Ready". The file, its header line, its decimal mark, Stop, the error and the saved tables
+Home tile `#home-tile-forecast`, always "Ready". The file, its sheet, its header line, its decimal mark, Stop, the error and the saved tables
 work as in [Predict a Column](#predict-a-column-screen-predict-column), with the prefix `forecast`.
 
 | Element | Shows / sends |

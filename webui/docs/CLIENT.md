@@ -41,6 +41,7 @@ folder.
 - [Transcribe](#transcribe)
 - [Translate](#translate)
 - [Sort Texts](#sort-texts)
+  - [Excel files](#excel-files)
 - [Make a Table from Texts](#make-a-table-from-texts)
 - [Predict a Column](#predict-a-column)
   - [CSV tables](#csv-tables)
@@ -1729,7 +1730,8 @@ rest is `webui.textJob` below. It is not a shared task screen, because a stopped
 
 `client/js/text-list.js`: `webui.textList.create(prefix, {screen, onChange, doneWord, smallerHint})` drives the elements
 `#<prefix>-input`, `-file`, `-column` and so on. `texts()` are the lines of the box or the column of the file, blank ones left
-out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, any other file by its lines, up to 20 MB.
+out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, a `.xlsx` or `.xlsm` file as an [Excel file](#excel-files), any
+other file by its lines, up to 20 MB. While a file or a sheet is read, `problem` gives "Reading the file…".
 `readFile` gives its `columnCount` up to the last column with a cell that is not blank, also in the first row, so a column with
 only a name counts; the rows can have blank cells behind it. It refuses a table of more than 16,384 columns. `webui.textList.readText(file, maxMegabytes, formatName)` is the size and UTF-8 check alone,
 also for Translate. `problem(limits)`
@@ -1737,6 +1739,24 @@ is the submit reason about the texts. The owner calls `update()` once at the sta
 
 With "Keep the other columns" (`#<prefix>-keep-columns`, for a table of 2 or more columns) `source()` is the whole file, without empty columns at its end, as
 [`API.md`](API.md#source-of-a-list) describes it, else `null`; its cells are not trimmed. `problem(limits)` then also has the limits of the source.
+
+### Excel files
+
+`client/js/xlsx-file.js` (`webui.xlsxFile`, loaded before `text-list.js`) reads the ZIP file and its XML without a library.
+`read(bytes)` promises `{sheets: [{name, isHidden}], rowsOf(sheetPos)}`, the worksheets only; `rowsOf` promises the cells as texts.
+
+- **Limits**: 64 MB unpacked per part, 100 MB for the shared parts and one sheet, 1,000,000 filled cells, 20,000,000 cells for the
+  filled rows times the width. The unpacked bytes are counted; the size that the file states is not used.
+- **XML**: `scan` goes through the text of a part, compares names without their prefix, refuses `<!DOCTYPE` and lets the page react every 40 ms.
+- **Cells**: numbers with 15 digits and a decimal point; `TRUE`, `FALSE`; errors such as `#N/A`; the stored result of a formula, empty without
+  one. The number format of the style (`dateKindOf`) decides whether a number is written as `2024-01-31`, `2024-01-31 14:05:00` or
+  `14:05:00`, so every date of a column looks the same. Elapsed time (`[h]:mm`) stays a number of days.
+- **Refusals** are the sentences at the top of the script; any other error means a damaged file.
+
+`readFile` gives such a file as a table with `decimalMark` `.`, `sheets`, `sheetPos` and `readSheet(sheetPos)`, which promises the same file with
+another sheet. Hidden sheets are left out unless there is no other. The first sheet with a text is chosen. Empty rows between others stay.
+`drawSheets(prefix, file)` fills `#<prefix>-sheet` and hides its box for fewer than two sheets. A sheet that is refused leaves the one before, and
+the screens drop a sheet or file read before the last choice.
 
 ### Text job
 
@@ -1825,7 +1845,7 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
 - **Too many columns**: `takeFiles` of both screens and `takeFillFiles` refuse a file by its `columnCount` before `create`: above
   `max_columns` of the server (50 until it is read) in Predict a Column, above 1,000 in Forecast a Column. The file chosen before stays.
   A fill file also keeps an empty column at its end that the predictor needs as "Column 3".
-- `decimalOf(table, columnPositions, separator)`: the mark for the whole file. Columns, then cells, such as 3.5 or 1.234,5 decide;
+- `decimalOf(table, columnPositions, file)`: the mark for the whole file. An Excel file has its `decimalMark`, `isFixed`, and `renderDecimal` hides the choice. Columns, then cells, such as 3.5 or 1.234,5 decide;
   1,234 alone decides nothing, and then a file with ";" between its fields has the comma. `decimalNote` is the sentence about it.
 - `describeColumn`: the suggested type and note of a column for one mark.
 - `datesOf(cells)`: null for cells that are not all dates in one format, else their order and, with an equal step in time or months,

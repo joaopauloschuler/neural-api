@@ -12,6 +12,7 @@ are relative to the `webui/` folder.
 - [Request checks](#request-checks)
 - [Response headers](#response-headers)
 - [Files served](#files-served)
+- [Excel files](#excel-files)
 - [Uploaded images](#uploaded-images)
 - [Uploaded sounds](#uploaded-sounds)
 - [Datasets](#datasets)
@@ -175,6 +176,12 @@ fcl-web's `fpwebfile` is not used: it serves one root from a class variable,
 answers only GET, plugs into the `httproute`/module framework instead of
 `TFPHTTPServer.OnRequest`, and takes content types from a `mime.types` file.
 `ServeStaticFile` in `server/uwebuihttp.pas` is the small replacement.
+
+## Excel files
+
+An Excel file chosen for a table never reaches the server: the page unpacks it, up to a 20 MB file, 64 MB per part and 100 MB
+together, counted while it unpacks, and 1,000,000 filled cells, and refuses one with `<!DOCTYPE`
+([`CLIENT.md`](CLIENT.md#excel-files)).
 
 ## Uploaded images
 
