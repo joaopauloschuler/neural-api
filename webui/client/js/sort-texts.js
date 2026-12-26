@@ -7,11 +7,12 @@
   var webui = window.webui;
   var byId = webui.byId;
   var charCount = webui.textList.charCount;
-  var csvText = webui.csvFile.quotedText;
+  var textCell = webui.csvFile.textCell;
+  var plainCell = webui.csvFile.plainCell;
 
   var UNSURE_BELOW = 0.5;
   var TOO_LONG_TEXT = 'Too long for this model';
-  var ANSWER_NAMES = ['Category', 'Confidence (%)', 'Unsure', 'Corrected'];   // of the CSV file
+  var ANSWER_NAMES = ['Category', 'Confidence (%)', 'Unsure', 'Corrected'];   // of the saved file
 
   var categoryList = byId('sort-texts-categories');
   var carefulBox = byId('sort-texts-careful');
@@ -41,7 +42,7 @@
     drawRow: drawRow,
     cell: categoryCell,
     reuse: reuseCategories,
-    csvLines: csvLines,
+    savedRows: savedRows,
     csvName: 'sorted-texts'
   });
   var categories = webui.textJob.createEntries({
@@ -230,14 +231,15 @@
     job.keptTable.updateTabStop();
   }
 
-  function csvLines(table) {
-    function answerFields(row) {
-      return [csvText(categoryText(row, table)), hasConfidence(row) ? percentOf(row) : '',
-        isUnsure(row) ? 'Yes' : 'No', isCorrected(row) ? 'Yes' : 'No'];
+  function savedRows(table) {
+    function answerCells(row) {
+      return [textCell(categoryText(row, table)),
+        hasConfidence(row) ? webui.csvFile.numberCell(String(percentOf(row)), percentOf(row)) : plainCell(''),
+        plainCell(isUnsure(row) ? 'Yes' : 'No'), plainCell(isCorrected(row) ? 'Yes' : 'No')];
     }
-    return table.source ? webui.textJob.sourceCsvLines(table, ANSWER_NAMES, answerFields)
-      : [['Text'].concat(ANSWER_NAMES).join(',')].concat(table.rows.map(function (row) {
-        return [csvText(row.text)].concat(answerFields(row)).join(',');
+    return table.source ? webui.textJob.sourceSavedRows(table, ANSWER_NAMES, answerCells)
+      : [['Text'].concat(ANSWER_NAMES).map(plainCell)].concat(table.rows.map(function (row) {
+        return [textCell(row.text)].concat(answerCells(row));
       }));
   }
 

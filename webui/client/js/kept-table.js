@@ -1,7 +1,7 @@
 /*
  * kept-table.js -- the saved tables of one output kind (webui.keptTable), for a screen that shows one of them: the list
- * "Saved tables", Save CSV, Rename, Keep and Delete, the correction of its cells (cell-edit.js), its result addresses
- * and its entry for Home and Results.
+ * "Saved tables", Save CSV, Save as Excel, Rename, Keep and Delete, the correction of its cells (cell-edit.js), its result
+ * addresses and its entry for Home and Results.
  * A table the server could not save is listed too, from the rows this page holds. See docs/CLIENT.md "Kept tables".
  */
 (function () {
@@ -12,25 +12,28 @@
   var taskScreen = webui.taskScreen;
 
   var READ_LIMIT = 200; // GET /api/outputs/<kind> limit
-  var GONE_TEXT = 'This table is no longer on the server.';
   // The server's 409 table_changed.
   var CHANGED_TEXT = 'This table was changed somewhere else. It was read again; make your correction once more.';
 
   var LOST_TEXT = 'Another table is shown now. The correction you were typing was not saved.';
 
-  // The elements are #<prefix>-result and so on. options: kind of the outputs; isShown() of the screen; isBusy(), a job
-  // hides the tables; automaticName(info, output) of a table without a user's name; draw(table, canCorrect, isReread,
-  // output), which returns the detail line; heading(isNewest); csvLines(table, output, isFromResults); csvName(output,
-  // isFromResults), without extension, isFromResults being whether the Results screen saves;
-  // deleteText(output); onChange() after a change made here; onListRead(outputs) after each reading.
+  // The elements are #<prefix>-result and so on. options: noun of what is shown, 'table' when left out; kind of the outputs;
+  // isShown() of the screen; isBusy(), a job hides the tables; automaticName(info, output) of a table without a user's name;
+  // draw(table, canCorrect, isReread, output), which returns the detail line; heading(isNewest); savedRows(table, output,
+  // isFromResults), the heading and the rows of cells (webui.csvFile.textCell); csvName(output, isFromResults), without
+  // extension, isFromResults being whether the Results screen saves; deleteText(output); onChange() after a change made here;
+  // onListRead(outputs) after each reading.
   // For tables with cells to correct: drawRow(table, rowPos) draws a corrected row and returns the detail line too;
   // cell(table, rowPos, columnPos) of webui.cellEdit; hasColumns, a correction names its column.
   // With a button of the screen that acts on the drawn table: renderButtons(isLoading), another table is on its way.
   // With a button #<prefix>-reuse: reuse(table) fills the form. For jobs that keep a table the server could not save:
   // readUnsaved(jobId), which promises the table of a job with result.save_error.
   function create(prefix, options) {
+    var noun = options.noun || 'table';
+    var goneText = 'This ' + noun + ' is no longer on the server.';
     var select = byId(prefix + '-saved');
     var saveButton = byId(prefix + '-save');
+    var saveExcelButton = byId(prefix + '-save-excel');
     var removeButton = byId(prefix + '-delete');
     var reuseButton = byId(prefix + '-reuse');
     var keepButton = webui.cloneTemplate('tpl-result-keep');
@@ -54,6 +57,7 @@
     var hasList = false;
     var seenUnsavedJobs = {}; // jobs whose unsaved table is or was in items
     var keepSendingIds = {};
+    var isSavingExcel = false;
     var pageItemCount = 0;
     var shownOptions = '';
     var nameForm = null;
@@ -189,7 +193,7 @@
         if (drawn && items.indexOf(drawn.item) >= 0) {
           choose(drawn.item);
         }
-        problem = error.status === 404 ? GONE_TEXT : error.message;
+        problem = error.status === 404 ? goneText : error.message;
       }
       if (error.status === 404) {
         refresh();
@@ -504,22 +508,51 @@
 
     // The table is gone, with its open field; another one shows, if there is one.
     function showGone() {
-      webui.setAlertText(actionError, GONE_TEXT);
+      webui.setAlertText(actionError, goneText);
       if (document.activeElement === document.body && options.isShown()) {
         (items.length > 0 ? select : byId(prefix + '-heading')).focus();
       }
     }
 
-    // ------------------------------------------------------------ Save CSV, Rename, Keep, Delete
+    // ------------------------------------------------------------ Save CSV, Save as Excel, Rename, Keep, Delete
 
     // isFromResults: also quiet, because Results announces the saves of all ticked results once.
     function saveCsv(table, output, isFromResults) {
-      webui.csvFile.save(options.csvLines(table, output, isFromResults), fileName(output, isFromResults), isFromResults);
+      webui.csvFile.save(webui.csvFile.linesOf(options.savedRows(table, output, isFromResults)),
+        fileName(output, isFromResults, '.csv'), isFromResults);
     }
 
-    function fileName(output, isFromResults) {
+    // The button looks and reads as disabled, but keeps the focus.
+    function setSavingExcel(isSaving) {
+      isSavingExcel = isSaving;
+      saveExcelButton.classList.toggle('disabled', isSaving);
+      saveExcelButton.setAttribute('aria-disabled', String(isSaving));
+    }
+
+    function saveExcel() {
+      var item = drawn.item;
+      if (isSavingExcel) {
+        return;
+      }
+      setSavingExcel(true);
+      webui.setAlertText(actionError, '');
+      webui.xlsxWrite.save(options.savedRows(drawn.table, item.output, false), fileName(item.output, false, '.xlsx')).then(function () {
+        item.isSavedAsFile = true;
+        options.onChange();
+      }, function (error) {
+        if (item === current) {
+          webui.setAlertText(actionError, error.message);
+        } else {
+          webui.announce(error.message);
+        }
+      }).then(function () {
+        setSavingExcel(false);
+      });
+    }
+
+    function fileName(output, isFromResults, extension) {
       var name = options.csvName(output, isFromResults);
-      return (output ? taskScreen.savedBase(output, name) : name) + '.csv';
+      return (output ? taskScreen.savedBase(output, name) : name) + extension;
     }
 
     function saveName(outputId, name) {
@@ -530,7 +563,7 @@
       }, function (error) {
         if (error.status === 404) {
           refresh();
-          throw new Error(GONE_TEXT);
+          throw new Error(goneText);
         }
         throw error;
       });
@@ -556,7 +589,7 @@
         replaceOutputs([changed]);
         webui.announce(changed.kept_by_user ? 'Kept.' : 'No longer kept.');
       }, function (error) {
-        showActionError(output.id, 'Keep was not changed. ' + (error.status === 404 ? GONE_TEXT : error.message), error.code);
+        showActionError(output.id, 'Keep was not changed. ' + (error.status === 404 ? goneText : error.message), error.code);
         if (error.status === 404) {
           refresh();
         }
@@ -566,7 +599,7 @@
     }
 
     function deletionQuestion(output) {
-      return taskScreen.deletionQuestion(output, 'Delete this table?', options.deleteText(output));
+      return taskScreen.deletionQuestion(output, 'Delete this ' + noun + '?', options.deleteText(output));
     }
 
     function deleteCurrent() {
@@ -585,7 +618,7 @@
           }
           webui.announce('Deleted.');
         }, function (error) {
-          showActionError(output.id, 'The table was not deleted. ' + error.message, error.code);
+          showActionError(output.id, 'The ' + noun + ' was not deleted. ' + error.message, error.code);
         });
       });
     }
@@ -613,16 +646,16 @@
     }
 
     function noteText(item) {
-      return item.output ? 'Saved on the server. The newest ' + maxKept + ' tables are kept; Keep protects a table.'
-        : item.reason + (item.isSavedAsFile ? ' You saved it as a CSV file.' : ' Save the CSV file before you close the page.');
+      return item.output ? 'Saved on the server. The newest ' + maxKept + ' ' + noun + 's are kept; Keep protects a ' + noun + '.'
+        : item.reason + (item.isSavedAsFile ? ' You saved it as a file.' : ' Save the ' + noun + ' as a file before you close the page.');
     }
 
     // isTableHidden: the screen shows something else in its place.
     function render(isTableHidden) {
       var item = drawn && items.indexOf(drawn.item) >= 0 ? drawn.item : null;
       renderSelect();
-      webui.setTextIfChanged(linkNotice, !linkedId ? '' : isLinkedMissing ? GONE_TEXT
-        : options.isBusy() ? 'Wait until the running task ends, then open this table again.' : '');
+      webui.setTextIfChanged(linkNotice, !linkedId ? '' : isLinkedMissing ? goneText
+        : options.isBusy() ? 'Wait until the running task ends, then open this ' + noun + ' again.' : '');
       byId(prefix + '-result-body').hidden = !item || Boolean(isTableHidden);
       if (item) {
         webui.setTextIfChanged(byId(prefix + '-result-heading'),
@@ -633,7 +666,7 @@
           button.hidden = !item.output;
         });
         // The buttons act on the chosen table, which is still on its way.
-        [saveButton, reuseButton, nameForm.button, keepButton, removeButton].filter(Boolean).forEach(function (button) {
+        [saveButton, saveExcelButton, reuseButton, nameForm.button, keepButton, removeButton].filter(Boolean).forEach(function (button) {
           button.disabled = item !== current;
         });
         if (options.renderButtons) {
@@ -667,10 +700,12 @@
       keepButton.addEventListener('click', toggleKept);
       removeButton.addEventListener('click', deleteCurrent);
       saveButton.addEventListener('click', function () {
+        webui.setAlertText(actionError, '');
         saveCsv(drawn.table, drawn.item.output, false);
         drawn.item.isSavedAsFile = true;
         options.onChange();
       });
+      saveExcelButton.addEventListener('click', saveExcel);
       if (reuseButton) {
         reuseButton.addEventListener('click', function () {
           options.reuse(drawn.table, reuseButton);
@@ -723,7 +758,7 @@
         thumbnailUrl: function () {
           return '';
         },
-        fileName: function (output) { return fileName(output, true); },
+        fileName: function (output) { return fileName(output, true, '.csv'); },
         saveFile: function (output) {
           return webui.api.get(output.url).then(function (table) {
             saveCsv(table, output, true);

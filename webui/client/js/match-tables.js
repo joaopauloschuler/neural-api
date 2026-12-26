@@ -33,6 +33,7 @@
   // {table, rejected, positions, the rows of each kind, firstRowOf, the earlier row with the key of each repeated row, kind,
   // the one that shows} of the drawn table.
   var shown = null;
+  var usedSide = null;                // the table that was last clicked, focused or filled by a paste
 
   var first = createSide('match-tables-first', 'First table');
   var second = createSide('match-tables-second', 'Second table');
@@ -61,7 +62,7 @@
       },
       draw: drawTable,
       renderButtons: function (isLoading) { webui.setDisabledReason(saveUnusedButton, 'loading', isLoading); },
-      csvLines: csvLines,
+      savedRows: savedRows,
       csvName: function (output) {
         var name = outputSource(output).name;
         return (name ? webui.taskScreen.baseName(name) : 'table') + '-matched';
@@ -102,6 +103,17 @@
     first.render();
     second.render();
     job.renderForm();
+  }
+
+  function noteUsedSide(event) {
+    usedSide = event.target.closest('[id^="match-tables-first-"]') ? first
+      : event.target.closest('[id^="match-tables-second-"]') ? second : usedSide;
+  }
+
+  // Pasted cells go to an empty table, the last used one if it is empty; without one they replace the last used table.
+  function takePasted(files) {
+    usedSide = [usedSide || first, first, second].find(function (side) { return side.isEmpty(); }) || usedSide || second;
+    usedSide.takeFiles(files);
   }
 
   function togetherProblem(limits) {
@@ -252,7 +264,7 @@
     renderUnused();
     byId('match-tables-found').textContent = foundText(info);
     byId('match-tables-repeats').textContent = repeatsText(table);
-    byId('match-tables-source-note').textContent = 'The CSV file has every row and all columns of ' +
+    byId('match-tables-source-note').textContent = 'The saved file has every row and all columns of ' +
       (table.first.name || 'the first table') + ', then the columns of ' + secondName(table) + ', Match and Similarity (%).';
     kind = kind || KINDS.find(function (tried) { return shown.positions[tried].length > 0; });
     byId('match-tables-list').hidden = !kind;
@@ -278,30 +290,29 @@
   // The cells of the columns Match and Similarity (%).
   function matchCells(match, isRejected) {
     return [isRejected ? 'Rejected' : SAVED_KINDS[match.kind],
-      match.kind === 'same' ? '100' : match.kind === 'near' ? String(csvTable.alikePercent(match.similarity)) : ''];
-  }
-
-  function csvLine(cells) {
-    return cells.map(function (cell) { return csvTable.csvField(cell); }).join(',');
+      match.kind === 'same' ? '100' : match.kind === 'near' ? String(csvTable.alikePercent(match.similarity)) : '']
+      .map(function (cell) { return csvTable.fileCell(cell); });
   }
 
   // Every row of the first table, with the cells of its match behind; the ticks do not show in Results, so a save there has
   // every match.
-  function csvLines(table, output, isFromResults) {
+  function savedRows(table, output, isFromResults) {
+    var firstCell = csvTable.fileCellMaker(table.first.rows);
+    var secondCell = csvTable.fileCellMaker(table.second.rows);
     var rejected = (!isFromResults && rejectedByOutput.get(output.id)) || new Set();
     var noCells = table.second.columns.map(function () { return ''; });
-    return [savedNames(table).map(webui.csvFile.quotedText).join(',')].concat(table.first.rows.map(function (row, rowPos) {
+    return [savedNames(table).map(webui.csvFile.textCell)].concat(table.first.rows.map(function (row, rowPos) {
       var match = table.matches[rowPos];
       var isRejected = rejected.has(rowPos);
-      return csvLine(row.concat(match.row === null || isRejected ? noCells : table.second.rows[match.row],
-        matchCells(match, isRejected)));
+      return row.map(firstCell).concat((match.row === null || isRejected ? noCells : table.second.rows[match.row]).map(secondCell),
+        matchCells(match, isRejected));
     }));
   }
 
   function saveUnused() {
     var table = shown.table.second;
     webui.csvFile.save([table.columns.map(webui.csvFile.quotedText).join(',')].concat(shown.positions.unused.map(function (rowPos) {
-      return csvLine(table.rows[rowPos]);
+      return table.rows[rowPos].map(function (cell) { return csvTable.csvField(cell); }).join(',');
     })), (table.name ? webui.taskScreen.baseName(table.name) : 'second-table') + '-not-used.csv');
   }
 
@@ -326,6 +337,9 @@
     item.tabIndex = -1;
     item.focus();
   });
+  screen.addEventListener('pointerdown', noteUsedSide);
+  screen.addEventListener('focusin', noteUsedSide);
+  webui.fileChoice.wireTablePaste(screen, takePasted);
   // A file dropped beside the two tables does not open in place of the page.
   webui.fileChoice.wireFileDrop(screen, screen, function () { return false; }, null, function () {});
 

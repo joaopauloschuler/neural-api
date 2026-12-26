@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Check a Sound, Set the loudness, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Similar Photos, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -42,6 +42,7 @@ folder.
 - [Translate](#translate)
 - [Sort Texts](#sort-texts)
   - [Excel files](#excel-files)
+  - [Excel files written](#excel-files-written)
 - [Make a Table from Texts](#make-a-table-from-texts)
 - [Predict a Column](#predict-a-column)
   - [CSV tables](#csv-tables)
@@ -52,6 +53,7 @@ folder.
 - [Find Duplicates](#find-duplicates)
 - [Match Two Tables](#match-two-tables)
 - [Group Rows](#group-rows)
+- [Find Similar Photos](#find-similar-photos)
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
@@ -222,7 +224,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#similar-photos/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1592,7 +1594,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables and Group Rows use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows and Find Similar Photos use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1777,13 +1779,23 @@ without the columns of the predictor. When none is left, the first refusal is sh
 `drawSheets(prefix, file)` fills `#<prefix>-sheet` and hides its box for fewer than two sheets. A sheet that is refused leaves the one before, and
 the screens drop a sheet or file read before the last choice.
 
+### Excel files written
+
+`client/js/xlsx-write.js`: `webui.xlsxWrite.save(rows, fileName)` saves the rows of a [kept table](#kept-tables) as a workbook with one sheet, "Table",
+and rejects with the sentence to show when a sheet cannot hold them.
+
+- **ZIP file**: the parts are not packed, so the file is several times as large as the CSV file.
+- **Cells**: texts are inline strings, so `=1+1` is no formula and needs no apostrophe. Line ends become LF; characters that XML forbids and
+  halves of surrogate pairs are left out; `_x000D_` is written as `_x005F_x000D_`, which Excel and `xlsx-file.js` read back. Empty cells are not written.
+- **Large tables**: the sheet is made in parts, and the page can react every 40 ms. Until the file is saved, "Save as Excel" has `aria-disabled` and ignores clicks.
+
 ### Text job
 
 `client/js/text-job.js`: `webui.textJob.create(prefix, options)` is the rest of a screen that sends such a list to a chat model
 (`store.selected('chat')`), on the [table job](#table-job). Submit posts the model, the texts, their `source()` and `settings()`; its reason is
 the model's, the texts', then `settingsProblem(limits)`. `words` has the sentences that differ. `draw(table)` draws a table and
-returns its detail line, `csvLines(table)` gives its CSV file; for a table with a `source` it calls
-`webui.textJob.sourceCsvLines(table, newNames, newFields)`, which puts the new columns behind those of the file. `start()`: the screen calls it once, when its own fields are there.
+returns its detail line, `savedRows(table)` gives the rows to save; for a table with a `source` it calls
+`webui.textJob.sourceSavedRows(table, newNames, newCells)`, which puts the new columns behind those of the file. `start()`: the screen calls it once, when its own fields are there.
 
 `webui.textJob.createEntries` keeps the rows of fields (categories, columns): add, remove with the focus on the next row, the
 least and the most. `reuse(items, current, write, opener)` fills them from another table and asks first when they hold other
@@ -1805,7 +1817,7 @@ table. The options are described at `create`.
 ### Kept tables
 
 `client/js/kept-table.js`: `webui.keptTable.create(prefix, options)` shows one of the saved tables of an output `kind` in
-`#<prefix>-result`, with the list `#<prefix>-saved`, Save CSV, Rename, Keep and Delete. The options are described at `create`.
+`#<prefix>-result`, with the list `#<prefix>-saved`, Save CSV, Save as Excel, Rename, Keep and Delete. The options are described at `create`; `noun` is the word for a table in its sentences.
 It is not the shared task screen, because a stopped or failed job also has an output. The screen calls `start()` once,
 `render()` at each drawing, `showJob(job)` at the end of a job and `onRestart()` on `webui:server-restart`.
 
@@ -1829,7 +1841,10 @@ It is not the shared task screen, because a stopped or failed job also has an ou
   the correction was not saved, and `webui.askBeforeUnload` asks while a field is changed.
 - **Not on the server's disk**: an item with `output` null. `readUnsaved` holds the rows of each ended job with
   `result.save_error`, read by the option of the same name; `add(table, reason)` takes rows that only the page has.
-  `webui.askBeforeUnload` asks until such a table is saved as a CSV file.
+  `webui.askBeforeUnload` asks until such a table is saved as a file.
+- **Saved files**: the option `savedRows(table, output, isFromResults)` gives the heading and then the rows as cells `{csv, value}`: the field of the
+  CSV file, and the text or number of the Excel file. `textCell`, `plainCell` and `numberCell` of `webui.csvFile` and `fileCell` of
+  `webui.csvTable` make them, `webui.csvFile.linesOf` joins the CSV lines. Results saves CSV only.
 
 ## Make a Table from Texts
 
@@ -1841,8 +1856,8 @@ It is not the shared task screen, because a stopped or failed job also has an ou
 - **At the end** the saved table takes the place of the live rows at the same scroll position. Until it is read the live rows
   stay.
 - **Without a saved table** (a killed program, or a table the server no longer has) the live rows become a table that only the
-  page has (`addOnlyHere`), so they can still be saved as a CSV file.
-- `cellValue` gives the user's value, else the model's; the table and the CSV file both use it. `webui.cellEdit.numberText` writes a
+  page has (`addOnlyHere`), so they can still be saved as a file.
+- `cellValue` gives the user's value, else the model's; the table and the saved files use it. `webui.cellEdit.numberText` writes a
   number without an exponent.
 
 ## Predict a Column
@@ -1876,6 +1891,9 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
 - `readCsv`, `wireFileInput`, `fileNote`, `renderDecimal`, `amountText` and `addCell` are parts that the screens share.
 
 In the CSV file `csvField(cell, mark)` writes a cell that is a number without the apostrophe of `webui.csvFile.quotedText`.
+`fileCell(cell, mark)` is such a cell for both files of a [kept table](#kept-tables). In the Excel file it is a number when it has at most 15 digits, no leading zero
+or "+", and an exponent only behind a decimal mark or with a minus. `fileCellMaker(rows)` is for a table whose mark nobody chose:
+`decimalOf` finds it, and when it is not certain, a cell with a mark such as `1,234` stays a text.
 
 ### Typed table
 
@@ -1899,7 +1917,7 @@ names, the column that the job reads and `problem(limits)`, the submit reason. T
 - A file read before the last choice is dropped. A file or sheet that is refused leaves the one before.
 - `onChange` runs after each change of the table or the column. The owner sets the columns that the user did not choose
   (`isColumnByUser`, `setColumnPos`), then calls `render()`.
-- `clear()` forgets the file, and one that is on its way. A file dropped on a drop area inside another one goes to the inner one only
+- `takeFiles(files)` reads a file as if it was dropped. `clear()` forgets the file, and one that is on its way. A file dropped on a drop area inside another one goes to the inner one only
   (`webui.fileChoice.wireFileDrop`).
 
 ### Prediction text
@@ -1925,7 +1943,7 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
 `client/js/find-duplicates.js` ([`DESIGN.md`](../DESIGN.md) "Find Duplicates", [`API.md`](API.md#find-duplicates)) has a
 [text list](#text-list), the groups and the ticks on the [table job](#table-job). Without the other columns it sends one column, with its name in the file or "Text".
 
-- `ticksByOutput` holds the ticked rows of each output, so they stay when another table shows. `csvLines` leaves
+- `ticksByOutput` holds the ticked rows of each output, so they stay when another table shows. `savedRows` leaves
   them out, but not when Results saves the table, because the ticks do not show there.
 - `addGroups` and `addMembers` append the next groups and rows and leave those on the page; ticks and warnings are
   counted over the whole table, also for rows that are not drawn.
@@ -1936,7 +1954,7 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
 [table job](#table-job). Each of the two tables is a [table file](#table-file).
 
 - `chooseKeys` sets the key columns that the user did not choose, after each change of a table.
-- `rejectedByOutput` holds the rejected rows of each output, so they stay when another table shows. `csvLines` leaves their
+- `rejectedByOutput` holds the rejected rows of each output, so they stay when another table shows. `savedRows` leaves their
   matches out, but not when Results saves the table, because the ticks do not show there.
 - `savedNames` gives the columns of the second table names that neither table has yet, where the first one has the same, and
   adds the names of the columns Match and Similarity (%), which `matchCells` fills.
@@ -1953,6 +1971,21 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
 - `saveName` posts the names of all groups with `sendChange` of the [kept table](#kept-tables), one request after the other. Only
   names change on the server, so `drawTable` leaves the cards of a table that is read again and draws the names only (`drawNames`);
   a name that is being typed stays.
+
+## Find Similar Photos
+
+`client/js/similar-photos.js` ([`DESIGN.md`](../DESIGN.md) "Find Similar Photos", [`API.md`](API.md#find-similar-photos)) has the
+choice of photos, the groups and the ticks on the [table job](#table-job).
+
+- **Choice**: `chosen` holds the files, and after `startReading` the `pictures` of the request. Photos chosen before the limits are
+  read wait for them. A folder comes from an `input` with `webkitdirectory`; the name of a photo is then its path in the folder, and
+  `nameToSend` keeps the end of a long one.
+- **Reading**: `readPhoto` opens one photo at a time with `webui.imageChoice.readPicture`, draws a canvas of at most 160 pixels a side
+  over white and makes the grey copy of 32 x 32 pixels and the thumbnail from that canvas, never from the large photo.
+  `thumbnailOf` takes less quality, then fewer pixels, until the JPEG is within the limit, else ''.
+- **Ticks**: `ticksByOutput` holds the ticked photos of each output, so they stay when another result shows. `savedRows` leaves the
+  column Drop out when Results saves, because the ticks do not show there.
+- All groups are drawn at once, since a result has at most 500 photos. The thumbnails are `data:` addresses.
 
 ## Label Texts from Examples
 
@@ -2369,6 +2402,11 @@ image import dialogs on Datasets.
 Without `onRefusedDrop` the browser handles rejected drops.
 `webui.fileChoice.wireFilePaste(isAccepting, pasteType, onFiles)` is the paste
 handler of file choices and Home.
+`webui.fileChoice.wireTablePaste(screen, takeFiles)` is the paste handler of the screens that take a CSV or Excel file. Cells copied
+in a spreadsheet go to `takeFiles` as `Pasted table.tsv`, made by `webui.csvFile.tsvOfCopied`, with the `shownName` that `readFile` gives
+as the name. It leaves alone a single cell, a text that has no tab and comes without an HTML table (ordinary lines), a paste into a
+text box, and any paste while the screen is hidden or a dialog or side panel is open. While the screen is `generating`, it only
+writes into the first `-file-error` of the screen that the user has to wait.
 `webui.fileChoice.uploadBlob(uploadPath, blob)` posts a file for a named run and tries
 again up to 5 times, 1 s apart, while the server answers `busy`.
 `webui.fileChoice.displayName(fileName)`

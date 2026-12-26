@@ -2,7 +2,7 @@
  * csv-file.js -- CSV files made and read in the page (webui.csvFile), shared by Describe Pictures (describe.js),
  * Classify's several pictures (classify-batch.js), Sort Texts (sort-texts.js), Make a Table from Texts (text-table.js),
  * Predict a Column and Forecast a Column (csv-table.js), Find Duplicates (find-duplicates.js), Match Two Tables (match-tables.js),
- * Label Texts from Examples (label-texts.js) and Group Rows (group-rows.js).
+ * Label Texts from Examples (label-texts.js), Group Rows (group-rows.js) and Find Similar Photos (similar-photos.js).
  */
 (function () {
   'use strict';
@@ -22,6 +22,27 @@
   // One field that is a number, in quotes only for a decimal comma. No apostrophe: "-5" is no formula.
   function numberField(text) {
     return text.indexOf(',') < 0 ? text : '"' + text + '"';
+  }
+
+  // A cell of a table to save: csv is its field in a CSV file, value what it holds in an Excel file, a text or a number.
+  function textCell(text) {
+    return { csv: quotedText(text), value: text };
+  }
+
+  // For the program's own words, which need no quotes.
+  function plainCell(text) {
+    return { csv: text, value: text };
+  }
+
+  function numberCell(text, value) {
+    return { csv: numberField(text), value: value };
+  }
+
+  // The lines of a CSV file with rows of such cells.
+  function linesOf(rows) {
+    return rows.map(function (row) {
+      return row.map(function (cell) { return cell.csv; }).join(',');
+    });
   }
 
   // The browser saves the lines as fileName. The byte order mark tells a spreadsheet that the text is UTF-8.
@@ -113,5 +134,58 @@
     return rows;
   }
 
-  webui.csvFile = { quotedText: quotedText, numberField: numberField, save: save, separatorOf: separatorOf, parse: parse };
+  // The end of the quoted field that starts at startPos of a copied text, or -1: a spreadsheet can also copy a cell that
+  // only starts with a quote as it is, so the closing quote has a tab, a line end or the end behind it.
+  function quotedFieldEnd(text, startPos) {
+    var quotePos = text[startPos] === '"' ? text.indexOf('"', startPos + 1) : -1;
+    while (quotePos >= 0 && text[quotePos + 1] === '"') {
+      quotePos = text.indexOf('"', quotePos + 2);
+    }
+    return quotePos < 0 || /[^\t\r\n]/.test(text.charAt(quotePos + 1)) ? -1 : quotePos + 1;
+  }
+
+  // The rows of cells copied in a spreadsheet: tabs between the cells, and a cell with a tab or a line break in quotes.
+  function parseCopied(text) {
+    var rows = [[]];
+    var plainField = /[^\t\r\n]*/y;
+    for (var charPos = 0; ; charPos++) {
+      var endPos = quotedFieldEnd(text, charPos);
+      if (endPos >= 0) {
+        rows[rows.length - 1].push(text.slice(charPos + 1, endPos - 1).replace(/""/g, '"'));
+      } else {
+        plainField.lastIndex = charPos;
+        rows[rows.length - 1].push(plainField.exec(text)[0]);
+        endPos = plainField.lastIndex;
+      }
+      charPos = endPos;
+      if (charPos >= text.length) {
+        return rows;
+      }
+      if (text[charPos] !== '\t') {
+        rows.push([]);
+        charPos += text[charPos] === '\r' && text[charPos + 1] === '\n' ? 1 : 0;
+      }
+    }
+  }
+
+  // Copied cells as the text of a .tsv file. Every field has quotes, so that a comma in the first row does not become the
+  // separator; empty rows at both ends are empty lines, which the reader of the file leaves out. null for a single cell.
+  function tsvOfCopied(text) {
+    var rows = parseCopied(text);
+    function hasText(row) { return row.some(function (cell) { return cell.trim(); }); }
+    var firstPos = rows.findIndex(hasText);
+    while (rows.length > 0 && !hasText(rows[rows.length - 1])) {
+      rows.pop();
+    }
+    if (rows.length === 1 && rows[0].length === 1) {
+      return null;
+    }
+    return rows.map(function (row, rowPos) {
+      return rowPos < firstPos ? '' : row.map(function (cell) { return '"' + cell.replace(/"/g, '""') + '"'; }).join('\t');
+    }).join('\n');
+  }
+
+  webui.csvFile = { quotedText: quotedText, numberField: numberField, textCell: textCell, plainCell: plainCell,
+    numberCell: numberCell, linesOf: linesOf, save: save, separatorOf: separatorOf, parse: parse,
+    tsvOfCopied: tsvOfCopied };
 })();

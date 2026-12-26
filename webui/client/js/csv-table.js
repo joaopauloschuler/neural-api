@@ -1,8 +1,8 @@
 /*
  * csv-table.js -- the rows of a CSV or Excel file as a table with named columns (webui.csvTable): names the server takes, the
  * decimal mark of the whole file, what each column looks like, and its dates. Used by Predict a Column, Forecast a
- * Column, typed-table.js and table-file.js; Sort Texts and Make a Table from Texts use its csvField and uniqueName, Find Duplicates its
- * csvField and its parts of a row, Label Texts from Examples and Group Rows its csvField, uniqueName and addCell. See
+ * Column, typed-table.js and table-file.js; Sort Texts and Make a Table from Texts use its fileCellMaker and uniqueName, Find Duplicates
+ * its fileCellMaker and its parts of a row, Label Texts from Examples and Group Rows its cells, uniqueName and addCell. See
  * docs/CLIENT.md "CSV tables".
  */
 (function () {
@@ -17,6 +17,9 @@
     ',': /^[+-]?(\d+(,\d*)?|,\d+)(e[+-]?\d{1,3})?$/i
   };
   var MAX_NUMBER = 1e30;
+  // Excel keeps so many digits, and no smaller number.
+  var MAX_SPREADSHEET_DIGITS = 15;
+  var MIN_SPREADSHEET_NUMBER = 2.3e-308;
   // 1,234 is 1234 for some people and 1.234 for others.
   var UNCLEAR_PATTERN = /^[+-]?[1-9]\d{0,2}[.,]\d{3}$/;
   // 1.234,5 shows the mark although it is not a number for the server.
@@ -52,6 +55,35 @@
   function csvField(cell, mark) {
     return (mark ? [mark] : MARKS).some(function (tried) { return isNumber(cell, tried); })
       ? webui.csvFile.numberField(cell) : webui.csvFile.quotedText(cell);
+  }
+
+  // The number a spreadsheet can hold for cell without a change of its digits, or null: no code such as 007, no "+5", at most
+  // 15 digits, and 12E3 may be a code too. mark '': unknown, so only a cell without one can be a number.
+  function spreadsheetNumber(cell, mark) {
+    if (!isNumber(cell, mark || '.') || (!mark && cell.indexOf('.') >= 0) || /^(\+|-?0\d)/.test(cell) || /^[^.,]*e\+?\d/i.test(cell)) {
+      return null;
+    }
+    var digits = cell.replace(/e.*$/i, '').replace(/\D/g, '').replace(/^0+/, '');
+    var number = numberOf(cell, mark);
+    // 1e-400 and -0 would become 0.
+    return digits.length > MAX_SPREADSHEET_DIGITS || (digits && Math.abs(number) < MIN_SPREADSHEET_NUMBER) || Object.is(number, -0)
+      ? null : number;
+  }
+
+  // cell of a table with the decimal mark mark, as a cell to save (webui.csvFile.textCell).
+  function fileCell(cell, mark) {
+    return cellToSave(cell, csvField(cell, mark), mark);
+  }
+
+  function cellToSave(cell, csv, mark) {
+    var number = spreadsheetNumber(cell, mark);
+    return { csv: csv, value: number === null ? cell : number };
+  }
+
+  // fileCell for rows whose decimal mark nobody chose: that of all their cells, or none when they do not show it.
+  function fileCellMaker(rows) {
+    var decimal = decimalOf({ rows: rows }, rows.length > 0 ? Array.from(rows[0].keys()) : [], {});
+    return function (cell) { return cellToSave(cell, csvField(cell), decimal.isCertain ? decimal.mark : ''); };
   }
 
   // name, or "name (2)" and so on when it is in taken, a Set of the names in use. nextNumbers, for many calls with a taken
@@ -478,8 +510,9 @@
     }).filter(Boolean).join(' · '), MAX_OTHER_CELLS_CHARS);
   }
 
-  // The tick box id for the row rowPos, with label; the element <id>-words describes it.
-  function createTick(id, label, rowPos, isTicked) {
+  // The tick box id for the row rowPos, with label, for a screen reader also with rowName ('row 3' when left out); the element
+  // <id>-words describes it.
+  function createTick(id, label, rowPos, isTicked, rowName) {
     var choice = newElement('div', 'form-check mb-0', '');
     var box = newElement('input', 'form-check-input', '');
     var labelElement = newElement('label', 'form-check-label', label);
@@ -490,7 +523,7 @@
     box.checked = isTicked;
     box.setAttribute('aria-describedby', id + '-words');
     labelElement.htmlFor = id;
-    labelElement.append(newElement('span', 'visually-hidden', ' row ' + (rowPos + 1).toLocaleString('en-US')));
+    labelElement.append(newElement('span', 'visually-hidden', ' ' + (rowName || 'row ' + (rowPos + 1).toLocaleString('en-US'))));
     choice.append(box, labelElement);
     return choice;
   }
@@ -503,7 +536,8 @@
     return cell;
   }
 
-  webui.csvTable = { create: create, isNumber: isNumber, numberOf: numberOf, csvField: csvField, uniqueName: uniqueName,
+  webui.csvTable = { create: create, isNumber: isNumber, numberOf: numberOf, csvField: csvField, fileCell: fileCell,
+    fileCellMaker: fileCellMaker, uniqueName: uniqueName,
     decimalOf: decimalOf, describeColumn: describeColumn, datesOf: datesOf, readCsv: readCsv, wireFileInput: wireFileInput,
     fileNote: fileNote, renderDecimal: renderDecimal, amountText: amountText, addCell: addCell,
     newElement: newElement, alikePercent: alikePercent, alikeText: alikeText, otherCellsText: otherCellsText,

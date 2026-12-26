@@ -66,7 +66,7 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     assert.strictEqual(await page.locator('.find-duplicates-text').first().textContent(), '<b>Blue garden chair</b>');
     assert.strictEqual(await textOf('left-out'), '0 of 6 rows will be left out.');
     assert.strictEqual(await tickedCount(), 0);
-    assert.match(await textOf('save-note'), /^The CSV file has only the texts\..*a save from Results has every row/);
+    assert.match(await textOf('save-note'), /^The saved file has only the texts\..*a save from Results has every row/);
     await page.getByRole('checkbox', { name: 'Remove row 5', exact: true }).focus();
     await page.keyboard.press('Space');
     assert.strictEqual(await textOf('left-out'), '1 of 6 rows will be left out.');
@@ -88,14 +88,14 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
       '3;;3;;x', '4;Mario Silva;-4;;x', '5;maria  silva;5;"say ""hi""";x', '6;Jon Smith;6;;x']));
     await waitText('file-name', 'customers.csv');
     await el('column').selectOption('1');
-    assert.strictEqual(await textOf('file-note'), '1 row without a text is in no group; it stays in the saved CSV file.');
+    assert.strictEqual(await textOf('file-note'), '1 row without a text is in no group; it stays in the saved file.');
     await start();
     assert.deepStrictEqual(await groups(), [[[1, 'First'], [5, 'Same']]]);
     await page.getByRole('radio', { name: 'Also names with a typing error' }).check();
     await start();
     assert.deepStrictEqual((await groups()).map((group) => group.map((member) => member[0])), [[1, 4, 5], [2, 6]]);
     assert.match(await page.locator('.find-duplicates-words').first().textContent(), /Id: 1 · Price: 1,5 · Column 4: a · Id: x/);
-    assert.match(await textOf('save-note'), /^The CSV file has all 5 columns of your file\./);
+    assert.match(await textOf('save-note'), /^The saved file has all 5 columns of your file\./);
     await boxOf(6).check();
     await boxOf(4).check();
     const cleaned = { name: 'customers-cleaned.csv', text: '\uFEFF"Id","Name","Price","","Id"\r\n1,"Maria Silva","1,5","a","x"\r\n' +

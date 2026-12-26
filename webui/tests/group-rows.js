@@ -261,7 +261,7 @@ function customer(row) {
     assert.deepStrictEqual(saved.lines.slice(1), people.map((cells, row) => cells[0] + ',' + cells[1] + ',"' + cells[2].replace('.', ',') + '","' +
       cells[3] + '","' + cells[4] + '","old","' + (row === 0 ? '\'=1+1' : '') + '","' + names[kindOf(row)] + '"')
       .concat('151,"","","","","old","",""'));
-    assert((await shownText('save-note')).startsWith('The CSV file has every row and column of customers.csv, then Group (2) with the name of the group.'));
+    assert((await shownText('save-note')).startsWith('The saved file has every row and column of customers.csv, then Group (2) with the name of the group.'));
     // The groups of a saved file do not count in the next run, unless the user says so.
     await choose(csvFile('customers-groups.csv', saved.lines));
     assert.strictEqual((await types())[7], 'ignore');

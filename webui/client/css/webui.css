@@ -3502,6 +3502,97 @@ h4[tabindex="-1"]:focus {
   margin-top: 0.5rem;
 }
 
+/* ---------- Find Similar Photos ---------- */
+
+.similar-photos-choices {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem 1rem;
+}
+
+#similar-photos-file-error {
+  overflow-wrap: anywhere;
+}
+
+#similar-photos-box {
+  max-height: 75vh;
+  padding-inline: 0.5rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.375rem;
+}
+
+#similar-photos-box .find-duplicates-group:last-child {
+  border-bottom: 0;
+}
+
+.similar-photos-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(10rem, 50% - 0.375rem), 1fr));
+  gap: 0.75rem;
+  margin: 0.5rem 0 0.25rem;
+  padding: 0;
+  list-style: none;
+}
+
+.similar-photos-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.5rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+}
+
+.similar-photos-thumbnail {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 8rem;
+  border-radius: 0.25rem;
+  background: var(--bs-tertiary-bg);
+  color: var(--bs-secondary-color);
+  font-size: 2rem;
+}
+
+.similar-photos-thumbnail img {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.similar-photos-card:has(input:checked) .similar-photos-thumbnail {
+  opacity: 0.4;
+}
+
+/* The boxes of a row of cards are at one height. */
+.similar-photos-words {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.similar-photos-name,
+.similar-photos-place {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.similar-photos-name {
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.similar-photos-keep {
+  margin: 0;
+  color: var(--bs-success-text-emphasis);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
 /* ---------- Forecast a Column ---------- */
 
 /* A date stays on one line on a phone. */

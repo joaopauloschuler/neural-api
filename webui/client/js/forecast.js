@@ -69,7 +69,7 @@
         return [info.preview, outputSource(output).name].filter(Boolean).join(' · ') || 'Forecast';
       },
       draw: drawTable,
-      csvLines: csvLines,
+      savedRows: savedRows,
       csvName: function (output) {
         var name = outputSource(output).name;
         return name ? webui.taskScreen.baseName(name) + '-forecast' : 'forecast';
@@ -491,20 +491,20 @@
   }
 
   // Every row of the history, then the forecast. "+1" is a name: as a number, a spreadsheet would show 1.
-  function csvLines(table) {
+  function savedRows(table) {
     var names = [table.label_column || csvTable.uniqueName('Row', new Set([table.column])), table.column];
     ['Forecast', 'Lowest likely', 'Highest likely'].forEach(function (name) {
       names.push(csvTable.uniqueName(name, new Set(names)));
     });
-    function lineOf(cells) {
-      return cells.map(function (cell) { return cell === '' ? '' : csvTable.csvField(cell, table.decimal); }).join(',');
+    function cellsOf(texts) {
+      return texts.map(function (text) { return text === '' ? webui.csvFile.plainCell('') : csvTable.fileCell(text, table.decimal); });
     }
-    return [names.map(webui.csvFile.quotedText).join(',')].concat(table.values.map(function (value, rowPos) {
-      return lineOf([table.label_column ? table.labels[rowPos] : String(rowPos + 1), value, '', '', '']);
+    return [names.map(webui.csvFile.textCell)].concat(table.values.map(function (value, rowPos) {
+      return cellsOf([table.label_column ? table.labels[rowPos] : String(rowPos + 1), value, '', '', '']);
     }), table.forecast.map(function (forecast, step) {
       var label = stepLabel(table, step);
-      return (/^\+\d+$/.test(label) ? webui.csvFile.quotedText(label) : lineOf([label])) + ',' +
-        lineOf(['', forecast, table.low[step], table.high[step]]);
+      return (/^\+\d+$/.test(label) ? [webui.csvFile.textCell(label)] : cellsOf([label]))
+        .concat(cellsOf(['', forecast, table.low[step], table.high[step]]));
     }));
   }
 
@@ -519,6 +519,7 @@
   }, function (event) {
     takeFiles(Array.from(event.dataTransfer.files));
   });
+  webui.fileChoice.wireTablePaste(screen, takeFiles);
   sheetSelect.addEventListener('change', function () {
     takeRead(chosen.readSheet(Number(sheetSelect.value)));
   });

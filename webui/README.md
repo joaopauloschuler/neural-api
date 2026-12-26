@@ -90,29 +90,30 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   it. A long text can take more than a minute on the CPU; the page shows the sentence it is at, and Stop ends it.
 - **Sort Texts**: a chat model puts each text of a list (up to 500, typed, pasted or from a CSV, Excel or text file) into one
   of your 2 to 26 categories, for example customer messages into praise, complaint and question. The table shows how
-  clearly the model preferred the category, can show only the unsure rows, and is saved as a CSV file. The answers are
+  clearly the model preferred the category, can show only the unsure rows, and is saved as a CSV or Excel (.xlsx) file. The answers are
   guesses, so check them. You can correct a category, bring the
   model's answer back and use the categories again for a new list. For a CSV or Excel file, here and in Make a Table from Texts, the saved file can keep
   your other columns; they are then stored on the server with the table. The tables stay on the server: open, rename, keep or delete them there or in Results.
 - **Label Texts from Examples**: write the labels of some rows of a CSV or Excel (.xlsx) file yourself (at least 50 rows, 2 to 50 labels); a small
   network learns from them and labels the other rows (up to 20,000 together), in any language. It says how often it was right on rows it had not
   learned from, next to always giving the commonest label, and shows the rows it is unsure about first. The labels are guesses, so check them. Save the
-  file as CSV, with who labelled each row. What it learned can then label another file, or one text that you type. It needs no download; the tables stay on the server, as those of Sort Texts do.
+  file as CSV or Excel, with who labelled each row. What it learned can then label another file, or one text that you type. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Make a Table from Texts**: a chat model reads each text of a list (up to 500) and fills in one row of your own columns:
   text, number, yes or no, or one of your choices, for example the product and the price of each message. The rows appear
-  while it works; save the table as a CSV file. The answers are guesses, so check them. You can correct each cell and use the columns again;
+  while it works; save the table as a CSV or Excel file. The answers are guesses, so check them. You can correct each cell and use the columns again;
   the tables stay on the server, as those of Sort Texts do.
 - **Predict a Column**: a small network learns from the rows of a CSV or Excel (.xlsx) file (50 to 20,000) whose cell of one column is
   filled, then fills the empty cells: a number, or one of up to 50 categories. It says how often it was right on rows it
   had not seen, next to always giving the same answer, and says so when it is no better. The predictions are guesses, so check them. Save the
-  filled file as CSV, use the same predictor for another file, or type values and see what it answers. It needs no download; the tables stay on the server, as those of Sort Texts do.
+  filled file as CSV or Excel, use the same predictor for another file, or type values and see what it answers. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Forecast a Column**: a small network continues a number column of a CSV or Excel (.xlsx) file with one row per day, month or other step
   (100 to 20,000 rows), up to 200 rows ahead, with the dates of the new rows and a likely range. It says how far off it was on the newest
   rows, which it had not seen, next to repeating the last value or the last season; when it is no better, the forecast is that simple
-  repetition. Save the history and the forecast as CSV. It needs no download; the tables stay on the server, as those of Sort Texts do.
-- **Find Duplicates**: shows the rows of a list, or of a CSV or Excel (.xlsx) file (up to 20,000), whose texts are the same, nearly the same or differ by a typing error; tick the ones to remove and save the rest as CSV. It needs no download; the tables stay on the server, as those of Sort Texts do.
-- **Match Two Tables**: adds the columns of one CSV or Excel (.xlsx) file to the rows of another (up to 20,000 each), by a key column such as a name or a code. The keys can be the same, nearly the same or differ by a typing error; look at the similar ones, reject the wrong ones and save the result as CSV, with how each row matched. The rows of the second file that no row used can be saved too. It needs no download; the tables stay on the server, as those of Sort Texts do.
-- **Group Rows**: puts the rows of a CSV or Excel (.xlsx) file (up to 20,000), such as customers or products, into 2 to 12 groups of similar ones, by the columns you choose. Each group has a card that tells what its rows have in common, compared with the whole table; give the groups names and save the file as CSV with the group of each row. It always makes groups, so look whether they make sense. It needs no download; the tables stay on the server, as those of Sort Texts do.
+  repetition. Save the history and the forecast as CSV or Excel. It needs no download; the tables stay on the server, as those of Sort Texts do.
+- **Find Duplicates**: shows the rows of a list, or of a CSV or Excel (.xlsx) file (up to 20,000), whose texts are the same, nearly the same or differ by a typing error; tick the ones to remove and save the rest as CSV or Excel. It needs no download; the tables stay on the server, as those of Sort Texts do.
+- **Match Two Tables**: adds the columns of one CSV or Excel (.xlsx) file to the rows of another (up to 20,000 each), by a key column such as a name or a code. The keys can be the same, nearly the same or differ by a typing error; look at the similar ones, reject the wrong ones and save the result as CSV or Excel, with how each row matched. The rows of the second file that no row used can be saved too, as CSV. It needs no download; the tables stay on the server, as those of Sort Texts do.
+- **Group Rows**: puts the rows of a CSV or Excel (.xlsx) file (up to 20,000), such as customers or products, into 2 to 12 groups of similar ones, by the columns you choose. Each group has a card that tells what its rows have in common, compared with the whole table; give the groups names and save the file as CSV or Excel with the group of each row. It always makes groups, so look whether they make sense. It needs no download; the tables stay on the server, as those of Sort Texts do.
+  Every tool from Sort Texts to here also takes cells that you copy in Excel or Google Sheets and paste with Ctrl+V, outside a text box, instead of a file.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not
@@ -130,6 +131,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
   it also offers a see-through WebM to save (Safari does not show its
   transparency, from documentation). An odd width or height loses one pixel.
+- **Find Similar Photos**: finds the photos of a folder (up to 500 at once) that you have more than once, also in other sizes and qualities, or that are very similar. It shows them side by side and suggests the one to keep; tick the ones to drop and save the list as CSV or Excel. The photos stay in your browser, only small copies go to the program, and it deletes nothing. Turned or mirrored copies are not found. It needs no download; the results, with small pictures, stay on the server.
 - **Colorize**: gives a black-and-white photo colours with DDColor. The colours
   are a guess, not the real ones, and a colour photo is coloured again. The
   result keeps the photo's size and detail. Up to 20 pictures chosen at once are

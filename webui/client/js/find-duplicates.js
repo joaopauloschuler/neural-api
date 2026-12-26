@@ -1,6 +1,6 @@
 /*
  * find-duplicates.js -- the Find Duplicates screen (no model from Models): a list of texts (webui.textList), a job that groups
- * the rows whose texts are the same or nearly the same (POST /api/find-duplicates), and a CSV file without the rows the user
+ * the rows whose texts are the same or nearly the same (POST /api/find-duplicates), and a saved file without the rows the user
  * ticks. webui.tableJob follows the job and shows the saved tables. All texts are inserted as text. See docs/CLIENT.md.
  */
 (function () {
@@ -9,7 +9,6 @@
   var webui = window.webui;
   var byId = webui.byId;
   var count = webui.textList.count;
-  var csvField = webui.csvTable.csvField;
   var newElement = webui.csvTable.newElement;
   var excerpt = webui.taskScreen.excerpt;
   var outputSource = webui.taskScreen.outputSource;
@@ -59,7 +58,7 @@
         return name ? [info.preview, name].filter(Boolean).join(' · ') : count(info.row_count, 'text');
       },
       draw: drawTable,
-      csvLines: csvLines,
+      savedRows: savedRows,
       csvName: function (output, isFromResults) {
         var name = outputSource(output).name;
         return (name ? webui.taskScreen.baseName(name) : 'texts') + (leftOutRows(output, isFromResults).size ? '-cleaned' : '');
@@ -209,9 +208,10 @@
     byId('find-duplicates-found').hidden = !hasGroups;
     byId('find-duplicates-save-note').hidden = !hasGroups;
     byId('find-duplicates-save').hidden = !hasGroups;
+    byId('find-duplicates-save-excel').hidden = !hasGroups;
     byId('find-duplicates-tick-repeats').hidden = !hasRepeats;
-    byId('find-duplicates-source-note').textContent = table.columns.length === 1 ? 'The CSV file has only the texts.'
-      : 'The CSV file has all ' + table.columns.length + ' columns of your file.';
+    byId('find-duplicates-source-note').textContent = table.columns.length === 1 ? 'The saved file has only the texts.'
+      : 'The saved file has all ' + table.columns.length + ' columns of your file.';
     byId('find-duplicates-number-note').textContent = table.columns.length === 1 ? 'Row numbers count only the rows with a text.'
       : 'Row numbers do not count the line of the column names.';
     groupList.replaceChildren();
@@ -230,12 +230,13 @@
   }
 
   // Every row that is not left out, in the order of the table.
-  function csvLines(table, output, isFromResults) {
+  function savedRows(table, output, isFromResults) {
+    var fileCell = webui.csvTable.fileCellMaker(table.rows);
     var leftOut = leftOutRows(output, isFromResults);
-    return [table.columns.map(webui.csvFile.quotedText).join(',')].concat(table.rows.filter(function (unused, rowPos) {
+    return [table.columns.map(webui.csvFile.textCell)].concat(table.rows.filter(function (unused, rowPos) {
       return !leftOut.has(rowPos);
     }).map(function (row) {
-      return row.map(function (cell) { return csvField(cell); }).join(',');
+      return row.map(fileCell);
     }));
   }
 

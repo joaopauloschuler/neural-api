@@ -54,16 +54,18 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
 | `client/js/match-tables.js` | The Match Two Tables screen; see "Match Two Tables" |
 | `client/js/group-rows.js` | The Group Rows screen; see "Group Rows" |
+| `client/js/similar-photos.js` | The Find Similar Photos screen; see "Find Similar Photos" |
 | `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, two each for Match Two Tables and Label Texts from Examples; see `docs/CLIENT.md` "Table file" |
 | `client/js/typed-table.js` | A CSV or Excel file of a form with a type per column, for Predict a Column and Group Rows; see `docs/CLIENT.md` "Typed table" |
 | `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
-| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables and Group Rows; see `docs/CLIENT.md` "Table job" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows and Find Similar Photos; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
-| `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
+| `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Save as Excel, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/xlsx-file.js` | Excel files read in the page, for the eight screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables and Group Rows, and read in the page, for all of these but Describe Pictures and Classify; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/xlsx-write.js` | The Excel file of "Save as Excel" on these screens and Find Similar Photos; see `docs/CLIENT.md` "Excel files written" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows and Find Similar Photos, and read in the page, for all of these but Describe Pictures, Classify and Find Similar Photos; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), KaTeX, and `VENDORED.md` (versions, sources, sha256) |
@@ -158,7 +160,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#similar-photos-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -310,7 +312,7 @@ the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
 `#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-group-rows`,
-`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
+`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-similar-photos`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
 the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
@@ -1398,9 +1400,10 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | Element | Shows / sends |
 | --- | --- |
 | `#sort-texts-input`, `#sort-texts-count` | "Texts, one per line"; "340 texts", blank lines not counted |
-| `#sort-texts-file-choose` | "Load a CSV, Excel or text file"; a file dropped on the screen does the same. The file takes the place of the text box: its name, for a CSV or Excel file "Column with the texts" (first the column with the longest texts) and "The first line has the column names", the first 3 texts, how many rows without a text are left out (with the other columns kept: "2 rows without a text get no answer; they stay in the saved CSV file."), and a warning when a row has more columns than the first line. "Type texts instead" brings the text box back with its text |
+| `#sort-texts-file-choose` | "Load a CSV, Excel or text file"; a file dropped on the screen does the same. The file takes the place of the text box: its name, for a CSV or Excel file "Column with the texts" (first the column with the longest texts) and "The first line has the column names", the first 3 texts, how many rows without a text are left out (with the other columns kept: "2 rows without a text get no answer; they stay in the saved file."), and a warning when a row has more columns than the first line. "Type texts instead" brings the text box back with its text |
 | `#sort-texts-sheet` | "Sheet", only for an Excel file with two or more: its sheets, without the hidden ones, at first the first one with a text. A change takes the texts of that sheet; an empty one is refused: "The sheet "Notes" is empty. Choose another sheet." |
-| `#sort-texts-keep-columns` | "Keep the other columns", on at first; only for a CSV or Excel file with 2 or more columns: "The saved CSV file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them." A file that is too large is a submit reason: "This file has 80 columns; up to 50 can be kept. Turn off Keep the other columns, or remove some in the file." |
+| `#sort-texts-paste-hint` | "Or copy cells in your spreadsheet, click outside the text box and press Ctrl+V." ("⌘V" on a Mac), also on Make a Table from Texts and Find Duplicates; hidden while the texts are from a file. The cells load as a file with the name "Pasted table". A paste into the text box stays text |
+| `#sort-texts-keep-columns` | "Keep the other columns", on at first; only for a CSV or Excel file with 2 or more columns: "The saved file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them." A file that is too large is a submit reason: "This file has 80 columns; up to 50 can be kept. Turn off Keep the other columns, or remove some in the file." |
 | `#sort-texts-file-error` | "This file is not UTF-8 text. Save it as CSV UTF-8 and try again." or "This file has 20,000 columns; up to 16,384 can be read. Remove some in the file."; for an Excel file "This is an old Excel file (.xls). …", "This Excel file is protected with a password. …", "… could not be read. It may be damaged. …", "This sheet has formulas without results. …" or "… is too large when unpacked. …"; the texts from before stay. While a file or sheet is read, the submit reason is "Reading the file…" |
 | `#sort-texts-categories` | Rows of "Name" and "Description (optional)". "Remove" (a cross) shows from three rows on; "Add category" stops at the most the server takes |
 | `#sort-texts-checkpoint-choice` | The model, the same choice as in Chat |
@@ -1413,10 +1416,11 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | `#sort-texts-unsure` | "Show only unsure rows (below 50%)" with "23 of 340"; too long rows count as unsure, corrected ones do not. A row corrected under this filter stays until the filter changes |
 | `#sort-texts-saved` | "Saved tables": the user's name or "340 texts" ("40 of 340 texts" after Stop), and the date, newest first. A finished run shows its table; `#sort-texts/<id>` opens one, and `#sort-texts-link-notice` says "This table is no longer on the server." or "Wait until the running task ends, then open this table again." |
 | `#sort-texts-save` | "Save CSV": always every row, with the columns Text, Category, Confidence (%), Unsure and Corrected (Yes or No); a corrected row has the user's category and no confidence; the file has the user's name, else `sorted-texts.csv`. With the other columns kept: the columns and rows of the file, then the new columns without Text; a name the file already has becomes "Category (2)" |
-| `#sort-texts-source-note` | Only with the other columns kept: "The CSV file also has the 4 other columns of your file. Rows without a text, or after a Stop, have empty cells in the new columns." |
+| `#<prefix>-save-excel` | On all eight table screens, after "Save CSV": "Save as Excel" saves the same rows as `.xlsx`, with a bold first row that stays in view; announces "Excel file saved." A cell becomes a number when it loses nothing but zeros after the decimal mark ("1.10" becomes 1.1): "007", "+5", "12E3", a number of more than 15 digits and "1,234" with an unclear decimal mark stay texts. In the error line of the table: "Row 12, column "Notes" has more than 32,767 characters, the most an Excel cell can hold. Save CSV instead." or "This table has more rows than an Excel sheet can hold (1,048,576). Save CSV instead." |
+| `#sort-texts-source-note` | Only with the other columns kept: "The saved file also has the 4 other columns of your file. Rows without a text, or after a Stop, have empty cells in the new columns." |
 | `#sort-texts-reuse` | "Use these categories": puts the categories, their descriptions and "More careful" of the table into the form; the texts and the model stay. When the form has other categories: "Replace the categories in the form?" |
 | `#sort-texts-rename`, `#sort-texts-keep`, `#sort-texts-delete` | As on the task screens. "Delete this table?" "The table and its texts are deleted from the server.", or "The table, its texts and the other columns of the file are deleted from the server." A failure shows in `#sort-texts-action-error` |
-| `#sort-texts-keep-note` | "Saved on the server. The newest 200 tables are kept; Keep protects a table." When the server could not save the table: the reason and "Save the CSV file before you close the page." The list then says "Not saved", only Save CSV shows, and the browser asks before the page closes until the CSV file is saved |
+| `#sort-texts-keep-note` | "Saved on the server. The newest 200 tables are kept; Keep protects a table." When the server could not save the table: the reason and "Save the table as a file before you close the page." The list then says "Not saved", only Save CSV and Save as Excel show, and the browser asks before the page closes until the table is saved as a file |
 | `#sort-texts-result-heading` | The user's name, else "Sorted texts"; "Sorted texts from before" for a table that is not the newest, and when the newest run made no row |
 
 ## Label Texts from Examples (`#screen-label-texts`)
@@ -1445,7 +1449,7 @@ A small network learns from the rows of a CSV or Excel file that have a label, a
 | `#label-texts-more` | "Show more": 100 more rows, with "100 of 340 rows are shown." |
 | `#label-texts-empty-note` | "3 rows have no text, so they got no label." |
 | `#label-texts-save` | "Save CSV": every row and column, then "Labelled by" (`You`, `Network`, empty without a label), "Confidence (%)" (only for `Network`) and "Unsure" (`Yes` or `No`), with a number behind a name that is taken. `mails-labelled.csv` without a user's name |
-| `#label-texts-fill-open`, `#label-texts-fill` | "Label another CSV or Excel file…", on a table that keeps what was learned: the file, its sheet and its two columns, "Label" and "Cancel". A file dropped on this panel goes here. The columns are first those with the names of the shown table, else the longest texts and "Add a column". `-plan`: "Labels 27 rows. A row that has a label keeps it." or "Labels 29 rows in a new column "Topic (2)"." The panel stays after a refusal, Stop or a failure |
+| `#label-texts-fill-open`, `#label-texts-fill` | "Label another CSV or Excel file…", on a table that keeps what was learned: the file, its sheet and its two columns, "Label" and "Cancel". A file dropped on this panel goes here, and so do cells pasted while it is open. The columns are first those with the names of the shown table, else the longest texts and "Add a column". `-plan`: "Labels 27 rows. A row that has a label keeps it." or "Labels 29 rows in a new column "Topic (2)"." The panel stays after a refusal, Stop or a failure |
 | `#label-texts-predictor` | On a table labelled that way: "Labelled with what was learned from mails.csv. The figures are from there too.", with a link to that table |
 | `#label-texts-try-open`, `#label-texts-try` | "Try one text", on the same tables: a text box and "Label it", also Ctrl+Enter. `-reason`: "Type or paste a text." or "This text has 10,001 characters; up to 10,000 can be read. Shorten it." |
 | `#label-texts-try-answer` | "Topic: **Delivery**", below a confidence of 70% "Unsure: check this label." in the warning colour, then "Confidence 93%. Next: Payment 5%, Account 1%." When what was learned is no better than always the same answer, that sentence follows. At confidence 0 only "No word of this text was in your examples." After a change: "The text has changed since this answer." |
@@ -1482,7 +1486,7 @@ Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the s
 
 | Element | Shows / sends |
 | --- | --- |
-| `#predict-column-drop` | "Drop a CSV or Excel file here."; with a file its name, "200 rows, 6 columns" and "Choose another CSV or Excel file". `#predict-column-file-error`: "This is not a CSV or Excel file. …", "A table can have up to 50 columns. This file has 60. Remove some in the file." and the sentences of Sort Texts; the file chosen before stays. Empty columns at the end do not count |
+| `#predict-column-drop` | "Drop a CSV or Excel file here."; with a file its name, "200 rows, 6 columns" and "Choose another CSV or Excel file". `#predict-column-file-error`: "This is not a CSV or Excel file. …", "A table can have up to 50 columns. This file has 60. Remove some in the file." and the sentences of Sort Texts; the file chosen before stays. Empty columns at the end do not count. "Or copy cells in your spreadsheet and press Ctrl+V here." ("⌘V" on a Mac), also on Forecast a Column, Group Rows, Label Texts from Examples and Match Two Tables: the cells load as a file with the name "Pasted table". While a job of the screen runs, `-file-error` says "Wait until the job has ended, then paste the cells again." Ordinary lines of text and a single cell are not taken |
 | `#predict-column-sheet` | "Sheet", as in Sort Texts, but at first the first one that does not have too many columns; a change reads the columns again |
 | `#predict-column-header` | "The first line has the column names". `#predict-column-file-note` tells about empty rows left out, changed names ("Column 3", "Price (2)") and rows longer than the first line |
 | `#predict-column-decimal` | "Decimal mark", "Point (3.5)" or "Comma (3,5)", for the whole file; only when a number has one, and never for an Excel file. The page chooses the mark that fits the file. Its note tells how a number such as 1,234 is read when the file leaves that open |
@@ -1497,7 +1501,7 @@ Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the s
 | `#predict-column-left-out` | "Never predicted, because fewer than 5 rows have them: …" |
 | `#predict-column-rows` | At most 200 rows, the filled ones first: the row number, counted from 1 without the column names, the predicted column with the word "Predicted", the confidence of a category, the other columns |
 | `#predict-column-save` | "Save CSV": every row and a column "Predicted" (Yes or No); `customers-filled.csv` without a user's name |
-| `#predict-column-fill-choose`, `#predict-column-fill` | "Fill another CSV or Excel file…", on a table with its predictor: the file, its sheet (at first the first one with the columns of the predictor), its decimal mark, "Fill" and "Cancel". The columns are found by name: "This file has no column "Age". The predictor needs it under the same name." A refused file leaves the one before |
+| `#predict-column-fill-choose`, `#predict-column-fill` | "Fill another CSV or Excel file…", on a table with its predictor: the file, its sheet (at first the first one with the columns of the predictor), its decimal mark, "Fill" and "Cancel". The columns are found by name: "This file has no column "Age". The predictor needs it under the same name." A refused file leaves the one before. Cells pasted while the panel is open go here |
 | `#predict-column-try-open`, `#predict-column-try` | "Try your own values", on a table with its predictor: opens a form with one field per column the predictor reads, filled from row 1; "Fill from row" takes another. A category is a list of the values it knows, with "– (empty)" and "Another value" |
 | `#predict-column-try-fields` | Under a field a note, which does not stop "Predict": "The table has numbers from 0 to 100. The answer may be wrong for 150.", "Every larger number gives the same answer.", "The predictor has not learned “green”, so this tells it nothing.", "Never empty in the rows the predictor learned from, so an empty field tells it nothing.". Only a wrong number stops it |
 | `#predict-column-try-answer` | "Stayed: **Yes**", the confidence of a category, how good the predictor is and which fields have notes. When it is no better than always the same answer, that sentence comes first. After a change: "The values have changed since this answer." |
@@ -1540,12 +1544,12 @@ and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts), wit
 | `#find-duplicates-submit`, `-submit-reason` | "Find duplicates"; the reasons about the texts and the file, "Comparing needs at least 2 texts." |
 | `#find-duplicates-progress-text` | "Row 640 of 20,000" |
 | `#find-duplicates-result-detail` | "Name · 2 groups in 340 rows · nearly the same text · customers.csv" |
-| `#find-duplicates-none` | "No duplicates were found in 340 rows."; the groups, the ticks and Save CSV are then hidden |
+| `#find-duplicates-none` | "No duplicates were found in 340 rows."; the groups, the ticks, Save CSV and Save as Excel are then hidden |
 | `#find-duplicates-rows` | A heading per group, "Group 1 · 3 rows", and its rows: a box "Remove", off at first, the text, "Row 4 · 87% alike" ("First", "Same"; a text that is only nearly the same has at most 99%) and the filled cells of the other columns, shortened. A group shows 20 rows, then "Show 200 more rows". When every row is ticked: "Every row of this group is ticked, so none of them stays in the file."; it stops nothing |
 | `#find-duplicates-more` | "Show more": 100 more groups, with "100 of 340 groups are shown." |
 | `#find-duplicates-tick-repeats`, `#find-duplicates-clear` | "Tick all exact repeats": every row marked "Same", also those not shown; hidden without one. "Clear all ticks" |
 | `#find-duplicates-left-out`, `#find-duplicates-whole-groups` | "12 of 340 rows will be left out."; "In 1 group every row is ticked, so none of its rows stays in the file." Both are announced |
-| `#find-duplicates-save` | "Save CSV": every row that is not ticked, in the order of the file; `customers-cleaned.csv`, or `texts-cleaned.csv` for typed texts, without a user's name; without "-cleaned" when no row is ticked. An empty line of the list or the CSV file is no row; a row without a text stays when the other columns are kept. Beside it "The CSV file has only the texts." or "The CSV file has all 5 columns of your file.", then what gets an apostrophe, and "The ticks count only for Save CSV on this screen: a save from Results has every row. A reload loses the ticks." Each saved table has its own ticks |
+| `#find-duplicates-save` | "Save CSV": every row that is not ticked, in the order of the file; `customers-cleaned.csv`, or `texts-cleaned.csv` for typed texts, without a user's name; without "-cleaned" when no row is ticked. An empty line of the list or the CSV file is no row; a row without a text stays when the other columns are kept. Beside it "The saved file has only the texts." or "The saved file has all 5 columns of your file.", then what gets an apostrophe in the CSV file, and "The ticks count only for the files saved on this screen: a save from Results has every row. A reload loses the ticks." Each saved table has its own ticks |
 
 ## Match Two Tables (`#screen-match-tables`)
 
@@ -1557,7 +1561,7 @@ The two files have the prefixes `match-tables-first` and `match-tables-second`:
 
 | Element | Shows / sends |
 | --- | --- |
-| `-drop`, `-file-error` | "Choose a CSV or Excel file", or a file dropped on this table; then its name, "340 rows, 5 columns" and "Choose another CSV or Excel file". A file that is refused leaves the one before |
+| `-drop`, `-file-error` | "Choose a CSV or Excel file", or a file dropped on this table; then its name, "340 rows, 5 columns" and "Choose another CSV or Excel file". A file that is refused leaves the one before. Pasted cells go to an empty table, first the one last clicked or focused; when both have a file, they replace the one last clicked, focused or filled by a paste, else the second |
 | `-sheet`, `-header`, `-file-note` | The sheet of an Excel file with two or more; "The first line has the column names"; the empty rows left out, the changed names and the rows that are too long, as in Predict a Column |
 | `-column`, `-column-note` | "Key column": at first one whose name both tables have, else the first one; a key chosen in one table is chosen in the other one too, when it has that name and the user chose none there. "For example: Jon Smithson · Mary Evans" |
 
@@ -1596,6 +1600,29 @@ navigation link "Group" after "Match". The file, its sheet, its header line, its
 | "Rename" on a card | A field in its place, at most 60 characters: Enter saves, Escape cancels, the focus returns. Empty restores "Group 2". Two groups cannot have the same name. After a change from another page: "The groups were renamed somewhere else. The names were read again; save this one once more."; the typed name stays. The first name marks the table Keep |
 | `#group-rows-group`, `#group-rows-list-rows` | "Rows of the group": a group, or "No group", and its rows with every column. `#group-rows-more`: 100 more rows |
 | `#group-rows-save` | "Save CSV": every row and column in the order of the file, then "Group", with a number behind it when the file has that name, with the name of the group; empty without one. `customers-groups.csv` without a user's name |
+
+## Find Similar Photos (`#screen-similar-photos`)
+
+Shows photos that look alike side by side, and saves a list with the ones the user ticks to drop
+([`docs/API.md`](docs/API.md#find-similar-photos)). It needs no model from Models. Navigation link "Similar" after "Describe",
+group "Pictures and video"; Home tile `#home-tile-similar-photos`, always "Ready". "Your photos stay in this browser. Only small
+copies go to the program. This page deletes nothing. No model is needed." is above the form. Stop, the error and the saved results
+work as in [Sort Texts](#sort-texts-screen-sort-texts), with the prefix `similar-photos` and "result" in place of "table"; Stop
+keeps nothing.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#similar-photos-drop` | "Drop photos here.", "Choose photos" and "Choose a folder"; then the name of the folder or "Chosen photos", "Reading photo 120 of 500…", "340 photos", "Choose other photos" and "Choose another folder". A new choice ends the reading of the one before |
+| `#similar-photos-file-error` | "3 files could not be read and are left out: a.heic, b.heic, c.jpg." (5 names, then "and 12 more"); 'Use "Choose a folder" for a folder.' after a dropped one; "This folder has no photos. Choose another one." Files of a folder that are hidden, or no pictures by their type or name, are not mentioned |
+| `#similar-photos-match-same`, `-similar` | "How alike?": "Same picture" at first, "Also other sizes and other qualities of it."; "Very similar", "Also photos taken right after each other, if little moved. Some are missed. Check these with care." |
+| `#similar-photos-submit`, `-submit-reason` | "Find similar photos"; "Choose photos first.", "Up to 500 photos at once. You chose 812.", "Wait until the photos have been read.", "Choose at least 2 photos." |
+| `#similar-photos-progress-text` | "Photo 120 of 500" |
+| `#similar-photos-result-detail` | "Rome · 12 groups · 340 photos · same picture" |
+| `#similar-photos-none` | "No similar photos were found among 340 photos."; the groups, the ticks, Save CSV and Save as Excel are then hidden |
+| `#similar-photos-rows` | A heading per group, "Group 1 · 3 photos", and a card per photo: a small copy, the name and its folder inside the chosen one (two lines each, the whole as a tooltip), "4000 × 3000 · 3.2 MB", "Suggested to keep" (the first one) or "97% alike" (at most 99%), and a box "Drop", off at first. The picture of a ticked one is paler. "Every photo of this group is ticked." stops nothing |
+| `#similar-photos-tick-others`, `#similar-photos-clear` | "Tick all but the suggested ones" also takes the ticks off these; "Clear all ticks" |
+| `#similar-photos-ticked`, `#similar-photos-whole-groups` | "4 of 12 photos are ticked to drop." (of the photos in groups); "In 1 group every photo is ticked." Both are announced |
+| `#similar-photos-save`, `-save-excel` | `similar-photos.csv` or `.xlsx` without a user's name: a row per photo of a group with Group, File, Width, Height, Bytes, Alike (%), Suggested (Keep or empty) and Drop (Yes or No). A save from Results has no column Drop. "The ticks are only in the file you save on this screen; a reload loses them." Each saved result has its own ticks |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 

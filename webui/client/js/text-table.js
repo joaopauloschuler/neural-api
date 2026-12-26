@@ -7,7 +7,8 @@
   var webui = window.webui;
   var byId = webui.byId;
   var count = webui.textList.count;
-  var csvText = webui.csvFile.quotedText;
+  var textCell = webui.csvFile.textCell;
+  var plainCell = webui.csvFile.plainCell;
 
   var PATH = '/api/text-tables';
   var EMPTY_CELL = '–';
@@ -49,7 +50,7 @@
     cell: columnCell,
     hasColumns: true,
     reuse: reuseColumns,
-    csvLines: csvLines,
+    savedRows: savedRows,
     csvName: 'table-from-texts',
     onRender: renderLive,
     onLostRun: endLostRun
@@ -261,17 +262,22 @@
     ].filter(Boolean).join(' · ');
   }
 
-  function csvLines(table) {
+  function numberCell(value) {
+    var text = valueText(value);
+    return webui.csvFile.numberCell(text, webui.csvTable.fileCell(text, '.').value);
+  }
+
+  function savedRows(table) {
     var names = table.columns.map(function (column) { return column.name; }).concat('Problem', 'Corrected');
-    function answerFields(row) {
+    function answerCells(row) {
       return table.columns.map(function (column, columnPos) {
         var value = cellValue(row, columnPos);
-        return typeof value === 'string' ? csvText(value) : valueText(value);
-      }).concat(problemText(row, table.columns), row.corrected ? 'Yes' : 'No');
+        return typeof value === 'string' ? textCell(value) : typeof value === 'number' ? numberCell(value) : plainCell(valueText(value));
+      }).concat(plainCell(problemText(row, table.columns)), plainCell(row.corrected ? 'Yes' : 'No'));
     }
-    return table.source ? webui.textJob.sourceCsvLines(table, names, answerFields)
-      : [['Text'].concat(names).map(csvText).join(',')].concat(table.rows.map(function (row) {
-        return [csvText(row.text)].concat(answerFields(row)).join(',');
+    return table.source ? webui.textJob.sourceSavedRows(table, names, answerCells)
+      : [['Text'].concat(names).map(textCell)].concat(table.rows.map(function (row) {
+        return [textCell(row.text)].concat(answerCells(row));
       }));
   }
 

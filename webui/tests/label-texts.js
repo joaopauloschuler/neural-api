@@ -179,7 +179,7 @@ function textOf(row) {
     const saved = await savedCsv();
     assert.strictEqual(saved.name, 'mails-labelled.csv');
     assert.strictEqual(saved.lines[0], '"Id","Mail","Unsure","Topic","Labelled by","Confidence (%)","Unsure (2)"');
-    assert.strictEqual(await shownText('source-note'), 'The CSV file has every row and column of mails.csv, then Labelled by, Confidence (%) and Unsure (2).');
+    assert.strictEqual(await shownText('source-note'), 'The saved file has every row and column of mails.csv, then Labelled by, Confidence (%) and Unsure (2).');
     const byRow = new Map(labelled.map((cells) => [Number(cells[0]) - 1, cells]));
     assert.deepStrictEqual(saved.lines.slice(1), mails.map(([row, text, source, label]) => {
       const cells = byRow.get(row);
@@ -292,6 +292,14 @@ function textOf(row) {
     const more = Array.from({ length: 30 }, (unused, row) => ['a remark that is longer than every text as long as it can be and then some more ' + row,
       row === 2 ? ' ' : textOf(900 + row), row < 2 ? 'My own' : '']);
     const moreFile = csvFile('more.csv', ['Remark,Mail,Topic'].concat(more.map((row) => row.join(','))));
+    // Cells pasted while the panel is open go to it, not to the form.
+    await page.evaluate((cells) => {
+      const data = new DataTransfer();
+      data.setData('text/plain', cells);
+      document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    }, 'Mail\tTopic\na parcel\t\n');
+    await waitText('fill-file-name', 'Pasted table');
+    assert.strictEqual(await shownText('file-name'), '');
     // Dropped on the panel, the file is not taken by the form.
     await el('fill-drop').evaluate((drop, lines) => {
       const data = new DataTransfer();
