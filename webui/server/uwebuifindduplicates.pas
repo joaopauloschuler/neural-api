@@ -25,7 +25,8 @@ Coded by Claude (AI).
 // rows of a table whose texts in one column are the same or nearly the same,
 // and saves the table with the groups. Nearly the same means that two texts
 // share many of their trigrams, the runs of three characters; MinHash finds the
-// pairs to compare. No model is needed.
+// pairs to compare. No model is needed. Match Two Tables (uwebuimatchtables)
+// uses the finder, the checks of a table and the job that counts rows too.
 //   POST /api/find-duplicates  {"name", "columns", "rows", "column", "match"}
 //   GET  /api/find-duplicates  the limits of a request
 
@@ -52,20 +53,22 @@ const
 type
   TWebUIDuplicateMatch = (wdmSame, wdmNear, wdmLoose);
 
-  TWebUIDuplicateKind = (wdkBlank, wdkFirst, wdkSame, wdkNear);
+  // wdkNone: FindRow found no row.
+  TWebUIDuplicateKind = (wdkBlank, wdkFirst, wdkSame, wdkNear, wdkNone);
 
   // Every row that is not blank is the first of a group or belongs to one;
   // most groups have one row.
   TWebUIDuplicateRow = record
     Kind: TWebUIDuplicateKind;
-    FirstRow: integer;        // of its group, from 0
+    FirstRow: integer;        // of its group, from 0; -1: FindRow found none
     Similarity: double;       // to the first row, 0 to 1
   end;
 
   // Trigrams of a text: 21 bits per character, sorted, each one once.
   TWebUITrigrams = array of UInt64;
 
-  // Groups the texts of up to RowCount rows, which AddRow takes in their order.
+  // Takes the texts of up to AMaxRowCount rows in their order: AddRow groups
+  // them, IndexRow makes each different text one that FindRow can find.
   // Coded by Claude (AI).
   TWebUIDuplicateFinder = class(TObject)
   private
@@ -75,21 +78,32 @@ type
     FRowCount, FNewSignatureCount: integer;
     FRows: array of TWebUIDuplicateRow;
     FTrigrams: array of TWebUITrigrams;      // of the first rows only
-    FComparedFor: TIntegerDynArray;          // the last row each was compared with
+    FComparedFor: TIntegerDynArray;          // the last search that compared each
+    FSearchCount: integer;
     FRowOfText: specialize TDictionary<string, integer>;
     FSignatures: specialize TDictionary<UInt64, TNeuralMinHashSignature>;
     FBuckets: specialize TDictionary<UInt64, TIntegerDynArray>;
     function GetRow(RowPos: integer): TWebUIDuplicateRow;
     function SignatureOfTrigram(Trigram: UInt64): TNeuralMinHashSignature;
     function BandKeys(const Signature: TNeuralMinHashSignature): TWebUITrigrams;
-    procedure PlaceRow(RowPos: integer);
+    function ComparableOf(const Text: string; out IsOnlyEqual: boolean): string;
+    function MostSimilarRow(const Trigrams, Keys: TWebUITrigrams):
+      TWebUIDuplicateRow;
+    procedure EnterBuckets(RowPos: integer; const Keys: TWebUITrigrams);
+    procedure PlaceRow(const Text: string; JoinsSimilar: boolean);
   public
     // AOnSignatures (nil: none) is called after every 256 new signatures; it may
     // raise to end the work.
     constructor Create(AMatch: TWebUIDuplicateMatch; AMaxRowCount: integer;
       AOnSignatures: TThreadMethod);
     destructor Destroy; override;
+    // Joins the row to the group of an equal or similar text, or starts a group.
     procedure AddRow(const Text: string);
+    // As AddRow, but only an equal text joins a group.
+    procedure IndexRow(const Text: string);
+    // The row equal to Text, else the most similar one, the earliest of equally
+    // similar ones: wdkSame, wdkNear, wdkNone or wdkBlank. Adds no row.
+    function FindRow(const Text: string): TWebUIDuplicateRow;
     // The smallest value at each position over the signatures of Trigrams.
     function SignatureOf(const Trigrams: TWebUITrigrams): TNeuralMinHashSignature;
     property Hasher: TNeuralMinHasher read FHasher;
@@ -101,20 +115,30 @@ type
     SourceName: string;
     Columns: TStringArray;
     Column: integer;                         // the compared one, from 0
-    Match: TWebUIDuplicateMatch;
+    SourceChars: integer;                    // of the names and the cells
     Texts: TStringArray;                     // its cells, as they were sent
     // The JSON of "rows". As text, because its nodes take many times the memory
     // while the job waits.
     RowsText: string;
   end;
 
+  // A job that gives FRowCount rows to a finder and reports the row at work.
+  // Coded by Claude (AI).
+  TWebUIDuplicateRowsJob = class(TWebUIOutputJob)
+  protected
+    FRowNumber: integer;                     // the row at work, from 1
+    FRowCount: integer;
+    procedure ReportRow();
+    procedure BeginRow();
+    procedure EndRow();
+  end;
+
   // Finds the groups and saves the table with them.
   // Coded by Claude (AI).
-  TWebUIFindDuplicatesJob = class(TWebUIOutputJob)
+  TWebUIFindDuplicatesJob = class(TWebUIDuplicateRowsJob)
   private
     FTable: TWebUIDuplicatesTable;
-    FRowNumber: integer;                     // the row at work, from 1
-    procedure ReportRow();
+    FMatch: TWebUIDuplicateMatch;
     procedure SaveGroups(const FileName: string; Finder: TWebUIDuplicateFinder;
       Info: TJSONObject);
   protected
@@ -123,7 +147,8 @@ type
     function GenerateFailureText(const Reason: string): string; override;
   public
     constructor Create(AStore: TWebUIOutputStore;
-      const ATable: TWebUIDuplicatesTable; AStepDelayMs: integer);
+      const ATable: TWebUIDuplicatesTable; AMatch: TWebUIDuplicateMatch;
+      AStepDelayMs: integer);
   end;
 
   // The routes of Find Duplicates.
@@ -142,7 +167,7 @@ const
   csWebUIDuplicateMatchNames: array[TWebUIDuplicateMatch] of string =
     ('same', 'near', 'loose');
   csWebUIDuplicateKindNames: array[TWebUIDuplicateKind] of string =
-    ('blank', 'first', 'same', 'near');
+    ('blank', 'first', 'same', 'near', 'none');
 
 // Text composed (NFC) and in lower case, each run of white space as one space
 // and none at the ends. Without KeepsPunctuation, punctuation is white space.
@@ -150,9 +175,19 @@ function ComparableText(const Text: string; KeepsPunctuation: boolean): string;
 function TrigramsOf(const Text: string): TWebUITrigrams;
 // The trigrams both have / those at least one has.
 function TrigramSimilarity(const First, Second: TWebUITrigrams): double;
-// Reads a request into Table; false with the refusal.
-function CheckDuplicatesRequest(RequestObject: TJSONObject;
-  out Table: TWebUIDuplicatesTable; out Status: integer;
+// The name of the compared column, "Column 2" without one.
+function ComparedColumnTitle(const Table: TWebUIDuplicatesTable): string;
+// The limits of a table of at least MinRows rows, for a GET route.
+function DuplicatesLimitsJSON(MinRows: integer): TJSONObject;
+// Reads "name", "columns", "column" and "rows" of TableObject into Table; false
+// with the refusal. HasMathError: HasPendingMathError was true.
+function CheckComparedTable(TableObject: TJSONObject;
+  const Fields: array of string; HasMathError: boolean; const ToolName: string;
+  MinRows: integer; out Table: TWebUIDuplicatesTable; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+// Reads "match"; false with the refusal.
+function CheckDuplicateMatch(RequestObject: TJSONObject;
+  out Match: TWebUIDuplicateMatch; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 
 implementation
@@ -391,53 +426,71 @@ begin
 end;
 {$POP}
 
-// Joins row RowPos to the most similar first row, or makes it a first row that
-// later rows can find.
-procedure TWebUIDuplicateFinder.PlaceRow(RowPos: integer);
+// The form of Text that equal texts share, '' for a blank one. IsOnlyEqual:
+// similar texts do not match it.
+function TWebUIDuplicateFinder.ComparableOf(const Text: string;
+  out IsOnlyEqual: boolean): string;
 var
-  Keys: TWebUITrigrams;
+  IsShort: boolean;
+begin
+  Result := ComparableText(Text, false);
+  IsShort := CodePointCount(Result) < csMinSimilarChars;
+  // Else "C++" would equal "C#".
+  if IsShort then Result := ComparableText(Text, true);
+  IsOnlyEqual := IsShort or (FMatch = wdmSame);
+end;
+
+// The most similar row that shares a bucket of Keys, the band keys of Trigrams;
+// wdkNone when none is similar enough.
+function TWebUIDuplicateFinder.MostSimilarRow(const Trigrams,
+  Keys: TWebUITrigrams): TWebUIDuplicateRow;
+var
   Key: UInt64;
   Bucket: TIntegerDynArray;
   FirstRow, TrigramCount, FirstCount, SharedCount, UnionCount: integer;
-  BestRow, BestShared, BestUnion: integer;
+  BestShared, BestUnion: integer;
   Difference: int64;
 begin
-  TrigramCount := Length(FTrigrams[RowPos]);
-  Keys := BandKeys(SignatureOf(FTrigrams[RowPos]));
-  BestRow := -1;
+  Result.Kind := wdkNone;
+  Result.FirstRow := -1;
+  TrigramCount := Length(Trigrams);
   BestShared := 0;
   BestUnion := 1;
+  Inc(FSearchCount);
   for Key in Keys do
   begin
     if not FBuckets.TryGetValue(Key, Bucket) then continue;
     for FirstRow in Bucket do
     begin
-      if FComparedFor[FirstRow] = RowPos then continue;
-      FComparedFor[FirstRow] := RowPos;
+      if FComparedFor[FirstRow] = FSearchCount then continue;
+      FComparedFor[FirstRow] := FSearchCount;
       FirstCount := Length(FTrigrams[FirstRow]);
       // Texts of very different lengths cannot be similar enough.
       if Min(TrigramCount, FirstCount) * 100 < csLeastPercents[FMatch] *
         Max(TrigramCount, FirstCount) then continue;
-      SharedCount := SharedTrigramCount(FTrigrams[RowPos], FTrigrams[FirstRow]);
+      SharedCount := SharedTrigramCount(Trigrams, FTrigrams[FirstRow]);
       UnionCount := TrigramCount + FirstCount - SharedCount;
       if SharedCount * 100 < csLeastPercents[FMatch] * UnionCount then continue;
       Difference := int64(SharedCount) * BestUnion - int64(BestShared) * UnionCount;
-      if (Difference > 0) or ((Difference = 0) and (FirstRow < BestRow)) then
+      if (Difference > 0) or ((Difference = 0) and (FirstRow < Result.FirstRow)) then
       begin
-        BestRow := FirstRow;
+        Result.Kind := wdkNear;
+        Result.FirstRow := FirstRow;
         BestShared := SharedCount;
         BestUnion := UnionCount;
       end;
     end;
   end;
-  if BestRow >= 0 then
-  begin
-    FRows[RowPos].Kind := wdkNear;
-    FRows[RowPos].FirstRow := BestRow;
-    FRows[RowPos].Similarity := BestShared / BestUnion;
-    FTrigrams[RowPos] := nil;
-    exit;
-  end;
+  Result.Similarity := BestShared / BestUnion;
+end;
+
+// Lets later searches find row RowPos.
+procedure TWebUIDuplicateFinder.EnterBuckets(RowPos: integer;
+  const Keys: TWebUITrigrams);
+var
+  Key: UInt64;
+  Bucket: TIntegerDynArray;
+begin
   for Key in Keys do
   begin
     if not FBuckets.TryGetValue(Key, Bucket) then Bucket := nil;
@@ -447,21 +500,21 @@ begin
   end;
 end;
 
-procedure TWebUIDuplicateFinder.AddRow(const Text: string);
+procedure TWebUIDuplicateFinder.PlaceRow(const Text: string;
+  JoinsSimilar: boolean);
 var
   RowPos, EqualRow: integer;
   Comparable: string;
-  IsShort: boolean;
+  IsOnlyEqual: boolean;
+  Trigrams, Keys: TWebUITrigrams;
+  Similar: TWebUIDuplicateRow;
 begin
   RowPos := FRowCount;
   Inc(FRowCount);
   FRows[RowPos].Kind := wdkBlank;
   FRows[RowPos].FirstRow := RowPos;
   FRows[RowPos].Similarity := 1;
-  Comparable := ComparableText(Text, false);
-  IsShort := CodePointCount(Comparable) < csMinSimilarChars;
-  // Else "C++" would equal "C#".
-  if IsShort then Comparable := ComparableText(Text, true);
+  Comparable := ComparableOf(Text, IsOnlyEqual);
   if Comparable = '' then exit;
   if FRowOfText.TryGetValue(Comparable, EqualRow) then
   begin
@@ -471,9 +524,72 @@ begin
   end;
   FRowOfText.Add(Comparable, RowPos);
   FRows[RowPos].Kind := wdkFirst;
-  if IsShort or (FMatch = wdmSame) then exit;
-  FTrigrams[RowPos] := TrigramsOf(Comparable);
-  PlaceRow(RowPos);
+  if IsOnlyEqual then exit;
+  Trigrams := TrigramsOf(Comparable);
+  Keys := BandKeys(SignatureOf(Trigrams));
+  if JoinsSimilar then
+  begin
+    Similar := MostSimilarRow(Trigrams, Keys);
+    if Similar.Kind = wdkNear then
+    begin
+      FRows[RowPos] := Similar;
+      exit;
+    end;
+  end;
+  FTrigrams[RowPos] := Trigrams;
+  EnterBuckets(RowPos, Keys);
+end;
+
+procedure TWebUIDuplicateFinder.AddRow(const Text: string);
+begin
+  PlaceRow(Text, true);
+end;
+
+procedure TWebUIDuplicateFinder.IndexRow(const Text: string);
+begin
+  PlaceRow(Text, false);
+end;
+
+function TWebUIDuplicateFinder.FindRow(const Text: string): TWebUIDuplicateRow;
+var
+  Comparable: string;
+  IsOnlyEqual: boolean;
+  Trigrams: TWebUITrigrams;
+begin
+  Result.Kind := wdkNone;
+  Result.FirstRow := -1;
+  Result.Similarity := 0;
+  Comparable := ComparableOf(Text, IsOnlyEqual);
+  if Comparable = '' then Result.Kind := wdkBlank
+  else if FRowOfText.TryGetValue(Comparable, Result.FirstRow) then
+  begin
+    Result.Kind := wdkSame;
+    Result.Similarity := 1;
+  end
+  else if IsOnlyEqual then Result.FirstRow := -1
+  else
+  begin
+    Trigrams := TrigramsOf(Comparable);
+    Result := MostSimilarRow(Trigrams, BandKeys(SignatureOf(Trigrams)));
+  end;
+end;
+
+{ TWebUIDuplicateRowsJob }
+
+procedure TWebUIDuplicateRowsJob.ReportRow();
+begin
+  ReportStep(FRowNumber / FRowCount, FRowNumber, FRowCount, Format('Row %s of %s',
+    [CountText(FRowNumber), CountText(FRowCount)]));
+end;
+
+procedure TWebUIDuplicateRowsJob.BeginRow();
+begin
+  Inc(FRowNumber);
+end;
+
+procedure TWebUIDuplicateRowsJob.EndRow();
+begin
+  if FRowNumber mod csReportRows = 0 then ReportRow();
 end;
 
 { TWebUIFindDuplicatesJob }
@@ -485,14 +601,17 @@ begin
 end;
 
 constructor TWebUIFindDuplicatesJob.Create(AStore: TWebUIOutputStore;
-  const ATable: TWebUIDuplicatesTable; AStepDelayMs: integer);
+  const ATable: TWebUIDuplicatesTable; AMatch: TWebUIDuplicateMatch;
+  AStepDelayMs: integer);
 begin
   inherited Create(csWebUIFindDuplicatesKind, WebUIJobTitle('Duplicates',
     ComparedColumnTitle(ATable)), AStore, TJSONObject.Create(['column',
     ComparedColumnTitle(ATable), 'match', csWebUIDuplicateMatchNames[
-    ATable.Match], 'source', TJSONObject.Create(['kind', 'upload', 'name',
+    AMatch], 'source', TJSONObject.Create(['kind', 'upload', 'name',
     ATable.SourceName])]), csWebUISavedTableExtension, AStepDelayMs);
   FTable := ATable;
+  FMatch := AMatch;
+  FRowCount := Length(ATable.Texts);
   FDoingText := 'finding the duplicates';
   FSmallerText := 'Use fewer rows or columns.';
 end;
@@ -501,15 +620,6 @@ function TWebUIFindDuplicatesJob.GenerateFailureText(const Reason: string): stri
 begin
   Result := 'The duplicates were not found (' + Reason + '). Use fewer rows or' +
     ' another column, then try again.';
-end;
-
-procedure TWebUIFindDuplicatesJob.ReportRow();
-var
-  RowCount: integer;
-begin
-  RowCount := Length(FTable.Texts);
-  ReportStep(FRowNumber / RowCount, FRowNumber, RowCount, Format('Row %s of %s',
-    [CountText(FRowNumber), CountText(RowCount)]));
 end;
 
 procedure TWebUIFindDuplicatesJob.SaveGroups(const FileName: string;
@@ -530,7 +640,7 @@ begin
   RepeatCount := 0;
   Table := TJSONObject.Create(['version', csWebUISavedTableVersion, 'name',
     FTable.SourceName, 'columns', StringArrayJSON(FTable.Columns), 'column',
-    FTable.Column, 'match', csWebUIDuplicateMatchNames[FTable.Match]]);
+    FTable.Column, 'match', csWebUIDuplicateMatchNames[FMatch]]);
   try
     Groups := TJSONArray.Create;
     Table.Add('groups', Groups);
@@ -564,16 +674,15 @@ procedure TWebUIFindDuplicatesJob.WriteOutput(const FileName: string;
   Info: TJSONObject);
 var
   Finder: TWebUIDuplicateFinder;
-  RowPos: integer;
+  Text: string;
 begin
-  Finder := TWebUIDuplicateFinder.Create(FTable.Match, Length(FTable.Texts),
-    @ReportRow);
+  Finder := TWebUIDuplicateFinder.Create(FMatch, FRowCount, @ReportRow);
   try
-    for RowPos := 0 to High(FTable.Texts) do
+    for Text in FTable.Texts do
     begin
-      FRowNumber := RowPos + 1;
-      Finder.AddRow(FTable.Texts[RowPos]);
-      if FRowNumber mod csReportRows = 0 then ReportRow();
+      BeginRow();
+      Finder.AddRow(Text);
+      EndRow();
     end;
     ReportProgress(-1, 0, 0, 'Saving the table');
     SaveGroups(FileName, Finder, Info);
@@ -592,8 +701,7 @@ end;
 { The request }
 
 // Reads "columns" and counts their characters; '' or what to correct.
-function ColumnsProblem(Node: TJSONData; var Table: TWebUIDuplicatesTable;
-  var SourceChars: integer): string;
+function ColumnsProblem(Node: TJSONData; var Table: TWebUIDuplicatesTable): string;
 var
   ColumnPos: integer;
 begin
@@ -601,7 +709,7 @@ begin
     (Node.Count > csWebUIDuplicatesMaxColumns) then
     Exit(Format('"columns" must be a list of 1 to %d names.',
       [csWebUIDuplicatesMaxColumns]));
-  if not CountTextItems(Node, SourceChars) then
+  if not CountTextItems(Node, Table.SourceChars) then
     Exit('Each name in "columns" must be a text.');
   SetLength(Table.Columns, Node.Count);
   for ColumnPos := 0 to Node.Count - 1 do
@@ -609,20 +717,17 @@ begin
   Result := '';
 end;
 
-// Reads "rows", of which SourceChars has the characters of the names; '' or
-// what to correct.
-function RowsProblem(Node: TJSONData; var Table: TWebUIDuplicatesTable;
-  SourceChars: integer): string;
+// Reads "rows" after the columns; '' or what to correct.
+function RowsProblem(Node: TJSONData; const ToolName: string; MinRows: integer;
+  var Table: TWebUIDuplicatesTable): string;
 var
   RowPos, ColumnCount, CharCount, TotalChars: integer;
 begin
   if not (Node is TJSONArray) then
     Exit('"rows" must be a list of rows.');
-  if (Node.Count < csWebUIDuplicatesMinRows) or
-    (Node.Count > csWebUIDuplicatesMaxRows) then
-    Exit(Format('Find Duplicates needs %d to %s rows; this table has %s.',
-      [csWebUIDuplicatesMinRows, CountText(csWebUIDuplicatesMaxRows),
-      CountText(Node.Count)]));
+  if (Node.Count < MinRows) or (Node.Count > csWebUIDuplicatesMaxRows) then
+    Exit(Format('%s needs %d to %s rows; this table has %s.', [ToolName, MinRows,
+      CountText(csWebUIDuplicatesMaxRows), CountText(Node.Count)]));
   ColumnCount := Length(Table.Columns);
   if Node.Count * ColumnCount > csWebUIDuplicatesMaxCells then
     Exit(Format('The table has %s cells; the limit is %s. Leave out columns or' +
@@ -634,7 +739,7 @@ begin
   begin
     if not (Node.Items[RowPos] is TJSONArray) or
       (Node.Items[RowPos].Count <> ColumnCount) or
-      not CountTextItems(Node.Items[RowPos], SourceChars) then
+      not CountTextItems(Node.Items[RowPos], Table.SourceChars) then
       Exit(Format('Row %d must be a list of %d texts, one per column.',
         [RowPos + 1, ColumnCount]));
     Table.Texts[RowPos] := Node.Items[RowPos].Items[Table.Column].AsString;
@@ -649,23 +754,22 @@ begin
     Exit(Format('The texts to compare have %s characters together; the limit is' +
       ' %s. Leave out rows, or choose another column.', [CountText(TotalChars),
       CountText(csWebUIDuplicatesMaxTotalChars)]));
-  if SourceChars > csWebUIDuplicatesMaxSourceChars then
+  if Table.SourceChars > csWebUIDuplicatesMaxSourceChars then
     Exit(Format('The table has %s characters; the limit is %s. Leave out columns' +
-      ' or rows.', [CountText(SourceChars),
+      ' or rows.', [CountText(Table.SourceChars),
       CountText(csWebUIDuplicatesMaxSourceChars)]));
   Table.RowsText := Node.AsJSON;
   Result := '';
 end;
 
-function CheckDuplicatesRequest(RequestObject: TJSONObject;
-  out Table: TWebUIDuplicatesTable; out Status: integer;
+function CheckComparedTable(TableObject: TJSONObject;
+  const Fields: array of string; HasMathError: boolean; const ToolName: string;
+  MinRows: integer; out Table: TWebUIDuplicatesTable; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
   Node: TJSONData;
   DecimalMark: char;
   Problem: string;
-  MatchPos, SourceChars: integer;
-  HasMathError: boolean;
 
   function Refuse(const Code, Text: string): boolean;
   begin
@@ -674,29 +778,53 @@ var
 
 begin
   Table := Default(TWebUIDuplicatesTable);
-  HasMathError := HasPendingMathError();
   // "decimal" is no field here, so DecimalMark has no use.
-  if not CheckTableFields(RequestObject, csRequestFields, Table.SourceName,
-    DecimalMark, Status, ErrorCode, ErrorText) then Exit(false);
-  SourceChars := 0;
-  Problem := ColumnsProblem(FindRequestValue(RequestObject, 'columns'), Table,
-    SourceChars);
+  if not CheckTableFields(TableObject, Fields, Table.SourceName, DecimalMark,
+    Status, ErrorCode, ErrorText) then Exit(false);
+  Problem := ColumnsProblem(FindRequestValue(TableObject, 'columns'), Table);
   if Problem <> '' then Exit(Refuse('columns_invalid', Problem));
-  Node := FindRequestValue(RequestObject, 'column');
+  Node := FindRequestValue(TableObject, 'column');
   if HasMathError or not IsWebUINumberIn(Node, 0, High(Table.Columns), true) then
     Exit(Refuse('column_invalid', Format('"column" must be the position of the' +
       ' column to compare, 0 to %d.', [High(Table.Columns)])));
   Table.Column := Node.AsInteger;
+  Problem := RowsProblem(FindRequestValue(TableObject, 'rows'), ToolName, MinRows,
+    Table);
+  Result := (Problem = '') or Refuse('rows_invalid', Problem);
+end;
+
+function CheckDuplicateMatch(RequestObject: TJSONObject;
+  out Match: TWebUIDuplicateMatch; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Node: TJSONData;
+  MatchPos: integer;
+begin
+  Match := wdmSame;
   Node := FindRequestValue(RequestObject, 'match');
   MatchPos := -1;
   if Node is TJSONString then
     MatchPos := IndexStr(Node.AsString, csWebUIDuplicateMatchNames);
   if MatchPos < 0 then
-    Exit(Refuse('match_invalid', '"match" must be "same", "near" or "loose".'));
-  Table.Match := TWebUIDuplicateMatch(MatchPos);
-  Problem := RowsProblem(FindRequestValue(RequestObject, 'rows'), Table,
-    SourceChars);
-  Result := (Problem = '') or Refuse('rows_invalid', Problem);
+    Exit(WebUIRefuse(400, 'match_invalid', '"match" must be "same", "near" or' +
+      ' "loose".', Status, ErrorCode, ErrorText));
+  Match := TWebUIDuplicateMatch(MatchPos);
+  Result := true;
+end;
+
+function DuplicatesLimitsJSON(MinRows: integer): TJSONObject;
+begin
+  // The shared names are those of AddListLimits.
+  Result := TJSONObject.Create([
+    'min_texts', MinRows,
+    'max_texts', csWebUIDuplicatesMaxRows,
+    'max_text_chars', csWebUIDuplicatesMaxTextChars,
+    'max_total_chars', csWebUIDuplicatesMaxTotalChars,
+    'max_source_columns', csWebUIDuplicatesMaxColumns,
+    'max_source_rows', csWebUIDuplicatesMaxRows,
+    'max_source_cells', csWebUIDuplicatesMaxCells,
+    'max_source_chars', csWebUIDuplicatesMaxSourceChars,
+    'max_body_bytes', csWebUIDuplicatesMaxBodyBytes]);
 end;
 
 { TWebUIFindDuplicatesFeature }
@@ -719,17 +847,8 @@ procedure TWebUIFindDuplicatesFeature.HandleLimits(
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
   const PathRest: string);
 begin
-  // The shared names are those of AddListLimits.
-  SendJSONWithTime(AResponse, 200, 'limits', TJSONObject.Create([
-    'min_texts', csWebUIDuplicatesMinRows,
-    'max_texts', csWebUIDuplicatesMaxRows,
-    'max_text_chars', csWebUIDuplicatesMaxTextChars,
-    'max_total_chars', csWebUIDuplicatesMaxTotalChars,
-    'max_source_columns', csWebUIDuplicatesMaxColumns,
-    'max_source_rows', csWebUIDuplicatesMaxRows,
-    'max_source_cells', csWebUIDuplicatesMaxCells,
-    'max_source_chars', csWebUIDuplicatesMaxSourceChars,
-    'max_body_bytes', csWebUIDuplicatesMaxBodyBytes]));
+  SendJSONWithTime(AResponse, 200, 'limits', DuplicatesLimitsJSON(
+    csWebUIDuplicatesMinRows));
 end;
 
 procedure TWebUIFindDuplicatesFeature.HandleFind(
@@ -739,15 +858,21 @@ var
   RequestObject: TJSONObject;
   Job: TWebUIJob;
   Table: TWebUIDuplicatesTable;
+  Match: TWebUIDuplicateMatch;
   Status: integer;
   ErrorCode, ErrorText: string;
+  HasMathError: boolean;
 begin
   if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
   Job := nil;
   try
-    if CheckDuplicatesRequest(RequestObject, Table, Status, ErrorCode,
+    // First: later code could raise the pending error.
+    HasMathError := HasPendingMathError();
+    if CheckComparedTable(RequestObject, csRequestFields, HasMathError,
+      'Find Duplicates', csWebUIDuplicatesMinRows, Table, Status, ErrorCode,
+      ErrorText) and CheckDuplicateMatch(RequestObject, Match, Status, ErrorCode,
       ErrorText) then
-      Job := TWebUIFindDuplicatesJob.Create(FStore, Table,
+      Job := TWebUIFindDuplicatesJob.Create(FStore, Table, Match,
         Handler.Options.TestStepDelayMs);
   finally
     RequestObject.Free;

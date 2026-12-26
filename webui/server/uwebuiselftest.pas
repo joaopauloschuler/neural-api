@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -32878,6 +32878,321 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // The lookups of Match Two Tables in the finder, without a server.
+  procedure MatchFinderChecks();
+  const
+    csTimedRowCount = 20000;
+  var
+    Finder: TWebUIDuplicateFinder;
+    Match: TWebUIDuplicateMatch;
+    RowPos, SameCount, NearCount: integer;
+    StartTick: QWord;
+
+    // The found row of each of Keys and the first two letters of its kind.
+    procedure CheckLookups(Match: TWebUIDuplicateMatch;
+      const Indexed, Keys: array of string; const Expected, Name: string);
+    var
+      Text, Found: string;
+      Row: TWebUIDuplicateRow;
+    begin
+      Found := '';
+      Finder := TWebUIDuplicateFinder.Create(Match, Length(Indexed), nil);
+      try
+        for Text in Indexed do Finder.IndexRow(Text);
+        for Text in Keys do
+        begin
+          Row := Finder.FindRow(Text);
+          Found := Found + Format(' %d%s', [Row.FirstRow, Copy(
+            csWebUIDuplicateKindNames[Row.Kind], 1, 2)]);
+        end;
+        Check((Trim(Found) = Expected) and (Finder.RowCount = Length(Indexed)),
+          Format('match-tables: %s, %s:%s', [Name, csWebUIDuplicateMatchNames[
+          Match], Found]));
+      finally
+        Finder.Free;
+      end;
+    end;
+
+    // An invented name of its own for each number, all of them look-alikes.
+    function LookAlike(Number: integer): string;
+    begin
+      Result := Format('customer account number %.5d', [Number]);
+    end;
+
+  begin
+    CheckLookups(wdmLoose, ['john smith', 'jon smith', 'JOHN SMITH'],
+      ['Jon Smith', 'John, Smith', 'john smith jr', 'jon smith jr'],
+      '1sa 0sa 0ne 1ne', 'similar rows both stay findable');
+    CheckLookups(wdmLoose, ['abcdefghij', 'ghijklmnop', 'fghijklmnop'],
+      ['abcdefghijklmnop'], '2ne', 'the most similar row');
+    CheckLookups(wdmLoose, ['ghijklmnop', 'abcdefghij'],
+      ['abcdefghijklmnop'], '0ne', 'the earliest of equally similar rows');
+    CheckLookups(wdmLoose, ['john smith'], ['jon smith', 'jon smith',
+      'jon smith x', 'jon smith'], '0ne 0ne -1no 0ne', 'a lookup adds nothing');
+    CheckLookups(wdmSame, ['john smith', 'mary evans'], ['jon smith',
+      'Mary  Evans'], '-1no 1sa', 'only equal keys');
+    for Match in TWebUIDuplicateMatch do
+      CheckLookups(Match, ['', 'Maria', 'C++', '00123', ' '], ['Marie', 'MARIA',
+        'C#', 'c++', '123', '00123', '', '  '],
+        '-1no 1sa -1no 2sa -1no 3sa -1bl -1bl', 'short and blank keys');
+    // Far more look-alike keys than a bucket holds: each equal key is found.
+    for Match in TWebUIDuplicateMatch do
+    begin
+      StartTick := GetTickCount64();
+      Finder := TWebUIDuplicateFinder.Create(Match, csTimedRowCount, nil);
+      try
+        for RowPos := 0 to csTimedRowCount - 1 do
+          Finder.IndexRow(LookAlike(RowPos));
+        SameCount := 0;
+        NearCount := 0;
+        for RowPos := csTimedRowCount - 1 downto 0 do
+        begin
+          if (Finder.FindRow(UpperCase(LookAlike(RowPos))).Kind = wdkSame) and
+            (Finder.FindRow(LookAlike(RowPos)).FirstRow = RowPos) then
+            Inc(SameCount);
+          // No key of the index: a similar one is found, or none.
+          if Finder.FindRow(LookAlike(RowPos) + 'x').Kind = wdkNear then
+            Inc(NearCount);
+        end;
+        StartTick := GetTickCount64() - StartTick;
+        Check((SameCount = csTimedRowCount) and ((NearCount > 0) = (Match <>
+          wdmSame)) and (StartTick < 30000), Format('match-tables: %d look-alike' +
+          ' keys, %s: %d equal and %d similar ones found in %d ms', [
+          csTimedRowCount, csWebUIDuplicateMatchNames[Match], SameCount, NearCount,
+          StartTick]));
+      finally
+        Finder.Free;
+      end;
+    end;
+  end;
+
+  // Match Two Tables end to end.
+  procedure MatchTablesChecks(const ClientDir: string);
+  const
+    csFirst = '{"name": "my\norders.csv", "columns": ["Customer", "Amount"],' +
+      ' "column": 0, "rows": [["Jon Smithson", "5"], ["mary evans", "6"],' +
+      ' ["", "7"], ["Someone else", "8"]]}';
+    csSecond = '{"name": "customers.csv", "columns": ["City", ""], "column": 1,' +
+      ' "rows": [["Rome", "John Smithson"], ["Oslo", " "], ["Bonn",' +
+      ' "Mary Evans"], ["Kyiv", "MARY EVANS"]]}';
+    csGood = '{"match": "loose", "first": ' + csFirst + ', "second": ' +
+      csSecond + '}';
+    csRefusals: array[0..19, 0..3] of string = (
+      ('"top": 1, "match"', '"match"', '400 unknown_field', '"top"'),
+      ('"match": "Near"', '"match": "loose"', '400 match_invalid', ''),
+      ('"match": null', '"match": "loose"', '400 match_invalid', ''),
+      ('"first": []}', '"first": ' + csFirst + ', "second": ' + csSecond + '}',
+      '400 table_invalid', 'First table: '),
+      ('"first": ' + csFirst + '}', '"first": ' + csFirst + ', "second": ' +
+      csSecond + '}', '400 table_invalid', 'Second table: '),
+      ('"second": null', '"second": ' + csSecond, '400 table_invalid',
+      'Second table: '),
+      ('"match": "near", "columns": ["Customer"', '"columns": ["Customer"',
+      '400 unknown_field', 'First table: '),
+      ('"decimal": ".", "columns": ["City"', '"columns": ["City"',
+      '400 unknown_field', 'Second table: '),
+      ('"name": 1', '"name": "my\norders.csv"', '400 name_invalid',
+      'First table: '),
+      ('"name": []', '"name": "customers.csv"', '400 name_invalid',
+      'Second table: '),
+      ('"columns": []', '"columns": ["Customer", "Amount"]',
+      '400 columns_invalid', 'First table: '),
+      ('"columns": ["City", 2]', '"columns": ["City", ""]',
+      '400 columns_invalid', 'Second table: '),
+      ('"column": 2', '"column": 0', '400 column_invalid', 'First table: '),
+      ('"column": -1', '"column": 1', '400 column_invalid', 'Second table: '),
+      ('"column": 0.5', '"column": 1', '400 column_invalid', 'Second table: '),
+      ('"column": 1e999', '"column": 1', '400 column_invalid', 'too large'),
+      ('["mary evans"]', '["mary evans", "6"]', '400 rows_invalid',
+      'First table: Row 2 '),
+      ('["Oslo", 5]', '["Oslo", " "]', '400 rows_invalid', 'Second table: Row 2 '),
+      ('"rows": 5}}', '"rows": [["Rome", "John Smithson"], ["Oslo", " "],' +
+      ' ["Bonn", "Mary Evans"], ["Kyiv", "MARY EVANS"]]}}', '400 rows_invalid',
+      'Second table: '),
+      ('"rows": []}}', '"rows": [["Rome", "John Smithson"], ["Oslo", " "],' +
+      ' ["Bonn", "Mary Evans"], ["Kyiv", "MARY EVANS"]]}}', '400 rows_invalid',
+      'needs 1 to 20,000 rows; this table has 0.'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Item: TJSONObject;
+    TempRoot, Body, Answer, Files, OneRow: string;
+    JobId, JobCount, RefusalPos, PollCount: integer;
+    StartTick: QWord;
+    IsRight: boolean;
+
+    // RowCount rows of ColumnCount cells: Text in the first, OtherText in the
+    // others.
+    function TableText(RowCount, ColumnCount: integer;
+      const Text, OtherText: string): string;
+    var
+      Row: string;
+    begin
+      Row := '["' + Text + '"' + DupeString(',"' + OtherText + '"', ColumnCount -
+        1) + ']';
+      Result := '{"columns": ["a"' + DupeString(',"b"', ColumnCount - 1) + '],' +
+        ' "column": 0, "rows": [' + Row + DupeString(',' + Row, RowCount - 1) +
+        ']}';
+    end;
+
+    // RowCount different keys, each with a letter of its own table.
+    function DifferentKeys(RowCount: integer; const Mark: string): string;
+    var
+      Rows: TStringArray;
+      RowPos: integer;
+    begin
+      Rows := nil;
+      SetLength(Rows, RowCount);
+      for RowPos := 0 to RowCount - 1 do
+        Rows[RowPos] := Format('["%s%d %s%d"]', ['person', RowPos * 7919 mod
+          100003, 'street' + Mark, RowPos * 104729 mod 1000003]);
+      Result := '{"columns": ["a"], "column": 0, "rows": [' + string.Join(',',
+        Rows) + ']}';
+    end;
+
+    function RequestOf(const First, Second: string): string;
+    begin
+      Result := '{"match": "loose", "first": ' + First + ', "second": ' + Second +
+        '}';
+    end;
+
+    procedure CheckRefusal(const Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUIMatchTablesPath, Request);
+      ErrorText := Server.Call('POST', csWebUIMatchTablesPath, Request);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(StringReplace(
+        Sentence, '"', '\"', [rfReplaceAll]), ErrorText) > 0)), 'match-tables:' +
+        ' refused with ' + Expected + ', "' + Sentence + '": ' + Refused + ' ' +
+        Copy(ErrorText, 1, 300));
+    end;
+
+    // The output of a run of Request; nil when it does not end well.
+    function RunMatch(const Request: string; TimeoutMs: integer): TJSONObject;
+    begin
+      JobId := Server.Submit(csWebUIMatchTablesPath, Request);
+      Result := nil;
+      if (JobId > 0) and Server.WaitJob(JobId, 'done', TimeoutMs) then
+        Result := Server.OutputOfJob();
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-match-tables-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'match-tables-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIMatchTablesFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUIMatchTablesPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_texts" : 1,' +
+        ' "max_texts" : 20000, "max_text_chars" : 2000, "max_total_chars" :' +
+        ' 2000000, "max_source_columns" : 50, "max_source_rows" : 20000,' +
+        ' "max_source_cells" : 500000, "max_source_chars" : 5000000,' +
+        ' "max_body_bytes" : 16777216 }', Body) > 0),
+        'match-tables: GET gives the limits: ' + Body);
+      // The refusals.
+      JobCount := Server.JobSystem.Jobs.Count();
+      for RefusalPos := 0 to High(csRefusals) do
+        CheckRefusal(StringReplace(csGood, csRefusals[RefusalPos, 1],
+          csRefusals[RefusalPos, 0], []), csRefusals[RefusalPos, 2],
+          csRefusals[RefusalPos, 3]);
+      OneRow := TableText(1, 1, 'x', '');
+      CheckRefusal(RequestOf(OneRow, TableText(1, 51, 'x', '')),
+        '400 columns_invalid', 'Second table: ');
+      CheckRefusal(RequestOf(OneRow, TableText(20001, 1, 'x', '')),
+        '400 rows_invalid', 'this table has 20,001.');
+      CheckRefusal(RequestOf(TableText(1, 1, StringOfChar('x', 2001), ''), OneRow),
+        '400 rows_invalid', 'First table: Row 1: the text to compare is longer');
+      CheckRefusal(RequestOf(OneRow, TableText(1001, 1, StringOfChar('x', 2000),
+        '')), '400 rows_invalid', '2,002,000 characters together');
+      CheckRefusal(RequestOf(TableText(5000, 50, 'x', ''), TableText(5001, 50,
+        'x', '')), '400 rows_invalid', 'The two tables have 500,050 cells' +
+        ' together; the limit is 500,000.');
+      CheckRefusal(RequestOf(TableText(500, 2, 'x', StringOfChar('y', 5000)),
+        TableText(500, 2, 'x', StringOfChar('y', 5000))), '400 rows_invalid',
+        'The two tables have 5,001,004 characters together; the limit is' +
+        ' 5,000,000.');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' +
+        csWebUIMatchTablesPath + ' HTTP/1.1'#13#10 + Format(
+        'Host: 127.0.0.1:%d'#13#10, [Server.Handler.Options.Port]) +
+        'Content-Type: application/json'#13#10'Content-Length: 16777217' +
+        #13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('The two tables are together' +
+        ' larger than 16 MB', Answer) > 0), 'match-tables: a body above 16 MB is' +
+        ' 413: ' + Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'match-tables: a refused request makes no job');
+      // A run.
+      Item := RunMatch(csGood, 10000);
+      Check(Item <> nil, 'match-tables: a run ends with an output: ' +
+        Copy(Server.Reply.AsJSON, 1, 300));
+      if Item = nil then exit;
+      Body := Server.Call('GET', Item.Get('url', ''), '');
+      Check((Server.Code = 200) and (Body = '{ "version" : 1, "match" : "loose",' +
+        ' "first" : { "name" : "my orders.csv", "columns" : ["Customer",' +
+        ' "Amount"], "column" : 0, "rows" : [["Jon Smithson", "5"],' +
+        ' ["mary evans", "6"], ["", "7"], ["Someone else", "8"]] }, "second" :' +
+        ' { "name" : "customers.csv", "columns" : ["City", ""], "column" : 1,' +
+        ' "rows" : [["Rome", "John Smithson"], ["Oslo", " "], ["Bonn",' +
+        ' "Mary Evans"], ["Kyiv", "MARY EVANS"]] }, "matches" : [{ "kind" :' +
+        ' "near", "row" : 0, "similarity" : 0.6154 }, { "kind" : "same", "row" :' +
+        ' 2, "similarity" : 1 }, { "kind" : "blank", "row" : null, "similarity" :' +
+        ' null }, { "kind" : "none", "row" : null, "similarity" : null }],' +
+        ' "repeats" : [{ "row" : 3, "first_row" : 2 }] }'),
+        'match-tables: the saved tables: ' + Body);
+      Check((Item.Objects['settings'].AsJSON = '{ "match" : "loose", "column" :' +
+        ' "Customer", "second_column" : "Column 2", "second_name" :' +
+        ' "customers.csv", "source" : { "kind" : "upload", "name" :' +
+        ' "my orders.csv" } }') and (Item.Objects['info'].AsJSON =
+        '{ "row_count" : 4, "second_row_count" : 4, "same_count" : 1,' +
+        ' "near_count" : 1, "none_count" : 1, "blank_count" : 1,' +
+        ' "repeat_count" : 1, "preview" : "Customer" }') and (Pos('Customer',
+        Server.JobObject.Get('title', '')) > 0),
+        'match-tables: the settings and the info: ' + Item.AsJSON);
+      // The most cells, then the most rows.
+      Item := RunMatch(RequestOf(TableText(5000, 50, 'the same text', 'other'),
+        TableText(5000, 50, 'the same text', 'other')), 30000);
+      Check((Item <> nil) and (Item.Objects['info'].Get('same_count', 0) = 5000)
+        and (Item.Objects['info'].Get('repeat_count', 0) = 4999),
+        'match-tables: tables of 500,000 cells work');
+      StartTick := GetTickCount64();
+      Item := RunMatch(RequestOf(DifferentKeys(20000, 'x'), DifferentKeys(20000,
+        '')), 30000);
+      StartTick := GetTickCount64() - StartTick;
+      Check((Item <> nil) and (Item.Objects['info'].Get('near_count', 0) > 19000),
+        Format('match-tables: 20,000 against 20,000 rows take %d ms', [StartTick]));
+      // Stop, in the rows of table one, and the limit of one job.
+      Files := OutputFileNames(Server.Store, csWebUIMatchTablesKind);
+      Server.Handler.Options.TestStepDelayMs := 100;
+      Body := RequestOf(TableText(6400, 1, 'the same text', ''), TableText(64, 1,
+        'the same text', ''));
+      JobId := Server.Submit(csWebUIMatchTablesPath, Body);
+      for PollCount := 1 to 200 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Row 128 of 6,464', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check(Pos('Row 128 of 6,464', Answer) > 0,
+        'match-tables: the job reports its rows: ' + Answer);
+      CheckRefusal(Body, '429 match_jobs_busy', 'Two other tables');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csWebUIMatchTablesKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'match-tables: Stop leaves no file: ' + Answer);
+    finally
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -32964,6 +33279,8 @@ begin
     if (ClientDir <> '') and IsAsked('forecast') then ForecastChecks(ClientDir);
     if IsAsked('find-duplicates') then DuplicateFinderChecks();
     if (ClientDir <> '') and IsAsked('find-duplicates') then FindDuplicatesChecks(ClientDir);
+    if IsAsked('match-tables') then MatchFinderChecks();
+    if (ClientDir <> '') and IsAsked('match-tables') then MatchTablesChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

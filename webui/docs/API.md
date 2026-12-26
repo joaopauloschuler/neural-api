@@ -34,6 +34,7 @@ them too. The request checks every route passes are in
 - [Predict a Column](#predict-a-column)
 - [Forecast a Column](#forecast-a-column)
 - [Find Duplicates](#find-duplicates)
+- [Match Two Tables](#match-two-tables)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -219,7 +220,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -992,7 +993,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`) has no
 `checkpoint`.
 
 ```json
@@ -3550,6 +3551,71 @@ missed.
 `{"now_ms", "limits": {"min_texts": 2, "max_texts": 20000, "max_text_chars": 2000, "max_total_chars": 2000000, "max_source_columns": 50, "max_source_rows": 20000, "max_source_cells": 500000, "max_source_chars": 5000000, "max_body_bytes": 16777216}}`
 
 The texts are the cells of the compared column, one per row; the source is the whole table.
+
+## Match Two Tables
+
+Finds for each row of a first table the row of a second one whose key, the text in one column, is the same or the most
+similar. It needs no model from the Models screen.
+
+### `POST /api/match-tables`
+
+```json
+{"match": "loose",
+ "first": {"name": "orders.csv", "columns": ["Customer", "Amount"], "column": 0,
+  "rows": [["Jon Smithson", "5"], ["Mary Evans", "6"], ["", "7"]]},
+ "second": {"name": "customers.csv", "columns": ["Name", "City"], "column": 0,
+  "rows": [["John Smithson", "Rome"], ["Mary Evans", "Oslo"], ["MARY EVANS", "Bonn"]]}}
+```
+
+`column` is the position of the key column of its table, from 0. `name` is optional. Every cell is a text and stays as
+it was sent. `match` and the comparison of two keys are those of [Find Duplicates](#find-duplicates): keys with fewer
+than 8 letters, digits and single spaces match only equal ones.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `match_tables` titled "Match · Customer", after the key column of the
+first table.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field` | another field, in the request or in a table |
+| 400 | `match_invalid` | not `same`, `near` or `loose` |
+| 400 | `table_invalid` | `first` or `second` is not an object |
+| 400 | `name_invalid`, `columns_invalid`, `column_invalid` | as in Find Duplicates |
+| 400 | `rows_invalid` | not 1 to 20,000 rows; a row without exactly one text per column; a key above 2,000 characters, or more than 2,000,000 in all keys of a table; more than 500,000 cells or 5,000,000 characters in both tables together |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `match_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other requests of this route are being sent |
+
+A message about one table starts with "First table: " or "Second table: ".
+
+The job reports "Row 640 of 25,000" in `detail`, `step` and `step_count`: the rows of the second table, then those of the
+first. Stop keeps nothing. A finished job has its [output](#outputs) in `result.output`. Its main file is
+`<id>.table.json`, the request with `version`, `matches` and `repeats`:
+
+```json
+{"version": 1, "match": "loose", "first": {…}, "second": {…},
+ "matches": [{"kind": "near", "row": 0, "similarity": 0.6154}, {"kind": "same", "row": 1, "similarity": 1},
+  {"kind": "blank", "row": null, "similarity": null}],
+ "repeats": [{"row": 2, "first_row": 1}]}
+```
+
+`matches` has one entry per row of the first table. `row` is the row of the second table, from 0. `kind` is `same`,
+`near`, `none` (no row is similar enough) or `blank` (the row has no key). An equal key comes before a similar one; of
+equally similar rows the earliest is taken. Several rows of the first table can have the same match. `repeats` lists the
+rows of the second table whose key equals that of an earlier row; the earlier one is used. Equal keys are always found,
+but among many look-alike keys a similar one can be missed.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `match`, `column` and `second_column` (the names of the key columns), `second_name`, `source` (`{"kind": "upload", "name"}` of the first table) |
+| `info.row_count`, `info.second_row_count` | The rows of each table |
+| `info.same_count`, `info.near_count`, `info.none_count`, `info.blank_count` | The rows of the first table of each kind |
+| `info.repeat_count`, `info.preview` | The entries of `repeats`; the name of the key column of the first table |
+
+### `GET /api/match-tables`
+
+`{"now_ms", "limits"}` with the names and values of [`GET /api/find-duplicates`](#get-apifind-duplicates), except
+`min_texts`, which is 1. `max_source_cells`, `max_source_chars` and `max_body_bytes` are for both tables together, the
+others for each.
 
 ## Datasets
 
