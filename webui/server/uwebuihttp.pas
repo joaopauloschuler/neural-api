@@ -745,7 +745,17 @@ function TWebUIHTTPServer.CreateConnectionThread(
 begin
   // Without fcl-web's thread list, which the thread would use after its
   // connection is freed, when the server may be gone.
-  Result := TFPHTTPConnectionThread.CreateConnection(Conn);
+  try
+    Result := TFPHTTPConnectionThread.CreateConnection(Conn);
+  except
+    // No thread could start: this connection is dropped. Left open, it would
+    // stay in ConnectionCount and Destroy would never end.
+    on E: EThread do
+    begin
+      Conn.Free;
+      Result := nil;
+    end;
+  end;
 end;
 
 function TWebUIHTTPServer.CreateRequest: TFPHTTPConnectionRequest;

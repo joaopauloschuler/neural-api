@@ -2113,6 +2113,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Static-file containment (`uwebuihttp.pas`) does not resolve symbolic
       links: a link inside the client folder or `<data-dir>/outputs/` is
       served. No request can create one.
+- [ ] Too many open connections (no file handle left for `accept`) end the
+      program with exit code 1 and the text "cannot use port": fcl-web's
+      `DoAcceptError` raises for every accept error (`uwebuihttp.pas`,
+      `WebUIServer.lpr`). Seen with 200 connections under `ulimit -n 64`.
 - [ ] The `[error ...]` lines on stdout show `Host`, `Origin` and the path as
       sent: a request can put terminal control characters there (`SendError`,
       `neuralchathttp.pas`).
