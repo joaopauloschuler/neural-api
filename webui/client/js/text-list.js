@@ -1,7 +1,7 @@
 /*
  * text-list.js -- the list of texts of a screen (webui.textList): typed one per line, or read from a CSV or text file of
- * which the user chooses the column. Used by Sort Texts and Make a Table from Texts; Predict a Column uses its readFile.
- * See docs/CLIENT.md "Text list".
+ * which the user chooses the column. Used by Sort Texts and Make a Table from Texts; Predict a Column and Forecast a
+ * Column use its readFile. See docs/CLIENT.md "Text list".
  */
 (function () {
   'use strict';
@@ -30,8 +30,9 @@
     return text.split(/\r\n|\r|\n/);
   }
 
-  // Resolves {name, rows, isTable, separator of a table, columnCount}; rejects with the sentence to show.
-  function readFile(chosen) {
+  // Resolves {name, rows, isTable, separator of a table, columnCount, skippedLineCount, the empty lines before the first row of
+  // a table}; rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse.
+  function readFile(chosen, keepsEmptyRows) {
     if (chosen.size > FILE_MAX_BYTES) {
       return Promise.reject(new Error('This file is larger than 20 MB. Split it into smaller files.'));
     }
@@ -51,12 +52,13 @@
       if (isBlank(text)) {
         throw new Error('This file is empty. Choose another file.');
       }
-      var rows = isTable ? webui.csvFile.parse(text) : linesOf(text.replace(/(\r\n|\r|\n)$/, '')).map(function (line) { return [line]; });
+      var rows = isTable ? webui.csvFile.parse(text, keepsEmptyRows) : linesOf(text.replace(/(\r\n|\r|\n)$/, '')).map(function (line) { return [line]; });
       if (!rows) {
         throw new Error('A quoted text in this file has no closing quote, so its rows cannot be told apart. Save the file as CSV again.');
       }
       return { name: chosen.name, rows: rows, isTable: isTable, separator: isTable ? webui.csvFile.separatorOf(text) : '',
-        columnCount: rows.reduce(function (most, row) { return Math.max(most, row.length); }, 1) };
+        columnCount: rows.reduce(function (most, row) { return Math.max(most, row.length); }, 1),
+        skippedLineCount: isTable ? linesOf(/^[\r\n]*/.exec(text)[0]).length - 1 : 0 };
     });
   }
 
@@ -68,18 +70,83 @@
     var fileError = byId(prefix + '-file-error');
     var columnSelect = byId(prefix + '-column');
     var headerBox = byId(prefix + '-header');
+    var keepBox = byId(prefix + '-keep-columns');
     var file = null;            // {name, rows, isTable, columnCount}: the texts come from it instead of the text box
     var fileSerial = 0;         // a file read before the last choice is dropped
     var texts = [];             // the texts to send, blank ones left out
+    var sourceChars = null;     // the characters of source(), counted when problem() needs them
 
     function hasHeader() {
       return file.isTable && headerBox.checked;
     }
 
-    function columnCells(columnPos, isHeaderLeftOut) {
-      return file.rows.slice(isHeaderLeftOut ? 1 : 0).map(function (row) {
+    function dataRows() {
+      return file.rows.slice(hasHeader() ? 1 : 0);
+    }
+
+    function columnCells() {
+      var columnPos = file.isTable ? Number(columnSelect.value) : 0;
+      return dataRows().map(function (row) {
         return row[columnPos] || '';
       });
+    }
+
+    function hasOtherColumns() {
+      return Boolean(file) && file.isTable && file.columnCount > 1;
+    }
+
+    function isSourceKept() {
+      return hasOtherColumns() && keepBox.checked;
+    }
+
+    // The cells of row as they are in the file, with an empty one for each that a short row lacks.
+    function wholeRow(row) {
+      return Array.from({ length: file.columnCount }, function (unused, columnPos) { return row[columnPos] || ''; });
+    }
+
+    // The file as the server keeps it, {columns, rows, text_rows}; null when its other columns are not kept.
+    function source() {
+      if (!isSourceKept()) {
+        return null;
+      }
+      var textRows = [];
+      columnCells().forEach(function (cell, rowPos) {
+        if (!isBlank(cell)) {
+          textRows.push(rowPos);
+        }
+      });
+      return {
+        columns: hasHeader() ? wholeRow(file.rows[0]) : wholeRow([]).map(function (unused, columnPos) {
+          return 'Column ' + (columnPos + 1);
+        }),
+        rows: dataRows().map(wholeRow),
+        text_rows: textRows
+      };
+    }
+
+    function sourceProblem(limits) {
+      if (!isSourceKept()) {
+        return '';
+      }
+      function tooMany(number, noun, most, remedy) {
+        return 'This file has ' + count(number, noun) + '; up to ' + most.toLocaleString('en-US') +
+          ' can be kept. Turn off Keep the other columns, or ' + remedy + ' the file.';
+      }
+      var rowCount = dataRows().length;
+      if (file.columnCount > limits.max_source_columns) {
+        return tooMany(file.columnCount, 'column', limits.max_source_columns, 'remove some in');
+      }
+      if (rowCount > limits.max_source_rows) {
+        return tooMany(rowCount, 'row', limits.max_source_rows, 'remove some in');
+      }
+      if (sourceChars === null) {
+        var kept = source();
+        sourceChars = [kept.columns].concat(kept.rows).reduce(function (sum, row) {
+          return sum + charCount(row.join(''));
+        }, 0);
+      }
+      return sourceChars <= limits.max_source_chars ? ''
+        : tooMany(sourceChars, 'character', limits.max_source_chars, 'shorten');
     }
 
     // The column with the most characters in the first rows: the texts are longer than ids and dates.
@@ -107,8 +174,9 @@
         return row.slice(file.rows[0].length).some(function (cell) { return !isBlank(cell); });
       }).length;
       return [
-        !emptyCount ? '' : count(emptyCount, file.isTable ? 'row' : 'line') + ' without a text ' +
-          (emptyCount === 1 ? 'is' : 'are') + ' left out.',
+        !emptyCount ? '' : count(emptyCount, file.isTable ? 'row' : 'line') + ' without a text ' + (isSourceKept()
+          ? (emptyCount === 1 ? 'gets no answer; it stays' : 'get no answer; they stay') + ' in the saved CSV file.'
+          : (emptyCount === 1 ? 'is' : 'are') + ' left out.'),
         !longRowCount ? '' : count(longRowCount, 'row') + (longRowCount === 1 ? ' has' : ' have') +
           ' more columns than the first line, so a text there may be cut. In the file, put quotes around a text that has commas.'
       ].filter(Boolean).join(' ');
@@ -116,7 +184,8 @@
 
     // Reads the texts again after a change of the box, the file or its column.
     function updateTexts() {
-      var cells = file ? columnCells(file.isTable ? Number(columnSelect.value) : 0, hasHeader()) : linesOf(typedBox.value);
+      var cells = file ? columnCells() : linesOf(typedBox.value);
+      sourceChars = null;
       texts = cells.filter(function (text) { return !isBlank(text); });
       byId(prefix + '-count').textContent = count(texts.length, 'text');
       byId(prefix + '-typed').hidden = Boolean(file);
@@ -124,6 +193,7 @@
       if (file) {
         byId(prefix + '-file-name').textContent = file.name;
         byId(prefix + '-file-table').hidden = !file.isTable;
+        byId(prefix + '-keep-columns-box').hidden = !hasOtherColumns();
         byId(prefix + '-file-note').textContent = fileNote(cells);
         byId(prefix + '-preview').replaceChildren.apply(byId(prefix + '-preview'),
           texts.slice(0, PREVIEW_TEXTS).map(function (text) {
@@ -160,7 +230,7 @@
       });
     }
 
-    // The sentence for the submit button about the texts, or ''.
+    // The sentence for the submit button about the texts and the kept columns, or ''.
     function problem(limits) {
       if (!texts.length) {
         return file ? 'This column has no texts. Choose another column or file.' : 'Enter the texts first.';
@@ -178,7 +248,7 @@
         }
         totalChars += chars;
       }
-      return totalChars <= limits.max_total_chars ? '' : 'The texts are too long together: they have ' +
+      return totalChars <= limits.max_total_chars ? sourceProblem(limits) : 'The texts are too long together: they have ' +
         totalChars.toLocaleString('en-US') + ' characters, and up to ' + limits.max_total_chars.toLocaleString('en-US') +
         ' can be ' + options.doneWord + ' at once. ' + options.smallerHint;
     }
@@ -205,6 +275,7 @@
       typedBox.focus();
     });
     columnSelect.addEventListener('change', updateTexts);
+    keepBox.addEventListener('change', updateTexts);
     headerBox.addEventListener('change', function () {
       renderColumns(columnSelect.value);
       updateTexts();
@@ -214,6 +285,7 @@
       // Shows the texts; the owner calls it once, when onChange can run.
       update: updateTexts,
       texts: function () { return texts; },
+      source: source,
       problem: problem
     };
   }

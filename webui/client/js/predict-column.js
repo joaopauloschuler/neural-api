@@ -13,12 +13,16 @@
   var csvTable = webui.csvTable;
   var excerpt = webui.taskScreen.excerpt;
   var outputSource = webui.taskScreen.outputSource;
+  var readCsv = csvTable.readCsv;
+  var wireFileInput = csvTable.wireFileInput;
+  var renderDecimal = csvTable.renderDecimal;
+  var amountText = csvTable.amountText;
+  var addCell = csvTable.addCell;
 
   var PATH = '/api/predict-column';
   var SHOWN_ROWS = 200;
   var EXAMPLES = 3;
   var EMPTY_CELL = '–';
-  var SEND_TIMEOUT_MS = 120000;
   var GUESS_TEXT = 'Predictions are guesses. Check them before you use them.';
   var DEFAULT_LIMITS = { max_values: 50 };   // until GET /api/predict-column is answered
 
@@ -180,31 +184,6 @@
     targetSelect.value = chosen.target;
   }
 
-  function fileNote(table) {
-    return [
-      !table.emptyRowCount ? '' : count(table.emptyRowCount, 'empty row') + (table.emptyRowCount === 1 ? ' is' : ' are') + ' left out.',
-      !table.renamedCount ? '' : count(table.renamedCount, 'column') + (table.renamedCount === 1 ? ' has' : ' have') +
-        ' a changed name: a name was missing, there twice, too long or had signs that cannot be used.',
-      !table.longRowCount ? '' : count(table.longRowCount, 'row') + (table.longRowCount === 1 ? ' has' : ' have') +
-        ' more cells than the first line. In the file, put quotes around a text that has the separator.'
-    ].filter(Boolean).join(' ');
-  }
-
-  // Whether a cell has a mark that the choice of the decimal mark can change.
-  function hasMarks(table, columnPositions) {
-    return table.rows.some(function (row) {
-      return columnPositions.some(function (columnPos) {
-        return /^[+-]?[\d.,]*[.,][\d.,]*(e[+-]?\d+)?$/i.test(row[columnPos]);
-      });
-    });
-  }
-
-  function renderDecimal(prefix, table, columnPositions, decimal, mark) {
-    byId(prefix + '-box').hidden = !hasMarks(table, columnPositions);
-    byId(prefix).value = mark;
-    webui.setTextIfChanged(byId(prefix + '-note'), csvTable.decimalNote(decimal, mark));
-  }
-
   // The rows the network can learn from: a category needs its values in several rows.
   function learningRowCount(column, type) {
     var minValueRows = limits().min_value_rows || 1;
@@ -226,7 +205,7 @@
     if (chosen) {
       byId('predict-column-file-name').textContent = chosen.name;
       byId('predict-column-file-size').textContent = count(chosen.table.rows.length, 'row') + ', ' + count(chosen.columnCount, 'column');
-      webui.setTextIfChanged(byId('predict-column-file-note'), fileNote(chosen.table));
+      webui.setTextIfChanged(byId('predict-column-file-note'), csvTable.fileNote(chosen.table));
       renderDecimal('predict-column-decimal', chosen.table, chosen.columns.map(function (unused, columnPos) { return columnPos; }),
         chosen.decimal, chosen.mark);
       renderColumns();
@@ -337,12 +316,9 @@
 
   // {path, body} for webui.tableJob; rejects with the sentence when the table is too large to send.
   function requestOf(path, body) {
-    var maxBytes = limits().max_body_bytes;
-    if (new window.Blob([JSON.stringify(body)]).size > maxBytes) {
-      return Promise.reject(new Error('The table is larger than ' + Math.round(maxBytes / 1024 / 1024) +
-        ' MB. Remove columns or rows in the file, then choose it again.'));
-    }
-    return Promise.resolve({ path: path, body: body, requestOptions: { timeoutMs: SEND_TIMEOUT_MS } });
+    return webui.tableJob.sizedRequest(path, body, limits().max_body_bytes, function (maxText) {
+      return 'The table is larger than ' + maxText + '. Remove columns or rows in the file, then choose it again.';
+    });
   }
 
   function trainingRequest() {
@@ -356,17 +332,6 @@
   }
 
   // ---------------------------------------------------------------- choosing files
-
-  // Reads the one CSV file of files; rejects with the sentence to show.
-  function readCsv(files) {
-    if (files.length !== 1) {
-      return Promise.reject(new Error('Choose one file at a time.'));
-    }
-    if (!/\.(csv|tsv)$/i.test(files[0].name)) {
-      return Promise.reject(new Error('This is not a CSV file. In your spreadsheet program, save the table as "CSV UTF-8", then choose that file.'));
-    }
-    return webui.textList.readFile(files[0]);
-  }
 
   function takeFiles(files) {
     var serial = ++fileSerial;
@@ -389,17 +354,6 @@
     });
   }
 
-  // The same file can be chosen again after a correction.
-  function wireFileInput(input, onFiles) {
-    input.addEventListener('change', function () {
-      var files = Array.from(input.files);
-      input.value = '';
-      if (files.length > 0) {
-        onFiles(files);
-      }
-    });
-  }
-
   // ---------------------------------------------------------------- the result
 
   function hasPredictor(output) {
@@ -410,12 +364,6 @@
   function percentText(share) {
     var percent = Math.round(share * 100);
     return (percent === 100 && share < 1 ? 99 : percent === 0 && share > 0 ? 1 : percent) + '%';
-  }
-
-  // Three digits, with the decimal mark of the table; whole from 100 on.
-  function amountText(amount, mark) {
-    return amount.toLocaleString('en-US', amount >= 100 ? { maximumFractionDigits: 0, useGrouping: false }
-      : { maximumSignificantDigits: 3, useGrouping: false }).replace('.', mark);
   }
 
   function constantText(info, mark) {
@@ -453,14 +401,6 @@
       byId('predict-column-predictor').replaceChildren('Filled with the predictor of ', link,
         '. The figures are those of that predictor, measured when it was trained.');
     }
-  }
-
-  function addCell(row, tagName, text, isNumber) {
-    var cell = document.createElement(tagName);
-    cell.textContent = text;
-    cell.classList.toggle('text-end', Boolean(isNumber));
-    row.appendChild(cell);
-    return cell;
   }
 
   function percentOf(confidence) {
@@ -546,16 +486,13 @@
       outputSource(output).name].filter(Boolean).join(' · ');
   }
 
-  // Every row; a number stays a number for a spreadsheet, also "-5".
+  // Every row.
   function csvLines(table) {
     var filledRows = new Set(table.filled);
     var names = table.columns.map(function (column) { return column.name; });
-    var field = function (cell) {
-      return csvTable.isNumber(cell, table.decimal) ? webui.csvFile.numberField(cell) : webui.csvFile.quotedText(cell);
-    };
     return [names.concat(csvTable.uniqueName('Predicted', new Set(names))).map(webui.csvFile.quotedText).join(',')]
       .concat(table.rows.map(function (row, rowPos) {
-        return row.map(field).concat(filledRows.has(rowPos) ? 'Yes' : 'No').join(',');
+        return row.map(function (cell) { return csvTable.csvField(cell, table.decimal); }).concat(filledRows.has(rowPos) ? 'Yes' : 'No').join(',');
       }));
   }
 

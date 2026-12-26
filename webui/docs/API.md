@@ -32,6 +32,7 @@ them too. The request checks every route passes are in
 - [Sort Texts](#sort-texts)
 - [Make a Table from Texts](#make-a-table-from-texts)
 - [Predict a Column](#predict-a-column)
+- [Forecast a Column](#forecast-a-column)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -214,7 +215,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -223,7 +224,7 @@ last 50 finished jobs. A job:
 | `phases` | Append-only phase log, oldest first ("Unloaded X" always before the new load's lines); at most 200 lines |
 | `queue_position` | 1 = next to start on its lane; 0 when not queued |
 | `error` | Failure sentence when `failed` |
-| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training), a `classifier_check` job's under [its route](#post-apiclassifier-check), a `classify_explanation` job's under [its route](#post-apiclassify-explanation), a `sort_texts` job's under [its route](#post-apisort-texts), a `text_table` job's under [its route](#post-apitext-tables), a `column_prediction` job's under [its route](#post-apipredict-column) |
+| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training), a `classifier_check` job's under [its route](#post-apiclassifier-check), a `classify_explanation` job's under [its route](#post-apiclassify-explanation), a `sort_texts` job's under [its route](#post-apisort-texts), a `text_table` job's under [its route](#post-apitext-tables), a `column_prediction` job's under [its route](#post-apipredict-column), a `forecast` job's under [its route](#post-apiforecast) |
 | `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
 | `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
 
@@ -987,7 +988,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`, `column_prediction`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`, `column_prediction`, `forecast`) has no
 `checkpoint`.
 
 ```json
@@ -3070,6 +3071,8 @@ With `careful` it reads each text once per category, with the categories in
 another order each time, so the order counts less and the job takes about as
 many times as long as there are categories.
 
+The optional `source` is under [Source of a list](#source-of-a-list).
+
 Answer: `{"now_ms", "job"}`, a compute job of kind `sort_texts` titled
 "Sort · 340 texts". Refusals; every message names the category or text it is
 about, counted from 1. Lengths are in characters, not bytes:
@@ -3079,8 +3082,11 @@ about, counted from 1. Lengths are in characters, not bytes:
 | 400 | `unknown_field`, `invalid_model`, `careful_invalid` | another field; `model` is not a text; `careful` is not `true` or `false` |
 | 400 | `categories_invalid` | not 2 to 26 categories; a name that is not 1 to 60 characters, or that another category has (upper and lower case are the same); a description above 300 characters; a line break, control character or text-direction mark in either; two categories that read the same to the model ("a: b" and "a" with the description "b") |
 | 400 | `texts_invalid` | not 1 to 500 texts; a text that is empty or above 2,000 characters; more than 200,000 characters in all |
+| 400 | `source_invalid` | `source` without 2 to 50 columns or 1 to 5,000 rows; a row without exactly one text per column; more than 500,000 characters in names and cells; `text_rows` that has not one row per text, in rising order; another field |
 | 400, 404, 409 | none | not a chat model, an unknown model, a model that is not downloaded |
+| 413 | `request_too_large` | a body above 4 MiB |
 | 429 | `sort_jobs_busy` | 4 of these jobs are waiting or running |
+| 429 | `busy` | two other lists are being sent |
 
 The job reports "Text 12 of 340" in `detail`, `step` and `step_count`. Its
 `result` holds `checkpoint` (`{id, name}`), `careful`, `category_count`,
@@ -3091,9 +3097,20 @@ tokenizer cannot write the letters); "The categories are too long for <Model>.
 Shorten the descriptions."; numbers that are not valid; too little memory; and
 the load failures of Chat.
 
+#### Source of a list
+
+`source` (optional, also for `POST /api/text-tables`) is the file the texts come from. The server keeps it with
+the table and does not show it to the model:
+
+```json
+{"source": {"columns": ["Id", "Message"], "rows": [["7", "It broke."], ["8", ""], ["9", "Thank you!"]], "text_rows": [0, 2]}}
+```
+
+`text_rows[i]` is the row of `texts[i]`, counted from 0. Names and cells are kept as sent; a name may repeat or be empty.
+
 ### `GET /api/sort-texts`
 
-`{"now_ms", "limits": {"min_categories": 2, "max_categories": 26, "max_name_chars": 60, "max_description_chars": 300, "max_texts": 500, "max_text_chars": 2000, "max_total_chars": 200000}}`
+`{"now_ms", "limits": {"min_categories": 2, "max_categories": 26, "max_name_chars": 60, "max_description_chars": 300, "max_texts": 500, "max_text_chars": 2000, "max_total_chars": 200000, "max_source_columns": 50, "max_source_rows": 5000, "max_source_chars": 500000, "max_body_bytes": 4194304}}`
 
 ### `GET /api/sort-texts/<job id>`
 
@@ -3112,6 +3129,7 @@ also while the job runs, after Stop and after a failure. `category` counts from
 one choice, for any number of categories; it is not the chance that the
 category is right. A text that does not fit into the model's context with the
 categories has `category` and `confidence` `null` and `problem` `"too_long"`.
+The answer also has the [`source`](#source-of-a-list) of the request, if any.
 
 The job keeps its rows in memory until 50 newer jobs have finished or the
 program ends. Then, and for a job of another kind, the answer is 404
@@ -3138,12 +3156,13 @@ The main file is `<id>.table.json`, at the item's `url`:
 `rows` are those of `GET /api/sort-texts/<job id>`. A `text_table` has `columns`
 instead of `careful`, `categories` and `descriptions`; its `columns` and `rows`
 are those of `GET /api/text-tables/<job id>`. A row the user corrected also has
-[`corrected`](#post-apisaved-tableskindidcell).
+[`corrected`](#post-apisaved-tableskindidcell). A table whose request had a
+[`source`](#source-of-a-list) has it too, whole, also after a Stop and after a correction.
 
 | Item field | Holds |
 | --- | --- |
 | `settings` | `sort_texts`: `careful` and `categories` (`[{name, description}]`); `text_table`: `columns` |
-| `info` | `text_count`, `row_count`, `too_long_count` (`sort_texts`) or `problem_count` (`text_table`), and `preview`, the first text on one line, cut after 200 bytes |
+| `info` | `text_count`, `row_count`, `too_long_count` (`sort_texts`) or `problem_count` (`text_table`), `preview`, the first text on one line, cut after 200 bytes, and with a `source` `source_columns`, the number of its columns |
 
 When the table cannot be saved, the job has `result.save_error` instead of
 `output`: "The output could not be written to <folder>. Free some disk space or
@@ -3199,7 +3218,7 @@ column. The model may still read a text wrongly.
 
 `columns` and `texts` are required. Without `model`: the chat model in memory,
 else the recommended one. `choices` belongs to the type `choice` only. The
-server removes the spaces around names and choices.
+server removes the spaces around names and choices. The optional `source` is that of [Sort Texts](#source-of-a-list).
 
 Answer: `{"now_ms", "job"}`, a compute job of kind `text_table` titled
 "Table · 340 texts". Every refusal names the column, choice or text it is about:
@@ -3208,9 +3227,11 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `text_table` titled
 | --- | --- | --- |
 | 400 | `unknown_field`, `invalid_model` | another field; `model` is not a text |
 | 400 | `columns_invalid` | not 1 to 20 columns; a name that is not 1 to 100 bytes, that has a line break, control character or text-direction mark, or that another column has (upper and lower case are the same); an unknown type; not 2 to 20 choices, or a choice that breaks the rules of a name; choices for another type; names and choices that make a JSON Schema above 16,384 bytes |
-| 400 | `texts_invalid` | as in [Sort Texts](#sort-texts) |
+| 400 | `texts_invalid`, `source_invalid` | as in [Sort Texts](#sort-texts) |
 | 400, 404, 409 | none | not a chat model, an unknown model, a model that is not downloaded |
+| 413 | `request_too_large` | a body above 4 MiB |
 | 429 | `table_jobs_busy` | 4 of these jobs are waiting or running |
+| 429 | `busy` | two other lists are being sent |
 
 The job reports "Text 12 of 340" in `detail`, `step` and `step_count`. Its
 `result` holds `checkpoint` (`{id, name}`), `column_count`, `text_count`,
@@ -3223,7 +3244,7 @@ and the load failures of Chat.
 
 ### `GET /api/text-tables`
 
-`{"now_ms", "limits": {"max_columns": 20, "min_choices": 2, "max_choices": 20, "max_name_bytes": 100, "max_texts": 500, "max_text_chars": 2000, "max_total_chars": 200000}}`
+`{"now_ms", "limits": {"max_columns": 20, "min_choices": 2, "max_choices": 20, "max_name_bytes": 100, "max_texts": 500, "max_text_chars": 2000, "max_total_chars": 200000, "max_source_columns": 50, "max_source_rows": 5000, "max_source_chars": 500000, "max_body_bytes": 4194304}}`
 
 `max_name_bytes` also holds for a choice.
 
@@ -3241,7 +3262,8 @@ and the load failures of Chat.
 
 `rows` are the finished rows from row `from` on (counted from 0; without `from`:
 all), in the order of the texts, also while the job runs, after Stop and after a
-failure. `row_count` counts all finished rows. `values` follow the order of
+failure. `row_count` counts all finished rows. With `from` 0 the answer also has
+the [`source`](#source-of-a-list) of the request, if any. `values` follow the order of
 `columns`; `null` is an empty cell. A row with a `problem` has `values` `null`:
 
 | `problem` | Meaning |
@@ -3341,6 +3363,76 @@ Its output has no predictor of its own, and its `info` repeats how good the pred
 | 409 | `predictor_missing` | the output is itself a fill, or its predictor is damaged |
 | 400 | `columns_missing` | columns the predictor needs are not there; names them |
 | 400, 413, 429 | as above | also `columns_invalid` for not 1 to 50 columns |
+
+## Forecast a Column
+
+Continues the numbers of one column, one per row, oldest first. A small network learns the next rows from the rows
+before them. The job compares it with two simple methods on the newest rows, which the network never saw: repeating the
+last value, and repeating the last season. It needs no model from the Models screen.
+
+### `POST /api/forecast`
+
+```json
+{"name": "sales.csv", "decimal": ".", "column": "Sales", "label_column": "Month",
+ "values": ["112", "118", "", "129"], "labels": ["2020-01", "2020-02", "2020-03", "2020-04"],
+ "future_labels": ["2020-05", "2020-06"], "horizon": 2, "season": 0}
+```
+
+(Shortened: 100 rows are the least.) `horizon` is the number of rows to forecast. `season` is the number of rows after
+which a pattern repeats; 0, the default, finds it and 1 means none. `name`, `decimal`, `label_column`, `labels` and
+`future_labels` are optional. Numbers and `decimal` are as in [Predict a Column](#post-apipredict-column).
+An empty value is a gap: the server puts a straight line into it and never measures an error there.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `forecast` titled "Forecast · Sales". A message counts the rows
+from 1.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid`, `decimal_invalid` | as in Predict a Column |
+| 400 | `column_invalid` | `column`, or a `label_column` that is not null, is not 1 to 200 characters without a line break, control character or text-direction mark |
+| 400 | `rows_invalid` | `values` is not a list of 100 to 20,000 texts of at most 1,000 characters |
+| 400 | `gaps_invalid` | an empty first or last value; a gap of more than 3 rows, which the message names; more than 5% empty |
+| 400 | `number_invalid` | a value that is not a number; names the row |
+| 400 | `same_values` | the same number in every row |
+| 400 | `horizon_invalid` | not 1 to 200, or more than a tenth of the rows |
+| 400 | `season_invalid` | not 0 to 366, or more than a quarter of the rows |
+| 400 | `labels_invalid` | a list that is not empty and has not one text for each row (`labels`) or each row to forecast (`future_labels`) |
+| 413 | `request_too_large` | a body above 4 MiB |
+| 429 | `forecast_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other tables are being sent |
+
+The job reports "Training round 12, at most 100" in `detail`, `step` and `step_count`. Stop keeps nothing. A finished
+job has its [output](#outputs) in `result.output`. Its main file is `<id>.table.json`:
+
+```json
+{"version": 1, "decimal": ".", "column": "Sales", "label_column": "Month", "labels": ["2020-01"], "values": ["112"],
+ "future_labels": ["2020-05"], "forecast": ["131"], "low": ["124"], "high": ["138"]}
+```
+
+Every number is a text with the decimal mark of the request. `values` keeps the gaps. `forecast`, `low` and `high` have
+`horizon` cells with as many decimals as the column, but at most 6 digits of its changes. About 8 of 10
+held-out errors of the chosen method at that step were no larger than the distance from `forecast` to `low` or `high`;
+the range never narrows from one step to the next. It is no promise about new rows.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `column`, `label_column`, `horizon`, `season` as sent, `source` (`{"kind": "upload", "name"}`) |
+| `info.method` | What made the forecast: `network`, `last_value` or `season` |
+| `info.is_better` | Whether the network made it: its error is at least 5% lower than that of the best simple method, and lower in the earlier and in the later half of the held-out starts. Numbers that change at random get `true` in about 1 of 30 tables |
+| `info.network_error`, `info.last_value_error`, `info.season_error` | Mean distance to the real numbers in the held-out rows. The same rows choose the method, so expect its error on new rows to be somewhat higher; `season_error` is null without a season |
+| `info.season`, `info.season_source` | The rows of a season, 1 without one; `user`, `found`, or `none` when none was found |
+| `info.held_out_rows`, `info.held_out_starts` | The newest rows, at least 20% of all; the number of forecasts made in them |
+| `info.row_count`, `info.horizon`, `info.filled_gaps`, `info.preview` | All rows; the rows forecast; the empty values; the name of the column |
+
+The same request gives the same forecast again. A season found in a smooth curve with noise can be off by a row or two,
+and strong noise can hide a season; send `season` when it is known.
+
+### `GET /api/forecast`
+
+`{"now_ms", "limits": {"min_rows": 100, "max_rows": 20000, "max_horizon": 200, "rows_per_step": 10, "max_season": 366, "season_repeats": 4, "max_gap_rows": 3, "max_filled_percent": 5, "max_cell_chars": 1000, "max_name_chars": 200, "max_body_bytes": 4194304}}`
+
+`horizon` is at most `max_horizon` and rows / `rows_per_step`; `season` is at most `max_season` and rows /
+`season_repeats`, both rounded down.
 
 ## Datasets
 

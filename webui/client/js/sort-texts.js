@@ -11,6 +11,7 @@
 
   var UNSURE_BELOW = 0.5;
   var TOO_LONG_TEXT = 'Too long for this model';
+  var ANSWER_NAMES = ['Category', 'Confidence (%)', 'Unsure', 'Corrected'];   // of the CSV file
 
   var categoryList = byId('sort-texts-categories');
   var carefulBox = byId('sort-texts-careful');
@@ -230,10 +231,14 @@
   }
 
   function csvLines(table) {
-    return ['Text,Category,Confidence (%),Unsure,Corrected'].concat(table.rows.map(function (row) {
-      return [csvText(row.text), csvText(categoryText(row, table)), hasConfidence(row) ? percentOf(row) : '',
-        isUnsure(row) ? 'Yes' : 'No', isCorrected(row) ? 'Yes' : 'No'].join(',');
-    }));
+    function answerFields(row) {
+      return [csvText(categoryText(row, table)), hasConfidence(row) ? percentOf(row) : '',
+        isUnsure(row) ? 'Yes' : 'No', isCorrected(row) ? 'Yes' : 'No'];
+    }
+    return table.source ? webui.textJob.sourceCsvLines(table, ANSWER_NAMES, answerFields)
+      : [['Text'].concat(ANSWER_NAMES).join(',')].concat(table.rows.map(function (row) {
+        return [csvText(row.text)].concat(answerFields(row)).join(',');
+      }));
   }
 
   categoryList.addEventListener('input', job.renderForm);

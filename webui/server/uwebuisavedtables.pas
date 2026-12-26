@@ -53,6 +53,9 @@ type
   TWebUISavedTableJob = class(TWebUIChatEngineJob)
   private
     FStore: TWebUIOutputStore;     // not owned
+    // The request's "source", '' without one. As text, because its JSON nodes
+    // take many times the memory and the job list keeps finished jobs.
+    FSourceText: string;
   protected
     FTexts: TStringArray;
     FRowsLock: TCriticalSection;   // guards FRowCount and the subclass's rows
@@ -64,17 +67,20 @@ type
     procedure FillSavedTable(Table, Settings, Info: TJSONObject); virtual; abstract;
     // The finished rows from FirstRow on; RowCount: all finished rows.
     function RowsJSON(FirstRow: integer; out RowCount: integer): TJSONArray;
+    // Adds "source" to Table when the request had one.
+    procedure AddSource(Table: TJSONObject);
     // {id, name} of the chat model.
     function ModelJSON(): TJSONObject;
     // Publishes the finished rows, if any, and sets result.output, else
     // result.save_error. Never raises, so the job ends as it would without it.
     procedure SaveTable();
   public
-    // The title is "<TitlePrefix> · 340 texts".
+    // The title is "<TitlePrefix> · 340 texts". ASourceText: SourceProblem's.
     constructor Create(const AKind, TitlePrefix: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AEntry: TWebUICheckpointEntry; AEngineSettings: TWebUIEngineSettings;
-      AStore: TWebUIOutputStore; const ATexts: TStringArray);
+      AStore: TWebUIOutputStore; const ATexts: TStringArray;
+      const ASourceText: string);
     destructor Destroy; override;
   end;
 
@@ -113,7 +119,8 @@ const
 constructor TWebUISavedTableJob.Create(const AKind, TitlePrefix: string;
   ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
   AEntry: TWebUICheckpointEntry; AEngineSettings: TWebUIEngineSettings;
-  AStore: TWebUIOutputStore; const ATexts: TStringArray);
+  AStore: TWebUIOutputStore; const ATexts: TStringArray;
+  const ASourceText: string);
 var
   CountedTexts: string;
 begin
@@ -124,6 +131,7 @@ begin
   FRowsLock := TCriticalSection.Create;
   FStore := AStore;
   FTexts := Copy(ATexts);
+  FSourceText := ASourceText;
 end;
 
 destructor TWebUISavedTableJob.Destroy;
@@ -158,6 +166,11 @@ begin
   end;
 end;
 
+procedure TWebUISavedTableJob.AddSource(Table: TJSONObject);
+begin
+  if FSourceText <> '' then Table.Add('source', GetJSON(FSourceText));
+end;
+
 procedure TWebUISavedTableJob.SaveTable();
 var
   Table, Settings, Info: TJSONObject;
@@ -181,6 +194,10 @@ begin
       FillSavedTable(Table, Settings, Info);
       Info.Add('preview', WebUIOneLineStart(FTexts[0],
         csWebUISavedTablePreviewBytes));
+      AddSource(Table);
+      if FSourceText <> '' then
+        Info.Add('source_columns', Table.Objects['source'].Arrays[
+          'columns'].Count);
       OutputId := FStore.AllocateId(Kind);
       SaveTextFile(FStore.TempFileName(Kind, OutputId,
         csWebUISavedTableExtension), Table.AsJSON);

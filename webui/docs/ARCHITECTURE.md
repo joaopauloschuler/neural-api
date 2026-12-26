@@ -36,7 +36,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves, `ChangePicture`'s record writes and rename, and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing, finishing or changing, first).
@@ -1018,7 +1018,7 @@ That scorer reads three content-free probes again for each text; the job creates
 same probabilities. `careful` is the scorer's `AMaxRotations`: 1, or 0 for every order of the
 categories. The selftest compares the rows with
 `TAnyJevL0Scorer` on `tests/fixtures/anyjev_qwen25`. `server/uwebuitextlists.pas` checks the
-list of texts for this job and the next one.
+list of texts and its `source` for this job and the next one.
 
 **Make a Table from Texts (`server/uwebuitexttables.pas`)**: the
 [routes](API.md#make-a-table-from-texts) submit a `TWebUITextTableJob`, a
@@ -1044,18 +1044,32 @@ too. The main file cannot have the extension `json`, because `<id>.json` is the 
 it changes the row's `corrected` and gives the whole table to
 `TWebUIOutputStore.ReplaceItemFiles`, which checks the revision again under its lock.
 
-**Predict a Column (`server/uwebuipredictcolumn.pas`)**: the [routes](API.md#predict-a-column) submit a
-`TWebUIColumnTrainingJob` or a `TWebUIColumnFillJob`, both `TWebUIOutputJob`s without a checkpoint. `TWebUIColumnPredictor`
-holds the encoding, learned from the training rows only, and the network (64 and 32 ReLU neurons, then a softmax or one
-linear output). Each column of a row sets at most one input, so a row is kept as input positions and values, and
-`TWebUIColumnFit`, a `TNeuralDataLoadingFit`, fills a volume from it for each sample. An input that no training row used
-stays 0, because its weights are random. The fit takes each training row once per epoch.
+**Small networks (`server/uwebuismallnetworks.pas`)**: what the jobs that train on a user's table share: the number
+texts, the fit, the job and the submit of one job at a time. `TWebUISmallNetworkFit`, a `TNeuralDataLoadingFit`, takes
+each training sample once per epoch; a subclass loads the samples. `TWebUISmallNetworkJob.Train` runs it.
 Three rules of `TNeuralDataLoadingFit` matter here: without a hit function it counts no validation row, so its validation
 loss stays 0 and early stopping ends the run; a learning rate that changes restarts Adam at every epoch; and it writes
 `<FileNameBase>.nn` and `.csv`, which the job deletes. The callback raises on a Stop, which ends the fit. The fit
-uses one thread: more are no faster on so small a network, and one gives the same table the same answers. The job
-measures and uses the network it has read back from the text it stores. The encoder holds the MD5 of that
-text: `TNNet.LoadFromString` does not refuse a damaged text, so `LoadNetwork` compares it before a fill becomes a job. `RestartRandSeed` fixes the first weights.
+uses one thread: more are no faster on so small a network, and one gives the same table the same answers.
+`RestartRandSeed` fixes the first weights.
+
+**Predict a Column (`server/uwebuipredictcolumn.pas`)**: the [routes](API.md#predict-a-column) submit a
+`TWebUIColumnTrainingJob` or a `TWebUIColumnFillJob`, both `TWebUISmallNetworkJob`s. `TWebUIColumnPredictor`
+holds the encoding, learned from the training rows only, and the network (64 and 32 ReLU neurons, then a softmax or one
+linear output). Each column of a row sets at most one input, so a row is kept as input positions and values, and
+`TWebUIColumnFit` fills a volume from it for each sample. An input that no training row used stays 0, because its
+weights are random. The job measures and uses the network it has read back from the text it stores. The encoder holds
+the MD5 of that text: `TNNet.LoadFromString` does not refuse a damaged text, so `LoadNetwork` compares it before a fill
+becomes a job.
+
+**Forecast a Column (`server/uwebuiforecast.pas`)**: the [route](API.md#forecast-a-column) submits a
+`TWebUIForecastJob`, a `TWebUISmallNetworkJob`. `TWebUIForecaster` holds the numbers and splits them by time: training
+rows, then rows that end the training, then held-out rows. Every target lies inside its own part, and the scales and the
+season come from rows before the held-out part. The network (32 ReLU neurons, then one linear output per step) reads
+the last rows, at least 16 and at least a season, as differences from the newest of them, and answers differences
+from it. Inputs and answers have a scale each: over a long season the inputs differ far more than the next row does, and
+one scale would cut them off. `FindSeason` takes a peak of the autocorrelation of the changes from row to row. The
+network that was measured makes the forecast; it is not trained again on the newest rows.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the

@@ -7,7 +7,7 @@
   var byId = webui.byId;
   var designer = webui.classifierNetwork;
 
-  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var svgElement = webui.svgElement;
   // An epoch ending is announced when the last one was this long ago (and always the first and last).
   var EPOCH_ANNOUNCE_MS = 30000;
   var CHART_HEIGHT = 220;
@@ -662,17 +662,6 @@
       percentText(epoch.held_out_accuracy), epoch.learning_rate === undefined ? NOT_RECORDED
         : webui.formatSettingValue(epoch.learning_rate), epoch.seconds === undefined ? NOT_RECORDED
         : secondsText(epoch.seconds)];
-  }
-
-  function svgElement(name, attributes, text) {
-    var element = document.createElementNS(SVG_NS, name);
-    Object.keys(attributes).forEach(function (attributeName) {
-      element.setAttribute(attributeName, String(attributes[attributeName]));
-    });
-    if (text !== undefined) {
-      element.textContent = text;
-    }
-    return element;
   }
 
   // Epochs labelled on the x axis: 1 and the multiples of a round step, at most CHART_TICKS_MAX.

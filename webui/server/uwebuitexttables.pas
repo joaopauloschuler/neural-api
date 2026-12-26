@@ -25,7 +25,7 @@ Coded by Claude (AI).
 // fills one row of the user's columns per text with a chat model. A grammar
 // holds each reply to one JSON object with every column. The finished
 // rows become an output (uwebuisavedtables).
-//   POST /api/text-tables              {"model", "columns", "texts"}
+//   POST /api/text-tables              {"model", "columns", "texts", "source"}
 //   GET  /api/text-tables              the limits of a request
 //   GET  /api/text-tables/<id>?from=N  the finished rows of job id from row N on
 
@@ -89,7 +89,7 @@ type
       ASlot: TWebUICheckpointSlot; AEntry: TWebUICheckpointEntry;
       AEngineSettings: TWebUIEngineSettings; AStore: TWebUIOutputStore;
       const AColumns: TWebUITableColumns; const ATexts: TStringArray;
-      AStepDelayMs: integer);
+      const ASourceText: string; AStepDelayMs: integer);
     destructor Destroy; override;
     // The answer of GET /api/text-tables/<id> from row FirstRow on; any thread.
     function TableJSON(FirstRow: integer): TJSONObject;
@@ -102,6 +102,7 @@ type
     FCatalogue: TWebUICheckpointCatalogue;
     FStore: TWebUIOutputStore;
     FSubmitLock: TCriticalSection;   // counts the active jobs and adds one
+    FBodySlots: TWebUIBodySlots;     // of the POST route
     procedure HandleLimits(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleTable(ARequest: TFPHTTPConnectionRequest;
@@ -129,7 +130,8 @@ uses
   Math, LazUTF8, neuraldecode, neuralchathttp;
 
 const
-  csRequestFields: array[0..2] of string = ('model', 'columns', 'texts');
+  csRequestFields: array[0..3] of string = ('model', 'columns', 'texts',
+    'source');
   csColumnFields: array[0..2] of string = ('name', 'type', 'choices');
   csColumnsInvalid = 'columns_invalid';
   csProblemTooLong = 'too_long';
@@ -235,10 +237,10 @@ constructor TWebUITextTableJob.Create(ACatalogue: TWebUICheckpointCatalogue;
   ASlot: TWebUICheckpointSlot; AEntry: TWebUICheckpointEntry;
   AEngineSettings: TWebUIEngineSettings; AStore: TWebUIOutputStore;
   const AColumns: TWebUITableColumns; const ATexts: TStringArray;
-  AStepDelayMs: integer);
+  const ASourceText: string; AStepDelayMs: integer);
 begin
   inherited Create(csWebUITextTableJobKind, 'Table', ACatalogue, ASlot, AEntry,
-    AEngineSettings, AStore, ATexts);
+    AEngineSettings, AStore, ATexts, ASourceText);
   FColumns := Copy(AColumns);
   FMaxRowTokens := MaxRowTokens(FColumns);
   FStepDelayMs := AStepDelayMs;
@@ -445,6 +447,8 @@ begin
   Rows := RowsJSON(FirstRow, RowCount);
   Result.Add('row_count', RowCount);
   Result.Add('rows', Rows);
+  // A page that reads the rows in parts gets it once.
+  if FirstRow = 0 then AddSource(Result);
 end;
 
 procedure TWebUITextTableJob.AddRowFields(Row: TJSONObject; RowPos: integer);
@@ -470,10 +474,12 @@ begin
   FCatalogue := ACatalogue;
   FStore := AStore;
   FSubmitLock := TCriticalSection.Create;
+  FBodySlots := TWebUIBodySlots.Create(csWebUIListMaxBodies);
 end;
 
 destructor TWebUITextTablesFeature.Destroy;
 begin
+  FBodySlots.Free;
   FSubmitLock.Free;
   inherited Destroy;
 end;
@@ -481,22 +487,24 @@ end;
 procedure TWebUITextTablesFeature.RegisterRoutes();
 begin
   Handler.AddRoute('GET', csWebUITextTablesPath, @HandleLimits);
-  Handler.AddRoute('POST', csWebUITextTablesPath, @HandleMake);
+  Handler.AddRoute('POST', csWebUITextTablesPath, @HandleMake,
+    WebUIListBodyRule(FBodySlots));
   Handler.AddRoute('GET', csWebUITextTablesPath + '/', @HandleTable);
 end;
 
 procedure TWebUITextTablesFeature.HandleLimits(
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
   const PathRest: string);
+var
+  Limits: TJSONObject;
 begin
-  SendJSONWithTime(AResponse, 200, 'limits', TJSONObject.Create([
+  Limits := TJSONObject.Create([
     'max_columns', csWebUITableMaxColumns,
     'min_choices', csWebUIChatMinAnswerChoices,
     'max_choices', csWebUIChatMaxAnswerChoices,
-    'max_name_bytes', csWebUIChatMaxAnswerChoiceBytes,
-    'max_texts', csWebUIListMaxTexts,
-    'max_text_chars', csWebUIListMaxTextChars,
-    'max_total_chars', csWebUIListMaxTotalChars]));
+    'max_name_bytes', csWebUIChatMaxAnswerChoiceBytes]);
+  AddListLimits(Limits);
+  SendJSONWithTime(AResponse, 200, 'limits', Limits);
 end;
 
 procedure TWebUITextTablesFeature.HandleTable(
@@ -640,6 +648,7 @@ var
   Entry: TWebUICheckpointEntry;
   Columns: TWebUITableColumns;
   Texts: TStringArray;
+  SourceText: string;
   IsAccepted: boolean;
   Job: TWebUIJob;
 
@@ -673,6 +682,12 @@ var
         ErrorText := TextsProblem(FindRequestValue(RequestObject, 'texts'),
           'read', 'read', Texts);
       end;
+      if ErrorText = '' then
+      begin
+        ErrorCode := csWebUISourceInvalid;
+        ErrorText := SourceProblem(FindRequestValue(RequestObject, 'source'),
+          Length(Texts), SourceText);
+      end;
     end;
     if ErrorText <> '' then
     begin
@@ -698,7 +713,7 @@ begin
       csWebUIMaxActiveTableJobs then
       Job := Handler.JobSystem.SubmitHeld(TWebUITextTableJob.Create(FCatalogue,
         Handler.JobSystem.CheckpointSlot, Entry, Handler.EngineSettings,
-        FStore, Columns, Texts, Handler.Options.TestStepDelayMs));
+        FStore, Columns, Texts, SourceText, Handler.Options.TestStepDelayMs));
   finally
     FSubmitLock.Leave;
   end;
