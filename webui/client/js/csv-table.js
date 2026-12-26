@@ -65,8 +65,9 @@
     }
     var digits = cell.replace(/e.*$/i, '').replace(/\D/g, '').replace(/^0+/, '');
     var number = numberOf(cell, mark);
-    // 1e-400 would become 0.
-    return digits.length > MAX_SPREADSHEET_DIGITS || (digits && Math.abs(number) < MIN_SPREADSHEET_NUMBER) ? null : number;
+    // 1e-400 and -0 would become 0.
+    return digits.length > MAX_SPREADSHEET_DIGITS || (digits && Math.abs(number) < MIN_SPREADSHEET_NUMBER) || Object.is(number, -0)
+      ? null : number;
   }
 
   // cell of a table with the decimal mark mark, as a cell to save (webui.csvFile.textCell).

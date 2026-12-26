@@ -1786,7 +1786,7 @@ and rejects with the sentence to show when a sheet cannot hold them.
 - **ZIP file**: the parts are not packed, so the file is several times as large as the CSV file.
 - **Cells**: texts are inline strings, so `=1+1` is no formula and needs no apostrophe. Line ends become LF; characters that XML forbids and
   halves of surrogate pairs are left out; `_x000D_` is written as `_x005F_x000D_`, which Excel and `xlsx-file.js` read back. Empty cells are not written.
-- **Large tables**: the sheet is made in parts, and the page can react every 40 ms.
+- **Large tables**: the sheet is made in parts, and the page can react every 40 ms. Until the file is saved, "Save as Excel" has `aria-disabled` and ignores clicks.
 
 ### Text job
 

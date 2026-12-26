@@ -1,7 +1,7 @@
 /*
  * kept-table.js -- the saved tables of one output kind (webui.keptTable), for a screen that shows one of them: the list
- * "Saved tables", Save CSV, Save as Excel, Rename, Keep and Delete, the correction of its cells (cell-edit.js), its result addresses
- * and its entry for Home and Results.
+ * "Saved tables", Save CSV, Save as Excel, Rename, Keep and Delete, the correction of its cells (cell-edit.js), its result
+ * addresses and its entry for Home and Results.
  * A table the server could not save is listed too, from the rows this page holds. See docs/CLIENT.md "Kept tables".
  */
 (function () {
@@ -21,7 +21,8 @@
   // The elements are #<prefix>-result and so on. options: kind of the outputs; isShown() of the screen; isBusy(), a job
   // hides the tables; automaticName(info, output) of a table without a user's name; draw(table, canCorrect, isReread,
   // output), which returns the detail line; heading(isNewest); savedRows(table, output, isFromResults), the
-  // heading and the rows of cells (webui.csvFile.textCell); csvName(output, isFromResults), without extension, isFromResults being whether the Results screen saves;
+  // heading and the rows of cells (webui.csvFile.textCell); csvName(output, isFromResults), without extension,
+  // isFromResults being whether the Results screen saves;
   // deleteText(output); onChange() after a change made here; onListRead(outputs) after each reading.
   // For tables with cells to correct: drawRow(table, rowPos) draws a corrected row and returns the detail line too;
   // cell(table, rowPos, columnPos) of webui.cellEdit; hasColumns, a correction names its column.
@@ -520,12 +521,19 @@
         fileName(output, isFromResults, '.csv'), isFromResults);
     }
 
+    // The button looks and reads as disabled, but keeps the focus.
+    function setSavingExcel(isSaving) {
+      isSavingExcel = isSaving;
+      saveExcelButton.classList.toggle('disabled', isSaving);
+      saveExcelButton.setAttribute('aria-disabled', String(isSaving));
+    }
+
     function saveExcel() {
       var item = drawn.item;
       if (isSavingExcel) {
         return;
       }
-      isSavingExcel = true;
+      setSavingExcel(true);
       webui.setAlertText(actionError, '');
       webui.xlsxWrite.save(options.savedRows(drawn.table, item.output, false), fileName(item.output, false, '.xlsx')).then(function () {
         item.isSavedAsFile = true;
@@ -537,7 +545,7 @@
           webui.announce(error.message);
         }
       }).then(function () {
-        isSavingExcel = false;
+        setSavingExcel(false);
       });
     }
 
@@ -691,6 +699,7 @@
       keepButton.addEventListener('click', toggleKept);
       removeButton.addEventListener('click', deleteCurrent);
       saveButton.addEventListener('click', function () {
+        webui.setAlertText(actionError, '');
         saveCsv(drawn.table, drawn.item.output, false);
         drawn.item.isSavedAsFile = true;
         options.onChange();

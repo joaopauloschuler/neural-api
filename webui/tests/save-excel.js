@@ -80,7 +80,7 @@ function partsOf(file) {
     // Which cells become numbers. The field of the CSV file does not depend on it.
     const values = (mark, cells) => page.evaluate(([shownMark, texts]) => texts.map((text) =>
       window.webui.csvTable.fileCell(text, shownMark).value), [mark, cells]);
-    const kept = ['', '007', '-007', '+5', '1234567890123456', '1000000000000000', '12E3', '12e+3', '1e31', '1e-320', 'x', '5 ', '1,234.5', '2024-01-31'];
+    const kept = ['', '007', '-007', '+5', '1234567890123456', '1000000000000000', '12E3', '12e+3', '1e31', '1e-320', '-0', 'x', '5 ', '1,234.5', '2024-01-31'];
     for (const mark of ['.', ',']) {
       assert.deepStrictEqual(await values(mark, kept), kept);
     }
@@ -159,6 +159,12 @@ function partsOf(file) {
     await page.locator(duplicates + 'row-1').check();
     assert.strictEqual((await saved(press(duplicates))).rows.length, 2);
     assert.strictEqual(await page.locator(duplicates + 'action-error').textContent(), '');
+    // Save CSV, which the sentence asks for, takes it away.
+    await page.locator(duplicates + 'row-1').uncheck();
+    await page.locator(duplicates + 'save-excel').click();
+    await waitText(duplicates + 'action-error', 'Save CSV instead.');
+    await Promise.all([page.waitForEvent('download'), page.locator(duplicates + 'save').click()]);
+    assert.strictEqual(await page.locator(duplicates + 'action-error').textContent(), '');
 
     // Many rows: the page keeps reacting.
     await page.setInputFiles(duplicates + 'file', csvFile('many.csv', ['Text,A,B,C,D,E,F,G,H,I'].concat(Array.from({ length: MANY_ROWS }, (unused, row) =>
@@ -174,7 +180,18 @@ function partsOf(file) {
         last = performance.now();
       }, 5);
     });
-    const [download] = await Promise.all([page.waitForEvent('download'), page.locator(duplicates + 'save-excel').click()]);
+    // A second click while the file is made does nothing; the button keeps the focus.
+    let downloadCount = 0;
+    page.on('download', () => downloadCount++);
+    const [download, whileSaving] = await Promise.all([page.waitForEvent('download'), page.locator(duplicates + 'save-excel').evaluate((button) => {
+      button.focus();
+      button.click();
+      button.click();
+      return [button.getAttribute('aria-disabled'), document.activeElement === button];
+    })]);
+    assert.deepStrictEqual(whileSaving, ['true', true]);
+    await page.waitForFunction((selector) => document.querySelector(selector).getAttribute('aria-disabled') === 'false', duplicates + 'save-excel');
+    assert.strictEqual(downloadCount, 1);
     const longestMs = await page.evaluate(() => window.longestMs);
     const many = fs.readFileSync(await download.path());
     console.log(MANY_ROWS.toLocaleString('en-US') + ' rows of 10 cells: longest block ' + Math.round(longestMs) + ' ms, ' + (many.length / 1e6).toFixed(1) + ' MB');

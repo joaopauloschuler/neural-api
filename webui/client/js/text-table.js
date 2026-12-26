@@ -262,10 +262,9 @@
     ].filter(Boolean).join(' · ');
   }
 
-  // Excel would change the last digits of a longer whole number.
   function numberCell(value) {
     var text = valueText(value);
-    return webui.csvFile.numberCell(text, Number.isInteger(value) && Math.abs(value) >= 1e15 ? text : value);
+    return webui.csvFile.numberCell(text, webui.csvTable.fileCell(text, '.').value);
   }
 
   function savedRows(table) {
