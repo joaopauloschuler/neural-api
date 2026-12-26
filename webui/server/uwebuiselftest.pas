@@ -32983,7 +32983,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         end;
         StartTick := GetTickCount64() - StartTick;
         Check((SameCount = csTimedRowCount) and ((NearCount > 0) = (Match <>
-          wdmSame)) and ((Match <> wdmNear) or (NearCount = csTimedRowCount)) and (StartTick < 30000), Format('match-tables: %d look-alike' +
+          wdmSame)) and ((Match <> wdmNear) or (NearCount = csTimedRowCount)) and
+          (StartTick < 30000), Format('match-tables: %d look-alike' +
           ' keys, %s: %d equal and %d similar ones found in %d ms', [
           csTimedRowCount, csWebUIDuplicateMatchNames[Match], SameCount, NearCount,
           StartTick]));

@@ -3511,9 +3511,9 @@ A text with fewer than 8 letters, digits and single spaces belongs only to equal
 is not "C#". Blank cells are in no group. Accents count: "José" and "Jose" are different short texts.
 
 The numbers of a text are its runs of digits in their order, without leading zeros: "Invoice 123 paid" and "Invoice 124
-paid" are not `near`, nor are "12.5 mm" and "125 mm", or two texts of which only one has a number. A separator splits a number, so "1,250" is not "1250". ASCII, full-width,
-Arabic-Indic and Devanagari digits count by value. For `loose` the numbers may differ, because a digit can be the typing
-error.
+paid" are not `near`, nor are "12.5 mm" and "125 mm", or two texts of which only one has a number. A separator splits a
+number, so "1,250" is not "1250". ASCII, full-width, Arabic-Indic and Devanagari digits count by value. For `loose` the
+numbers may differ, because a digit can be the typing error.
 
 Answer: `{"now_ms", "job"}`, a compute job of kind `find_duplicates` titled "Duplicates · Name". A column without a name
 is "Column 2" there. A message counts the rows from 1.

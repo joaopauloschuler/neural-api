@@ -202,6 +202,20 @@ const csvText = (lines) => '\uFEFF' + lines.join('\r\n') + '\r\n';
     // The rejected rows belong to their table. Results saves every match and opens the table; a reload loses the ticks.
     await el('saved').selectOption({ index: 4 });
     await waitText('rejected', '1 of 2 similar rows is rejected.');
+    // While another table is on its way, neither file of the one before can be saved.
+    let sendTable;
+    const isSent = new Promise((resolve) => { sendTable = resolve; });
+    const isTable = (url) => url.pathname.startsWith('/files/match_tables/');
+    await page.route(isTable, async (route) => { await isSent; await route.continue(); });
+    assert(await el('save').isEnabled() && await el('save-unused').isEnabled());
+    await el('saved').selectOption({ index: 1 });
+    assert(await el('save').isDisabled() && await el('save-unused').isDisabled());
+    sendTable();
+    await waitText('count-unused', '1');
+    assert(await el('save').isEnabled() && await el('save-unused').isEnabled());
+    await page.unroute(isTable);
+    await el('saved').selectOption({ index: 4 });
+    await waitText('rejected', '1 of 2 similar rows is rejected.');
     await page.goto(new URL('#results/match_tables', process.argv[2]).href);
     const everyMatch = await savedCsv(async () => {
       await page.locator('#results-select').click();

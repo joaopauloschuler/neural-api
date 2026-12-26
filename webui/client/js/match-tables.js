@@ -62,6 +62,7 @@
         return [outputSource(output).name, output.settings.second_name].filter(Boolean).join(' · ') || info.preview;
       },
       draw: drawTable,
+      renderButtons: function (isLoading) { webui.setDisabledReason(saveUnusedButton, 'loading', isLoading); },
       csvLines: csvLines,
       csvName: function (output) {
         var name = outputSource(output).name;
@@ -374,7 +375,7 @@
     });
     shown.positions.unused = Array.from(shown.table.second.rows.keys()).filter(function (rowPos) { return !used.has(rowPos); });
     renderCount('unused');
-    saveUnusedButton.disabled = shown.positions.unused.length === 0;
+    webui.setDisabledReason(saveUnusedButton, 'none', shown.positions.unused.length === 0);
   }
 
   function renderRejected() {
@@ -453,10 +454,10 @@
   }
 
   function saveUnused() {
-    var second = shown.table.second;
-    webui.csvFile.save([second.columns.map(webui.csvFile.quotedText).join(',')].concat(shown.positions.unused.map(function (rowPos) {
-      return csvLine(second.rows[rowPos]);
-    })), (second.name ? webui.taskScreen.baseName(second.name) : 'second-table') + '-not-used.csv');
+    var table = shown.table.second;
+    webui.csvFile.save([table.columns.map(webui.csvFile.quotedText).join(',')].concat(shown.positions.unused.map(function (rowPos) {
+      return csvLine(table.rows[rowPos]);
+    })), (table.name ? webui.taskScreen.baseName(table.name) : 'second-table') + '-not-used.csv');
   }
 
   // ---------------------------------------------------------------- start

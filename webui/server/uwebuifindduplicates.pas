@@ -447,9 +447,8 @@ begin
   end;
 end;
 
-// The products wrap around by design. Two bands with one key by chance only
-// cost a comparison. Rows with other Numbers share no key, so that look-alike
-// codes do not fill a bucket.
+// Rows with other Numbers share no key, so look-alike codes fill no bucket. The
+// products wrap around by design; a key shared by chance costs a comparison.
 {$PUSH}
 {$Q-}{$R-}
 function TWebUIDuplicateFinder.BandKeys(const Signature: TNeuralMinHashSignature;

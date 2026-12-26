@@ -505,5 +505,6 @@
   webui.csvTable = { create: create, isNumber: isNumber, numberOf: numberOf, csvField: csvField, uniqueName: uniqueName,
     decimalOf: decimalOf, describeColumn: describeColumn, datesOf: datesOf, readCsv: readCsv, wireFileInput: wireFileInput,
     fileNote: fileNote, renderDecimal: renderDecimal, amountText: amountText, addCell: addCell,
-    newElement: newElement, alikePercent: alikePercent, alikeText: alikeText, otherCellsText: otherCellsText, createTick: createTick };
+    newElement: newElement, alikePercent: alikePercent, alikeText: alikeText, otherCellsText: otherCellsText,
+    createTick: createTick };
 })();
