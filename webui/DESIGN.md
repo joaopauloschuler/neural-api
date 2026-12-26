@@ -1518,8 +1518,8 @@ work as in [Predict a Column](#predict-a-column-screen-predict-column), with the
 | Element | Shows / sends |
 | --- | --- |
 | `#forecast-file-error` | As in Predict a Column, but up to 1,000 columns: "A file can have up to 1,000 columns here. This file has 1,200. Remove some in the file." |
-| `#forecast-target` | "Column to forecast": the number columns. `#forecast-target-note`: "Not in this list, because a cell is not a number: Sales (row 7 of the file has "n/a")." |
-| `#forecast-label` | "Dates or names of the rows": "None" or a column, first the first one with dates. `#forecast-label-note`: "The newest row is first in this file, so the rows are read from the bottom up."; "The dates are not evenly spaced, so each row counts as one step."; without dates "The newest row must be the last one." |
+| `#forecast-target` | "Column to forecast": the number columns, first one that has no dates such as 20251101 or 2025. `#forecast-target-note`: "Not in this list, because a cell is not a number: Sales (row 7 of the file has "n/a")." |
+| `#forecast-label` | "Dates or names of the rows": "None" or a column, first the first one with dates (2025-12-31, 31/12/25, 20251231, Dec 31, 2025, Dec 2025, 2025 and the like, also with a time). The new rows continue them in the same format, also from Friday to Monday in a file of working days. `#forecast-label-note`: "The newest row is first in this file, so the rows are read from the bottom up."; "The dates are not evenly spaced, so each row counts as one step."; without dates "The newest row must be the last one." |
 | `#forecast-horizon` | "Rows to forecast", at first 12, or fewer for a short file |
 | `#forecast-season` | "Repeats every … rows"; empty: found automatically, 1: no pattern |
 | `#forecast-plan` | "Learns from 200 rows (2023-01-01 to 2023-07-19) and forecasts 2023-07-20 to 2023-07-31.", then the rows left out before the first number, the empty rows at the end, where the forecast starts, and the empty cells that get a straight line |

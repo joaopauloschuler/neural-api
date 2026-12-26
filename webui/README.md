@@ -107,7 +107,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   had not seen, next to always giving the same answer, and says so when it is no better. The predictions are guesses, so check them. Save the
   filled file as CSV or Excel, use the same predictor for another file, or type values and see what it answers. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Forecast a Column**: a small network continues a number column of a CSV or Excel (.xlsx) file with one row per day, month or other step
-  (100 to 20,000 rows), up to 200 rows ahead, with the dates of the new rows and a likely range. It says how far off it was on the newest
+  (100 to 20,000 rows), up to 200 rows ahead, with the dates of the new rows (also working days only) and a likely range. It says how far off it was on the newest
   rows, which it had not seen, next to repeating the last value or the last season; when it is no better, the forecast is that simple
   repetition. Save the history and the forecast as CSV or Excel. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Find Duplicates**: shows the rows of a list, or of a CSV or Excel (.xlsx) file (up to 20,000), whose texts are the same, nearly the same or differ by a typing error; tick the ones to remove and save the rest as CSV or Excel. It needs no download; the tables stay on the server, as those of Sort Texts do.

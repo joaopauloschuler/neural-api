@@ -274,15 +274,70 @@
   var HOUR_MS = 60 * 60 * 1000;
   var DAY_MS = 24 * HOUR_MS;
   var YEAR_MS = 365 * DAY_MS;
-  var TIME_PATTERN = '(?:([T ])(\\d{1,2}):(\\d{2})(?::(\\d{2})(\\.\\d+)?)?(Z|[+-]\\d{2}:?\\d{2})?)?$';
-  var YEAR_LAST_PATTERN = new RegExp('^(\\d{1,2})([-/.])(\\d{1,2})\\2(\\d{4})' + TIME_PATTERN);
-  // The ways to write a date: a separator is the second group, the numbers named by parts are the others.
+  // 70 to 99 are 1970 to 1999, 00 to 69 are 2000 to 2069.
+  var FIRST_SHORT_YEAR = 70;
+  // 5 January 1970.
+  var FIRST_MONDAY_MS = 4 * DAY_MS;
+  // So few rows cannot show that numbers are dates.
+  var MIN_PROVING_ROWS = 3;
+  var MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November',
+    'December'];
+  var TIME_PATTERN = '(?:(?<gap>[T ])(?<hour>\\d{1,2}):(?<minute>\\d{2})(?::(?<second>\\d{2})(?<fraction>\\.\\d+)?)?' +
+    '(?:(?<half> ?(?:[AP]M|[ap]m))|(?<zone>Z|[+-]\\d{2}:?\\d{2}))?)?';
+  var PART_PATTERNS = { day: '(?<day>\\d{1,2})', month: '(?<month>\\d{1,2})', monthName: '(?<monthName>[A-Za-z]{3,9})' };
+
+  // A way to write a date: its parts in their order, the digits of the year, and the patterns of the two separators.
+  function dateFormat(parts, yearDigits, separator, secondSeparator, isProven) {
+    var texts = parts.map(function (part) { return part === 'year' ? '(?<year>\\d{' + yearDigits + '})' : PART_PATTERNS[part]; });
+    var hasDay = parts.indexOf('day') >= 0;
+    return {
+      parts: parts, yearDigits: yearDigits, hasDay: hasDay, isProven: isProven || function () { return true; },
+      pattern: new RegExp('^' + texts[0] + '(?<separator>' + separator + ')' + texts[1] +
+        (parts.length < 3 ? '' : '(?<secondSeparator>' + (secondSeparator || '\\k<separator>') + ')' + texts[2]) +
+        (hasDay ? TIME_PATTERN : '') + '$')
+    };
+  }
+
+  function isCommonYear(row) {
+    var year = new Date(row.time).getUTCFullYear();
+    return year >= 1900 && year <= 2099;
+  }
+
+  // 20251101 may be a number: only days that all go one way are dates.
+  function areCompactDates(known) {
+    var direction = Math.sign(known[known.length - 1].time - known[0].time);
+    return known.length >= MIN_PROVING_ROWS && known.every(isCommonYear) && known.slice(1).every(function (row, place) {
+      return Math.sign(row.time - known[place].time) === direction;
+    });
+  }
+
+  // 2025 may be a number: only an equal step without a gap makes years.
+  function areYears(known, timeAt, rowCount) {
+    return known.length >= MIN_PROVING_ROWS && known.length === rowCount && timeAt !== null && known.every(isCommonYear);
+  }
+
+  // Mar-25 may be 25 March; those days are a year or more apart when they are read as months.
+  function areShortMonths(known, timeAt) {
+    return known.length >= MIN_PROVING_ROWS && timeAt !== null && Math.abs(timeAt(1) - timeAt(0)) < YEAR_MS;
+  }
+
   var DATE_FORMATS = [
-    { pattern: new RegExp('^(\\d{4})([-/.])(\\d{1,2})\\2(\\d{1,2})' + TIME_PATTERN), parts: ['year', 'month', 'day'] },
-    { pattern: YEAR_LAST_PATTERN, parts: ['day', 'month', 'year'] },
-    { pattern: YEAR_LAST_PATTERN, parts: ['month', 'day', 'year'] },
-    { pattern: /^(\d{4})([-/])(\d{1,2})$/, parts: ['year', 'month'] },
-    { pattern: /^(\d{1,2})([-/])(\d{4})$/, parts: ['month', 'year'] }
+    dateFormat(['year', 'month', 'day'], 4, '[-/.]'),
+    dateFormat(['day', 'month', 'year'], 4, '[-/.]'),
+    dateFormat(['month', 'day', 'year'], 4, '[-/.]'),
+    dateFormat(['year', 'month'], 4, '[-/]'),
+    dateFormat(['month', 'year'], 4, '[-/]'),
+    dateFormat(['day', 'month', 'year'], 2, '[-/.]'),
+    dateFormat(['month', 'day', 'year'], 2, '[-/.]'),
+    dateFormat(['year', 'month', 'day'], 2, '[-/.]'),
+    dateFormat(['day', 'monthName', 'year'], 4, '[- ]'),
+    dateFormat(['day', 'monthName', 'year'], 2, '[- ]'),
+    dateFormat(['monthName', 'day', 'year'], 4, ' ', ',? '),
+    dateFormat(['monthName', 'year'], 4, '[- ]'),
+    dateFormat(['monthName', 'year'], 2, '-', '', areShortMonths),
+    { parts: ['year', 'month', 'day'], yearDigits: 4, hasDay: true, isProven: areCompactDates,
+      pattern: /^(?<year>\d{4})(?<month>\d{2})(?<day>\d{2})$/ },
+    { parts: ['year'], yearDigits: 4, hasDay: false, isProven: areYears, pattern: /^(?<year>\d{4})$/ }
   ];
 
   // The time of a day in the month monthCount, counted from the year 0; a short month ends with its last day.
@@ -302,38 +357,65 @@
     return !digits ? 0 : (zone[0] === '-' ? -1 : 1) * (60 * Number(digits.slice(0, 2)) + Number(digits.slice(2))) * 60 * 1000;
   }
 
-  // {time, zone, style, short and padded, the parts such as 3 and 03} of cell; null when it is no date of format. Times have no time
-  // zone of this computer: a zone in the cell moves them, otherwise they count as UTC.
+  // The month of an English name or its first three letters, from 1; 0 for another text.
+  function monthOfName(name) {
+    var lower = name.toLowerCase();
+    return MONTH_NAMES.findIndex(function (monthName) {
+      return lower === monthName.toLowerCase() || lower === monthName.slice(0, 3).toLowerCase();
+    }) + 1;
+  }
+
+  function letterCaseOf(name) {
+    return name === name.toUpperCase() ? 'upper' : name === name.toLowerCase() ? 'lower' : 'title';
+  }
+
+  // {time, zone, style, short and padded, the parts such as 3 and 03, or Mar and March} of cell; null when it is no date of format.
+  // Times have no time zone of this computer: a zone in the cell moves them, otherwise they count as UTC.
   function readDate(cell, format) {
     var match = format.pattern.exec(cell);
     if (!match) {
       return null;
     }
-    var date = { day: 1, short: [], padded: [] };
-    format.parts.forEach(function (part, partPos) {
-      var digits = match[partPos === 0 ? 1 : partPos + 2];
-      date[part] = Number(digits);
-      if (digits.length === 1) {
+    var found = match.groups;
+    var date = { zone: found.zone || '', short: [], padded: [] };
+    ['day', 'month', 'hour'].forEach(function (part) {
+      if (found[part] && found[part].length === 1) {
         date.short.push(part);
-      } else if (digits[0] === '0') {
+      } else if (found[part] && found[part][0] === '0') {
         date.padded.push(part);
       }
     });
-    var clock = match.slice(format.parts.length + 2);
-    var hour = Number(clock[1] || 0);
-    var minute = Number(clock[2] || 0);
-    var second = Number(clock[3] || 0);
-    var dayTime = monthTime(12 * date.year + date.month - 1, date.day, 0);
-    if (date.month < 1 || date.month > 12 || new Date(dayTime).getUTCDate() !== date.day || hour > 23 || minute > 59 || second > 59) {
+    // May is both the name and its first three letters.
+    if (found.monthName && found.monthName.length !== 3) {
+      date.padded.push('monthName');
+    } else if (found.monthName && found.monthName.toLowerCase() !== 'may') {
+      date.short.push('monthName');
+    }
+    var year = Number(found.year) + (format.yearDigits === 4 ? 0 : Number(found.year) < FIRST_SHORT_YEAR ? 2000 : 1900);
+    var month = found.monthName ? monthOfName(found.monthName) : Number(found.month || 1);
+    var day = Number(found.day || 1);
+    var hour = Number(found.hour || 0);
+    var minute = Number(found.minute || 0);
+    var second = Number(found.second || 0);
+    var dayTime = monthTime(12 * year + month - 1, day, 0);
+    if (month < 1 || month > 12 || new Date(dayTime).getUTCDate() !== day || hour > 23 || minute > 59 || second > 59 ||
+        (found.half && (hour < 1 || hour > 12))) {
       return null;
     }
-    if ((clock[1] || '').length === 1) {
-      date.short.push('hour');
+    if (found.half) {
+      hour = hour % 12 + (/p/i.test(found.half) ? 12 : 0);
     }
-    date.zone = clock[5] || '';
     date.time = dayTime + ((hour * 60 + minute) * 60 + second) * 1000 - zoneMs(date.zone);
     // Written the same way in every cell, or the column is not read.
-    date.style = JSON.stringify([match[2], clock[0], clock[3] !== undefined, clock[4], Boolean(date.zone)]);
+    date.style = JSON.stringify({
+      separators: [found.separator || '', found.secondSeparator || ''],
+      gap: found.gap || '',
+      hasSecond: found.second !== undefined,
+      fraction: found.fraction || '',
+      hasZone: Boolean(date.zone),
+      morning: (found.half || '').replace('P', 'A').replace('p', 'a'),
+      letterCase: found.monthName ? letterCaseOf(found.monthName) : ''
+    });
     return date;
   }
 
@@ -342,17 +424,42 @@
     var date = new Date(time + zoneMs(last.zone));
     var style = JSON.parse(last.style);
     function digits(part, number) {
-      return String(number).padStart(part === 'year' ? 4 : shortParts.has(part) ? 1 : 2, '0');
+      return String(number).padStart(shortParts.has(part) ? 1 : 2, '0');
     }
-    var numbers = { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
-    return format.parts.map(function (part) { return digits(part, numbers[part]); }).join(style[0]) +
-      (!style[1] ? '' : style[1] + digits('hour', date.getUTCHours()) + ':' + digits('minute', date.getUTCMinutes()) +
-        (style[2] ? ':' + digits('second', date.getUTCSeconds()) + (style[3] || '') : '') + last.zone);
+    function monthName() {
+      var name = MONTH_NAMES[date.getUTCMonth()].slice(0, shortParts.has('monthName') ? 3 : undefined);
+      return style.letterCase === 'upper' ? name.toUpperCase() : style.letterCase === 'lower' ? name.toLowerCase() : name;
+    }
+    var texts = {
+      year: String(date.getUTCFullYear()).padStart(4, '0').slice(-format.yearDigits),
+      month: digits('month', date.getUTCMonth() + 1),
+      monthName: monthName(),
+      day: digits('day', date.getUTCDate())
+    };
+    var hour = date.getUTCHours();
+    var half = hour < 12 ? style.morning : style.morning.replace('A', 'P').replace('a', 'p');
+    return format.parts.map(function (part, partPos) {
+      return (partPos === 0 ? '' : style.separators[partPos - 1]) + texts[part];
+    }).join('') + (!style.gap ? '' : style.gap + digits('hour', half ? hour % 12 || 12 : hour) + ':' +
+      String(date.getUTCMinutes()).padStart(2, '0') +
+      (style.hasSecond ? ':' + String(date.getUTCSeconds()).padStart(2, '0') + style.fraction : '') + half + last.zone);
   }
 
-  // The time of each row when the dates have an equal step in milliseconds or months, as a function of its position;
-  // null without one. known: [{rowPos, time}].
-  function evenTimes(known, rowCount) {
+  // The working days, Monday to Friday, before the day of time; a weekend counts as the Monday after it.
+  function workdayCountOf(time) {
+    var dayCount = Math.floor((time - FIRST_MONDAY_MS) / DAY_MS);
+    var weekCount = Math.floor(dayCount / 7);
+    return 5 * weekCount + Math.min(dayCount - 7 * weekCount, 5);
+  }
+
+  function workdayTime(workdayCount) {
+    var weekCount = Math.floor(workdayCount / 5);
+    return FIRST_MONDAY_MS + (7 * weekCount + workdayCount - 5 * weekCount) * DAY_MS;
+  }
+
+  // The time of each row when the dates have an equal step in milliseconds or months, or are the working days one after the
+  // other, as a function of its position; null without one. known: [{rowPos, time}].
+  function evenTimes(known, rowCount, format) {
     var first = known[0];
     var last = known[known.length - 1];
     var rowSpan = last.rowPos - first.rowPos;
@@ -363,12 +470,19 @@
     var monthStep = (monthCountOf(new Date(last.time)) - firstMonth) / rowSpan;
     // 31 January, 28 February, 31 March: the highest day is the one meant.
     var day = known.reduce(function (highest, row) { return Math.max(highest, new Date(row.time).getUTCDate()); }, 1);
-    return [function (rowPos) {
-      return first.time + (rowPos - first.rowPos) * (last.time - first.time) / rowSpan;
-    }, function (rowPos) {
+    var firstWorkday = workdayCountOf(first.time);
+    var direction = Math.sign(last.time - first.time);
+    function monthlyTime(rowPos) {
       return monthTime(firstMonth + (rowPos - first.rowPos) * Math.round(monthStep), day,
         first.time - Math.floor(first.time / DAY_MS) * DAY_MS);
-    }].find(function (timeAt) {
+    }
+    // Months and years have no equal step in milliseconds, though a few in a row can seem to.
+    return (!format.hasDay ? [monthlyTime] : [function (rowPos) {
+      return first.time + (rowPos - first.rowPos) * (last.time - first.time) / rowSpan;
+    }, monthlyTime, function (rowPos) {
+      // Midnight, so rows with another time of day never match.
+      return workdayTime(firstWorkday + direction * (rowPos - first.rowPos));
+    }]).find(function (timeAt) {
       return known.every(function (row) { return timeAt(row.rowPos) === row.time; });
     }) || null;
   }
@@ -391,9 +505,18 @@
         last = date;
       }
     }
-    if (!last) {
+    var timeAt = !last ? null : evenTimes(known, cells.length, format);
+    // Without two different dates nothing tells which row is the newest.
+    if (!known.some(function (row) { return row.time !== known[0].time; }) || !format.isProven(known, timeAt, cells.length) ||
+        (shortParts.has('monthName') && paddedParts.has('monthName'))) {
       return null;
     }
+    // Beside a month name, and before AM or PM, a zero in front is rare.
+    (format.parts.indexOf('monthName') < 0 ? [] : ['day']).concat(JSON.parse(last.style).morning ? ['hour'] : []).forEach(function (part) {
+      if (!paddedParts.has(part)) {
+        shortParts.add(part);
+      }
+    });
     // 10/1 to 12/31 does not show how January is written: like the day.
     [['day', 'month'], ['month', 'day']].forEach(function (parts) {
       if (shortParts.has(parts[0]) && !paddedParts.has(parts[1])) {
@@ -407,7 +530,6 @@
       return stepsBack.length === 0 || (stepsBack.every(function (step) { return step > -HOUR_MS; }) &&
         stepsBack.length <= Math.ceil(Math.abs(last.time - known[0].time) / YEAR_MS));
     }
-    var timeAt = evenTimes(known, cells.length);
     return {
       order: isInOrder(1) ? 'oldest first' : isInOrder(-1) ? 'newest first' : 'mixed',
       isEven: timeAt !== null,
@@ -416,8 +538,9 @@
   }
 
   // {order ('oldest first', 'newest first' or 'mixed'), isEven, textAt(rowPos), the date of any row, also after the last,
-  // when isEven} of a column of dates; empty cells are allowed. null for other cells. 3/4/2020 is read when the column proves
-  // which number is the day: one above 12, or only one reading has an equal step. Else both readings only tell the order.
+  // when isEven} of a column of dates; empty cells are allowed. null for other cells, and when the dates leave open which row is the
+  // newest. 3/4/20 is read when the column proves its parts: a day above 12, or only one reading has an equal step. Else the
+  // readings only tell the order, when all that have one agree.
   function datesOf(cells) {
     var read = DATE_FORMATS.map(function (format) { return datesInFormat(cells, format); }).filter(Boolean);
     var even = read.filter(function (dates) { return dates.isEven; });
@@ -425,7 +548,7 @@
       return read.length === 1 ? read[0] : even.length === 1 ? even[0] : null;
     }
     var ordered = read.filter(function (dates) { return dates.order !== 'mixed'; });
-    return ordered.length === 2 && ordered[0].order !== ordered[1].order ? null : ordered[0] || read[0];
+    return ordered.some(function (dates) { return dates.order !== ordered[0].order; }) ? null : ordered[0] || read[0];
   }
 
   // ---------------------------------------------------------------- parts of the screens

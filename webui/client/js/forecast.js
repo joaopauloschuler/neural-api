@@ -111,8 +111,10 @@
     });
     var numbers = numberColumns();
     if (!chosen.isTargetByUser || numbers.indexOf(chosen.target) < 0) {
-      var likely = numbers.find(function (columnPos) { return chosen.columns[columnPos].type === 'number'; });
-      chosen.target = likely !== undefined ? likely : numbers.length > 0 ? numbers[0] : NO_COLUMN;
+      // 20251101 and 2025 are numbers too.
+      var undated = numbers.filter(function (columnPos) { return !chosen.dates[columnPos]; });
+      var likely = undated.find(function (columnPos) { return chosen.columns[columnPos].type === 'number'; });
+      chosen.target = [likely, undated[0], numbers[0], NO_COLUMN].find(function (columnPos) { return columnPos !== undefined; });
     }
     if (chosen.label === chosen.target) {
       chosen.label = NO_COLUMN;

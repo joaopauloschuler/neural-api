@@ -1885,8 +1885,11 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
 - `decimalOf(table, columnPositions, file)`: the mark for the whole file. An Excel file has its `decimalMark`, `isFixed`, and `renderDecimal` hides the choice. Columns, then cells, such as 3.5 or 1.234,5 decide;
   1,234 alone decides nothing, and then a file with ";" between its fields has the comma. `decimalNote` is the sentence about it.
 - `describeColumn`: the suggested type and note of a column for one mark.
-- `datesOf(cells)`: null for cells that are not all dates in one format, else their order and, with an equal step in time or months,
-  `textAt(rowPos)`, the date of any row in the same format. `3/4/2020` needs a column that proves which number is the day. All
+- `datesOf(cells)`: null for cells that are not all dates in one format of `DATE_FORMATS`, and when they leave open which row is the
+  newest; else their order and, with an equal step in time or months or one row per working day (Monday to Friday),
+  `textAt(rowPos)`, the date of any row in the same format. `3/4/2020` and `3/4/20` need a column that proves which number is the
+  day. Texts that may be something else need at least 3 rows and `isProven`: `20251101` rows that all go one way, `2025` an equal
+  step without an empty cell, `Mar-25` an equal step below 12 months. Two-digit years are 1970 to 2069; month names are English. All
   times count as UTC, so the time zone of the computer changes nothing. A clock set back by an hour, at most once a year, keeps the order.
 - `readCsv`, `wireFileInput`, `fileNote`, `renderDecimal`, `amountText` and `addCell` are parts that the screens share.
 

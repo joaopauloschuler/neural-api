@@ -2200,8 +2200,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Some API refusals say "a classifier trained here" for a classifier added from a file too.
 - [ ] A chat client that leaves during the last frames (`StreamFinish`, `neural/neuralchathttp.pas`) ends the job
       `failed` instead of `done`. Read in the code.
-- [ ] Forecast a Column: files without weekend rows (business days) get "+1", "+2" instead of dates. Two-digit years,
-      month names, plain years, AM/PM times and `20200131` are not read as dates (`datesOf`, `webui/client/js/csv-table.js`).
 - [ ] Forecast a Column: the season search misses a pattern whose noise is about 30% of its size, and one far outlier in
       the learned rows removes decimals from the forecast (`webui/server/uwebuiforecast.pas`).
 - [ ] Translate, subtitle files (`webui/client/js/subtitle-cues.js`, `subtitle-video.js`): rolling captions keep their
