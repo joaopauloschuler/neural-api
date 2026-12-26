@@ -3997,6 +3997,11 @@
                 <select class="form-select" id="forecast-label" autocomplete="off" aria-describedby="forecast-label-note"></select>
                 <p class="form-text mb-0" id="forecast-label-note"></p>
               </div>
+              <fieldset class="mb-3" id="forecast-order" hidden>
+                <legend class="form-label">Which row is the newest?</legend>
+                <div class="form-check"><input class="form-check-input" type="radio" name="forecast-order" id="forecast-order-last" value="last" autocomplete="off"><label class="form-check-label" for="forecast-order-last" id="forecast-order-last-label">The last row</label></div>
+                <div class="form-check"><input class="form-check-input" type="radio" name="forecast-order" id="forecast-order-first" value="first" autocomplete="off"><label class="form-check-label" for="forecast-order-first" id="forecast-order-first-label">The first row</label></div>
+              </fieldset>
               <div class="mb-3">
                 <label class="form-label" for="forecast-horizon">Rows to forecast</label>
                 <input type="number" class="form-control" id="forecast-horizon" min="1" step="1" inputmode="numeric" autocomplete="off">

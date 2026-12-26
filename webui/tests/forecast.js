@@ -1,6 +1,7 @@
 /*
  * forecast.js -- checks in a browser which cells Forecast a Column reads as dates (webui.csvTable.datesOf), how it writes the next
- * ones, and that columns of numbers stay numbers. Run: node webui/tests/forecast.js http://127.0.0.1:PORT/  (a server of its own
+ * ones, that columns of numbers stay numbers, and that the screen asks which row is the newest when no dates tell it. It makes one
+ * small forecast. Run: node webui/tests/forecast.js http://127.0.0.1:PORT/  (a server of its own
  * with a throwaway --data-dir)
  */
 'use strict';
@@ -121,6 +122,60 @@ function csvFile(name, lines) {
     assert.match(await textOf('forecast-plan'), /^Learns from 120 rows \(20251021 to 20260217\) and forecasts 20260218 to 20260301\. $/);
     await page.locator('#forecast-target').selectOption({ label: 'Day' });
     assert.strictEqual(await targetName(), 'Day', 'the user can still choose it');
+
+    // Dates tell the newest row; without them the screen asks.
+    const isAsked = () => page.locator('#forecast-order').isVisible();
+    const answers = () => page.locator('#forecast-order label').allTextContents();
+    const checked = () => page.locator('#forecast-order input:checked').evaluateAll((inputs) => inputs.map((input) => input.value));
+    const reason = async () => (await textOf('forecast-submit-reason')).trim();
+    await page.locator('#forecast-target').selectOption({ label: 'Sales' });
+    assert.strictEqual(await labelName(), 'Day', 'the dates are suggested again');
+    assert(!await isAsked());
+
+    const GERMAN = ['Jan', 'Feb', 'März', 'Apr', 'Mai', 'Juni', 'Juli', 'Aug', 'Sept', 'Okt', 'Nov', 'Dez'];
+    const german = days(120, (day, month, year) => day + '. ' + GERMAN[month - 1] + '. ' + year).reverse();
+    const sales = german.map((unused, row) => String(100 + row * 7 % 13));
+    const lines = ['Shop,Tag,Umsatz'].concat(german.map((day, row) => 'Nord,' + day + ',' + sales[row]));
+    await choose('german.csv', lines);
+    assert.strictEqual(await labelName(), 'Tag');
+    assert(await isAsked());
+    assert.deepStrictEqual(await answers(), ['The last row (20. Okt. 2025)', 'The first row (' + german[0] + ')']);
+    assert.deepStrictEqual(await checked(), []);
+    assert.strictEqual(await reason(), 'Choose which row is the newest.');
+    assert(await page.locator('#forecast-submit').isDisabled());
+    assert.strictEqual(await textOf('forecast-plan'), '');
+
+    // Without labels the last row is the newest unless the user says otherwise; the answer goes with the labels it is about.
+    await page.locator('#forecast-order-last').check();
+    assert.strictEqual(await reason(), '');
+    await page.locator('#forecast-label').selectOption({ label: 'None' });
+    assert.deepStrictEqual([await checked(), await answers(), await reason()], [['last'], ['The last row', 'The first row'], '']);
+    await page.locator('#forecast-order-first').check();
+    await page.locator('#forecast-label').selectOption({ label: 'Tag' });
+    assert.deepStrictEqual(await checked(), []);
+    await page.locator('#forecast-order-first').check();
+    await page.locator('#forecast-header').uncheck();
+    await page.locator('#forecast-header').check();
+    assert.deepStrictEqual(await checked(), [], 'another header line clears the answer');
+    await page.locator('#forecast-order-first').check();
+    await choose('german-again.csv', lines);
+    assert.deepStrictEqual(await checked(), [], 'another file clears the answer');
+
+    await page.locator('#forecast-order-first').check();
+    assert.strictEqual(await reason(), '');
+    const [request] = await Promise.all([
+      page.waitForRequest((sent) => sent.method() === 'POST' && sent.url().endsWith('/api/forecast')),
+      page.locator('#forecast-submit').click()
+    ]);
+    const body = request.postDataJSON();
+    assert.deepStrictEqual(body.values, sales.slice().reverse());
+    assert.deepStrictEqual(body.labels, german.slice().reverse());
+    assert.deepStrictEqual(body.future_labels.slice(0, 2), ['+1', '+2']);
+    await page.locator('#forecast-result-body').waitFor({ timeout: 60000 });
+
+    // Names without a digit are not suggested; the question shows with the last row.
+    await choose('names.csv', ['Month,Sales'].concat(range(120).map((row) => MONTHS[row % 12] + ',' + row * 7 % 13)));
+    assert.deepStrictEqual([await labelName(), await isAsked(), await checked()], ['None', true, ['last']]);
 
     assert.deepStrictEqual(pageErrors, []);
     console.log('OK');

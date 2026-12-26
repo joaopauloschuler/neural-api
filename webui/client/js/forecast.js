@@ -26,6 +26,8 @@
   var CHART_ROWS_MAX = 200;
   // Room for a date with seconds and time zone, such as 2020-01-01 12:00:00Z.
   var CHART_LABEL_CHARS = 20;
+  // From this share of different values on, a column of texts can name the rows.
+  var ROW_NAME_SHARE = 0.9;
 
   var screen = byId('screen-forecast');
   var fileInput = byId('forecast-file');
@@ -36,10 +38,12 @@
   var sheetSelect = byId('forecast-sheet');
   var horizonInput = byId('forecast-horizon');
   var seasonInput = byId('forecast-season');
+  var orderInputs = [byId('forecast-order-last'), byId('forecast-order-first')];
 
   // The chosen file of webui.textList.readFile, its table (csvTable.create), decimal
   // (csvTable.decimalOf), mark, columns (csvTable.describeColumn), dates by column (csvTable.datesOf), target and label,
-  // NO_COLUMN for none, and series (seriesOf); null without one.
+  // NO_COLUMN for none, newestByUser ('last', 'first' or '', the answer to "Which row is the newest?"), and series (seriesOf);
+  // null without one.
   var chosen = null;
   var fileSerial = 0;         // a file read before the last choice is dropped
   var isReading = false;
@@ -97,9 +101,7 @@
     chosen.table = csvTable.create(chosen, headerBox.checked);
     chosen.decimal = csvTable.decimalOf(chosen.table, allColumns(), chosen);
     chosen.dates = allColumns().map(function (columnPos) { return csvTable.datesOf(cellsOf(columnPos)); });
-    if (!chosen.isLabelByUser) {
-      chosen.label = chosen.dates.findIndex(Boolean);
-    }
+    chosen.newestByUser = '';
     readNumbers(chosen.userMark || chosen.decimal.mark);
   }
 
@@ -116,11 +118,45 @@
       var likely = undated.find(function (columnPos) { return chosen.columns[columnPos].type === 'number'; });
       chosen.target = [likely, undated[0], numbers[0], NO_COLUMN].find(function (columnPos) { return columnPos !== undefined; });
     }
-    if (chosen.label === chosen.target) {
-      chosen.label = NO_COLUMN;
-    }
+    chooseLabel();
     drawChoices();
     onSeriesChange();
+  }
+
+  // Whether the column can name the rows, such as dates that are not read: texts with a digit in every row, nearly all different.
+  function hasRowNames(columnPos) {
+    var column = chosen.columns[columnPos];
+    return !column.isNumber && column.counts.size >= ROW_NAME_SHARE * chosen.table.rows.length &&
+      cellsOf(columnPos).every(function (cell) { return /\d/.test(cell); });
+  }
+
+  // Suggests the dates or names of the rows, unless the user chose them.
+  function chooseLabel() {
+    if (chosen.isLabelByUser && chosen.label !== chosen.target) {
+      return;
+    }
+    var others = allColumns().filter(function (columnPos) { return columnPos !== chosen.target; });
+    var dated = others.find(function (columnPos) { return chosen.dates[columnPos]; });
+    var named = dated !== undefined ? dated : others.find(hasRowNames);
+    chosen.isLabelByUser = false;
+    setLabel(named !== undefined ? named : NO_COLUMN);
+  }
+
+  // An answer about the newest row belongs to the labels it showed.
+  function setLabel(columnPos) {
+    if (chosen.label !== columnPos) {
+      chosen.newestByUser = '';
+    }
+    chosen.label = columnPos;
+  }
+
+  function hasDates() {
+    return chosen.label >= 0 && Boolean(chosen.dates[chosen.label]);
+  }
+
+  // 'last' or 'first', the place of the newest row when no dates tell it; '' until the user answers. Without labels the last one.
+  function newestRow() {
+    return chosen.newestByUser || (chosen.label < 0 ? 'last' : '');
   }
 
   function drawChoices() {
@@ -137,11 +173,11 @@
     var values = cellsOf(chosen.target);
     var labels = chosen.label < 0 ? [] : cellsOf(chosen.label);
     var rowNumbers = chosen.table.rowNumbers.slice();
-    var dates = chosen.label < 0 ? null : chosen.dates[chosen.label];
-    var isReversed = Boolean(dates) && dates.order === 'newest first';
+    var dates = hasDates() ? chosen.dates[chosen.label] : null;
+    var isReversed = dates ? dates.order === 'newest first' : newestRow() === 'first';
     if (isReversed) {
       [values, labels, rowNumbers].forEach(function (cells) { cells.reverse(); });
-      dates = csvTable.datesOf(labels);
+      dates = dates && csvTable.datesOf(labels);
     }
     var firstPos = values.findIndex(Boolean);
     var endPos = values.length;
@@ -190,9 +226,8 @@
     var series = chosen.series;
     var dates = series.dates;
     return [
-      !dates ? 'The newest row must be the last one.' + (chosen.label < 0 ? ''
-        : ' These are not read as dates, so the new rows are called +1, +2 and so on.') : '',
-      series.isReversed ? 'The newest row is first in this file, so the rows are read from the bottom up.' : '',
+      !dates && chosen.label >= 0 ? 'These are not read as dates, so the new rows are called +1, +2 and so on.' : '',
+      dates && series.isReversed ? 'The newest row is first in this file, so the rows are read from the bottom up.' : '',
       dates && dates.order !== 'mixed' && !dates.isEven ? 'The dates are not evenly spaced, so each row counts as one step.' : ''
     ].filter(Boolean).join(' ');
   }
@@ -227,6 +262,17 @@
         : horizon === 1 ? 'the next row' : 'the next ' + count(horizon, 'row')) + '. ' + rowsNote();
   }
 
+  // Asks for the newest row when no dates tell it, with the labels of the first and the last row of the file.
+  function renderOrder() {
+    var labels = chosen.label < 0 ? [] : cellsOf(chosen.label);
+    byId('forecast-order').hidden = !chosen.series || hasDates();
+    orderInputs.forEach(function (input) {
+      var label = labels[input.value === 'first' ? 0 : labels.length - 1];
+      input.checked = input.value === newestRow();
+      byId(input.id + '-label').textContent = 'The ' + input.value + ' row' + (label ? ' (' + excerpt(label, 40) + ')' : '');
+    });
+  }
+
   function renderChoice() {
     byId('forecast-drop').setAttribute('data-state', chosen ? 'chosen' : 'empty');
     byId('forecast-table').hidden = !chosen;
@@ -247,6 +293,7 @@
       Array.from(labelSelect.options).forEach(function (option) { option.disabled = option.value === targetSelect.value; });
       webui.setTextIfChanged(byId('forecast-target-note'), targetNote());
       webui.setTextIfChanged(byId('forecast-label-note'), chosen.series ? labelNote() : '');
+      renderOrder();
       webui.setTextIfChanged(byId('forecast-plan'), planText());
     }
     job.renderForm();
@@ -333,7 +380,7 @@
     if (!chosen.series) {
       return 'No column of this file has only numbers. Correct the file, or choose another one.';
     }
-    return max ? seriesProblem(max) || fieldProblem(max) : '';
+    return max ? seriesProblem(max) || (hasDates() || newestRow() ? '' : 'Choose which row is the newest.') || fieldProblem(max) : '';
   }
 
   function forecastRequest() {
@@ -379,7 +426,8 @@
       }
       refuseManyColumns(file);
       isReading = false;
-      chosen = Object.assign(file, { target: NO_COLUMN, isTargetByUser: false, label: NO_COLUMN, isLabelByUser: false, userMark: '' });
+      chosen = Object.assign(file, { target: NO_COLUMN, isTargetByUser: false, label: NO_COLUMN, isLabelByUser: false, newestByUser: '',
+        userMark: '' });
       webui.textList.drawSheets('forecast', chosen);
       headerBox.checked = file.rows.length > 1;
       readTable();
@@ -533,15 +581,19 @@
   targetSelect.addEventListener('change', function () {
     chosen.target = Number(targetSelect.value);
     chosen.isTargetByUser = true;
-    if (chosen.label === chosen.target) {
-      chosen.label = NO_COLUMN;
-    }
+    chooseLabel();
     onSeriesChange();
   });
   labelSelect.addEventListener('change', function () {
-    chosen.label = Number(labelSelect.value);
+    setLabel(Number(labelSelect.value));
     chosen.isLabelByUser = true;
     onSeriesChange();
+  });
+  orderInputs.forEach(function (input) {
+    input.addEventListener('change', function () {
+      chosen.newestByUser = input.value;
+      onSeriesChange();
+    });
   });
   horizonInput.addEventListener('input', function () {
     isHorizonByUser = horizonInput.value !== '' || horizonInput.validity.badInput;
