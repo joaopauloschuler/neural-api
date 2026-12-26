@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "group": "minilm",
+  "name": "MiniLM",
+  "maker": "Sentence Transformers",
+  "task": "search",
+  "family": "bert-embedding",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "all-minilm-l6-v2",
+      "variant": "all-MiniLM-L6-v2",
+      "name": "all-MiniLM-L6-v2",
+      "description": "Finds the texts of a list that are closest in meaning to a question. English only.",
+      "recommended": true,
+      "size_bytes": 91335235,
+      "ram_bytes": 620000000,
+      "sources": [
+        {"repo": "sentence-transformers/all-MiniLM-L6-v2", "revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41", "files": ["config.json", "model.safetensors", "tokenizer.json"]}
+      ]
+    }
+  ]
+}

@@ -2210,6 +2210,7 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`TWebUIBodySlots`, `webui/server/uwebuihttp.pas`).
 - [ ] Search by Meaning: `SplitIntoPassages` halves a long sentence until it fits, so the passages of a text without
       sentence ends are about half full and take up to twice the time (`webui/server/uwebuisearchtexts.pas`).
+- [ ] `webui/DESIGN.md`: the tile order of Home and the tools of "Recent results" lack the newer text and table screens.
 - [ ] Label Texts from Examples: a file dropped beside the open panel for another file replaces the file with the examples
       (`dropScreen` in `webui/client/js/label-texts.js`).
 - [ ] Find Similar Photos: "Very similar" can group different small objects on a plain background, and misses photos
@@ -2243,8 +2244,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Proposal: Image gets "Improve description" with the local chat model, as Music has (`openAgentDialog`).
 - [ ] Proposal: sort pictures by typed words with CLIP (`BuildClipFromSafeTensors`, `EncodeCLIPText`) in Classify.
       Owner decision: it is next to the downloaded ViT that item C13 leaves out.
-- [ ] Proposal: search transcripts and the user's own text files by meaning with all-MiniLM-L6-v2
-      (`examples/SemanticSearch`), one index for both, and send the passages found to Chat. English only.
+- [ ] Proposal, Search by Meaning: search all saved transcripts at once, and send the passages found to Chat
+      (`webui/client/js/search-texts.js`).
 - [ ] Proposal: counts per category, word search and sortable headings on the tables of Sort Texts and Make a Table.
       `drawRow` in both screens finds a row by its position, so sorting needs the stored row number.
 - [ ] Proposal: "Use in…" for several selected pictures in Results (`wireSelection`, `takeFiles`).

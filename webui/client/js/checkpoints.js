@@ -7,14 +7,15 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'detect', 'erase', 'translate', 'describe', 'classify'];
+  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'detect', 'erase', 'translate', 'search', 'describe', 'classify'];
   // Classify is a view of the Classifiers screen; its parts carry the ids classify-*.
   var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image', upscale: 'enlarge',
     transcribe: 'transcribe', translate: 'translate', cutout: 'cutout', colorize: 'colorize', blur: 'blur',
-    detect: 'detect', erase: 'erase', describe: 'describe', classify: 'classify' };
+    detect: 'detect', erase: 'erase', search: 'search-texts', describe: 'describe', classify: 'classify' };
   var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image', upscale: 'Image Enlarge',
     transcribe: 'Transcribe', translate: 'Translate', cutout: 'Cut Out', colorize: 'Colorize', blur: 'Blur Background',
-    detect: 'Find Objects', erase: 'Erase', describe: 'Describe Pictures', classify: 'Classifiers' };
+    detect: 'Find Objects', erase: 'Erase', search: 'Search by Meaning', describe: 'Describe Pictures',
+    classify: 'Classifiers' };
   var MISSING_TITLE = {
     chat: 'Chat needs a model',
     speech: 'Speak needs a voice model',
@@ -27,10 +28,11 @@
     blur: 'Blur Background needs a model',
     detect: 'Find Objects needs a model',
     erase: 'Erase needs a model',
+    search: 'Search by Meaning needs a model',
     describe: 'Describe Pictures needs a model'
   };
   // The tasks whose screen has a model choice and the line about the model in
-  // memory; Image Enlarge, Colorize, Blur Background, Erase and Describe Pictures have none.
+  // memory; Image Enlarge, Colorize, Blur Background, Erase, Search by Meaning and Describe Pictures have none.
   var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'translate', 'cutout', 'detect', 'classify'];
   // The submit button and the label the reason names (its reason element is its aria-describedby).
   var SUBMIT = {
@@ -46,6 +48,7 @@
     blur: { button: 'blur-submit', label: 'Blur background' },
     detect: { button: 'detect-submit', label: 'Find objects' },
     erase: { button: 'erase-submit', label: 'Erase' },
+    search: { button: 'search-texts-submit', label: 'Search' },
     describe: { button: 'describe-submit', label: 'Describe' },
     classify: { button: 'classify-submit', label: 'Classify' }
   };
@@ -55,7 +58,7 @@
   // The word for the task's models in "Choose another chat model".
   var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image', upscale: 'image enlarge',
     transcribe: 'transcription', translate: 'translation', cutout: 'cut out', colorize: 'colorize', blur: 'blur background',
-    detect: 'object', erase: 'erase', describe: 'description', classify: 'trained' };
+    detect: 'object', erase: 'erase', search: 'search', describe: 'description', classify: 'trained' };
   var UNLOAD_WAIT_MS = 10 * 60 * 1000;
   // The wait before the details of a model are asked for again; it doubles after each failure.
   var DETAIL_RETRY_FIRST_MS = 5000;

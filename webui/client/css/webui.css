@@ -3437,6 +3437,15 @@ h4[tabindex="-1"]:focus {
   margin: 0 0 0.5rem;
 }
 
+/* ---------- Search by Meaning ---------- */
+
+.search-texts-rank {
+  flex: none;
+  min-width: 1.75rem;
+  font-weight: 600;
+  text-align: end;
+}
+
 /* ---------- Group Rows ---------- */
 
 .group-rows-cards {
