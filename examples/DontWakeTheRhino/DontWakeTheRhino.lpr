@@ -9,7 +9,7 @@ The statics: bricks touch at their horizontal joints. At both ends of a joint a 
 friction allows. The wall stands if there are such forces that hold every brick and the rhino in balance, also when everything is tilted by 3 degrees. That is a
 linear program, solved here by the simplex method.
 
-  DontWakeTheRhino [seed]                        two minutes on one core
+  DontWakeTheRhino [seed]                        three minutes on one core
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 

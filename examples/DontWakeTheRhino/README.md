@@ -35,7 +35,7 @@ lazbuild DontWakeTheRhino.lpi
 ../../bin/x86_64-linux/bin/DontWakeTheRhino 1
 ```
 
-The number is a random seed. One to three minutes on one core, no data needed; most of it is the statics.
+The number is a random seed. About three minutes on one core, no data needed; most of it is the statics.
 
 Floating-point rounding differs between compilers and CPUs and can change the numbers a little.
 
