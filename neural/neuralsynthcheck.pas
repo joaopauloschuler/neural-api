@@ -175,6 +175,10 @@ function SynthCheckAudio(const Samples: TSynthChannels; const Name: string; Hop,
   TruePeak, ClippedRuns, the shares (NaN: nothing there), BarVoiceDb at -28 LUFS (nil without FileLufs). Silent: TruePeak -inf. }
 function SynthCheckRecording(var Samples: TSynthChannels; SampleRate: integer; SampleStep: Double;
   const OnProgress: TSynthRenderProgressEvent): TSynthCheckReport;
+{ Loudness (a mono recording plays on both sides) and true peak at its own rate, NegInfinity when it has none; leaves
+  Samples at 48 kHz. OnProgress: a step per measure, StepsAfter more are the caller's (it returns False: raises). }
+procedure SynthMeasureRecordingLevels(var Samples: TSynthChannels; SampleRate: integer; out LoudnessLufs, TruePeakDb: Double;
+  const OnProgress: TSynthRenderProgressEvent; StepsAfter: integer = 0);
 // Samples between frames for a piece of Seconds: 20 a second up to 80 s, then at most 1600 (check.py frame_hop).
 function SynthCheckFrameHop(Seconds: Double): integer;
 // 'fine under narration', 'fine under narration, N notes (...)' or 'needs work: N things to fix (...)'.
@@ -2756,6 +2760,54 @@ begin
   for CellPos := 0 to High(Cells) do Result.Image[CellPos] := DbOf(Cells[CellPos] / Length(Channels));
 end;
 
+procedure SynthMeasureRecordingLevels(var Samples: TSynthChannels; SampleRate: integer; out LoudnessLufs, TruePeakDb: Double;
+  const OnProgress: TSynthRenderProgressEvent; StepsAfter: integer);
+var
+  X: TSynthChannels;
+  Options: TSynthRenderOptions;
+  ChannelPos, StepPos, StepCount: integer;
+  Peak: Double;
+  SavedMask: TFPUExceptionMask;
+
+  procedure StepDone;
+  begin
+    Inc(StepPos);
+    CheckingProgress(Options, 0, StepPos / StepCount);
+  end;
+
+begin
+  LoudnessLufs := NegInfinity;
+  TruePeakDb := NegInfinity;
+  Options := SynthDefaultRenderOptions;
+  Options.OnProgress := OnProgress;
+  StepPos := 0;
+  StepCount := 2 * Length(Samples) + 1 + StepsAfter;
+  SavedMask := SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  try
+    Peak := 0;
+    for ChannelPos := 0 to High(Samples) do Peak := Max(Peak, SynthPeak(Samples[ChannelPos]));
+    if Peak = 0 then Exit;
+    SetLength(X, 1);
+    for ChannelPos := 0 to High(Samples) do
+    begin
+      X[0] := Samples[ChannelPos];
+      // At the recording's own rate: resampling changes peaks.
+      Peak := Max(Peak, SynthTruePeak(X));
+      StepDone;
+      if SampleRate <> csSynthRate then Samples[ChannelPos] := SynthResample(X[0], SampleRate, csSynthRate);
+      StepDone;
+    end;
+    TruePeakDb := 20 * Log10(Peak);
+    SetLength(X, 2);
+    X[0] := Samples[0];
+    X[1] := Samples[High(Samples)];
+    LoudnessLufs := SynthRecordingLoudness(X);
+    StepDone;
+  finally
+    SetExceptionMask(SavedMask);
+  end;
+end;
+
 function SynthCheckRecording(var Samples: TSynthChannels; SampleRate: integer; SampleStep: Double;
   const OnProgress: TSynthRenderProgressEvent): TSynthCheckReport;
 const
@@ -2768,14 +2820,15 @@ const
   csNoHighsDb = -90.0;
   // The resampling of a lower rate leaves traces above 5 kHz.
   csHighsLeastRate = 16000;
+  // The steps after SynthMeasureRecordingLevels.
+  csStepsAfterLevels = 2;
 var
-  X: TSynthChannels;
   Fft: TSynthFFT;
   Frames: TCheckFrames;
   Options: TSynthRenderOptions;
   StartTick: QWord;
-  ChannelPos, SampleCount, CellPos, BarPos, StepPos, StepCount: integer;
-  Peak, Total, GainDb: Double;
+  SampleCount, CellPos, BarPos, StepPos, StepCount: integer;
+  Total, GainDb: Double;
   SavedMask: TFPUExceptionMask;
 
   procedure StepDone;
@@ -2792,38 +2845,18 @@ begin
   Result.Bar := Round(csSynthCheckBlockSeconds * csSynthRate);
   Options := SynthDefaultRenderOptions;
   Options.OnProgress := OnProgress;
-  StepPos := 0;
-  StepCount := 2 * Length(Samples) + 3;
+  StepPos := 2 * Length(Samples) + 1;
+  StepCount := StepPos + csStepsAfterLevels;
   Fft := Default(TSynthFFT);
   SavedMask := SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   try
-    Peak := 0;
-    for ChannelPos := 0 to High(Samples) do Peak := Max(Peak, SynthPeak(Samples[ChannelPos]));
-    Result.Facts.TruePeak := NegInfinity;
-    Result.Facts.FileLufs := NegInfinity;
-    if Peak = 0 then Exit;
-    // At the recording's own rate: resampling changes peaks and flat tops.
-    Result.Facts.HasClippedRuns := True;
+    // Before the resampling: it changes flat tops.
     Result.Facts.ClippedRuns := FlatTopCount(Samples, SampleStep);
-    SetLength(X, 1);
-    for ChannelPos := 0 to High(Samples) do
-    begin
-      X[0] := Samples[ChannelPos];
-      Peak := Max(Peak, SynthTruePeak(X));
-      StepDone;
-      if SampleRate <> csSynthRate then Samples[ChannelPos] := SynthResample(X[0], SampleRate, csSynthRate);
-      StepDone;
-    end;
-    Result.Facts.TruePeak := 20 * Log10(Peak);
+    SynthMeasureRecordingLevels(Samples, SampleRate, Result.Facts.FileLufs, Result.Facts.TruePeak, OnProgress, csStepsAfterLevels);
+    if IsInfinite(Result.Facts.TruePeak) then Exit;
+    Result.Facts.HasClippedRuns := True;
     SampleCount := Length(Samples[0]);
     Result.Seconds := SampleCount / csSynthRate;
-    // A mono recording plays on both sides.
-    SetLength(X, 2);
-    X[0] := Samples[0];
-    X[1] := Samples[High(Samples)];
-    Result.Facts.FileLufs := SynthRecordingLoudness(X);
-    X := nil;
-    StepDone;
     Frames := MeasureChannelFrames(Fft, Samples, csMeasureHop, False);
     StepDone;
     Total := BandSum(Frames, cbAll);

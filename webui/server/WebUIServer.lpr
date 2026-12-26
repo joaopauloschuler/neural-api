@@ -256,6 +256,7 @@ begin
   Handler.AddFeature(TWebUITranscribeFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUISoundCheckFeature.Create(OutputStore, UploadStore));
+  Handler.AddFeature(TWebUISoundLoudnessFeature.Create(OutputStore, UploadStore));
   Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIColorizeFeature.Create(Catalogue, OutputStore,

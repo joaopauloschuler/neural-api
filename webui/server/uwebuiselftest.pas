@@ -16585,32 +16585,69 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   procedure SoundCheckChecks(const ClientDir: string);
   const
     csPath = '/api/sound-check';
+    csLoudnessPath = '/api/sound-loudness';
   var
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     Uploads: TWebUIUploadStore;
     Output, Info: TJSONObject;
-    TempRoot, Texts, Phases, UploadId, Body: string;
-    JobId, Port: integer;
+    TempRoot, Texts, Phases, UploadId, Body, PeakyWav: string;
+    JobId, Port, SecondPos: integer;
     StartTick: QWord;
     IsDone: boolean;
     Picture: TNNetVolume;
 
-    // Checks Wav (Fields: more of the request) until the job ends in State:
-    // Output, Info and Phases.
-    function CheckSound(const Wav, Fields, State: string): boolean;
+    // Posts Wav to Path (Fields: more of the request) until the job ends in
+    // State: Output, Info and Phases.
+    function RunSound(const Path, Wav, Fields, State: string): boolean;
     begin
       UploadId := Server.PostUpload(Wav, csWebUIAudioUploadsPath);
-      Result := Server.RunJob(csPath, '{"upload": "' + UploadId + '"' + Fields +
+      Result := Server.RunJob(Path, '{"upload": "' + UploadId + '"' + Fields +
         '}', State, JobId, Output, Phases);
       Info := nil;
       if Output <> nil then Info := Output.Objects['info'];
+    end;
+
+    function CheckSound(const Wav, Fields, State: string): boolean;
+    begin
+      Result := RunSound(csPath, Wav, Fields, State);
+    end;
+
+    // Sets the loudness of Wav; Texts: the item, Body: the WAV served.
+    function SetLoudness(const Wav, Fields: string): boolean;
+    begin
+      Result := RunSound(csLoudnessPath, Wav, Fields, 'done');
+      Texts := Phases;
+      Body := '';
+      if not Result then exit;
+      Texts := Output.AsJSON;
+      Body := Server.Call('GET', Output.Get('url', ''), '');
     end;
 
     function IsNear(const Name: string; Expected, Tolerance: double): boolean;
     begin
       Result := (Info <> nil) and (Info.Find(Name) is TJSONNumber) and
         (Abs(Info.Floats[Name] - Expected) <= Tolerance);
+    end;
+
+    // Presses Stop when the job of Path shows Detail; true when the job ends
+    // cancelled and leaves neither its upload nor a part file.
+    function StopsAt(const Path, Fields, Detail: string): boolean;
+    begin
+      Server.Handler.Options.TestStepDelayMs := 300;
+      UploadId := Server.PostUpload(SampleWav(48000, 2, 48000), csWebUIAudioUploadsPath);
+      JobId := Server.Submit(Path, '{"upload": "' + UploadId + '"' + Fields + '}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+      until (Pos(Detail, Body) > 0) or (GetTickCount64() - StartTick > 10000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Result := Server.WaitJob(JobId, 'cancelled', 10000) and
+        (Pos(Detail, Body) > 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav') and
+        (Server.Store.RemoveStaleTempFiles() = 0);
+      Server.Handler.Options.TestStepDelayMs := 0;
     end;
 
   begin
@@ -16623,6 +16660,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     try
       Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
       Server.Handler.AddFeature(TWebUISoundCheckFeature.Create(Server.Store,
+        Uploads));
+      Server.Handler.AddFeature(TWebUISoundLoudnessFeature.Create(Server.Store,
         Uploads));
       Server.Start('sound_check');
       // 997 Hz at -20 dBFS on both sides: -20 LUFS (EBU Tech 3341).
@@ -16675,20 +16714,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' measure. Choose another file.', Phases) > 0) and
         (Uploads.WaitingCount() = 0), 'sound check: a silent sound fails with' +
         ' a sentence: ' + Phases);
-      Server.Handler.Options.TestStepDelayMs := 300;
-      UploadId := Server.PostUpload(SampleWav(48000, 2, 48000), csWebUIAudioUploadsPath);
-      JobId := Server.Submit(csPath, '{"upload": "' + UploadId + '"}');
-      StartTick := GetTickCount64();
-      repeat
-        Sleep(20);
-        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
-      until (Pos('Measuring the sound', Body) > 0) or
-        (GetTickCount64() - StartTick > 10000);
-      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
-      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
-      Server.Handler.Options.TestStepDelayMs := 0;
-      Check(IsDone and (Pos('Measuring the sound', Body) > 0) and
-        not FileExists(Uploads.UploadsDir + UploadId + '.wav'),
+      Check(StopsAt(csPath, '', 'Measuring the sound'),
         'sound check: Stop between two measures ends the job and deletes the upload');
       UploadId := Server.PostUpload(SampleWav(8000, 1, 1600), csWebUIAudioUploadsPath);
       Texts := Server.Refusal(csPath, '{"upload": "' + UploadId +
@@ -16698,6 +16724,74 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' 400 source_missing') and (Uploads.WaitingCount() = 1), 'sound check:' +
         ' refuses a level_db of 41 or as text and a request without a sound,' +
         ' and leaves the upload waiting: ' + Texts);
+      Texts := Server.Refusal(csLoudnessPath, '{"upload": "' + UploadId + '"}') +
+        ', ' + Server.Refusal(csLoudnessPath, '{"upload": "' + UploadId +
+        '", "target_lufs": -9.9}') + ', ' + Server.Refusal(csLoudnessPath,
+        '{"upload": "' + UploadId + '", "target_lufs": "-16"}') + ', ' +
+        Server.Refusal(csLoudnessPath, '{"upload": "' + UploadId +
+        '", "target_lufs": -16, "level_db": -1}') + ', ' +
+        Server.Refusal(csLoudnessPath, '{"target_lufs": -30}');
+      Check((Texts = '400 target_lufs_out_of_range, 400 target_lufs_out_of_range,' +
+        ' 400 target_lufs_out_of_range, 400 level_db_out_of_range,' +
+        ' 400 source_missing') and (Uploads.WaitingCount() = 1), 'sound loudness:' +
+        ' refuses a target that is missing, -9.9 or text, a level_db of -1 and' +
+        ' a request without a sound, and leaves the upload waiting: ' + Texts);
+      IsDone := SetLoudness(SampleWav(44100, 2, 220500, 997, 3276.7),
+        ', "name": "tone.wav", "target_lufs": -16');
+      Check(IsDone and (Output.Get('kind', '') = 'sound_loudness') and
+        (Output.Find('checkpoint') = nil) and
+        (Output.Objects['settings'].AsJSON = '{ "target_lufs" : -16, "level_db"' +
+        ' : 0, "source" : { "kind" : "upload", "name" : "tone.wav" } }') and
+        IsNear('loudness_before_lufs', -20, 0.1) and
+        IsNear('loudness_after_lufs', -16, 0) and
+        IsNear('true_peak_before_dbtp', -20, 0.1) and
+        IsNear('true_peak_after_dbtp', -16, 0.1) and IsNear('gain_db', 4, 0.1) and
+        not Info.Get('peak_limited', true) and
+        IsNear('duration_seconds', 5, 0) and IsNear('sample_rate', 44100, 0) and
+        IsNear('channels', 2, 0) and (Uploads.WaitingCount() = 1) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav'), 'sound' +
+        ' loudness: a tone of -20 LUFS set to -16, without a model or the' +
+        ' file''s place, and the upload is deleted: ' + Texts);
+      Check(IsDone and CheckSound(Body, '', 'done') and
+        IsNear('loudness_lufs', -16, 0.1) and IsNear('true_peak_dbtp', -16, 0.1) and
+        IsNear('sample_rate', 44100, 0) and IsNear('channels', 2, 0) and
+        IsNear('duration_seconds', 5, 0), 'sound loudness: the WAV written has' +
+        ' -16 LUFS and the sample rate, channels and length of the upload');
+      IsDone := SetLoudness(SampleWav(48000, 1, 240000, 997, 3276.7),
+        ', "target_lufs": -23');
+      Check(IsDone and IsNear('gain_db', -3, 0.1) and
+        CheckSound(Body, '', 'done') and IsNear('loudness_lufs', -23, 0.1) and
+        IsNear('sample_rate', 48000, 0) and IsNear('channels', 1, 0),
+        'sound loudness: a mono tone of -20 LUFS set to -23: ' + Texts);
+      IsDone := SetLoudness(SampleWav(44100, 2, 220500, 997, 3276.7 / 2),
+        ', "level_db": 6.0206, "target_lufs": -16');
+      Check(IsDone and IsNear('loudness_before_lufs', -20, 0.1) and IsNear('gain_db', 4, 0.1) and
+        CheckSound(Body, '', 'done') and IsNear('loudness_lufs', -16, 0.1),
+        'sound loudness: a tone sent 6 dB lower with level_db 6.0206 gets the' +
+        ' same loudness: ' + Texts);
+      // A quiet tone with one sample at half scale in every second.
+      PeakyWav := SampleWav(48000, 1, 240000, 997, 300);
+      for SecondPos := 0 to 4 do
+        PWord(@PeakyWav[Length(PeakyWav) - 1 - 2 * (24000 + 48000 * SecondPos)])^ :=
+          16384;
+      IsDone := SetLoudness(PeakyWav, ', "target_lufs": -14');
+      Check(IsDone and Info.Get('peak_limited', false) and IsNear('true_peak_after_dbtp', -1, 0) and
+        (Info.Floats['loudness_after_lufs'] < -20) and
+        CheckSound(Body, '', 'done') and (Info.Floats['true_peak_dbtp'] <= -0.9) and
+        (Info.Floats['true_peak_dbtp'] >= -1.1), 'sound loudness: a quiet sound' +
+        ' with high peaks stays under the target, its peak at -1 dBTP: ' + Texts);
+      IsDone := RunSound(csLoudnessPath, SampleWav(48000, 2, 48000, 440, 0),
+        ', "target_lufs": -16', 'failed');
+      Texts := Phases;
+      IsDone := RunSound(csLoudnessPath, SampleWav(8000, 1, 1600),
+        ', "target_lufs": -16', 'failed') and IsDone;
+      Check(IsDone and (Pos('This sound is silent, so its loudness cannot be' +
+        ' set. Choose another file.', Texts) > 0) and (Pos('This sound is too short or too quiet to measure its loudness, so' +
+        ' it cannot be set.', Phases) > 0) and (Uploads.WaitingCount() = 1),
+        'sound loudness: silence and 0.2 seconds fail with a sentence: ' +
+        Texts + Phases);
+      Check(StopsAt(csLoudnessPath, ', "target_lufs": -16', 'Writing the sound'),
+        'sound loudness: Stop while the sound is written deletes the upload and the part file');
       Port := StrToInt(Copy(Server.BaseURL, RPos(':', Server.BaseURL) + 1, 10));
       Body := RawHttpExchange(Port, 'POST ' + csWebUIAudioUploadsPath +
         ' HTTP/1.1'#13#10 + Format('Host: 127.0.0.1:%d'#13#10, [Port]) +

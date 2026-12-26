@@ -45,6 +45,7 @@ them too. The request checks every route passes are in
   - [Check a classifier with the held-out pictures](#post-apiclassifier-check)
 - [Synth](#synth)
 - [Sound check](#sound-check)
+- [Sound loudness](#sound-loudness)
 - [Coder](#coder)
 - [Debug](#debug)
 
@@ -218,7 +219,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -991,7 +992,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`) has no
 `checkpoint`.
 
 ```json
@@ -6328,6 +6329,45 @@ Failures: "This sound is silent, so there is nothing to measure. Choose another
 file.", "The server ran out of memory while checking the sound. Choose a shorter
 sound.", "The sound could not be checked (<reason>). Choose another sound file,
 or save this one again."
+
+## Sound loudness
+
+`server/uwebuisoundcheck.pas` writes one sound again at a chosen loudness, as a
+WAV file with its own sample rate and channels. It needs no model.
+
+### `POST /api/sound-loudness`
+
+Body `{"upload": "<id>", "name": "talk.wav", "level_db": 0, "target_lufs": -16}`:
+`upload`, `name` and `level_db` as in `POST /api/sound-check`; `target_lufs`
+(required, -30 to -10) is the integrated loudness to set. The answer is
+`{"now_ms", "job"}`: a compute job of kind `sound_loudness`, title
+`Loudness · <name>`, details `Reading the sound`, `Measuring the sound` and
+`Writing the sound`. The upload is deleted when the job ends.
+
+The whole sound gets one gain: `target_lufs` minus its loudness, or less when its
+highest peak would go over -1 dBTP.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `target_lufs_out_of_range` | `target_lufs` is missing or not a number from -30 to -10 |
+| other | the refusals of `POST /api/sound-check` |
+
+The output is a 16-bit WAV with `settings` `{"target_lufs", "level_db",
+"source": {"kind": "upload", "name"}}` and `info`:
+
+| Field | Meaning |
+| --- | --- |
+| `loudness_before_lufs`, `true_peak_before_dbtp` | As `loudness_lufs` and `true_peak_dbtp` of a sound check, `level_db` undone |
+| `gain_db` | The gain, from the sound with `level_db` undone |
+| `loudness_after_lufs`, `true_peak_after_dbtp` | The figures before plus `gain_db` |
+| `peak_limited` | true when the peak keeps the sound 0.05 dB or more under `target_lufs` |
+| `duration_seconds`, `sample_rate`, `channels` | Of the WAV file as sent, and of the output |
+
+Failures: "This sound is silent, so its loudness cannot be set. Choose another
+file.", "This sound is too short or too quiet to measure its loudness, so it
+cannot be set.", "The server ran out of memory while setting the loudness. Choose
+a shorter sound.", "The loudness could not be set (<reason>). Choose another sound
+file, or save this one again."
 
 ## Subtitles into a video
 
