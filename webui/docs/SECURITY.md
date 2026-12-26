@@ -44,7 +44,7 @@ validation, not a login: anyone who can reach the port can use the UI.
 
 | Check | Answer |
 | --- | --- |
-| `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>`; with `--host 0.0.0.0`, any `A.B.C.D:<port>` in plain decimal form passes too. Other names never pass (stops DNS rebinding) | 403 |
+| `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>`; with `--host 0.0.0.0`, any `A.B.C.D:<port>` in plain decimal form passes too. Without a port, port 80 is meant, here and in `Origin`. Other names never pass (stops DNS rebinding) | 403 |
 | A `Content-Length` that is not 1 to 18 plain digits (`$10`, `+16`, `0x10`, 19 or more digits) | 400 `invalid_content_length` |
 | `Content-Length` over the route's limit (1 MiB; 4 MiB for `POST /api/sort-texts`, `POST /api/text-tables` and `POST /api/forecast`; 16 MiB for `POST /api/predict-column`, its `fill` and its `try`, for `POST /api/label-texts`, its `fill` and its `try`, and for `POST /api/find-duplicates` and `POST /api/match-tables`; 32 MiB for `POST /api/uploads` and `POST /api/datasets/pictures/...`; 110 MiB for `POST /api/uploads/audio`; 64 MiB for `POST /api/uploads/classifier`); the body is not read | 413, `error.code` `request_too_large` |
 | A binary route (`POST /api/uploads`, `POST /api/uploads/audio`, `POST /api/uploads/classifier`, `POST /api/datasets/pictures/...`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
@@ -90,14 +90,15 @@ reply also gets a send timeout (`SO_SNDTIMEO`, `csWebUIStreamSendTimeoutMs`,
 30 s): the compute thread writes it, so a client that takes no data for that
 long ends its answer as if it had left, and the next job starts. The limit is
 on time without progress, not on the whole answer. Other replies have no send
-limit, so a `/files/` download may be paused. The
+limit, so a `/files/` download may be paused; when the program stops, the
+server shuts down connections still open after `csWebUIStopGraceMs` (2 s). The
 request line and headers must arrive within `csWebUIRequestHeadTimeMs`
 (30 s), a body within the rule's `MaxBodyMs`: `TWebUISocketHandler` (the
 server's `GetSocketHandler`) fails a read once that deadline has passed. So a
 stalled or trickling client frees its thread and the upload's slot. 30 s
 without a byte does not happen while a browser is sending. The selftest sets
-shorter limits (`TWebUIHTTPServer.ReceiveTimeoutMs` and `StreamSendTimeoutMs`,
-`TWebUIUploadsFeature.BodyTimeMs`).
+shorter limits (`TWebUIHTTPServer.ReceiveTimeoutMs`, `StreamSendTimeoutMs` and
+`StopGraceMs`, `TWebUIUploadsFeature.BodyTimeMs`).
 
 What else fcl-web 3.2.2 does not do, and what follows from it:
 

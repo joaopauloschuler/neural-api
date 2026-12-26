@@ -1844,6 +1844,102 @@ begin
 end;
 
 type
+  // Frees Server on its own thread and measures how long that takes.
+  TServerFreeThread = class(TThread)
+  protected
+    procedure Execute(); override;
+  public
+    Server: TChatHTTPServer;
+    ElapsedMs: int64;
+  end;
+
+  // A server on a free loopback port whose handler has other options: its Host
+  // checks use HandlerPort (0 = the free port). Has the debug feature only.
+  TLoopbackTestServer = class(TObject)
+  private
+    FJobSystem: TWebUIJobSystem;
+    FServerThread: TServerThread;
+  public
+    Handler: TWebUIHTTPHandler;
+    Port: integer;
+    constructor Create(const ClientDir, HandlerHost: string;
+      HandlerPort: integer);
+    destructor Destroy; override;
+    function HTTPServer(): TWebUIHTTPServer;
+    // Ends the accept loop and hands the server to a started thread.
+    function StartFreeing(): TServerFreeThread;
+  end;
+
+procedure TServerFreeThread.Execute();
+var
+  StartTick: QWord;
+begin
+  StartTick := GetTickCount64();
+  Server.Free;
+  ElapsedMs := GetTickCount64() - StartTick;
+end;
+
+constructor TLoopbackTestServer.Create(const ClientDir, HandlerHost: string;
+  HandlerPort: integer);
+var
+  Opt: TWebUIOptions;
+  StartTick: QWord;
+begin
+  inherited Create;
+  Port := FindFreeLoopbackPort();
+  Opt := Default(TWebUIOptions);
+  Opt.Host := HandlerHost;
+  Opt.Port := HandlerPort;
+  if HandlerPort = 0 then Opt.Port := Port;
+  Opt.DataDir := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+    Format('webui-selftest-loopback-%d', [GetProcessID()]);
+  Opt.ClientDir := ClientDir;
+  Opt.DebugEndpoints := true;
+  FJobSystem := TWebUIJobSystem.Create(50);
+  Handler := TWebUIHTTPHandler.Create(Opt, FJobSystem);
+  Handler.AddFeature(TWebUIDebugFeature.Create);
+  FServerThread := TServerThread.Create(true);
+  FServerThread.FreeOnTerminate := false;
+  FServerThread.Server := CreateWebUIHTTPServer(Handler, '127.0.0.1', Port);
+  FServerThread.Start;
+  StartTick := GetTickCount64();
+  while (RawStatusCode(RawHttpExchange(Port, 'GET / HTTP/1.0'#13#10#13#10)) < 0)
+    and (GetTickCount64() - StartTick < 3000) do Sleep(50);
+end;
+
+destructor TLoopbackTestServer.Destroy;
+begin
+  if FServerThread.Server <> nil then
+    with StartFreeing() do
+    begin
+      WaitFor;
+      Free;
+    end;
+  FServerThread.Free;
+  FJobSystem.StopWorkers();
+  RemoveFolderTree(Handler.Options.DataDir);
+  Handler.Free;
+  FJobSystem.Free;
+  inherited Destroy;
+end;
+
+function TLoopbackTestServer.HTTPServer(): TWebUIHTTPServer;
+begin
+  Result := FServerThread.Server as TWebUIHTTPServer;
+end;
+
+function TLoopbackTestServer.StartFreeing(): TServerFreeThread;
+begin
+  Handler.RequestStop();
+  FServerThread.WaitFor;
+  FJobSystem.Jobs.CancelAll();
+  Result := TServerFreeThread.Create(true);
+  Result.Server := FServerThread.Server;
+  FServerThread.Server := nil;
+  Result.Start;
+end;
+
+type
   // Gives prepared replies, one per call, in the place of a model.
   // Coded by Claude (AI).
   TCoderScriptBackend = class(TNCBackend)
@@ -2904,6 +3000,178 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Handler.Free;
       JobSystem.Free;
     end;
+  end;
+
+  // Port 80: browsers leave it out of Host and Origin. The handler has that
+  // port; the socket listens on a free one.
+  procedure DefaultPortChecks(const ClientDir: string);
+  var
+    Server: TLoopbackTestServer;
+    HandlerHost: string;
+
+    // Without Origin a GET, else a POST that starts a job.
+    procedure CheckRequest(const Host, Origin: string; WantedCode: integer);
+    const
+      csJobBody = '{"seconds":0.1}';
+    var
+      RequestText: string;
+      Code: integer;
+    begin
+      if Origin = '' then
+        RequestText := 'GET /api/system HTTP/1.1'#13#10'Host: ' + Host +
+          #13#10#13#10
+      else
+        RequestText := 'POST /api/debug/job HTTP/1.1'#13#10'Host: ' + Host +
+          #13#10'Origin: ' + Origin + #13#10'Content-Type: application/json' +
+          #13#10'Content-Length: ' + IntToStr(Length(csJobBody)) +
+          #13#10#13#10 + csJobBody;
+      Code := RawStatusCode(RawHttpExchange(Server.Port, RequestText));
+      Check(Code = WantedCode, Format('port 80 on %s: Host "%s", Origin "%s"' +
+        ' is %d (%d)', [HandlerHost, Host, Origin, WantedCode, Code]));
+    end;
+
+  begin
+    for HandlerHost in TStringArray.Create('127.0.0.1',
+      csWebUIAllNetworksHost) do
+    begin
+      Server := TLoopbackTestServer.Create(ClientDir, HandlerHost, 80);
+      try
+        CheckRequest('127.0.0.1', '', 200);
+        CheckRequest('localhost', '', 200);
+        CheckRequest('[::1]', '', 200);
+        CheckRequest('127.0.0.1:80', '', 200);
+        CheckRequest('127.0.0.1:8090', '', 403);
+        CheckRequest('attacker.example', '', 403);
+        CheckRequest('', '', 403);
+        CheckRequest('127.0.0.1', 'http://127.0.0.1', 200);
+        CheckRequest('127.0.0.1', 'http://127.0.0.1:80', 200);
+        CheckRequest('127.0.0.1', 'http://attacker.example', 403);
+        if HandlerHost = csWebUIAllNetworksHost then
+        begin
+          CheckRequest('192.168.1.5', '', 200);
+          CheckRequest('192.168.1.5', 'http://192.168.1.5', 200);
+          CheckRequest('192.168.1.5', 'http://192.168.1.66', 403);
+        end
+        else CheckRequest('192.168.1.5', '', 403);
+      finally
+        Server.Free;
+      end;
+    end;
+  end;
+
+  // Freeing the server ends connections that stand still and lets a reply
+  // that makes progress arrive whole.
+  procedure ServerStopChecks(const ClientDir: string);
+  const
+    csFileName = 'stop.bin';
+  var
+    Server: TLoopbackTestServer;
+    FreeThread: TServerFreeThread;
+    Requests: TSmallSendBufferRequests;
+    Client: TInetSocket;
+    Reply: string;
+
+    procedure StartServer(FileBytesCount: int64; GraceMs: integer);
+    var
+      FileStream: TFileStream;
+    begin
+      Server := TLoopbackTestServer.Create(ClientDir, '127.0.0.1', 0);
+      Server.HTTPServer().StopGraceMs := GraceMs;
+      ForceDirectories(Server.Handler.OutputsDir);
+      FileStream := TFileStream.Create(IncludeTrailingPathDelimiter(
+        Server.Handler.OutputsDir) + csFileName, fmCreate);
+      try
+        FileStream.Size := FileBytesCount;
+      finally
+        FileStream.Free;
+      end;
+    end;
+
+    // Leaves in Client a connection that has read only the start of the file.
+    procedure StartDownload();
+    var
+      RequestText: string;
+      BufferBytes: longint;
+    begin
+      RequestText := Format('GET /files/%s HTTP/1.1'#13#10 +
+        'Host: 127.0.0.1:%d'#13#10#13#10, [csFileName, Server.Port]);
+      // With a handler given, Create does not connect: the receive buffer
+      // must be small before that.
+      Client := TInetSocket.Create('127.0.0.1', Server.Port,
+        TSocketHandler.Create);
+      BufferBytes := csSmallSocketBufferBytes;
+      fpsetsockopt(Client.Handle, SOL_SOCKET, SO_RCVBUF, @BufferBytes,
+        SizeOf(BufferBytes));
+      Client.Connect;
+      Client.IOTimeout := 5000;
+      Client.WriteBuffer(RequestText[1], Length(RequestText));
+      Reply := '';
+      RawReadUntil(Client, Reply, #13#10#13#10);
+    end;
+
+    // Closes Client after 5 s, so a server that waits for it fails the check
+    // instead of blocking the selftest.
+    procedure WaitUntilFreed();
+    var
+      StartTick: QWord;
+    begin
+      StartTick := GetTickCount64();
+      while not FreeThread.Finished and
+        (GetTickCount64() - StartTick < 5000) do Sleep(20);
+      FreeAndNil(Client);
+      FreeThread.WaitFor;
+    end;
+
+  const
+    csGraceMs = 500;
+    csLargeFileBytes = 64 * 1024 * 1024;
+    csShortFileBytes = 32 * 1024;
+  begin
+    StartServer(csLargeFileBytes, csGraceMs);
+    StartDownload();
+    FreeThread := Server.StartFreeing();
+    WaitUntilFreed();
+    Check((RawStatusCode(Reply) = 200) and
+      (FreeThread.ElapsedMs >= csGraceMs) and
+      (FreeThread.ElapsedMs < csGraceMs + 1500), Format('stop: a client that' +
+      ' stopped reading a download does not hold the server (%d ms)',
+      [FreeThread.ElapsedMs]));
+    FreeThread.Free;
+    Server.Free;
+
+    StartServer(0, csGraceMs);
+    Client := TInetSocket.Create('127.0.0.1', Server.Port);
+    // Answered, so the server has accepted the connection before it too.
+    Reply := RawHttpExchange(Server.Port, 'GET / HTTP/1.0'#13#10#13#10);
+    FreeThread := Server.StartFreeing();
+    WaitUntilFreed();
+    Check((RawStatusCode(Reply) = 403) and
+      (FreeThread.ElapsedMs >= csGraceMs) and
+      (FreeThread.ElapsedMs < csGraceMs + 1500), Format('stop: a connection' +
+      ' that never sent a byte does not hold the server (%d ms)',
+      [FreeThread.ElapsedMs]));
+    FreeThread.Free;
+    Server.Free;
+
+    StartServer(csShortFileBytes, csWebUIStopGraceMs);
+    Requests := TSmallSendBufferRequests.Create;
+    Requests.Handler := Server.Handler;
+    Server.HTTPServer().OnRequest := @Requests.HandleRequest;
+    StartDownload();
+    FreeThread := Server.StartFreeing();
+    Sleep(200);
+    Check(not FreeThread.Finished,
+      'stop: the server waits for a short reply that is under way');
+    RawReadUntil(Client, Reply, '');
+    WaitUntilFreed();
+    Check((RawStatusCode(Reply) = 200) and (Length(Reply) =
+      Pos(#13#10#13#10, Reply) + 3 + csShortFileBytes) and
+      (FreeThread.ElapsedMs < csWebUIStopGraceMs), Format('stop: a short' +
+      ' reply under way arrives whole although its client paused (%d ms)',
+      [FreeThread.ElapsedMs]));
+    FreeThread.Free;
+    Requests.Free;
+    Server.Free;
   end;
 
   // Points the Hub cache at TempRoot/cache, written as ExpandFileName gives it
@@ -33765,6 +34033,8 @@ begin
     begin
       LoopbackChecks(ClientDir);
       AllNetworksHostChecks(ClientDir);
+      DefaultPortChecks(ClientDir);
+      ServerStopChecks(ClientDir);
     end;
     if IsAsked('catalogue') then CatalogueChecks();
     if (ClientDir <> '') and IsAsked('catalogue-folder') then CatalogueFolderChecks(ClientDir);

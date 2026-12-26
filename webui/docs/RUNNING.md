@@ -180,9 +180,10 @@ then offer **Load and ask** to reload with the current settings.
 Ctrl+C (SIGINT) or SIGTERM stops the program cleanly: the signal handler only
 sets a stop flag; within 250 ms the accept loop ends, then every job is
 cancelled, the server frees (waiting for its connection threads), and the job
-threads stop. A second Ctrl+C ends the program at once. SIGPIPE is ignored
-from the start (before `--selftest` too), so
-a browser that closes a connection mid-file cannot end the program.
+threads stop. Open connections get 2 seconds to finish, then the server ends
+them, so a large or paused download is cut off. A second Ctrl+C ends the
+program at once. SIGPIPE is ignored from the start (before `--selftest` too),
+so a browser that closes a connection mid-file cannot end the program.
 
 ## Data folder
 
