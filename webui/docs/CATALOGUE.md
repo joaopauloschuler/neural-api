@@ -410,7 +410,7 @@ for memory. Where the numbers come from:
 | `musicgen-small` | 19700000000 | The server's peak RSS (VmHWM) for one 8 s clip at the page defaults (conditions below) |
 | `qwen3-0.6b` | 7200000000 | 7.13 GB, at the default context of 32768 tokens (conditions below) |
 | `qwen3.5-0.8b`, `qwen3.5-4b` | 2300000000, 6600000000 | 2.23 and 6.55 GB (conditions below) |
-| `qwen2.5-0.5b-instruct` | `ram_bytes_fp32` 9500000000 | 9.5 GB at fp32 (conditions below) |
+| `qwen2.5-0.5b-instruct` | `ram_bytes_fp32` 9500000000 | 9.5 GB at fp32 (conditions below), with the whole net in main memory. On the graphics card the loader now uploads fp32 weights part by part, which needs less; on the CPU the net stays whole |
 | `kokoro-82m` | 820000000 | 0.81 GB (conditions below) |
 
 "Conditions below": `VmHWM` of a fresh server per model with the page defaults

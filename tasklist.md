@@ -1979,8 +1979,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       or part was switched is only announced to screen readers; after a lost reply the moved picture has no Undo.
 - [ ] Datasets, "Add pictures…" (`webui/client/js/dataset-add.js`): after a lost reply, a picture that another tab adds
       to the same class at that moment can be counted as the missing one, so one picture is skipped.
-- [ ] Memory question at fp32 (`memoryNeed`, `webui/client/js/checkpoints.js`): only Qwen2.5 0.5B has a peak measured
-      at fp32. The others use a lower bound that can be far too low, so a larger model can go unasked where 0.5B asks.
+- [ ] Memory question at fp32 (`memoryNeed`, `webui/client/js/checkpoints.js`): the need depends on where the model runs,
+      which the page does not take into account. On the CPU the weights take twice the size of a 16-bit file (Qwen3.5 4B:
+      about 17 GB without its picture part), so the bound `size_bytes` is too low. On the graphics card, Llama-type
+      models (Qwen, SmolLM2, TinyLlama; not Gemma 4) are uploaded part by part (`TChatEngine.LoadsNNInParts`) and
+      Qwen3.5 0.8B peaked at 1.55 GB, so `size_bytes`, and the 9.5 GB of Qwen2.5 0.5B measured before that, are too high.
+      Remedy: give the page the graphics card state, and use twice the size only for the CPU.
 - [ ] Predict a Column (`webui/server/uwebuipredictcolumn.pas`): parsing a 16 MB body of millions of empty arrays takes
       the server to about 940 MB before the refusal.
 - [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
