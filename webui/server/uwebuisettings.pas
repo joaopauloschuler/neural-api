@@ -93,10 +93,18 @@ function ReadEngineSettingFields(Fields: TJSONObject; const IgnoredField: string
   out ErrorCode, ErrorText: string): boolean;
 // Renames TempName over FileName, replacing it (MoveFileEx on Windows).
 function ReplaceFileWith(const TempName, FileName: string): boolean;
+// Returns once the bytes of FileName are on disk; false when they may not be.
+// True on a file system that has no such request.
+function FlushFileToDisk(const FileName: string): boolean;
+// Puts the names in Folder, and so its last renames, on disk (Unix only).
+procedure FlushFolderToDisk(const Folder: string);
+// ReplaceFileWith for a record: after a power cut FileName holds the old or
+// the new bytes, whole. False leaves FileName and TempName as they were.
+function ReplaceFileDurably(const TempName, FileName: string): boolean;
 // Writes Text to TempName, creating the folder; false, with no file left, when
 // that fails.
 function WriteTempFile(const TempName, Text: string): boolean;
-// Writes Text to FileName.tmp (creating the folder), then ReplaceFileWith;
+// Writes Text to FileName.tmp (creating the folder), then ReplaceFileDurably;
 // false, with no .tmp file left, when a step fails.
 function WriteFileReplacing(const FileName, Text: string): boolean;
 // The sentence for a data folder, or a folder in it, that cannot be made.
@@ -226,6 +234,64 @@ begin
   {$ENDIF}
 end;
 
+{$IFDEF UNIX}
+// fsync of the file or folder Path.
+function FlushPath(const Path: string): boolean;
+var
+  Handle, ErrorCode: cint;
+begin
+  repeat
+    Handle := fpOpen(Path, O_RDONLY);
+  until (Handle >= 0) or (fpgeterrno() <> ESysEINTR);
+  if Handle < 0 then Exit(false);
+  repeat
+    Result := fpfsync(Handle) = 0;
+    ErrorCode := fpgeterrno();
+  until Result or (ErrorCode <> ESysEINTR);
+  // Some network and FUSE file systems refuse fsync; that fails no save.
+  if not Result then
+    Result := (ErrorCode = ESysEINVAL) or (ErrorCode = ESysENOSYS) or
+      (ErrorCode = ESysEOPNOTSUPP);
+  fpClose(Handle);
+end;
+{$ENDIF}
+
+function FlushFileToDisk(const FileName: string): boolean;
+{$IFDEF UNIX}
+begin
+  Result := FlushPath(FileName);
+end;
+{$ELSE}
+var
+  Handle: THandle;
+begin
+  Handle := FileOpen(FileName, fmOpenReadWrite or fmShareDenyNone);
+  if Handle = THandle(-1) then Exit(false);
+  Result := FileFlush(Handle);
+  FileClose(Handle);
+end;
+{$ENDIF}
+
+procedure FlushFolderToDisk(const Folder: string);
+begin
+  {$IFDEF UNIX}
+  FlushPath(Folder);
+  {$ENDIF}
+end;
+
+function ReplaceFileDurably(const TempName, FileName: string): boolean;
+begin
+  if not FlushFileToDisk(TempName) then Exit(false);
+  {$IFDEF WINDOWS}
+  Result := MoveFileExW(PWideChar(UnicodeString(TempName)),
+    PWideChar(UnicodeString(FileName)),
+    MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH);
+  {$ELSE}
+  Result := ReplaceFileWith(TempName, FileName);
+  if Result then FlushFolderToDisk(ExtractFileDir(ExpandFileName(FileName)));
+  {$ENDIF}
+end;
+
 function WriteTempFile(const TempName, Text: string): boolean;
 var
   Lines: TStringList;
@@ -252,7 +318,7 @@ var
 begin
   TempName := FileName + '.tmp';
   if not WriteTempFile(TempName, Text) then Exit(false);
-  Result := ReplaceFileWith(TempName, FileName);
+  Result := ReplaceFileDurably(TempName, FileName);
   if not Result then SysUtils.DeleteFile(TempName);
 end;
 

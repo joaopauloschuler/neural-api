@@ -1093,7 +1093,7 @@ end;
 
 procedure CommitSession(const FileName: string);
 begin
-  if ReplaceFileWith(FileName + '.tmp', FileName) then exit;
+  if ReplaceFileDurably(FileName + '.tmp', FileName) then exit;
   DeleteFile(FileName + '.tmp');
   raise SessionWriteFailure(FileName);
 end;
@@ -1155,7 +1155,7 @@ begin
   except
     IsWritten := false;
   end;
-  if not IsWritten or not ReplaceFileWith(FileName + '.tmp', FileName) then
+  if not IsWritten or not ReplaceFileDurably(FileName + '.tmp', FileName) then
   begin
     DeleteFile(FileName + '.tmp');
     raise Refused(500, 'version_not_saved', Format('The file %s could not be' +
@@ -1472,7 +1472,7 @@ begin
   except
     IsWritten := false;
   end;
-  if not IsWritten or not ReplaceFileWith(FileName + '.part', FileName) then
+  if not IsWritten or not ReplaceFileDurably(FileName + '.part', FileName) then
   begin
     DeleteFile(FileName + '.part');
     raise Refused(500, Code, Format('The file %s could not be written.' +

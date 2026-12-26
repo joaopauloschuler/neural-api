@@ -1406,11 +1406,13 @@ begin
   // pair is valid; with only the record's, the record's rename is missing.
   try
     FNN.SaveToFile(FModelFile + '.tmp');
+    // On disk before the network's rename, which leaves it the only new record.
     if not WriteTempFile(RecordFile + '.tmp',
-      TrainingRecordText(csProgramStoppedText)) then
+      TrainingRecordText(csProgramStoppedText)) or
+      not FlushFileToDisk(RecordFile + '.tmp') then
       raise EWebUITrainingError.CreateFmt('%s could not be written',
         [RecordFile + '.tmp']);
-    if not ReplaceFileWith(FModelFile + '.tmp', FModelFile) then
+    if not ReplaceFileDurably(FModelFile + '.tmp', FModelFile) then
       raise EWebUITrainingError.CreateFmt('%s could not be replaced',
         [FModelFile]);
   except
@@ -1427,7 +1429,7 @@ begin
   end;
   // After a failure the .tmp stays for a start to rename; Publish writes the
   // record anew.
-  ReplaceFileWith(RecordFile + '.tmp', RecordFile);
+  ReplaceFileDurably(RecordFile + '.tmp', RecordFile);
   Result := true;
 end;
 

@@ -26,6 +26,13 @@ The `Ready` line comes only once the port is bound. When another program uses
 the port, the program stops with a sentence that says so and suggests
 `--port` with the next number.
 
+When too many connections are open, the program prints "Warning: a new
+connection could not be accepted (Too many open files)…", at most once a
+minute, and accepts connections again once others close. Close browser tabs, or
+raise the limit (`ulimit -n`). If accepting fails for another reason for 60
+seconds, the program stops with exit code 1 and "Error: this program can no
+longer accept connections (<reason>). Start it again."
+
 | Flag | Meaning |
 | --- | --- |
 | `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning at start: other computers can then use the program, and it has no login. Give `localhost` or an IPv4 address: anything else listens on every network. With `0.0.0.0` the program listens on every network, and other computers open `http://<IPv4 address of this computer>:<port>/`; a host name gets 403. Browsers on other computers allow recording on Transcribe and notifications only over HTTPS |
@@ -217,6 +224,14 @@ deletes its `.tmp` files; a stopped or failed job of Sort Texts or Make a Table 
 Texts first saves its finished rows. At start the server deletes every `*.tmp` left in
 the kind folders, then every file whose id has no `<id>.json` (the program
 stopped between the two renames), and prints how many.
+
+**Power cuts**: the server waits until these are on disk before it reports them
+as saved: the settings, `added-models.json`, `dataset.json`, the records of
+imported text datasets and image styles, outputs with their sidecars and
+corrections, the scores and JSON records of Synth Music projects, and the best
+network of a training. It does not wait for uploads, dataset pictures,
+downloaded models, or MP3 copies. A file system that refuses `fsync` gives no
+such guarantee.
 
 Except for [Synth Music previews](#synth-music-storage-and-recovery),
 the server keeps up to 200 outputs per kind

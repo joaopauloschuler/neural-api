@@ -314,7 +314,7 @@ begin
   CoderFeature := TWebUICoderFeature.Create(Catalogue, Opt.CoderFolder);
   Handler.AddFeature(CoderFeature);
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
-  // Printed by the first AcceptIdle: only once the port is bound.
+  // Printed by the accept loop: only once the port is bound.
   Handler.ListeningText := WebUIListeningText(Opt.Host, Opt.Port);
   try
     WriteLn(csWebUIProgramName, ' ', csWebUIVersion);
@@ -367,7 +367,10 @@ begin
     except
       on E: Exception do
       begin
-        WriteLn(StdErr, Format('Error: this program cannot use port %d on %s,' +
+        if Handler.HasAnnouncedListening then
+          WriteLn(StdErr, Format('Error: this program can no longer accept' +
+            ' connections (%s). Start it again.', [E.Message]))
+        else WriteLn(StdErr, Format('Error: this program cannot use port %d on %s,' +
           ' because another program uses it already (or the address is not' +
           ' one of this computer''s). Close the other program, or start this' +
           ' one with another port, for example --port %d. (%s)',
