@@ -3430,6 +3430,7 @@
                   <p class="mb-0" id="label-texts-quality-text"></p>
                   <p class="mb-0" id="label-texts-quality-figures"></p>
                 </div>
+                <p class="form-text" id="label-texts-predictor" hidden></p>
                 <p class="form-text" id="label-texts-left-out"></p>
                 <p class="form-text" id="label-texts-guess-note"></p>
                 <button type="button" class="btn btn-outline-secondary mb-3" id="label-texts-show" aria-expanded="false" aria-controls="label-texts-list" hidden>Show the labels anyway</button>
@@ -3454,8 +3455,69 @@
                 </div>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="label-texts-save" aria-describedby="label-texts-save-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="label-texts-fill-open" aria-expanded="false" aria-controls="label-texts-fill" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Label another CSV or Excel file…</button>
+                  <button type="button" class="btn btn-outline-secondary" id="label-texts-try-open" aria-expanded="false" aria-controls="label-texts-try" hidden><svg class="icon" aria-hidden="true"><use href="#icon-label-texts"/></svg> Try one text</button>
                   <button type="button" class="btn btn-outline-secondary" id="label-texts-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="predict-column-fill" id="label-texts-fill" role="group" aria-labelledby="label-texts-fill-heading" hidden>
+                  <h3 class="picture-several-heading mb-2" id="label-texts-fill-heading">Label another CSV or Excel file</h3>
+                  <div class="file-choice-drop mb-3" id="label-texts-fill-drop" data-state="empty" role="group" aria-label="Another CSV or Excel file">
+                    <input type="file" id="label-texts-fill-file" accept=".csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+                    <div class="file-choice-empty" data-show-when="empty">
+                      <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-label-texts"/></svg>
+                      <p class="file-choice-text">Drop a CSV or Excel file here.</p>
+                      <button type="button" class="btn btn-outline-primary" id="label-texts-fill-choose">Choose a CSV or Excel file</button>
+                    </div>
+                    <div class="file-choice-chosen" data-show-when="chosen">
+                      <span class="result-caption" id="label-texts-fill-file-name"></span>
+                      <span class="result-detail" id="label-texts-fill-file-size"></span>
+                      <button type="button" class="text-button" id="label-texts-fill-choose-other">Choose another CSV or Excel file</button>
+                    </div>
+                    <div class="form-error" id="label-texts-fill-file-error" role="alert"></div>
+                  </div>
+
+                  <div id="label-texts-fill-table" hidden>
+                    <div class="mb-2" id="label-texts-fill-sheet-box" hidden>
+                      <label class="form-label" for="label-texts-fill-sheet">Sheet</label>
+                      <select class="form-select" id="label-texts-fill-sheet" autocomplete="off"></select>
+                    </div>
+                    <div class="form-check mb-2">
+                      <input class="form-check-input" type="checkbox" id="label-texts-fill-header" autocomplete="off">
+                      <label class="form-check-label" for="label-texts-fill-header">The first line has the column names</label>
+                    </div>
+                    <p class="form-text mt-0 mb-2" id="label-texts-fill-file-note"></p>
+                    <div class="mb-3">
+                      <label class="form-label" for="label-texts-fill-column">Column with the texts</label>
+                      <select class="form-select" id="label-texts-fill-column" autocomplete="off" aria-describedby="label-texts-fill-column-note"></select>
+                      <p class="form-text mb-0" id="label-texts-fill-column-note"></p>
+                    </div>
+                    <div class="mb-3">
+                      <label class="form-label" for="label-texts-fill-label-column">Column with the labels</label>
+                      <select class="form-select" id="label-texts-fill-label-column" autocomplete="off" aria-describedby="label-texts-fill-plan"></select>
+                      <p class="form-text mb-0" id="label-texts-fill-plan"></p>
+                    </div>
+                  </div>
+                  <div class="predict-column-fill-actions">
+                    <button type="button" class="btn btn-primary" id="label-texts-fill-submit" aria-describedby="label-texts-fill-reason">Label</button>
+                    <button type="button" class="btn btn-outline-secondary" id="label-texts-fill-cancel">Cancel</button>
+                  </div>
+                  <div class="disabled-reason text-start" id="label-texts-fill-reason"></div>
+                </div>
+                <form class="predict-column-fill" id="label-texts-try" aria-labelledby="label-texts-try-heading" novalidate hidden>
+                  <h3 class="picture-several-heading mb-2" id="label-texts-try-heading">Try one text</h3>
+                  <label class="form-label" for="label-texts-try-text">Text</label>
+                  <textarea class="form-control mb-2" id="label-texts-try-text" rows="4" autocomplete="off" placeholder="Type or paste a text&#10;(Ctrl+Enter labels it)"></textarea>
+                  <button type="submit" class="btn btn-primary" id="label-texts-try-submit" aria-describedby="label-texts-try-reason">Label it</button>
+                  <div class="disabled-reason text-start" id="label-texts-try-reason"></div>
+                  <div class="form-error" id="label-texts-try-error" role="alert"></div>
+                  <div class="predict-column-try-answer" id="label-texts-try-answer" hidden>
+                    <p class="predict-column-try-value" id="label-texts-try-value"></p>
+                    <p class="label-texts-try-unsure" id="label-texts-try-unsure">Unsure: check this label.</p>
+                    <p class="result-detail mb-0" id="label-texts-try-detail"></p>
+                    <p class="mb-0 mt-1" id="label-texts-try-warning"></p>
+                    <p class="result-detail mb-0" id="label-texts-try-old">The text has changed since this answer.</p>
+                  </div>
+                </form>
                 <p class="result-note" id="label-texts-save-note"><span id="label-texts-source-note"></span> A text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula.</p>
                 <p class="result-note" id="label-texts-keep-note"></p>
               </div>

@@ -3304,6 +3304,12 @@ h4[tabindex="-1"]:focus {
   font-weight: 600;
 }
 
+.label-texts-try-unsure {
+  margin-bottom: 0.25rem;
+  color: var(--bs-warning-text-emphasis);
+  font-weight: 600;
+}
+
 /* ---------- Find Duplicates ---------- */
 
 .find-duplicates-tools,

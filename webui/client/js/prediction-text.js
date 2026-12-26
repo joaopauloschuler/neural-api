@@ -62,6 +62,11 @@
       (values.length > 10 ? ' and ' + (values.length - 10) + ' more' : '') + '.';
   }
 
+  // Whether output keeps what was learned, so that it can fill another file and answer for typed values.
+  function hasPredictor(output) {
+    return Boolean(output && output.network_url && output.encoder_url);
+  }
+
   // Shows in element the output of the kind whose predictor filled this one; hides it for the predictor's own output.
   function renderPredictorNote(element, kind, output) {
     var predictor = (output.settings || {}).predictor;
@@ -81,5 +86,5 @@
   }
 
   webui.predictionText = { percentOf: percentOf, scoreText: scoreText, qualityText: qualityText, leftOutText: leftOutText,
-    renderPredictorNote: renderPredictorNote };
+    hasPredictor: hasPredictor, renderPredictorNote: renderPredictorNote };
 })();

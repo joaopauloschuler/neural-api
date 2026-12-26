@@ -1,8 +1,8 @@
 /*
  * label-texts.js -- checks the Label Texts from Examples screen in a browser: a CSV file and a sheet of an Excel file, the
  * choice of both columns, the reasons that keep "Learn and label" off, a run with its rounds, the three kinds of rows, the saved
- * CSV file, repeated texts, labels that cannot be learned, Stop, reload, Results, the links with Sort Texts, 400 px and 5,000
- * rows. Run: node webui/tests/label-texts.js http://127.0.0.1:PORT/ [FOLDER]  (a server of its own with a throwaway
+ * CSV file, repeated texts, labels that cannot be learned, Stop, reload, Results, the links with Sort Texts, another file and one
+ * text for what was learned, 400 px and 5,000 rows. Run: node webui/tests/label-texts.js http://127.0.0.1:PORT/ [FOLDER]  (a server of its own with a throwaway
  * --data-dir; FOLDER gets screenshots)
  */
 'use strict';
@@ -65,6 +65,38 @@ function textOf(row) {
     async function start() {
       const before = await el('saved').inputValue();
       await el('submit').click();
+      await waitTable(before);
+    }
+
+    // Screenshots in light and dark colours at both widths, and no sideways scroll at 400 px.
+    async function takePictures(id, name) {
+      for (const scheme of ['light', 'dark']) {
+        if (process.argv[3] && await page.locator('html').getAttribute('data-bs-theme') !== scheme) {
+          await page.locator('#theme-toggle').click();
+        }
+        for (const width of [1280, 400]) {
+          await page.setViewportSize({ width: width, height: 1000 });
+          assert(await page.locator('#app-main').evaluate((main) => main.scrollWidth <= main.clientWidth), name + ' fits ' + width + ' px');
+          if (process.argv[3]) {
+            await el(id).evaluate((element) => element.scrollIntoView());
+            await page.screenshot({ path: path.join(process.argv[3], scheme + '-' + width + '-' + name + '.png') });
+          }
+        }
+      }
+      await page.setViewportSize({ width: 1280, height: 1000 });
+    }
+
+    const hasFocus = (id) => page.waitForFunction((elementId) => document.activeElement.id === elementId, 'label-texts-' + id);
+
+    async function chooseFill(file) {
+      await page.setInputFiles(PREFIX + 'fill-file', file);
+      await waitText('fill-file-name', file.name);
+      await page.waitForFunction(() => !document.getElementById('label-texts-fill-reason').textContent.includes('Reading'));
+    }
+
+    async function fill() {
+      const before = await el('saved').inputValue();
+      await el('fill-submit').click();
       await waitTable(before);
     }
 
@@ -246,6 +278,170 @@ function textOf(row) {
     await waitText('result-detail', 'Topic · 48 of 200 rows labelled · mails.csv');
     await page.reload();
     await waitText('result-detail', 'Topic · 48 of 200 rows labelled · mails.csv');
+
+    // Another file: the columns have the names of the table that was learned from, and a row with a label keeps it.
+    const detailOfMails = 'Topic · 48 of 200 rows labelled · mails.csv';
+    const fillColumns = async () => [await columnOf('fill-column'), await columnOf('fill-label-column')];
+    await el('fill-open').click();
+    await hasFocus('fill-choose');
+    assert.strictEqual(await shownText('fill-reason'), 'Choose a CSV or Excel file.');
+    await el('fill-cancel').click();
+    await hasFocus('fill-open');
+    assert(await el('fill').isHidden());
+    await el('fill-open').click();
+    const more = Array.from({ length: 30 }, (unused, row) => ['a remark that is longer than every text as long as it can be and then some more ' + row,
+      row === 2 ? ' ' : textOf(900 + row), row < 2 ? 'My own' : '']);
+    const moreFile = csvFile('more.csv', ['Remark,Mail,Topic'].concat(more.map((row) => row.join(','))));
+    // Dropped on the panel, the file is not taken by the form.
+    await el('fill-drop').evaluate((drop, lines) => {
+      const data = new DataTransfer();
+      data.items.add(new File([lines], 'more.csv', { type: 'text/csv' }));
+      drop.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: data }));
+      window.isFormLit = document.getElementById('label-texts-drop').hasAttribute('data-drop-over');
+      drop.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+    }, moreFile.buffer.toString());
+    await waitText('fill-file-name', 'more.csv');
+    assert.strictEqual(await page.evaluate(() => window.isFormLit), false);
+    assert.strictEqual(await shownText('file-name'), '');
+    assert.deepStrictEqual(await fillColumns(), ['Mail', 'Topic']);
+    assert.strictEqual(await shownText('fill-reason'), '');
+    assert.strictEqual(await shownText('fill-plan'), 'Labels 27 rows. A row that has a label keeps it.');
+    await el('fill-label-column').selectOption({ label: 'Remark' });
+    assert.strictEqual(await shownText('fill-reason'), 'Every row with a text has a label in "Remark". Choose another column with the labels, or "Add a column".');
+    await el('fill-label-column').selectOption({ label: 'Mail' });
+    assert.deepStrictEqual(await fillColumns(), ['Remark', 'Mail']);
+    await el('fill-column').selectOption({ label: 'Mail' });
+    assert.strictEqual(await shownText('fill-reason'), 'The texts and the labels need two different columns.');
+    await el('fill-label-column').selectOption({ label: 'Add a column' });
+    assert.strictEqual(await shownText('fill-plan'), 'Labels 29 rows in a new column "Topic (2)".');
+    await el('fill-label-column').selectOption({ label: 'Topic' });
+    await takePictures('fill', 'fill');
+    // A refusal keeps the file and gives the focus back.
+    await page.route('**/fill', (route) => route.fulfill({ status: 429, contentType: 'application/json',
+      body: JSON.stringify({ error: { code: 'label_jobs_busy', message: 'Texts are being labelled already.' } }) }));
+    await el('fill-submit').click();
+    await waitText('error-text', 'The texts were not labelled.');
+    await hasFocus('fill-submit');
+    assert.strictEqual(await shownText('fill-file-name'), 'more.csv');
+    await page.unroute('**/fill');
+    await fill();
+    assert.strictEqual(await shownText('result-detail'), 'Topic · 27 of 30 rows labelled · more.csv');
+    assert.match(await shownText('predictor'), /^Filled with the predictor of .*mails.*\. The figures are those of that predictor, measured when it was trained\.$/);
+    assert(await el('fill').isHidden() && await el('fill-open').isHidden() && await el('try-open').isHidden());
+    assert.strictEqual(await shownText('count-yours'), '2');
+    const filled = await savedCsv();
+    assert.strictEqual(filled.lines[0], '"Remark","Mail","Topic","Labelled by","Confidence (%)","Unsure"');
+    assert(filled.lines[1].endsWith(',"My own","You","","No"') && filled.lines[3].endsWith(',"","","","No"'));
+    assert(filled.lines.slice(4).filter((line, row) => line.includes('"' + topicOf(903 + row).name + '","Network"')).length >= 24);
+    await takePictures('saved-box', 'filled');
+    // The link goes back to the table that was learned from; without the names the longest texts and a new column are chosen.
+    await el('predictor').locator('a').click();
+    await waitText('result-detail', detailOfMails);
+    assert(await el('predictor').isHidden());
+    await el('fill-open').click();
+    await chooseFill(csvFile('plain.csv', ['No,Words'].concat(more.map((row, pos) => pos + ',' + row[1]))));
+    assert.deepStrictEqual(await fillColumns(), ['Words', 'Add a column']);
+    await waitText('fill-plan', 'Labels 29 rows in a new column "Topic".');
+    await fill();
+    assert.strictEqual((await savedCsv()).lines[0], '"No","Words","Topic","Labelled by","Confidence (%)","Unsure"');
+    assert.strictEqual(await shownText('empty-note'), '1 row has no text, so it got no label.');
+    await el('predictor').locator('a').click();
+    await waitText('result-detail', detailOfMails);
+
+    // One text.
+    const tryText = (text) => el('try-text').fill(text);
+    await el('try-open').click();
+    await hasFocus('try-text');
+    assert.strictEqual(await shownText('try-reason'), 'Type or paste a text.');
+    await tryText(' \u200b\n');
+    assert(await el('try-submit').isDisabled());
+    await tryText('y'.repeat(10001));
+    assert.strictEqual(await shownText('try-reason'), 'This text has 10,001 characters; up to 10,000 can be read. Shorten it.');
+    await tryText('Where is my parcel? The courier is late, says the tracking.');
+    await page.keyboard.press('Control+Enter');
+    await waitText('try-value', 'Topic: Delivery');
+    assert.match(await shownText('try-detail'), /^Confidence \d+%\. Next: (Payment|Account) \d+%, (Payment|Account) \d+%\.$/);
+    assert(await el('try-unsure').isHidden() && await el('try-old').isHidden());
+    await page.waitForFunction(() => document.getElementById('job-announcer').textContent.includes('Topic: Delivery. Confidence'));
+    await tryText('parcel courier invoice refund password login');
+    assert(await el('try-old').isVisible());
+    await el('try-submit').click();
+    await page.waitForFunction(() => document.getElementById('label-texts-try-old').hidden);
+    const isUnsure = Number((await shownText('try-detail')).match(/\d+/)[0]) < 70;
+    assert.strictEqual(await el('try-unsure').isVisible(), isUnsure);
+    console.log('Three topics in one text: ' + await shownText('try-detail'));
+    await takePictures('try', 'try');
+    // A single letter has few features, so for some of these no feature was learned.
+    const isKnownLetter = async (letter) => {
+      await tryText(letter);
+      await el('try-submit').click();
+      await page.waitForFunction(() => document.getElementById('label-texts-try-old').hidden);
+      return (await shownText('try-value')).startsWith('Topic: ');
+    };
+    let isKnown = true;
+    for (const letter of 'жщюфбдгл') {
+      isKnown = isKnown && await isKnownLetter(letter);
+    }
+    assert.strictEqual(await shownText('try-value'), 'No word of this text was in your examples.');
+    assert(await el('try-unsure').isHidden());
+    assert.strictEqual(await shownText('try-detail'), '');
+    // An unsure answer and one of two labels, as the server would send them.
+    const answerWith = (prediction) => page.route('**/try', (route) => route.fulfill({ contentType: 'application/json',
+      body: JSON.stringify({ now_ms: 1, prediction: prediction }) }), { times: 1 });
+    await answerWith({ answer: 'Payment', confidence: 0.6999, scores: [{ label: 'Payment', confidence: 0.6999 }, { label: 'Account', confidence: 0.3001 }] });
+    await tryText('unsure');
+    await el('try-submit').click();
+    await waitText('try-detail', 'Confidence 69%. Next: Account 30%.');
+    assert(await el('try-unsure').isVisible());
+    // An answer for a text that was changed meanwhile is dropped, and so is one for an earlier table.
+    let release;
+    const holdAnswer = () => page.route('**/try', async (route) => {
+      const reply = await route.fetch();
+      await new Promise((resolve) => { release = resolve; });
+      await route.fulfill({ response: reply });
+    }, { times: 1 });
+    const answerHeld = async () => { while (!release) { await page.waitForTimeout(20); } };
+    const letThrough = async () => {
+      const arrived = page.waitForResponse('**/try');
+      release();
+      release = null;
+      await (await arrived).finished();
+      await page.waitForTimeout(100);
+    };
+    await holdAnswer();
+    await tryText('invoice refund');
+    await el('try-submit').click();
+    await answerHeld();
+    await tryText('password login');
+    await letThrough();
+    assert.strictEqual(await shownText('try-value'), 'Topic: Payment');
+    assert(await el('try-old').isVisible());
+    await holdAnswer();
+    await el('try-submit').click();
+    await answerHeld();
+    await el('fill-open').click();
+    await el('saved').selectOption({ index: 0 });
+    await waitText('result-detail', 'plain.csv');
+    await letThrough();
+    await el('predictor').locator('a').click();
+    await waitText('result-detail', detailOfMails);
+    assert(await el('fill').isHidden() && await el('try').isHidden());
+    await el('try-open').click();
+    assert(await el('try-answer').isHidden());
+    await page.route('**/try', (route) => route.fulfill({ status: 409, contentType: 'application/json',
+      body: JSON.stringify({ error: { code: 'predictor_missing', message: 'What was learned is damaged.' } }) }), { times: 1 });
+    await el('try-submit').click();
+    await waitText('try-error', 'What was learned is damaged.');
+    await el('try-submit').click();
+    await waitText('try-value', 'Topic: Account');
+    assert.strictEqual(await shownText('try-error'), '');
+    await el('try-open').click();
+    await hasFocus('try-open');
+    // Delete says what else goes.
+    await el('delete').click();
+    await page.getByText('What was learned from them is deleted too.').waitFor();
+    await page.locator('#confirm-dialog').getByRole('button', { name: 'Cancel' }).click();
+    await page.locator('#confirm-dialog').waitFor({ state: 'hidden' });
 
     // Many rows; the longest block of the page counts. Stop keeps nothing.
     await page.evaluate(() => {

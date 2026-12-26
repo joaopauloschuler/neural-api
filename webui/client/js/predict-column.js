@@ -20,6 +20,7 @@
   var predictionText = webui.predictionText;
   var percentOf = predictionText.percentOf;
   var scoreText = predictionText.scoreText;
+  var hasPredictor = predictionText.hasPredictor;
 
   var PATH = '/api/predict-column';
   var SHOWN_ROWS = 200;
@@ -405,10 +406,6 @@
   }
 
   // ---------------------------------------------------------------- the result
-
-  function hasPredictor(output) {
-    return Boolean(output && output.network_url && output.encoder_url);
-  }
 
   function qualityText(info, mark) {
     return predictionText.qualityText(info, mark, 'The other columns may not tell enough, or there are too few rows.');

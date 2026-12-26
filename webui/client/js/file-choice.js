@@ -61,14 +61,17 @@
   }
 
   // Files dragged over screen light up dropArea and a drop calls onDrop(event) while isAccepting();
-  // with onRefusedDrop every file drag on the shown screen is kept from the browser, else only taken ones.
+  // with onRefusedDrop every file drag on the shown screen is kept from the browser, else only taken ones. Files that a
+  // drop area inside screen took are left to it.
   function wireFileDrop(screen, dropArea, isAccepting, onDrop, onRefusedDrop) {
     ['dragenter', 'dragover'].forEach(function (eventName) {
       screen.addEventListener(eventName, function (event) {
         if (!isFileDrag(event)) {
           return;
         }
-        if (isAccepting()) {
+        if (event.defaultPrevented) {
+          dropArea.removeAttribute('data-drop-over');
+        } else if (isAccepting()) {
           event.preventDefault();
           dropArea.setAttribute('data-drop-over', 'true');
         } else if (onRefusedDrop) {
@@ -83,7 +86,7 @@
     });
     screen.addEventListener('drop', function (event) {
       dropArea.removeAttribute('data-drop-over');
-      if (!isFileDrag(event)) {
+      if (!isFileDrag(event) || event.defaultPrevented) {
         return;
       }
       if (isAccepting()) {

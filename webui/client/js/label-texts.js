@@ -1,8 +1,8 @@
 /*
  * label-texts.js -- the Label Texts from Examples screen (no model from Models): a CSV or Excel file (table-file.js), the
  * column with the texts and the one with the labels, a job that trains a small network on the labelled rows and labels the
- * others (POST /api/label-texts), and a CSV file that says who labelled each row. webui.tableJob follows the job and shows
- * the saved tables. All texts of the file are inserted as text. See docs/CLIENT.md "Label Texts from Examples".
+ * others (POST /api/label-texts, <id>/fill for another file, <id>/try for one text), and a CSV file that says who labelled
+ * each row. webui.tableJob follows the job and shows the saved tables. All texts of the file are inserted as text. See docs/CLIENT.md "Label Texts from Examples".
  */
 (function () {
   'use strict';
@@ -34,11 +34,24 @@
   var showButton = byId('label-texts-show');
   var rowBody = byId('label-texts-rows');
   var moreButton = byId('label-texts-more');
+  var fillButton = byId('label-texts-fill-open');
+  var fillPanel = byId('label-texts-fill');
+  var fillLabelSelect = byId('label-texts-fill-label-column');
+  var fillSubmit = byId('label-texts-fill-submit');
+  var tryButton = byId('label-texts-try-open');
+  var tryPanel = byId('label-texts-try');
+  var tryInput = byId('label-texts-try-text');
+  var trySubmit = byId('label-texts-try-submit');
 
   var optionsTable = null;      // the table whose names labelSelect has
   var isLabelByUser = false;
   var labels = null;            // countLabels of the chosen columns
-  // {table, confidences, by the row the network labelled, positions, the rows of each kind, kind, the one that shows} of the
+  var fillOptionsTable = null;  // the table whose names fillLabelSelect has
+  var isFillLabelByUser = false;
+  // Of the text to try with the network of the drawn table: {outputId, sentText, '' unless one is on its way, answeredText, null
+  // without an answer}.
+  var trying = null;
+  // {table, output, confidences, by the row the network labelled, positions, the rows of each kind, kind, the one that shows} of the
   // drawn table.
   var shown = null;
 
@@ -48,6 +61,14 @@
     limits: function () { return job.limits(); },
     onReading: function () { job.renderForm(); },
     onChange: chooseColumns
+  });
+  // The file for the network of the drawn table.
+  var fillFile = webui.tableFile.create('label-texts-fill', {
+    words: { item: 'text', column: 'text column', purpose: 'read' },
+    dropScreen: fillPanel,
+    limits: function () { return job.limits(); },
+    onReading: renderFill,
+    onChange: chooseFillColumns
   });
   var job = webui.tableJob.create('label-texts', {
     jobKind: 'text_labels',
@@ -60,13 +81,12 @@
       headingBefore: 'Labelled texts from before'
     },
     problem: formProblem,
-    onLimits: renderChoice,
-    request: function () {
-      return webui.tableJob.sizedRequest(PATH, Object.assign(file.body(), { label_column: Number(labelSelect.value) }),
-        job.limits().max_body_bytes, function (maxText) {
-          return 'The table is larger than ' + maxText + '. Remove columns or rows in the file, then choose it again.';
-        });
+    onLimits: function () {
+      renderChoice();
+      renderFill();
+      renderTry();
     },
+    request: function () { return requestOf(PATH, file, Number(labelSelect.value)); },
     hasRows: function (shownJob) { return Boolean(shownJob.result && shownJob.result.output); },
     stoppedText: function () { return 'Stopped. Nothing was kept.'; },
     doneText: function (shownJob) {
@@ -85,12 +105,23 @@
         var name = outputSource(output).name;
         return name ? webui.taskScreen.baseName(name) + '-labelled' : 'labelled-texts';
       },
-      deleteText: function () { return 'The table and its texts are deleted from the server.'; }
+      deleteText: function (output) {
+        return 'The table and its texts are deleted from the server.' +
+          (predictionText.hasPredictor(output) ? ' What was learned from them is deleted too.' : '');
+      }
     }
   });
 
   function limits() {
     return job.limits() || DEFAULT_LIMITS;
+  }
+
+  // labelPos: null adds a column.
+  function requestOf(path, tableFile, labelPos) {
+    return webui.tableJob.sizedRequest(path, Object.assign(tableFile.body(), { label_column: labelPos }),
+      job.limits().max_body_bytes, function (maxText) {
+        return 'The table is larger than ' + maxText + '. Remove columns or rows in the file, then choose it again.';
+      });
   }
 
   // ---------------------------------------------------------------- the two columns
@@ -234,15 +265,15 @@
     if (problem || !max) {
       return problem;
     }
-    return sizeProblem(max) || labelsProblem(max);
+    return sizeProblem(file, max) || labelsProblem(max);
   }
 
-  function sizeProblem(max) {
+  function sizeProblem(tableFile, max) {
     function tooMany(number, noun, most) {
       return number <= most ? '' : 'This table has ' + count(number, noun) + '; up to ' + most.toLocaleString('en-US') +
         ' can be used. Remove columns or rows in the file.';
     }
-    return tooMany(file.cellCount(), 'cell', max.max_source_cells) || tooMany(file.charCount(), 'character', max.max_source_chars);
+    return tooMany(tableFile.cellCount(), 'cell', max.max_source_cells) || tooMany(tableFile.charCount(), 'character', max.max_source_chars);
   }
 
   function labelsProblem(max) {
@@ -346,7 +377,11 @@
     var filledCount = table.filled.length;
     var quality = byId('label-texts-quality');
     var kind = isReread ? shown.kind : '';
-    shown = { table: table, confidences: new Map(), positions: { unsure: [], labelled: [], yours: [] }, kind: kind };
+    if (!shown || shown.output.id !== output.id) {
+      closeFill();
+      closeTry(output.id);
+    }
+    shown = { table: table, output: output, confidences: new Map(), positions: { unsure: [], labelled: [], yours: [] }, kind: kind };
     var emptyCount = sortRows(table);
     quality.classList.toggle('alert-success', info.is_better);
     quality.classList.toggle('alert-warning', !info.is_better);
@@ -361,6 +396,8 @@
       ', then ' + savedNames(table).slice(-SAVED_NAMES.length).join(', ').replace(/, ([^,]*)$/, ' and $1') + '.';
     byId('label-texts-unsure-hint').textContent = 'Labels with a confidence below ' + 100 * UNSURE_BELOW + '%.' +
       (table.confidence.indexOf(0) >= 0 ? ' At 0% no part of the text was in your examples.' : '');
+    predictionText.renderPredictorNote(byId('label-texts-predictor'), 'text_labels', output);
+    fillButton.hidden = tryButton.hidden = !predictionText.hasPredictor(output);
     KINDS.forEach(function (kindName) {
       byId('label-texts-kind-' + kindName).disabled = shown.positions[kindName].length === 0;
       byId('label-texts-count-' + kindName).textContent = shown.positions[kindName].length.toLocaleString('en-US');
@@ -396,6 +433,176 @@
     }));
   }
 
+  // ---------------------------------------------------------------- another file
+
+  function closeFill() {
+    fillPanel.hidden = true;
+    fillButton.setAttribute('aria-expanded', 'false');
+    isFillLabelByUser = false;
+    fillFile.clear();
+    renderFill();
+  }
+
+  function toggleFill() {
+    if (fillPanel.hidden) {
+      fillPanel.hidden = false;
+      fillButton.setAttribute('aria-expanded', 'true');
+      fillPanel.scrollIntoView({ block: 'nearest' });
+      byId('label-texts-fill-choose').focus({ preventScroll: true });
+    } else {
+      closeFill();
+      fillButton.focus();
+    }
+  }
+
+  // null: a column is added.
+  function fillLabelPos() {
+    return fillLabelSelect.value === '' ? null : Number(fillLabelSelect.value);
+  }
+
+  // Sets the columns that the user did not choose: those with the names of the table that was learned from, else the longest
+  // texts and a new column for the labels.
+  function chooseFillColumns(isNewFile) {
+    var table = fillFile.table();
+    var learned = shown.table;
+    if (table !== fillOptionsTable) {
+      var labelPos = fillLabelSelect.value;
+      isFillLabelByUser = isFillLabelByUser && !isNewFile;
+      fillLabelSelect.replaceChildren.apply(fillLabelSelect, [new Option('Add a column', '')].concat(fillFile.columnOptions()));
+      fillLabelSelect.value = labelPos;
+      fillOptionsTable = table;
+    }
+    var namedLabelPos = table.names.indexOf(learned.columns[learned.label_column]);
+    if (!fillFile.isColumnByUser()) {
+      var labelPosLeftOut = isFillLabelByUser && fillLabelPos() !== null ? fillLabelPos() : namedLabelPos;
+      var namedTextPos = table.names.indexOf(learned.columns[learned.column]);
+      fillFile.setColumnPos(namedTextPos >= 0 && namedTextPos !== labelPosLeftOut ? namedTextPos : longestColumn(table, labelPosLeftOut));
+    }
+    if (!isFillLabelByUser) {
+      fillLabelSelect.value = namedLabelPos >= 0 && namedLabelPos !== fillFile.columnPos() ? namedLabelPos : '';
+    }
+    fillFile.render();
+    renderFill();
+    if (isNewFile) {
+      fillPanel.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  // The rows with a text and no label.
+  function fillRowCount() {
+    var labelPos = fillLabelPos();
+    return fillFile.table().rows.filter(function (row) {
+      return isFilled(row[fillFile.columnPos()]) && (labelPos === null || !isFilled(row[labelPos]));
+    }).length;
+  }
+
+  function fillProblem(max, rowCount) {
+    var problem = fillFile.problem(max) || (max ? sizeProblem(fillFile, max) : 'Reading the limits…');
+    return problem || (fillLabelPos() === fillFile.columnPos() ? 'The texts and the labels need two different columns.'
+      : rowCount > 0 ? '' : 'Every row with a text has a label in "' + excerpt(fillFile.table().names[fillLabelPos()], 40) +
+        '". Choose another column with the labels, or "Add a column".');
+  }
+
+  function renderFill() {
+    var rowCount = fillFile.hasFile() ? fillRowCount() : 0;
+    var problem = fillProblem(job.limits(), rowCount);
+    webui.setDisabledReason(fillSubmit, 'form', problem);
+    webui.setTextIfChanged(byId('label-texts-fill-plan'), problem ? '' : 'Labels ' + count(rowCount, 'row') + (fillLabelPos() === null
+      ? ' in a new column "' + excerpt(csvTable.uniqueName(shown.table.columns[shown.table.label_column], new Set(fillFile.table().names)), 40) + '".'
+      : '. A row that has a label keeps it.'));
+  }
+
+  // The panel stays until the new table shows, so that the file is still there after Stop or a failure.
+  function sendFill() {
+    var outputId = shown.output.id;
+    webui.setDisabledReason(fillSubmit, 'sending', true);
+    job.send(function () { return requestOf(PATH + '/' + encodeURIComponent(outputId) + '/fill', fillFile, fillLabelPos()); })
+      .then(function (isTaken) {
+        webui.setDisabledReason(fillSubmit, 'sending', null);
+        job.returnFocus(fillSubmit, isTaken);
+      });
+  }
+
+  // ---------------------------------------------------------------- one text
+
+  // outputId: of the table that is drawn now. The text stays, to try it with another network.
+  function closeTry(outputId) {
+    trying = { outputId: outputId, sentText: '', answeredText: null };
+    tryPanel.hidden = true;
+    tryButton.setAttribute('aria-expanded', 'false');
+    webui.setAlertText(byId('label-texts-try-error'), '');
+    renderTry();
+  }
+
+  function toggleTry() {
+    tryPanel.hidden = !tryPanel.hidden;
+    tryButton.setAttribute('aria-expanded', String(!tryPanel.hidden));
+    if (!tryPanel.hidden) {
+      tryPanel.scrollIntoView({ block: 'nearest' });
+      tryInput.focus({ preventScroll: true });
+    }
+  }
+
+  function tryProblem(max) {
+    var chars = webui.textList.charCount(tryInput.value);
+    return !max ? 'Reading the limits…' : !isFilled(tryInput.value) ? 'Type or paste a text.' : chars <= max.max_text_chars ? ''
+      : 'This text has ' + chars.toLocaleString('en-US') + ' characters; up to ' + max.max_text_chars.toLocaleString('en-US') + ' can be read. Shorten it.';
+  }
+
+  function renderTry() {
+    var hasAnswer = Boolean(trying) && trying.answeredText !== null;
+    var isOld = hasAnswer && trying.answeredText !== tryInput.value;
+    webui.setDisabledReason(trySubmit, 'form', tryProblem(job.limits()));
+    byId('label-texts-try-answer').hidden = !hasAnswer;
+    byId('label-texts-try-answer').classList.toggle('is-old', isOld);
+    byId('label-texts-try-old').hidden = !isOld;
+  }
+
+  function drawAnswer(prediction) {
+    var info = shown.output.info;
+    var isKnown = prediction.confidence > 0;
+    var answer = newElement('strong', '', prediction.answer);
+    byId('label-texts-try-value').replaceChildren.apply(byId('label-texts-try-value'), isKnown
+      ? [excerpt(shown.table.columns[shown.table.label_column], 60) + ': ', answer] : ['No word of this text was in your examples.']);
+    byId('label-texts-try-unsure').hidden = !isKnown || !isUnsure(prediction.confidence);
+    byId('label-texts-try-detail').textContent = !isKnown ? '' : 'Confidence ' + predictionText.percentOf(prediction.confidence) + '. Next: ' +
+      prediction.scores.slice(1).map(function (score) { return excerpt(score.label, 60) + ' ' + predictionText.percentOf(score.confidence); }).join(', ') + '.';
+    byId('label-texts-try-warning').textContent = !isKnown || info.is_better ? '' : qualityText(info);
+  }
+
+  // The reply counts only while the same table is drawn and the text box still has the text that was sent.
+  function sendTry() {
+    var sent = trying;
+    var text = tryInput.value;
+    if (trySubmit.disabled || sent.sentText === text) {
+      return;
+    }
+    function isExpected() {
+      return sent === trying && sent.sentText === text && tryInput.value === text;
+    }
+    sent.sentText = text;
+    webui.setAlertText(byId('label-texts-try-error'), '');
+    webui.api.post(PATH + '/' + encodeURIComponent(sent.outputId) + '/try', { text: text }).then(function (reply) {
+      if (isExpected()) {
+        sent.answeredText = text;
+        drawAnswer(reply.prediction);
+        renderTry();
+        byId('label-texts-try-answer').scrollIntoView({ block: 'nearest' });
+        webui.announce(['value', 'unsure', 'detail', 'warning'].map(function (part) { return byId('label-texts-try-' + part); })
+          .filter(function (element) { return !element.hidden && element.textContent; })
+          .map(function (element) { return element.textContent.replace(/\.?$/, '.'); }).join(' '));
+      }
+    }).catch(function (error) {
+      if (isExpected()) {
+        webui.setAlertText(byId('label-texts-try-error'), error.message);
+      }
+    }).then(function () {
+      if (sent.sentText === text) {
+        sent.sentText = '';
+      }
+    });
+  }
+
   // ---------------------------------------------------------------- start
 
   labelSelect.addEventListener('change', function () {
@@ -411,6 +618,29 @@
     row.tabIndex = -1;
     row.focus();
   });
+  fillButton.addEventListener('click', toggleFill);
+  byId('label-texts-fill-cancel').addEventListener('click', toggleFill);
+  fillLabelSelect.addEventListener('change', function () {
+    isFillLabelByUser = true;
+    chooseFillColumns();
+  });
+  fillSubmit.addEventListener('click', sendFill);
+  tryButton.addEventListener('click', toggleTry);
+  tryInput.addEventListener('input', function () {
+    webui.setAlertText(byId('label-texts-try-error'), '');
+    renderTry();
+  });
+  tryInput.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      sendTry();
+    }
+  });
+  tryPanel.addEventListener('submit', function (event) {
+    event.preventDefault();
+    sendTry();
+  });
 
+  renderTry();
   job.start();
 })();

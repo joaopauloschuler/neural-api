@@ -52,7 +52,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/forecast.js` | The Forecast a Column screen, on `csv-table.js` too; see "Forecast a Column" |
 | `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
 | `client/js/match-tables.js` | The Match Two Tables screen; see "Match Two Tables" |
-| `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, for both files of Match Two Tables and that of Label Texts from Examples; see `docs/CLIENT.md` "Table file" |
+| `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, two each for Match Two Tables and Label Texts from Examples; see `docs/CLIENT.md` "Table file" |
 | `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
 | `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables; see `docs/CLIENT.md` "Table job" |
@@ -1441,6 +1441,13 @@ A small network learns from the rows of a CSV or Excel file that have a label, a
 | `#label-texts-more` | "Show more": 100 more rows, with "100 of 340 rows are shown." |
 | `#label-texts-empty-note` | "3 rows have no text, so they got no label." |
 | `#label-texts-save` | "Save CSV": every row and column, then "Labelled by" (`You`, `Network`, empty without a label), "Confidence (%)" (only for `Network`) and "Unsure" (`Yes` or `No`), with a number behind a name that is taken. `mails-labelled.csv` without a user's name |
+| `#label-texts-fill-open`, `#label-texts-fill` | "Label another CSV or Excel file…", on a table that keeps what was learned: the file, its sheet and its two columns, "Label" and "Cancel". A file dropped on this panel goes here. The columns are first those with the names of the shown table, else the longest texts and "Add a column". `-plan`: "Labels 27 rows. A row that has a label keeps it." or "Labels 29 rows in a new column "Topic (2)"." The panel stays after a refusal, Stop or a failure |
+| `#label-texts-predictor` | On a table labelled that way: a link to the table that was learned from, and that the figures are from there |
+| `#label-texts-try-open`, `#label-texts-try` | "Try one text", on the same tables: a text box and "Label it", also Ctrl+Enter. `-reason`: "Type or paste a text." or "This text has 10,001 characters; up to 10,000 can be read. Shorten it." |
+| `#label-texts-try-answer` | "Topic: **Delivery**", below a confidence of 70% "Unsure: check this label." in the warning colour, then "Confidence 93%. Next: Payment 5%, Account 1%." When what was learned is no better than always the same answer, that sentence follows. At confidence 0 only "No word of this text was in your examples." After a change: "The text has changed since this answer." |
+| `#label-texts-delete` | "The table and its texts are deleted from the server. What was learned from them is deleted too."; the second sentence only when the table keeps it |
+
+Drawing another table closes both panels.
 
 ## Make a Table from Texts (`#screen-text-table`)
 

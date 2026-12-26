@@ -1880,11 +1880,13 @@ names, the column that the job reads and `problem(limits)`, the submit reason. T
 - A file read before the last choice is dropped. A file or sheet that is refused leaves the one before.
 - `onChange` runs after each change of the table or the column. The owner sets the columns that the user did not choose
   (`isColumnByUser`, `setColumnPos`), then calls `render()`.
+- `clear()` forgets the file, and one that is on its way. A file dropped on a drop area inside another one goes to the inner one only
+  (`webui.fileChoice.wireFileDrop`).
 
 ### Prediction text
 
 `client/js/prediction-text.js` (`webui.predictionText`) has the sentences about the quality of a small network from the `info` of its
-output: `scoreText`, `qualityText`, `leftOutText` and `renderPredictorNote`, the link from a filled table to the one it was
+output: `scoreText`, `qualityText`, `leftOutText`, `hasPredictor` (the output keeps its network) and `renderPredictorNote`, the link from a filled table to the one it was
 learned in. `qualityText` takes the sentence why the network may be no better than always the same answer. From a share of
 `REPEATED_SHARE` rows with a repeated text on (`info.held_out_repeated_rows`), `scoreText` says so and does not call the rows unseen.
 
@@ -1933,6 +1935,9 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
   them in the page before the table is sent.
 - `shown.positions` holds the rows of each kind. A row of the table that the network labelled is in `filled`; any other row with a
   label is the user's.
+- `fillFile` is a second table file, for the network of the drawn table; `chooseFillColumns` sets its columns.
+- `trying` belongs to the drawn table: `closeTry` starts a new one when another output is drawn. `sendTry` drops an answer for an
+  earlier table or for a text that is no longer in the box.
 
 ## Subtitles into a video
 
