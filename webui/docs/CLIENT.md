@@ -1906,6 +1906,8 @@ column names, the decimal mark and a type per column (template `tpl-typed-column
   reasons between them. Without `max_values` in the limits, a category can have 50 values.
 - `body()` has `name`, `decimal`, `columns` with their types, and `rows` of the request.
 - A file read before the last choice is dropped. A file or sheet that is refused leaves the one before.
+- The form takes a table pasted, or a file dropped, anywhere on its screen, unless `takePasted` or `isAcceptingDrop` of the owner says otherwise:
+  Predict a Column sends both to the panel for another file while that panel is open.
 - `refuseManyColumns`, `sizeProblem` and `numberProblem` of `webui.typedTable` also check a file without the form, as `fill` of Predict a Column.
 
 ### Table file

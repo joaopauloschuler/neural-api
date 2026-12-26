@@ -2939,7 +2939,8 @@ h4[tabindex="-1"]:focus {
 
 /* ---------- Sort Texts and Make a Table from Texts ---------- */
 
-.text-list-source[data-drop-over="true"] {
+.text-list-source[data-drop-over="true"],
+.predict-column-fill[data-drop-over="true"] {
   outline: 2px dashed var(--bs-primary);
   outline-offset: 0.25rem;
   border-radius: 0.375rem;

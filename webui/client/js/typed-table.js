@@ -6,7 +6,8 @@
  * Options of create: limits(), null until they are read; onReading(), a file is on its way; onChange(), after each render().
  * Optional: onTable(isNewFile), the columns were read again but are not drawn yet, isNewFile for another file or sheet;
  * markedColumnNote(columnPos), the note of a column to stand out, in place of the suggested one, else '';
- * leftOutNote(name), the note of a column that Leave out is suggested for because of its name, else ''.
+ * leftOutNote(name), the note of a column that Leave out is suggested for because of its name, else '';
+ * takePasted(files), whether the owner took a pasted table; isAcceptingDrop(), false while the owner takes dropped files itself.
  */
 (function () {
   'use strict';
@@ -224,7 +225,7 @@
     });
     csvTable.wireFileInput(fileInput, takeFiles);
     webui.fileChoice.wireFileDrop(screen, byId(prefix + '-drop'), function () {
-      return !screen.hidden;
+      return !screen.hidden && (!options.isAcceptingDrop || options.isAcceptingDrop());
     }, function (event) {
       takeFiles(Array.from(event.dataTransfer.files));
     });

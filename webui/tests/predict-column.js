@@ -27,6 +27,19 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     const waitText = (id, text) => page.waitForFunction(([selector, wanted]) =>
       document.querySelector(selector).textContent.includes(wanted), [PREFIX + id, text], { timeout: 20000 });
 
+    // Drags a file over the screen, away from both drop areas, and drops it; returns which of the areas lit up.
+    const dropBeside = (name, text) => page.evaluate(([fileName, fileText]) => {
+      const data = new DataTransfer();
+      data.items.add(new File([fileText], fileName, { type: 'text/csv' }));
+      const target = document.querySelector('#screen-predict-column h1, #screen-predict-column h2');
+      const drag = (type) => target.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
+      const litAreas = () => ['drop', 'fill'].filter((id) => document.getElementById('predict-column-' + id).hasAttribute('data-drop-over'));
+      drag('dragover');
+      const lit = litAreas();
+      drag('drop');
+      return { lit: lit, litAfter: litAreas() };
+    }, [name, text]);
+
     // Presses a button that starts a job, and waits until its table shows.
     async function run(button) {
       const before = await el('saved').inputValue();
@@ -73,6 +86,14 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     }, 'Colour\tWeight\nred\t1\n');
     await waitText('fill-name', 'Pasted table');
     assert.strictEqual(await textOf('file-name'), 'sizes.csv');
+    // So does a file dropped anywhere on the screen; with the panel closed the training takes it.
+    assert.deepStrictEqual(await dropBeside('dropped.csv', 'Colour,Weight\nred,1\n'), { lit: ['fill'], litAfter: [] });
+    await waitText('fill-name', 'dropped.csv');
+    assert.strictEqual(await textOf('file-name'), 'sizes.csv');
+    await el('fill-cancel').click();
+    assert.deepStrictEqual(await dropBeside('closed.csv', 'Colour,Weight\nred,1\n'), { lit: ['drop'], litAfter: [] });
+    await waitText('file-name', 'closed.csv');
+    assert(await el('fill').isHidden());
     await page.setInputFiles(PREFIX + 'fill-file', csvFile('more.csv', ['Colour,Weight', 'red,1', 'blue,2']));
     await waitText('fill-name', 'more.csv');
     await run(el('fill-submit'));

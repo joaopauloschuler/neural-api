@@ -62,14 +62,15 @@
     onTable: takeColumns,
     markedColumnNote: function (columnPos) { return columnPos === trainingTarget ? 'This column is predicted' : ''; },
     onChange: renderTarget,
-    // With the panel for another file open, a paste must not replace the file for the training.
+    // With the panel for another file open, a paste or a drop must not replace the file for the training.
     takePasted: function (files) {
-      var isForFill = fillPanel.offsetParent !== null;
+      var isForFill = isFillOpen();
       if (isForFill) {
         takeFillFiles(files);
       }
       return isForFill;
-    }
+    },
+    isAcceptingDrop: function () { return !isFillOpen(); }
   });
 
   var job = webui.tableJob.create('predict-column', {
@@ -323,6 +324,11 @@
   }
 
   // ---------------------------------------------------------------- filling another file
+
+  // Whether the panel shows: a running job hides it with the result.
+  function isFillOpen() {
+    return fillPanel.offsetParent !== null;
+  }
 
   function closeFill() {
     fill = null;
@@ -742,6 +748,9 @@
     setPredictionsShown(showButton.getAttribute('aria-expanded') !== 'true');
   });
   fillButton.addEventListener('click', function () { fillInput.click(); });
+  webui.fileChoice.wireFileDrop(byId('screen-predict-column'), fillPanel, isFillOpen, function (event) {
+    takeFillFiles(Array.from(event.dataTransfer.files));
+  });
   wireFileInput(fillInput, takeFillFiles);
   fillSheetSelect.addEventListener('change', function () {
     takeReadFill(fill.file.readSheet(Number(fillSheetSelect.value)));

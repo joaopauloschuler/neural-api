@@ -2210,8 +2210,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] The server frees the transfer slot of a table or list only after it sent the answer, so requests that follow
       each other at once can get 429 `busy` on a loaded computer; the self-test `forecast` failed once this way
       (`TWebUIBodySlots`, `webui/server/uwebuihttp.pas`).
-- [ ] Predict a Column: a file dropped while the panel "Fill another file" is open replaces the training file, although a
-      pasted table goes into the panel (`wireFileDrop` in `webui/client/js/typed-table.js`).
+- [ ] Label Texts from Examples: a file dropped beside the open panel for another file replaces the file with the examples
+      (`dropScreen` in `webui/client/js/label-texts.js`).
 - [ ] Find Similar Photos: "Very similar" can group different small objects on a plain background, and misses photos
       where people moved or the camera turned (`webui/server/uwebuisimilarphotos.pas`).
 - [ ] Predict a Column, "Try your own values": categories that differ only in inner spaces look the same in the list.
