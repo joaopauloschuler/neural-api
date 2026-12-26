@@ -54,7 +54,7 @@ const
   // of activations per layer).
   csWebUIMaxPrefillWindow = 256;
   // The parts of --selftest, in the order they run (RunWebUISelfTest).
-  csWebUISelfTestSections: array[0..46] of string = (
+  csWebUISelfTestSections: array[0..47] of string = (
     'options', 'paths', 'content-types', 'jobs', 'slot', 'server',
     'catalogue', 'catalogue-folder', 'models', 'added-models', 'settings',
     'chat', 'missing-files', 'coder', 'outputs', 'kept-outputs', 'generate',
@@ -63,7 +63,7 @@ const
     'upscale', 'image-edit', 'whisper-parts', 'subtitles', 'transcribe', 'sound-check', 'cutout',
     'colorize', 'blur', 'detect', 'erase', 'translate', 'describe', 'datasets',
     'folder-uploads', 'classifiers', 'classifier-files', 'hub-datasets',
-    'sort-texts', 'text-tables', 'predict-column');
+    'sort-texts', 'text-tables', 'predict-column', 'forecast');
 
 type
   // The engine settings the page can change; a flag gives the start value.

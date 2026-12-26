@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuipredictcolumn, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuipredictcolumn, uwebuiforecast, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -31014,6 +31014,26 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // The names of the files of an output kind.
+  function OutputFileNames(Store: TWebUIOutputStore; const Kind: string): string;
+  var
+    Names: TStringList;
+    Found: TSearchRec;
+  begin
+    Names := TStringList.Create;
+    try
+      if FindFirst(Store.KindDir(Kind) + '*', faAnyFile, Found) = 0 then
+        repeat
+          if (Found.Attr and faDirectory) = 0 then Names.Add(Found.Name);
+        until FindNext(Found) <> 0;
+      FindClose(Found);
+      Names.Sort();
+      Result := Names.CommaText;
+    finally
+      Names.Free;
+    end;
+  end;
+
   // Predict a Column end to end on tables of 240 rows with a known rule.
   procedure PredictColumnChecks(const ClientDir: string);
   const
@@ -31125,24 +31145,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         DupeString('["1", "x"], ["2", "y"], ', 29) + '["1", "x"], ["2", "y"]]}';
     end;
 
-    // The names of the files of the kind.
     function KindFiles(): string;
-    var
-      Names: TStringList;
-      Found: TSearchRec;
     begin
-      Names := TStringList.Create;
-      try
-        if FindFirst(Server.Store.KindDir(csKind) + '*', faAnyFile, Found) = 0 then
-          repeat
-            if (Found.Attr and faDirectory) = 0 then Names.Add(Found.Name);
-          until FindNext(Found) <> 0;
-        FindClose(Found);
-        Names.Sort();
-        Result := Names.CommaText;
-      finally
-        Names.Free;
-      end;
+      Result := OutputFileNames(Server.Store, csKind);
     end;
 
     // Item is the output of a finished run, Info its info and Saved its table.
@@ -31525,6 +31530,372 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // Numbers of a known kind for Forecast a Column, with 2 decimals.
+  function ForecastTestValues(const RuleName: string; RowCount: integer):
+    TStringArray;
+  var
+    RowPos: integer;
+    RandomState: UInt64;
+    Value, Walk, Noise: double;
+  begin
+    Result := nil;
+    SetLength(Result, RowCount);
+    RandomState := 11;
+    Walk := 100;
+    for RowPos := 0 to RowCount - 1 do
+    begin
+      // Not Random, which the compute lane owns.
+      RandomState := (RandomState * 1103515245 + 12345) and $7FFFFFFF;
+      Noise := (RandomState shr 12) mod 1001 / 500 - 1;
+      Walk := Walk + Noise;
+      Value := Walk;
+      if RuleName = 'sine' then
+        Value := 50 + 0.1 * RowPos + 10 * Sin(2 * Pi * RowPos / 12) + Noise;
+      Result[RowPos] := FormatTableNumber(Value, 2, '.');
+    end;
+  end;
+
+  // The parts, the scales and the season of a forecast, without a server.
+  procedure ForecasterChecks();
+  var
+    Table: TWebUIForecastTable;
+    First, Second: TWebUIForecaster;
+    Starts: TIntegerDynArray;
+    Distances: TDoubleDynArray;
+    RowPos: integer;
+  begin
+    Check((LimitedDecimals(2, 5.0) = 2) and (LimitedDecimals(9, 5.0) = 5) and
+      (LimitedDecimals(-3, 0) = 0) and
+      (FormatTableNumber(-0.001, 2, ',') = '0,00') and
+      (FormatTableNumber(-1.005e3, 1, ',') = '-1005,0') and
+      (FormatTableNumber(1e30, 0, '.') = '1000000000000000000000000000000'),
+      'forecast: numbers become cells: ' + FormatTableNumber(1e30, 0, '.'));
+    Table := Default(TWebUIForecastTable);
+    Table.DecimalMark := '.';
+    Table.Horizon := 12;
+    Table.Values := ForecastTestValues('sine', 300);
+    // The held-out part would start inside this gap.
+    Table.Values[239] := '';
+    Table.Values[240] := '';
+    First := nil;
+    Second := nil;
+    try
+      First := TWebUIForecaster.Create(Table);
+      for RowPos := 241 to 299 do
+        Table.Values[RowPos] := IntToStr(RowPos * RowPos);
+      Second := TWebUIForecaster.Create(Table);
+      Check((First.Season = 12) and (First.InputScale > 0) and
+        (First.TargetScale > 0) and (First.FirstHeldOutRow = 239) and
+        (First.FilledCount = 2) and (Second.Season = First.Season) and
+        (Second.InputScale = First.InputScale) and
+        (Second.TargetScale = First.TargetScale), Format('forecast: the held-out' +
+        ' rows change neither scale nor season: %d %d %.4f %.4f %d',
+        [First.Season, Second.Season, First.TargetScale, Second.TargetScale,
+        First.FirstHeldOutRow]));
+      Starts := First.TrainingStarts();
+      Check((Starts[0] = 16) and (Starts[High(Starts)] + 12 = 239 - 30) and
+        (First.StoppingStarts()[0] = 239 - 30) and
+        (First.StoppingStarts()[High(First.StoppingStarts())] + 12 = 239),
+        Format('forecast: every target is inside its part: %d to %d', [Starts[0],
+        Starts[High(Starts)]]));
+      Check((Second.Forecast(wfmLastValue, 300)[11] = 299 * 299) and
+        (Second.Forecast(wfmSeason, 300)[0] = 288 * 288) and
+        (Second.Forecast(wfmSeason, 300)[11] = 299 * 299),
+        'forecast: the simple methods repeat the last value and season');
+    finally
+      Second.Free;
+      First.Free;
+    end;
+    // More steps than a season.
+    Table.Season := 5;
+    First := TWebUIForecaster.Create(Table);
+    try
+      Check((First.Forecast(wfmSeason, 300)[5] = 295 * 295) and
+        (First.Forecast(wfmSeason, 300)[11] = 296 * 296),
+        'forecast: a season shorter than the forecast is repeated');
+    finally
+      First.Free;
+    end;
+    Distances := ForecastDistances([TDoubleDynArray.Create(3, 1, 2, 5, 4, 9, 8, 7,
+      6), TDoubleDynArray.Create(1, 1), TDoubleDynArray.Create(20)]);
+    Check((Distances[0] = 8) and (Distances[1] = 8) and (Distances[2] = 20),
+      Format('forecast: the range has 80%% of the errors and never narrows:' +
+      ' %.0f %.0f %.0f', [Distances[0], Distances[1], Distances[2]]));
+  end;
+
+  // Forecast a Column end to end.
+  procedure ForecastChecks(const ClientDir: string);
+  const
+    csKind = csWebUIForecastKind;
+    csFieldRefusals: array[0..16, 0..2] of string = (
+      ('"top": 1, "column"', '"column"', '400 unknown_field'),
+      ('"decimal": ";", "column"', '"column"', '400 decimal_invalid'),
+      ('"name": 1, "column"', '"column"', '400 name_invalid'),
+      ('"column": " "', '"column": "Sales"', '400 column_invalid'),
+      ('"column": "a\nb"', '"column": "Sales"', '400 column_invalid'),
+      ('"label_column": 3, "column"', '"column"', '400 column_invalid'),
+      ('"horizon": 0', '"horizon": 10', '400 horizon_invalid'),
+      ('"horizon": 11', '"horizon": 10', '400 horizon_invalid'),
+      ('"horizon": 1.5', '"horizon": 10', '400 horizon_invalid'),
+      ('"horizon": null', '"horizon": 10', '400 horizon_invalid'),
+      ('"season": -1, "column"', '"column"', '400 season_invalid'),
+      ('"season": 26, "column"', '"column"', '400 season_invalid'),
+      ('"season": "7", "column"', '"column"', '400 season_invalid'),
+      ('"labels": ["a"], "column"', '"column"', '400 labels_invalid'),
+      ('"labels": "a", "column"', '"column"', '400 labels_invalid'),
+      ('"future_labels": ["a"], "column"', '"column"', '400 labels_invalid'),
+      ('"future_labels": [1], "column"', '"column"', '400 labels_invalid'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Saved, Item, Info: TJSONObject;
+    TempRoot, Request, Body, FirstText, Files, Answer: string;
+    Values, Labels, FutureLabels: TStringArray;
+    JobId, JobCount, RowPos, StepPos: integer;
+    ErrorSum: double;
+    IsRight: boolean;
+
+    // A cell with a decimal comma.
+    function NumberOf(const Cell: string): double;
+    begin
+      Result := StrToFloatDef(StringReplace(Cell, ',', '.', []), 1e6);
+    end;
+
+    function RequestBody(const CellValues: TStringArray; const Rest: string):
+      string;
+    var
+      Cells: TJSONArray;
+    begin
+      Cells := StringArrayJSON(CellValues);
+      try
+        Result := '{"column": "Sales", "values": ' + Cells.AsJSON + ', ' + Rest +
+          '}';
+      finally
+        Cells.Free;
+      end;
+    end;
+
+    // Item is the output of a finished run, Info its info and Saved its table.
+    function RunForecast(const Request: string): boolean;
+    begin
+      FreeAndNil(Saved);
+      Item := nil;
+      JobId := Server.Submit(csWebUIForecastPath, Request);
+      if (JobId > 0) and Server.WaitJob(JobId, 'done', 60000) then
+        Item := Server.OutputOfJob();
+      if Item <> nil then
+      begin
+        Info := Item.Objects['info'];
+        Body := Server.Call('GET', Item.Get('url', ''), '');
+        if Server.Code = 200 then Saved := ParseJSONObject(Body);
+      end;
+      Result := Saved <> nil;
+      Check(Result, 'forecast: a run ends with an output: ' + Copy(
+        Server.Reply.AsJSON, 1, 300));
+    end;
+
+    function KindFiles(): string;
+    begin
+      Result := OutputFileNames(Server.Store, csKind);
+    end;
+
+    procedure CheckRefusal(const Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUIForecastPath, Request);
+      ErrorText := Server.Call('POST', csWebUIForecastPath, Request);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(Sentence,
+        ErrorText) > 0)), 'forecast: refused with ' + Expected + ', "' + Sentence + '": ' +
+        Refused + ' ' + Copy(ErrorText, 1, 300));
+    end;
+
+    // A request of 100 rows without the numbers of rows First to Last, from 1.
+    procedure CheckGap(First, Last, EveryRow: integer; const Sentence: string);
+    var
+      Cells: TStringArray;
+      GapPos: integer;
+    begin
+      Cells := ForecastTestValues('sine', 100);
+      for GapPos := First to Last do
+        if GapPos mod EveryRow = 0 then Cells[GapPos - 1] := ' ';
+      CheckRefusal(RequestBody(Cells, '"horizon": 10'), '400 gaps_invalid',
+        Sentence);
+    end;
+
+    procedure RefusalChecks();
+    var
+      Good: string;
+      RefusalPos, RowPos: integer;
+    begin
+      JobCount := Server.JobSystem.Jobs.Count();
+      Good := RequestBody(ForecastTestValues('sine', 100), '"horizon": 10');
+      for RefusalPos := 0 to High(csFieldRefusals) do
+        CheckRefusal(StringReplace(Good, csFieldRefusals[RefusalPos, 1],
+          csFieldRefusals[RefusalPos, 0], []), csFieldRefusals[RefusalPos, 2], '');
+      CheckRefusal('{"column": "a", "horizon": 10}', '400 rows_invalid', '');
+      CheckRefusal('{"column": "a", "values": [1], "horizon": 10}',
+        '400 rows_invalid', 'Row 1');
+      CheckRefusal(RequestBody(ForecastTestValues('sine', 99), '"horizon": 9'),
+        '400 rows_invalid', 'needs 100 to 20,000 rows; this column has 99');
+      CheckRefusal(RequestBody(ForecastTestValues('sine', 20001),
+        '"horizon": 9'), '400 rows_invalid', 'this column has 20,001');
+      Values := ForecastTestValues('sine', 100);
+      Values[4] := StringOfChar('1', 1001);
+      CheckRefusal(RequestBody(Values, '"horizon": 10'), '400 rows_invalid',
+        'longer than 1,000 characters');
+      Values[4] := '1,5';
+      CheckRefusal(RequestBody(Values, '"horizon": 10'), '400 number_invalid',
+        'Row 5: \"1,5\" is not a number');
+      for RowPos := 0 to 99 do Values[RowPos] := '7';
+      Values[9] := '7.0';
+      Values[20] := '';
+      CheckRefusal(RequestBody(Values, '"horizon": 10'), '400 same_values',
+        'Every row has the same number in the column \"Sales\"');
+      CheckGap(1, 1, 1, 'both ends');
+      CheckGap(100, 100, 1, 'both ends');
+      CheckGap(40, 43, 1, 'Rows 40 to 43 have no number. Fill them in the file');
+      CheckGap(10, 60, 10, '6 of the 100 rows have no number');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' +
+        csWebUIForecastPath + ' HTTP/1.1'#13#10 + Format(
+        'Host: 127.0.0.1:%d'#13#10, [Server.Handler.Options.Port]) +
+        'Content-Type: application/json'#13#10'Content-Length: 4194305' +
+        #13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('larger than 4 MB', Answer) >
+        0), 'forecast: a body above 4 MB is 413: ' + Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'forecast: a refused request makes no job');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-forecast-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    Saved := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'forecast-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIForecastFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUIForecastPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_rows" : 100,' +
+        ' "max_rows" : 20000, "max_horizon" : 200, "rows_per_step" : 10,' +
+        ' "max_season" : 366, "season_repeats" : 4, "max_gap_rows" : 3,' +
+        ' "max_filled_percent" : 5, "max_cell_chars" : 1000, "max_name_chars" :' +
+        ' 200, "max_body_bytes" : 4194304 }', Body) > 0),
+        'forecast: GET gives the limits: ' + Body);
+      RefusalChecks();
+      // A sine with a trend, decimal commas, labels and gaps.
+      Values := ForecastTestValues('sine', 400);
+      for RowPos := 0 to High(Values) do
+        Values[RowPos] := StringReplace(Values[RowPos], '.', ',', []);
+      for RowPos := 50 to 52 do Values[RowPos] := '';
+      Values[380] := '';
+      SetLength(Labels, 400);
+      for RowPos := 0 to 399 do Labels[RowPos] := Format('d%d', [RowPos + 1]);
+      SetLength(FutureLabels, 12);
+      for StepPos := 0 to 11 do FutureLabels[StepPos] := Format('+%d', [StepPos + 1]);
+      Body := RequestBody(Values, '"name": "my\nsales.csv", "decimal": ",",' +
+        ' "label_column": "Day", "horizon": 12, "labels": ' +
+        '["' + string.Join('","', Labels) + '"], "future_labels": ["' +
+        string.Join('","', FutureLabels) + '"]');
+      Request := Body;
+      if not RunForecast(Request) then exit;
+      FirstText := Saved.AsJSON;
+      Check((Info.Get('season', 0) = 12) and (Info.Get('season_source', '') =
+        'found') and Info.Get('is_better', false) and
+        (Info.Get('method', '') = 'network') and
+        (Info.Get('network_error', 1e6) < Info.Get('season_error', 0.0)) and
+        (Info.Get('season_error', 1e6) < Info.Get('last_value_error', 0.0)) and
+        (Info.Get('row_count', 0) = 400) and (Info.Get('horizon', 0) = 12) and
+        (Info.Get('held_out_rows', 0) = 80) and
+        (Info.Get('held_out_starts', 0) = 68) and
+        (Info.Get('filled_gaps', 0) = 4) and (Info.Get('preview', '') = 'Sales'),
+        'forecast: a sine with a trend is learned: ' + Info.AsJSON);
+      Check((Saved.Get('version', 0) = 1) and (Saved.Get('decimal', '') = ',') and
+        (Saved.Get('column', '') = 'Sales') and
+        (Saved.Get('label_column', '') = 'Day') and
+        (Saved.Arrays['values'].Count = 400) and
+        (Saved.Arrays['values'].Strings[51] = '') and
+        (Saved.Arrays['values'].Strings[1] = Values[1]) and
+        (Saved.Arrays['labels'].Strings[399] = 'd400') and
+        (Saved.Arrays['future_labels'].Strings[11] = '+12') and
+        (Item.Objects['settings'].AsJSON = '{ "column" : "Sales",' +
+        ' "label_column" : "Day", "horizon" : 12, "season" : 0, "source" : {' +
+        ' "kind" : "upload", "name" : "my sales.csv" } }') and
+        (Pos('Sales', Server.JobObject.Get('title', '')) > 0),
+        'forecast: the saved table and the settings: ' + Item.AsJSON);
+      ErrorSum := 0;
+      IsRight := (Saved.Arrays['forecast'].Count = 12) and
+        (Saved.Arrays['low'].Count = 12) and (Saved.Arrays['high'].Count = 12);
+      for StepPos := 0 to 11 do
+      begin
+        Answer := Saved.Arrays['forecast'].Strings[StepPos];
+        IsRight := IsRight and (Pos(',', Answer) = Length(Answer) - 2) and
+          (NumberOf(Saved.Arrays['low'].Strings[StepPos]) < NumberOf(Answer)) and
+          (NumberOf(Answer) < NumberOf(Saved.Arrays['high'].Strings[StepPos]));
+        ErrorSum := ErrorSum + Abs(NumberOf(Answer) - (50 + 0.1 * (400 +
+          StepPos) + 10 * Sin(2 * Pi * (400 + StepPos) / 12)));
+      end;
+      Check(IsRight and (ErrorSum / 12 < 1.5), Format('forecast: the next 12' +
+        ' numbers follow the rule, off by %.2f: %s', [ErrorSum / 12,
+        Saved.Arrays['forecast'].AsJSON]));
+      if RunForecast(Request) then
+        Check(Saved.AsJSON = FirstText, 'forecast: the same numbers give the' +
+          ' same forecast');
+      if RunForecast(RequestBody(ForecastTestValues('walk', 300),
+        '"horizon": 10')) then
+      begin
+        Values := ForecastTestValues('walk', 300);
+        Check(not Info.Get('is_better', true) and (Info.Get('season_source', '') =
+          'none') and (Info.Get('season', 0) = 1) and
+          Info.Nulls['season_error'] and (Info.Get('method', '') = 'last_value')
+          and (Saved.Arrays['forecast'].Strings[9] = Values[299]) and
+          Saved.Nulls['label_column'] and (Saved.Arrays['labels'].Count = 0),
+          'forecast: a random walk repeats the last value: ' + Info.AsJSON);
+      end;
+      if RunForecast(RequestBody(ForecastTestValues('sine', 100),
+        '"horizon": 10, "season": 1')) then
+        Check((Info.Get('season_source', '') = 'user') and (Info.Get('season', 0) =
+          1) and Info.Nulls['season_error'], 'forecast: the user can say that' +
+          ' there is no pattern: ' + Info.AsJSON);
+      // The fewest rows with the longest season and the most gaps, large numbers.
+      Values := ForecastTestValues('sine', 100);
+      for RowPos := 0 to 99 do Values[RowPos] := Values[RowPos] + 'e27';
+      for RowPos in [80, 82, 84, 86, 88] do Values[RowPos] := '';
+      if RunForecast(RequestBody(Values, '"horizon": 1, "season": 25')) then
+        Check((Info.Get('held_out_starts', 0) = 15) and
+          (Info.Get('season_error', 0.0) > 0), 'forecast: the smallest table' +
+          ' works: ' + Info.AsJSON);
+      // Stop and the limit of one job.
+      Files := KindFiles();
+      Server.Handler.Options.TestStepDelayMs := 200;
+      Body := RequestBody(ForecastTestValues('sine', 400), '"horizon": 12');
+      JobId := Server.Submit(csWebUIForecastPath, Body);
+      for RowPos := 1 to 200 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Training round 2,', Answer) > 0 then break;
+        Sleep(20);
+      end;
+      Check(Pos('Training round 2, at most 100', Answer) > 0,
+        'forecast: the job reports its rounds: ' + Answer);
+      CheckRefusal(Body, '429 forecast_jobs_busy', 'Another forecast');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 10000);
+      Answer := KindFiles();
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'forecast: Stop leaves no file: ' + Answer);
+    finally
+      Saved.Free;
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -31603,6 +31974,8 @@ begin
     if (ClientDir <> '') and IsAsked('text-tables') then TextTablesChecks(ClientDir);
     if IsAsked('predict-column') then PredictEncodingChecks();
     if (ClientDir <> '') and IsAsked('predict-column') then PredictColumnChecks(ClientDir);
+    if IsAsked('forecast') then ForecasterChecks();
+    if (ClientDir <> '') and IsAsked('forecast') then ForecastChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

@@ -32,6 +32,7 @@ them too. The request checks every route passes are in
 - [Sort Texts](#sort-texts)
 - [Make a Table from Texts](#make-a-table-from-texts)
 - [Predict a Column](#predict-a-column)
+- [Forecast a Column](#forecast-a-column)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -214,7 +215,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -223,7 +224,7 @@ last 50 finished jobs. A job:
 | `phases` | Append-only phase log, oldest first ("Unloaded X" always before the new load's lines); at most 200 lines |
 | `queue_position` | 1 = next to start on its lane; 0 when not queued |
 | `error` | Failure sentence when `failed` |
-| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training), a `classifier_check` job's under [its route](#post-apiclassifier-check), a `classify_explanation` job's under [its route](#post-apiclassify-explanation), a `sort_texts` job's under [its route](#post-apisort-texts), a `text_table` job's under [its route](#post-apitext-tables), a `column_prediction` job's under [its route](#post-apipredict-column) |
+| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training), a `classifier_check` job's under [its route](#post-apiclassifier-check), a `classify_explanation` job's under [its route](#post-apiclassify-explanation), a `sort_texts` job's under [its route](#post-apisort-texts), a `text_table` job's under [its route](#post-apitext-tables), a `column_prediction` job's under [its route](#post-apipredict-column), a `forecast` job's under [its route](#post-apiforecast) |
 | `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
 | `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
 
@@ -987,7 +988,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`, `column_prediction`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`, `column_prediction`, `forecast`) has no
 `checkpoint`.
 
 ```json
@@ -3362,6 +3363,75 @@ Its output has no predictor of its own, and its `info` repeats how good the pred
 | 409 | `predictor_missing` | the output is itself a fill, or its predictor is damaged |
 | 400 | `columns_missing` | columns the predictor needs are not there; names them |
 | 400, 413, 429 | as above | also `columns_invalid` for not 1 to 50 columns |
+
+## Forecast a Column
+
+Continues the numbers of one column, one per row, oldest first. A small network learns the next rows from the rows
+before them. The job compares it with two simple methods on the newest rows, which the network never saw: repeating the
+last value, and repeating the last season. It needs no model from the Models screen.
+
+### `POST /api/forecast`
+
+```json
+{"name": "sales.csv", "decimal": ".", "column": "Sales", "label_column": "Month",
+ "values": ["112", "118", "", "129"], "labels": ["2020-01", "2020-02", "2020-03", "2020-04"],
+ "future_labels": ["2020-05", "2020-06"], "horizon": 2, "season": 0}
+```
+
+(Shortened: 100 rows are the least.) `horizon` is the number of rows to forecast. `season` is the number of rows after
+which a pattern repeats; 0, the default, finds it and 1 means none. `name`, `decimal`, `label_column`, `labels` and
+`future_labels` are optional. Numbers and `decimal` are as in [Predict a Column](#post-apipredict-column).
+An empty value is a gap: the server puts a straight line into it and never measures an error there.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `forecast` titled "Forecast · Sales". A message counts the rows
+from 1.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid`, `decimal_invalid` | as in Predict a Column |
+| 400 | `column_invalid` | `column`, or a `label_column` that is not null, is not 1 to 200 characters without a line break, control character or text-direction mark |
+| 400 | `rows_invalid` | `values` is not a list of 100 to 20,000 texts of at most 1,000 characters |
+| 400 | `gaps_invalid` | an empty first or last value; a gap of more than 3 rows, which the message names; more than 5% empty |
+| 400 | `number_invalid` | a value that is not a number; names the row |
+| 400 | `same_values` | the same number in every row |
+| 400 | `horizon_invalid` | not 1 to 200, or more than a tenth of the rows |
+| 400 | `season_invalid` | not 0 to 366, or more than a quarter of the rows |
+| 400 | `labels_invalid` | a list that is not empty and has not one text for each row (`labels`) or each row to forecast (`future_labels`) |
+| 413 | `request_too_large` | a body above 4 MiB |
+| 429 | `forecast_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other tables are being sent |
+
+The job reports "Training round 12, at most 100" in `detail`, `step` and `step_count`. Stop keeps nothing. A finished
+job has its [output](#outputs) in `result.output`. Its main file is `<id>.table.json`:
+
+```json
+{"version": 1, "decimal": ".", "column": "Sales", "label_column": "Month", "labels": ["2020-01"], "values": ["112"],
+ "future_labels": ["2020-05"], "forecast": ["131"], "low": ["124"], "high": ["138"]}
+```
+
+Every number is a text with the decimal mark of the request. `values` keeps the gaps. `forecast`, `low` and `high` have
+`horizon` cells with as many decimals as the column, but at most 6 digits of its changes. From `low` to `high` the range
+is as wide as about 8 of 10 errors of the chosen method were at that step; it never narrows from one step to the next.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `column`, `label_column`, `horizon`, `season` as sent, `source` (`{"kind": "upload", "name"}`) |
+| `info.method` | What made the forecast: `network`, `last_value` or `season` |
+| `info.is_better` | Whether the network made it: its error is at least 5% lower than that of the best simple method, and lower in the earlier and in the later half of the held-out starts. Numbers that change at random get `true` in about 1 of 30 tables |
+| `info.network_error`, `info.last_value_error`, `info.season_error` | Mean distance to the real numbers in the held-out rows; `season_error` is null without a season |
+| `info.season`, `info.season_source` | The rows of a season, 1 without one; `user`, `found`, or `none` when none was found |
+| `info.held_out_rows`, `info.held_out_starts` | The newest rows, at least 20% of all; the number of forecasts made in them |
+| `info.row_count`, `info.horizon`, `info.filled_gaps`, `info.preview` | All rows; the rows forecast; the empty values; the name of the column |
+
+The same request gives the same forecast again. A season found in a smooth curve with noise can be off by a row or two,
+and strong noise can hide a season; send `season` when it is known.
+
+### `GET /api/forecast`
+
+`{"now_ms", "limits": {"min_rows": 100, "max_rows": 20000, "max_horizon": 200, "rows_per_step": 10, "max_season": 366, "season_repeats": 4, "max_gap_rows": 3, "max_filled_percent": 5, "max_cell_chars": 1000, "max_name_chars": 200, "max_body_bytes": 4194304}}`
+
+`horizon` is at most `max_horizon` and rows / `rows_per_step`; `season` is at most `max_season` and rows /
+`season_repeats`, both rounded down.
 
 ## Datasets
 
