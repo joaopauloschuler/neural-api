@@ -28,6 +28,8 @@ Coded by Claude (AI).
 //   POST /api/predict-column            {"name", "decimal", "columns", "target", "rows"}
 //   GET  /api/predict-column            the limits of a request
 //   POST /api/predict-column/<id>/fill  {"name", "decimal", "columns", "rows"}
+//   POST /api/predict-column/<id>/try   {"decimal", "columns", "rows"}: answers
+//     one row at once, without a job or an output
 
 {$mode objfpc}{$H+}
 
@@ -108,6 +110,9 @@ type
     FNetworkMD5: string;                   // of the text of FNetwork; '': new
     FInput, FOutput: TNNetVolume;
     procedure PlaceInputs();
+    // A new FNetwork; without IsTrainable its weights stay 0 and Random, which
+    // the compute lane owns, is not used.
+    procedure AddLayers(IsTrainable: boolean);
     procedure FillInput(const Row: TWebUIEncodedRow; Volume: TNNetVolume);
   public
     constructor Create;
@@ -128,6 +133,10 @@ type
       const RowPositions: TIntegerDynArray): TWebUIEncodedSamples;
     // The answer with '.' as decimal mark; Confidence: 0..1, of a category.
     function Predict(const Row: TWebUIEncodedRow; out Confidence: double): string;
+    // The answer as a cell of a table with DecimalMark; Confidence: rounded,
+    // nil for a number, else the caller owns it.
+    function PredictCell(const Row: TWebUIEncodedRow; DecimalMark: char;
+      out Confidence: TJSONData): string;
     property InputCount: integer read FInputCount;
     property Target: TWebUIColumnEncoding read FTarget;
     property Network: TNNet read FNetwork;
@@ -185,14 +194,28 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandlePredict(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    // <id>/fill and <id>/try, which are one route.
+    procedure HandleWithPredictor(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleFill(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleTry(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     // The job of a training request, nil with the refusal.
     function CreateTrainingJob(RequestObject: TJSONObject; out Status: integer;
       out ErrorCode, ErrorText: string): TWebUIJob;
+    // Reads a request with a table, 1 to MaxRowCount rows, for the predictor of
+    // output Id; false with the refusal, else the caller owns Item and Predictor.
+    function ReadFillRequest(const Id: string; RequestObject: TJSONObject;
+      const Fields: array of string; MaxRowCount: integer; out Item: TJSONObject;
+      out Predictor: TWebUIColumnPredictor; out Table: TWebUIPredictTable;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean;
     // The job of a request to fill a table with the predictor of output Id.
     function CreateFillJob(const Id: string; RequestObject: TJSONObject;
       out Status: integer; out ErrorCode, ErrorText: string): TWebUIJob;
+    // The answer to the one row of a request, nil with the refusal.
+    function CreateTryAnswer(const Id: string; RequestObject: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): TJSONObject;
   public
     constructor Create(AStore: TWebUIOutputStore);
     procedure RegisterRoutes(); override;
@@ -207,12 +230,14 @@ implementation
 
 uses
   Classes, Math, StrUtils, md5, Generics.Collections,
-  neuralhftokenizer, uwebuicheckpoints, uwebuidatasets, uwebuisavedtables;
+  neuralchathttp, neuralhftokenizer, uwebuicheckpoints, uwebuidatasets,
+  uwebuisavedtables;
 
 const
   csTrainingFields: array[0..4] of string = ('name', 'decimal', 'columns',
     'target', 'rows');
   csFillFields: array[0..3] of string = ('name', 'decimal', 'columns', 'rows');
+  csTryFields: array[0..2] of string = ('decimal', 'columns', 'rows');
   csColumnFields: array[0..1] of string = ('name', 'type');
   // What a filled table takes over from the info of its predictor.
   csPredictorInfoFields: array[0..7] of string = ('kind', 'score',
@@ -445,21 +470,34 @@ begin
   FTargetDecimals := LimitedDecimals(FTargetDecimals, FTarget.Scale);
 end;
 
-procedure TWebUIColumnPredictor.BuildNetwork();
+procedure TWebUIColumnPredictor.AddLayers(IsTrainable: boolean);
+
+  procedure AddLayer(Layer: TNNetLayer);
+  begin
+    // Before the layer gets its weights.
+    if not IsTrainable then Layer.SetTrainable(false);
+    FNetwork.AddLayer(Layer);
+  end;
+
 begin
   FreeAndNil(FNetwork);
   FNetwork := TNNet.Create();
-  FNetwork.AddLayer(TNNetInput.Create(InputCount));
-  FNetwork.AddLayer(TNNetFullConnectReLU.Create(64));
-  FNetwork.AddLayer(TNNetFullConnectReLU.Create(32));
+  AddLayer(TNNetInput.Create(InputCount));
+  AddLayer(TNNetFullConnectReLU.Create(64));
+  AddLayer(TNNetFullConnectReLU.Create(32));
   if FTarget.ColumnType = wpcNumber then
-    FNetwork.AddLayer(TNNetFullConnectLinear.Create(1))
+    AddLayer(TNNetFullConnectLinear.Create(1))
   else
   begin
-    FNetwork.AddLayer(TNNetFullConnectLinear.Create(Length(FTarget.Values)));
+    AddLayer(TNNetFullConnectLinear.Create(Length(FTarget.Values)));
     // 1: the layer passes on the gradient of the cross entropy.
-    FNetwork.AddLayer(TNNetSoftMax.Create(1));
+    AddLayer(TNNetSoftMax.Create(1));
   end;
+end;
+
+procedure TWebUIColumnPredictor.BuildNetwork();
+begin
+  AddLayers(true);
 end;
 
 function TWebUIColumnPredictor.NetworkText(): string;
@@ -470,23 +508,18 @@ end;
 
 procedure TWebUIColumnPredictor.LoadNetwork(const NetworkText: string);
 var
-  OutputCount: integer;
-  IsUsable: boolean;
+  StructureLength: integer;
   TextMD5: string;
 begin
-  FreeAndNil(FNetwork);
-  FNetwork := TNNet.Create();
-  // LoadFromString only prints that a text is damaged.
+  // LoadDataFromString only prints that a text is damaged.
   TextMD5 := MD5Print(MD5String(NetworkText));
-  IsUsable := (FNetworkMD5 = '') or (FNetworkMD5 = TextMD5);
-  if IsUsable then
-    FNetwork.LoadFromString(StringReplace(TrimRight(NetworkText), #10, '>', []));
-  OutputCount := 1;
-  if FTarget.ColumnType = wpcCategory then OutputCount := Length(FTarget.Values);
-  if not IsUsable or (FNetwork.Layers.Count = 0) or
-    (FNetwork.Layers[0].Output.Size <> InputCount) or
-    (FNetwork.GetLastLayer().Output.Size <> OutputCount) then
+  AddLayers(false);
+  StructureLength := Pos(#10, NetworkText) - 1;
+  if ((FNetworkMD5 <> '') and (FNetworkMD5 <> TextMD5)) or
+    (Copy(NetworkText, 1, StructureLength) <> FNetwork.SaveStructureToString()) then
     raise Exception.Create('the network file is damaged');
+  FNetwork.LoadDataFromString(TrimRight(Copy(NetworkText, StructureLength + 2,
+    MaxInt)));
   FNetworkMD5 := TextMD5;
 end;
 
@@ -690,6 +723,18 @@ begin
   Result := FormatTableNumber(Value, FTargetDecimals, '.');
 end;
 
+function TWebUIColumnPredictor.PredictCell(const Row: TWebUIEncodedRow;
+  DecimalMark: char; out Confidence: TJSONData): string;
+var
+  Probability: double;
+begin
+  Confidence := nil;
+  Result := Predict(Row, Probability);
+  if FTarget.ColumnType = wpcNumber then
+    Result := StringReplace(Result, '.', DecimalMark, [])
+  else Confidence := RoundedNumberJSON(Probability, 4);
+end;
+
 { TWebUIColumnFit }
 
 procedure TWebUIColumnFit.LoadSample(const Sample: TWebUIEncodedSample;
@@ -784,7 +829,7 @@ var
   EmptyRows: TIntegerDynArray;
   Samples: TWebUIEncodedSamples;
   SamplePos, RowPos: integer;
-  Confidence: double;
+  Confidence: TJSONData;
 begin
   ReportProgress(-1, 0, 0, 'Filling the empty cells');
   EmptyRows := TargetRows(FTable, false);
@@ -803,13 +848,10 @@ begin
     begin
       if SamplePos mod csCancelCheckRows = 0 then CheckCancelled();
       RowPos := EmptyRows[SamplePos];
-      FTable.Rows[RowPos][FTable.Target] := FPredictor.Predict(
-        Samples[SamplePos].Row, Confidence);
+      FTable.Rows[RowPos][FTable.Target] := FPredictor.PredictCell(
+        Samples[SamplePos].Row, FTable.DecimalMark, Confidence);
       Filled.Add(RowPos);
-      if FPredictor.Target.ColumnType = wpcNumber then
-        FTable.Rows[RowPos][FTable.Target] := StringReplace(
-          FTable.Rows[RowPos][FTable.Target], '.', FTable.DecimalMark, [])
-      else Confidences.Add(RoundedNumberJSON(Confidence, 4));
+      if Confidence <> nil then Confidences.Add(Confidence);
     end;
     if FPredictor.Target.ColumnType = wpcNumber then
       Table.Nulls['confidence'] := true;
@@ -1021,7 +1063,8 @@ begin
   Rule := TableBodyRule(csWebUIPredictMaxBodyBytes, 'Leave out columns or rows');
   Handler.AddRoute('GET', csWebUIPredictColumnPath, @HandleLimits);
   Handler.AddRoute('POST', csWebUIPredictColumnPath, @HandlePredict, Rule);
-  Handler.AddRoute('POST', csWebUIPredictColumnPath + '/', @HandleFill, Rule);
+  Handler.AddRoute('POST', csWebUIPredictColumnPath + '/', @HandleWithPredictor,
+    Rule);
 end;
 
 procedure TWebUIPredictColumnFeature.HandleLimits(
@@ -1109,7 +1152,7 @@ end;
 
 // Reads "rows" with a trimmed cell for each of the first ColumnCount columns
 // and an empty one for the others; false with the refusal.
-function CheckRows(Node: TJSONData; ColumnCount: integer;
+function CheckRows(Node: TJSONData; ColumnCount, MaxRowCount: integer;
   var Table: TWebUIPredictTable; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
@@ -1125,9 +1168,11 @@ var
 
 begin
   if not (Node is TJSONArray) or (Node.Count = 0) or
-    (Node.Count > csWebUIPredictMaxRows) then
-    Exit(RefuseRows(Format('A table needs 1 to %d rows.',
-      [csWebUIPredictMaxRows])));
+    (Node.Count > MaxRowCount) then
+  begin
+    if MaxRowCount = 1 then Exit(RefuseRows('"rows" must have exactly one row.'));
+    Exit(RefuseRows(Format('A table needs 1 to %d rows.', [MaxRowCount])));
+  end;
   if Node.Count * ColumnCount > csWebUIPredictMaxCells then
     Exit(RefuseRows(Format('The table has %d cells; the limit is %d. Leave out' +
       ' columns or rows.', [Node.Count * ColumnCount, csWebUIPredictMaxCells])));
@@ -1283,7 +1328,8 @@ begin
   end;
   Table.Target := Node.AsInteger;
   if not CheckRows(FindRequestValue(RequestObject, 'rows'),
-    Length(Table.Columns), Table, Status, ErrorCode, ErrorText) or
+    Length(Table.Columns), csWebUIPredictMaxRows, Table, Status, ErrorCode,
+    ErrorText) or
     not CheckTargetCells(Table, ClassValues, LeftOutValues, Status, ErrorCode,
     ErrorText) then exit;
   InputCount := MaxInputCount(Table);
@@ -1306,13 +1352,20 @@ begin
     LeftOutValues, Handler.Options.TestStepDelayMs);
 end;
 
-function TWebUIPredictColumnFeature.CreateFillJob(const Id: string;
-  RequestObject: TJSONObject; out Status: integer;
-  out ErrorCode, ErrorText: string): TWebUIJob;
+procedure RefuseMissingPredictor(out Status: integer;
+  out ErrorCode, ErrorText: string);
+begin
+  WebUIRefuse(409, 'predictor_missing', 'This result has no predictor that' +
+    ' can be used again. Open the result it was made with, or train a new' +
+    ' one.', Status, ErrorCode, ErrorText);
+end;
+
+function TWebUIPredictColumnFeature.ReadFillRequest(const Id: string;
+  RequestObject: TJSONObject; const Fields: array of string;
+  MaxRowCount: integer; out Item: TJSONObject;
+  out Predictor: TWebUIColumnPredictor; out Table: TWebUIPredictTable;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
-  Item: TJSONObject;
-  Predictor: TWebUIColumnPredictor;
-  Table: TWebUIPredictTable;
   Columns: TJSONData;
   Column: TWebUIPredictColumn;
   Encoding: TWebUIColumnEncoding;
@@ -1337,8 +1390,9 @@ var
   end;
 
 begin
-  Result := nil;
+  Result := false;
   Predictor := nil;
+  Table := Default(TWebUIPredictTable);
   Item := FStore.ItemJSON(csWebUIColumnPredictionKind, Id);
   if Item = nil then
   begin
@@ -1349,13 +1403,10 @@ begin
     ReadPredictor();
     if Predictor = nil then
     begin
-      WebUIRefuse(409, 'predictor_missing', 'This result has no predictor that' +
-        ' can be used again. Open the result it was made with, or train a new' +
-        ' one.', Status, ErrorCode, ErrorText);
+      RefuseMissingPredictor(Status, ErrorCode, ErrorText);
       exit;
     end;
-    Table := Default(TWebUIPredictTable);
-    if not CheckTableFields(RequestObject, csFillFields, Table.SourceName,
+    if not CheckTableFields(RequestObject, Fields, Table.SourceName,
       Table.DecimalMark, Status, ErrorCode, ErrorText) then exit;
     Columns := FindRequestValue(RequestObject, 'columns');
     Problem := '';
@@ -1396,11 +1447,63 @@ begin
       Insert(Column, Table.Columns, SentColumnCount);
     end;
     Table.Columns[Table.Target].ColumnType := Predictor.Target.ColumnType;
-    if not CheckRows(FindRequestValue(RequestObject, 'rows'), SentColumnCount,
-      Table, Status, ErrorCode, ErrorText) then exit;
+    Result := CheckRows(FindRequestValue(RequestObject, 'rows'), SentColumnCount,
+      MaxRowCount, Table, Status, ErrorCode, ErrorText);
+  finally
+    if not Result then
+    begin
+      FreeAndNil(Predictor);
+      FreeAndNil(Item);
+    end;
+  end;
+end;
+
+function TWebUIPredictColumnFeature.CreateFillJob(const Id: string;
+  RequestObject: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): TWebUIJob;
+var
+  Item: TJSONObject;
+  Predictor: TWebUIColumnPredictor;
+  Table: TWebUIPredictTable;
+begin
+  Result := nil;
+  if not ReadFillRequest(Id, RequestObject, csFillFields, csWebUIPredictMaxRows,
+    Item, Predictor, Table, Status, ErrorCode, ErrorText) then exit;
+  try
     Result := TWebUIColumnFillJob.Create(FStore, Table, Predictor, Item,
       Handler.Options.TestStepDelayMs);
-    Predictor := nil;
+  finally
+    Item.Free;
+  end;
+end;
+
+function TWebUIPredictColumnFeature.CreateTryAnswer(const Id: string;
+  RequestObject: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): TJSONObject;
+var
+  Item: TJSONObject;
+  Predictor: TWebUIColumnPredictor;
+  Table: TWebUIPredictTable;
+  Confidence: TJSONData;
+  Answer: string;
+begin
+  Result := nil;
+  if not ReadFillRequest(Id, RequestObject, csTryFields, 1, Item, Predictor,
+    Table, Status, ErrorCode, ErrorText) then exit;
+  try
+    try
+      // A sent cell of the target is not an input, so it changes nothing.
+      Answer := Predictor.PredictCell(Predictor.EncodeRows(Table, [0])[0].Row,
+        Table.DecimalMark, Confidence);
+    except
+      on E: Exception do
+      begin
+        RefuseMissingPredictor(Status, ErrorCode, ErrorText);
+        exit;
+      end;
+    end;
+    if Confidence = nil then Confidence := TJSONNull.Create;
+    Result := TJSONObject.Create(['answer', Answer, 'confidence', Confidence]);
   finally
     Predictor.Free;
     Item.Free;
@@ -1425,6 +1528,14 @@ begin
   SubmitAndAnswer(AResponse, Job, Status, ErrorCode, ErrorText);
 end;
 
+procedure TWebUIPredictColumnFeature.HandleWithPredictor(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const PathRest: string);
+begin
+  if EndsStr('/try', PathRest) then HandleTry(ARequest, AResponse, PathRest)
+  else HandleFill(ARequest, AResponse, PathRest);
+end;
+
 procedure TWebUIPredictColumnFeature.HandleFill(
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
   const PathRest: string);
@@ -1442,6 +1553,25 @@ begin
     RequestObject.Free;
   end;
   SubmitAndAnswer(AResponse, Job, Status, ErrorCode, ErrorText);
+end;
+
+procedure TWebUIPredictColumnFeature.HandleTry(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const PathRest: string);
+var
+  RequestObject, Answer: TJSONObject;
+  Status: integer;
+  Id, ErrorCode, ErrorText: string;
+begin
+  if not ParseOutputPartPath(ARequest, AResponse, PathRest, 'try', Id) or
+    not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  try
+    Answer := CreateTryAnswer(Id, RequestObject, Status, ErrorCode, ErrorText);
+  finally
+    RequestObject.Free;
+  end;
+  if Answer = nil then SendError(AResponse, Status, ErrorText, ErrorCode)
+  else SendJSONWithTime(AResponse, 200, 'prediction', Answer);
 end;
 
 end.

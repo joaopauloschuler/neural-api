@@ -3343,6 +3343,25 @@ for each of them; it is `null` for a number. A predicted number has as many deci
 of its spread. The item also gives `network_url` (`<id>.nn`, a file of `TNNet.SaveToFile`) and `encoder_url`
 (`<id>.encoder.json`), together the predictor.
 
+The encoder says what the predictor reads:
+
+```json
+{"version": 1, "network_md5": "...",
+ "target": {"name": "Stayed", "type": "category", "values": ["Yes", "No"], "has_other": false, "has_missing": false},
+ "inputs": [{"name": "Age", "type": "number", "mean": 41.3, "scale": 12.8, "has_missing": true},
+  {"name": "City", "type": "category", "values": ["Rome", "Oslo"], "has_other": false, "has_missing": false}]}
+```
+
+| Field of an input | Holds |
+| --- | --- |
+| `name`, `type` | The column, in the order of the table; `number` or `category`, never `ignore` |
+| `mean`, `scale` | Of a number in the training rows. A number more than 10 times `scale` from `mean` counts as one at that distance; with `scale` 0 the column has no effect |
+| `values` | The categories the network knows, at most 50, the most frequent first. Upper and lower case are different |
+| `has_other` | Whether it also learned from rows with another category. If not, an unknown category tells it nothing |
+| `has_missing` | Whether it learned from rows with an empty cell. If not, an empty cell tells it nothing |
+
+A `target` of the type `number` also has `decimals`, those of the answer.
+
 | Item field | Holds |
 | --- | --- |
 | `settings` | `columns`, `target`, `source` (`{"kind": "upload", "name"}`); of a [fill](#post-apipredict-columnidfill) also `predictor` (`{id, name}`) |
@@ -3378,6 +3397,21 @@ Its output has no predictor of its own, and its `info` repeats how good the pred
 | 409 | `predictor_missing` | the output is itself a fill, or its predictor is damaged |
 | 400 | `columns_missing` | columns the predictor needs are not there; names them |
 | 400, 413, 429 | as above | also `columns_invalid` for not 1 to 50 columns |
+
+### `POST /api/predict-column/<id>/try`
+
+Predicts one row at once with the predictor of output `<id>`. It makes no job and no output, and works while a job runs.
+
+```json
+{"decimal": ",", "columns": ["City", "Age"], "rows": [["Oslo", "28,5"]]}
+```
+
+Answer: `{"now_ms", "prediction": {"answer": "Yes", "confidence": 0.8731}}`, the same as a [fill](#post-apipredict-columnidfill)
+gives for the row. A number has the decimal mark of the request, and `confidence` is then `null`. A cell of the column to
+predict may be sent and does not change the answer.
+
+The refusals are those of a fill, but for `predict_jobs_busy`. `rows_invalid` is also the answer to not exactly one row, and
+`unknown_field` to a `name`.
 
 ## Forecast a Column
 

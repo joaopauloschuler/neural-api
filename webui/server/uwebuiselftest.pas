@@ -31526,6 +31526,156 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := csWebUIPredictColumnPath + '/' + Id + '/fill';
     end;
 
+    function TryPath(const Id: string): string;
+    begin
+      Result := csWebUIPredictColumnPath + '/' + Id + '/try';
+    end;
+
+    // The "prediction" of one row; '' after a refusal.
+    function TryAnswer(const Id, RequestBody: string): string;
+    var
+      Reply: TJSONObject;
+    begin
+      Result := '';
+      Body := Server.Call('POST', TryPath(Id), RequestBody);
+      if Server.Code <> 200 then exit;
+      Reply := ParseJSONObject(Body);
+      try
+        Result := Reply.Objects['prediction'].AsJSON;
+      finally
+        Reply.Free;
+      end;
+    end;
+
+    // Fills Rows with the predictor of output Id, then tries each row.
+    procedure CheckTryLikeFill(const Id, Head: string; const Rows: array of string;
+      TargetColumn: integer);
+    var
+      RowPos, SameCount, TryJobCount: integer;
+      Expected, TryFiles, FillId: string;
+      Confidence: TJSONData;
+    begin
+      if not RunPredict(FillPath(Id), Head + ', "rows": [' + string.Join(', ',
+        Rows) + ']}') then exit;
+      FillId := Item.Get('id', '');
+      TryJobCount := Server.JobSystem.Jobs.Count();
+      TryFiles := KindFiles();
+      SameCount := 0;
+      for RowPos := 0 to High(Rows) do
+      begin
+        if Saved.Nulls['confidence'] then Confidence := TJSONNull.Create
+        else Confidence := Saved.Arrays['confidence'].Items[RowPos].Clone;
+        with TJSONObject.Create(['answer', SavedCell(Saved, RowPos, TargetColumn),
+          'confidence', Confidence]) do
+        try
+          Expected := AsJSON;
+        finally
+          Free;
+        end;
+        Answer := TryAnswer(Id, Head + ', "rows": [' + Rows[RowPos] + ']}');
+        if Answer = Expected then Inc(SameCount)
+        else Check(false, 'predict-column: try answers ' + Expected + ': ' + Body);
+      end;
+      Check(SameCount = Length(Rows), Format('predict-column: try answers as fill,' +
+        ' %d of %d rows', [SameCount, Length(Rows)]));
+      Check((TryJobCount = Server.JobSystem.Jobs.Count()) and
+        (TryFiles = KindFiles()), 'predict-column: try makes no job and no output');
+      CheckRefusal(TryPath(FillId), Head + ', "rows": [' + Rows[0] + ']}',
+        '409 predictor_missing', '');
+    end;
+
+    // The text of a network with biases that lead to no finite answer. A bias
+    // stands before each ']'.
+    function HugeBiases(const Network: string): string;
+    var
+      CharPos: integer;
+      IsBias: boolean;
+    begin
+      Result := '';
+      IsBias := false;
+      for CharPos := Length(Network) downto 1 do
+      begin
+        if IsBias and (Network[CharPos] in ['[', '!', #10]) then IsBias := false;
+        if not IsBias then Result := Network[CharPos] + Result;
+        if Network[CharPos] = ']' then
+        begin
+          IsBias := true;
+          Result := '3.3e38' + Result;
+        end;
+      end;
+    end;
+
+    procedure TryChecks();
+    const
+      csTryHead = '{"columns": ["Colour", "Size"]';
+      csTryRow = csTryHead + ', "rows": [["red", "50"]]}';
+    var
+      NetworkFile, EncoderFile, Network, Encoder, Huge: string;
+      PollCount, NextNumber: integer;
+    begin
+      CheckTryLikeFill(FirstId, csTryHead + ', "decimal": ","', ['["red", "50,5"]',
+        '["blue", "12,25"]', '["", "50"]', '["red", " "]', '["", ""]',
+        '["pink", "99,9"]', '["Red", "-1e9"]'], 2);
+      CheckTryLikeFill(NumberId, '{"decimal": ",", "columns": ["Note", "Size",' +
+        ' "Caf\u00e9", "Colour"]', ['["x", "50,5", "", "blue"]',
+        '["", "12,25", "", "red"]', '["", "", "", "green"]', '["", "7", "", ""]',
+        '["", "1000000", "", "pink"]'], 2);
+      Answer := TryAnswer(NumberId, csTryRow);
+      Check((Pos('.', Answer) > 0) and (Pos('"confidence" : null', Answer) > 0) and
+        (Answer = TryAnswer(NumberId, '{"columns": ["Caf\u00e9", "Colour",' +
+        ' "Size"], "rows": [["-3.5", "red", "50"]]}')),
+        'predict-column: a sent cell of the target does not change the answer: ' +
+        Body);
+      CheckRefusal(TryPath(FirstId), csTryHead + ', "rows": []}',
+        '400 rows_invalid', 'exactly one row');
+      CheckRefusal(TryPath(FirstId), csTryHead + ', "rows": [["red", "1"],' +
+        ' ["red", "2"]]}', '400 rows_invalid', 'exactly one row');
+      CheckRefusal(TryPath(FirstId), csTryHead + '}', '400 rows_invalid', '');
+      CheckRefusal(TryPath(FirstId), csTryHead + ', "name": "a", "rows": [["red",' +
+        ' "1"]]}', '400 unknown_field', '');
+      CheckRefusal(TryPath(FirstId), '{"columns": ["Size"], "rows": [["1"]]}',
+        '400 columns_missing', '\"Colour\"');
+      CheckRefusal(TryPath(FirstId), csTryHead + ', "rows": [["red", "1,5"]]}',
+        '400 number_invalid', 'column \"Size\"');
+      CheckRefusal(TryPath('20200101-000000-000'), csTryRow, '404 unknown_output', '');
+      Check(Server.Refusal(csWebUIPredictColumnPath + '/' + FirstId + '/x/try',
+        '{}') = '404 ', 'predict-column: an address below try is 404');
+      // No job runs, so this thread may use the random numbers.
+      RestartRandSeed(5);
+      NextNumber := Random(MaxInt);
+      RestartRandSeed(5);
+      Answer := TryAnswer(FirstId, csTryRow);
+      Check((Answer <> '') and (Random(MaxInt) = NextNumber), 'predict-column:' +
+        ' try leaves the random numbers of the compute lane alone');
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csWebUIPredictColumnPath, TableBody('category'));
+      for PollCount := 1 to 200 do
+      begin
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Training round 1,', Body) > 0 then break;
+        Sleep(20);
+      end;
+      Check((Pos('Training round 1,', Body) > 0) and (Answer <> '') and
+        (TryAnswer(FirstId, csTryRow) = Answer), 'predict-column: try answers' +
+        ' while a job runs: ' + Body);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Check(Server.WaitJob(JobId, 'cancelled', 10000), 'predict-column: the job' +
+        ' beside try stops');
+      Server.Handler.Options.TestStepDelayMs := 0;
+      // Weights that overflow, with the checksum that fits them.
+      NetworkFile := Server.Store.ItemFileName(csKind, NumberId, 'nn');
+      EncoderFile := Server.Store.ItemFileName(csKind, NumberId, 'encoder.json');
+      Network := FileBytes(NetworkFile);
+      Encoder := FileBytes(EncoderFile);
+      Huge := HugeBiases(Network);
+      SaveTextFile(NetworkFile, Huge);
+      SaveTextFile(EncoderFile, StringReplace(Encoder, MD5Print(MD5String(Network)),
+        MD5Print(MD5String(Huge)), []));
+      CheckRefusal(TryPath(NumberId), csTryRow, '409 predictor_missing', '');
+      SaveTextFile(NetworkFile, Network);
+      SaveTextFile(EncoderFile, Encoder);
+    end;
+
     // The rows of RowsJSON of the category rule for the predictor: other column
     // order, one more column and no column to predict.
     function FillBody(): string;
@@ -31714,6 +31864,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Check((SavedCell(Saved, 0, 0) = '7.25') and (Saved.Arrays['filled'].AsJSON =
           '[1]') and (Abs(StrToFloatDef(SavedCell(Saved, 1, 0), 1e6) - 190) < 60),
           'predict-column: a fill keeps the filled cells: ' + Saved.AsJSON);
+      TryChecks();
       CheckRefusal(FillPath('20200101-000000-000'), FillBody(),
         '404 unknown_output', '');
       CheckRefusal(FillPath(FirstId), '{"columns": ["Colour"], "rows": [["red"]]}',
