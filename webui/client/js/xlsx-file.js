@@ -229,6 +229,7 @@
   var BUILT_IN_KINDS = { 14: 'date', 15: 'date', 16: 'date', 17: 'date', 18: 'time', 19: 'time', 20: 'time', 21: 'time', 22: 'both', 45: 'time', 47: 'time',
     27: 'date', 28: 'date', 29: 'date', 30: 'date', 31: 'date', 32: 'time', 33: 'time', 34: 'date', 35: 'date', 36: 'date',
     50: 'date', 51: 'date', 52: 'date', 53: 'date', 54: 'date', 55: 'date', 56: 'date', 57: 'date', 58: 'date' };
+  var PLAIN_FORMAT = { dateKind: '', leastDigits: 0 };
   // 9999-12-31, the last day Excel can show.
   var MAX_DATE_NUMBER = 2958465;
   var DAYS_1904 = 1462;
@@ -258,7 +259,14 @@
     return kind === 'date' ? iso.slice(0, 10) : kind === 'time' ? iso.slice(11, 19) : iso.slice(0, 19).replace('T', ' ');
   }
 
-  function numberText(text, kind, is1904) {
+  // format: one of readFormats. A code such as 01234 shows its first zeros only through its format.
+  function numberText(text, format, is1904) {
+    var written = plainNumberText(text, format.dateKind, is1904);
+    return format.leastDigits && /^-?\d+$/.test(written)
+      ? written.replace(/\d+/, function (digits) { return digits.padStart(format.leastDigits, '0'); }) : written;
+  }
+
+  function plainNumberText(text, kind, is1904) {
     var number = Number(text);
     if (!text.trim() || !isFinite(number)) {
       return text.trim();
@@ -307,7 +315,7 @@
     var parts = null;
     var sharedByteCount = 0;    // unpacked, apart from the sheets
     var is1904 = false;
-    var sharedParts = null;     // the promise of {strings, kinds, the date kind of each cell style}
+    var sharedParts = null;     // the promise of {strings, formats, those of readFormats}
 
     async function scanPart(name, isSheet, onStart, onText, onEnd) {
       var part = await unpack(bytes, parts.get(name), Math.min(MAX_PART_BYTES, MAX_TOGETHER_BYTES - sharedByteCount));
@@ -353,24 +361,30 @@
       return strings;
     }
 
-    async function readDateKinds(partName) {
+    // {dateKind, leastDigits} of each cell style; leastDigits is 5 for the number format 00000, 0 for every other kind.
+    async function readFormats(partName) {
       var kindById = Object.assign({}, BUILT_IN_KINDS);
+      var leastDigitsById = {};
       var formatIds = [];
       await scanPart(partName, false, function (name, parent, text) {
         if (name === 'numFmt' && parent === 'numFmts') {
           var format = attributesOf(text);
-          kindById[format.numFmtId] = dateKindOf(format.formatCode || '');
+          var code = format.formatCode || '';
+          kindById[format.numFmtId] = dateKindOf(code);
+          leastDigitsById[format.numFmtId] = /^00+$/.test(code) ? code.length : 0;
         } else if (name === 'xf' && parent === 'cellXfs') {
           formatIds.push(attributesOf(text).numFmtId);
         }
       }, nothing, nothing);
-      return formatIds.map(function (id) { return kindById[id] || ''; });
+      return formatIds.map(function (id) {
+        return { dateKind: kindById[id] || '', leastDigits: leastDigitsById[id] || 0 };
+      });
     }
 
     async function readShared(relations) {
       var stringsName = nameByType(relations, 'sharedStrings');
       var stylesName = nameByType(relations, 'styles');
-      return { strings: stringsName ? await readStrings(stringsName) : [], kinds: stylesName ? await readDateKinds(stylesName) : [] };
+      return { strings: stringsName ? await readStrings(stringsName) : [], formats: stylesName ? await readFormats(stylesName) : [] };
     }
 
     async function readRows(partName, shared) {
@@ -387,6 +401,7 @@
       var width = 0;
 
       function cellText() {
+        var format = shared.formats[cell.s || 0] || PLAIN_FORMAT;
         switch (cell.t) {
           case 's':
             check(text === '' || shared.strings[Number(text)] !== undefined);
@@ -399,9 +414,9 @@
           case 'e':
             return text;
           case 'd':
-            return isoDateText(text, shared.kinds[cell.s || 0]);
+            return isoDateText(text, format.dateKind);
           default:
-            return numberText(text, shared.kinds[cell.s || 0], is1904);
+            return numberText(text, format, is1904);
         }
       }
 

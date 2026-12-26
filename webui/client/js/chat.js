@@ -6006,6 +6006,7 @@
       renderListOfNewDay();
     });
     document.addEventListener('visibilitychange', renderListOfNewDay);
+    webui.guardOpeningPanel(byId('chat-sidebar'));
     wireSettings();
     wireAttachments();
     wireBackup();

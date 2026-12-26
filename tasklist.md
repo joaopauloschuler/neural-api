@@ -1985,8 +1985,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       models (Qwen, SmolLM2, TinyLlama; not Gemma 4) are uploaded part by part (`TChatEngine.LoadsNNInParts`) and
       Qwen3.5 0.8B peaked at 1.55 GB, so `size_bytes`, and the 9.5 GB of Qwen2.5 0.5B measured before that, are too high.
       Remedy: give the page the graphics card state, and use twice the size only for the CPU.
-- [ ] Excel files (`webui/client/js/xlsx-file.js`): a number that shows leading zeros only through its cell format (01234)
-      is read as 1234.
 - [ ] Find Duplicates and the other table screens drop completely empty lines of a CSV file without a message.
 - [ ] Predict a Column (`webui/server/uwebuipredictcolumn.pas`): parsing a 16 MB body of millions of empty arrays takes
       the server to about 940 MB before the refusal.
@@ -2054,9 +2052,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.
-- [ ] Browser Back leaves an open question (`confirmAction`,
-      `webui/client/js/webui.js`) over the next screen; the focus is lost after
-      the answer.
 - [ ] After a question over another dialog (Correct text), Tab can leave that
       dialog for the page behind it: Bootstrap removes the focus trap of both
       when the question closes (`confirmAction`, `webui/client/js/webui.js`).
@@ -2086,10 +2081,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `webui/client/js/taskscreen.js`). Read in the code.
 - [ ] Studio Variations: when the server finds nothing to vary, the button is
       disabled and the keyboard focus is lost (`webui/client/studio/variations.js`).
-- [ ] A double click on **Activity** or a settings button hides the panel while
-      it opens; the panel then does not take the focus the next time it opens,
-      so Escape does not close it (Bootstrap leaves its focus trap on;
-      `startScreensPanel`, `webui/client/js/webui.js`, waits for the opening).
 - [ ] "Free up space…" at a disk warning also shows when the only other model
       is downloading; the dialog then has nothing to tick (`hasModels`,
       `webui/client/js/checkpoints-space.js`).

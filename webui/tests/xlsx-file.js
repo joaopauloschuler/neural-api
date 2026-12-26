@@ -75,6 +75,10 @@ async function checkCells(page) {
     [0.25, 'h:mm AM/PM', '06:00:00'], [0.25, 'mm:ss.0', '06:00:00'], [1.25, '[h]:mm:ss', '1.25'], [1.25, '[mm]:ss', '1.25'], [5, '0 "days"', '5'],
     [5, '0\\ \\d', '5'], [5, '[Red]0.00', '5'], [5, '_-* #,##0.00_-;_-@_-', '5'], [5, '0.00E+00', '5'], [5, 'General', '5'], [45322, 'mmmm', '2024-01-31'],
     [1, 14, '1900-01-01'], [59, 14, '1900-02-28'], [61, 14, '1900-03-01'], [-1, 14, '-1'], [3000000, 14, '3000000'], [45321.999999, 22, '2024-01-31 00:00:00']];
+  // Codes with leading zeros.
+  dates.push([1234, '00000', '01234'], [-1234, '00000', '-01234'], [0, '00000', '00000'], [123456, '00000', '123456'], [7, '00', '07'], ['1.2E3', '00000', '01200'],
+    ['12345678901234567890', '0000000000000000000000', '0012345678901234567890'], [12.5, '00000', '12.5'], [5, '0', '5'], [5, '0.00', '5'],
+    [1234, '#,##0', '1234'], [1234, '00000;-00000', '1234']);
   const custom = dates.filter((date) => typeof date[1] === 'string').map((date) => date[1]);
   const idOf = (format) => typeof format === 'number' ? format : 164 + custom.indexOf(format);
   const styles = '<numFmts>' + custom.map((format) => `<numFmt numFmtId="${idOf(format)}" formatCode="${format.replace(/"/g, '&quot;')}"/>`).join('') +
@@ -131,6 +135,8 @@ async function checkRefusals(page) {
     ['many cells', oneSheet('<row>' + '<c><v>1</v></c>'.repeat(1000) + '</row>' + ('<row>' + '<c><v>1</v></c>'.repeat(1000) + '</row>').repeat(1000)), TOO_LARGE],
     ['far cells', oneSheet('<row><c r="XFD1"><v>1</v></c></row>' + '<row><c><v>1</v></c></row>'.repeat(5000)), TOO_LARGE],
     ['one long text in many cells', oneSheet('<row>' + '<c t="s"><v>0</v></c>'.repeat(200) + '</row>', { strings: `<si><t>${'x'.repeat(1048576)}</t></si>` }), TOO_LARGE],
+    ['many long codes', oneSheet(('<row>' + '<c><v>1</v></c>'.repeat(1000) + '</row>').repeat(20),
+      { styles: `<numFmts><numFmt numFmtId="164" formatCode="${'0'.repeat(8000)}"/></numFmts><cellXfs><xf numFmtId="164"/></cellXfs>` }), TOO_LARGE],
     ['no result', oneSheet('<row><c><v>1</v></c><c><f>A1+1</f><v/></c></row>'), NO_RESULTS],
     ['no text', oneSheet('<row><c t="inlineStr"><is><t> </t></is></c></row>'), 'This file is empty. Choose another file.'],
     ['large file', Buffer.alloc(20 * 1024 * 1024 + 1), 'This file is larger than 20 MB. Split it into smaller files.']

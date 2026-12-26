@@ -653,9 +653,9 @@
   }
 
   // The shared confirm dialog: resolves true when the user presses the accept button,
-  // 'other' for the button options.otherLabel adds. Focus goes back unless the caller moved it.
+  // 'other' for the button options.otherLabel adds. A change of the screen answers false.
   function confirmAction(options) {
-    var openerElement = document.activeElement;
+    var openerElement = document.activeElement || document.body;
     var dialogElement = byId('confirm-dialog');
     var acceptButton = byId('confirm-dialog-accept');
     var otherButton = byId('confirm-dialog-other');
@@ -669,6 +669,8 @@
     return new Promise(function (resolve) {
       var answer = false;
       var isShown = false;
+      var isScreenChanged = false;
+      var isWithdrawn = false;    // by a change of the screen before an answer
       // Bootstrap ignores hide() while the dialog still fades in.
       function onShown() {
         isShown = true;
@@ -676,12 +678,38 @@
         if (!dialogElement.contains(document.activeElement)) {
           dialogElement.focus();
         }
-        if (answer) {
+        if (answer || isWithdrawn) {
           dialog.hide();
+        }
+      }
+      function onRoute(event) {
+        if (event.detail.isScreenChange) {
+          isScreenChanged = true;
+          isWithdrawn = !answer;
+          if (isShown) {
+            dialog.hide();
+          }
+        }
+      }
+      // Gives the focus back unless the caller moved it.
+      function restoreFocus() {
+        var focused = document.activeElement;
+        if (focused && focused !== document.body && !dialogElement.contains(focused) && focused !== openerElement) {
+          return;
+        }
+        if (openerElement !== document.body && openerElement.getClientRects().length > 0) {
+          // Nothing happens while it is disabled: the caller, at work, gives it the focus later.
+          openerElement.focus();
+        } else if ((isScreenChanged || openerElement !== document.body) &&
+            !document.querySelector('[aria-modal="true"], dialog[open]')) {
+          document.querySelector('[data-screen]:not([hidden]) h1').focus({ preventScroll: true });
         }
       }
       function answerWith(value) {
         return function () {
+          if (isWithdrawn) {
+            return;
+          }
           answer = value;
           if (isShown) {
             dialog.hide();
@@ -695,21 +723,16 @@
         otherButton.removeEventListener('click', onOther);
         dialogElement.removeEventListener('shown.bs.modal', onShown);
         dialogElement.removeEventListener('hidden.bs.modal', onHidden);
+        document.removeEventListener('webui:route', onRoute);
         resolve(answer);
         // After the callers' then-handlers, which may focus something else.
-        window.setTimeout(function () {
-          var focused = document.activeElement;
-          var isUnmoved = !focused || focused === document.body || dialogElement.contains(focused) || focused === openerElement;
-          if (isUnmoved && openerElement && openerElement.isConnected && openerElement !== document.body &&
-              !openerElement.disabled && typeof openerElement.focus === 'function') {
-            openerElement.focus();
-          }
-        }, 0);
+        window.setTimeout(restoreFocus, 0);
       }
       acceptButton.addEventListener('click', onAccept);
       otherButton.addEventListener('click', onOther);
       dialogElement.addEventListener('shown.bs.modal', onShown);
       dialogElement.addEventListener('hidden.bs.modal', onHidden);
+      document.addEventListener('webui:route', onRoute);
       dialog.show();
     });
   }
@@ -2168,6 +2191,40 @@
     }, { once: true });
   }
 
+  // A side panel closed while it opens (a double click, Escape) closes once it is open: Bootstrap would
+  // otherwise leave its focus trap on, and the panel would not take the focus the next time.
+  function guardOpeningPanel(panel) {
+    var opener = null;
+    function hide() {
+      window.bootstrap.Offcanvas.getOrCreateInstance(panel).hide();
+    }
+    function onOpenerKey(event) {
+      if (event.key === 'Escape') {
+        hide();
+      }
+    }
+    panel.addEventListener('hide.bs.offcanvas', function (event) {
+      if (panel.classList.contains('showing')) {
+        event.preventDefault();
+        panel.addEventListener('shown.bs.offcanvas', hide, { once: true });
+      }
+    });
+    // The opener keeps the focus until the panel is open, so the panel misses an early Escape.
+    panel.addEventListener('show.bs.offcanvas', function (event) {
+      opener = event.relatedTarget;
+      if (opener) {
+        opener.addEventListener('keydown', onOpenerKey);
+      }
+    });
+    panel.addEventListener('shown.bs.offcanvas', function () {
+      if (opener) {
+        opener.removeEventListener('keydown', onOpenerKey);
+      }
+    });
+  }
+
+  webui.guardOpeningPanel = guardOpeningPanel;
+
   // Before an address is opened from Activity or a notification.
   function closeActivity() {
     if (isJobsPanelOpen) {
@@ -2205,23 +2262,7 @@
 
   function startScreensPanel() {
     var panel = byId('screens-panel');
-    function hide() {
-      window.bootstrap.Offcanvas.getOrCreateInstance(panel).hide();
-    }
-    // Close, Escape or a second tap on "All" (it meets the backdrop) while the panel opens:
-    // hidden now, the panel would not take the focus the next time it opens.
-    panel.addEventListener('hide.bs.offcanvas', function (event) {
-      if (panel.classList.contains('showing')) {
-        event.preventDefault();
-        panel.addEventListener('shown.bs.offcanvas', hide, { once: true });
-      }
-    });
-    // "All" keeps the focus until the panel is open, so the panel misses an early Escape.
-    byId('screens-open').addEventListener('keydown', function (event) {
-      if (event.key === 'Escape') {
-        hide();
-      }
-    });
+    guardOpeningPanel(panel);
     panel.addEventListener('hidden.bs.offcanvas', function () {
       isScreensPanelClosing = false;
     });
@@ -2496,6 +2537,7 @@
     byId('jobs-clear-recent').addEventListener('click', function () {
       jobsStore.clearRecent();
     });
+    guardOpeningPanel(byId('jobs-panel'));
     byId('jobs-panel').addEventListener('show.bs.offcanvas', function () {
       isJobsPanelOpen = true;
       renderActivity();

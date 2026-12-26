@@ -88,7 +88,8 @@ scripts loaded after it.
 | `webui.formatSettingValue(value, offValue)`, `webui.readNumberBox(box, isInteger)`, `webui.numberBoxReason(box, isInteger, where, emptyMeaning)` | Placeholder text of a model default ("0.7", "0 (off)" when it equals `offValue`); an "empty means the model's default" text box (`type="text"`, `inputmode="decimal"` or `"numeric"` for whole numbers, range in `data-min` / `data-max`) as `{value, isValid}`: one rule for every box, an optional sign and digits with at most one "." or one "," as the decimal mark ("1,5" is 1.5; a whole-number box refuses a decimal mark); anything else is invalid, not empty, and gets `is-invalid`; `value` is `null` when the box is empty or invalid; the plain reason for an invalid box from its label and range ("Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."; `emptyMeaning` replaces "the model's default"). Chat's settings, Speed and memory and the Advanced boxes and seed boxes of Music and Image use them; each disables its submit button with that reason |
 | `webui.tooLongReason(subject, charCount, limit, advice)` | "The description has 1,001 characters; the limit is 1,000. Shorten it." (Music and Image) |
 | `webui.defaultedSlider(slider, onInput, preservePrecision)` | `.setDefault(v)` moves the slider until the user moves it or `.setChosen(v)` restores a value. Speak, Music and Synth Sound pass `true` for `preservePrecision`. If the browser rounds the value to a step, the helper sets `step="any"` until the next slider input. |
-| `webui.confirm({title, text, acceptLabel, cancelLabel, otherLabel})` | Shared confirm dialog; resolves `true` on accept (`'other'` for the third button `otherLabel` adds, `#confirm-dialog-other`), once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). Then the focus goes back to the element that had it before, when it is still in the page and the caller did not move the focus |
+| `webui.confirm({title, text, acceptLabel, cancelLabel, otherLabel})` | Shared confirm dialog; resolves `true` on accept (`'other'` for the third button `otherLabel` adds, `#confirm-dialog-other`), once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). A change of the screen before an answer closes it and resolves `false`; another part of the same screen keeps it. Then, unless the caller moved the focus, it goes back to the element that had it before, or, when that is hidden or gone and no other dialog is open, to the `h1` of the shown screen |
+| `webui.guardOpeningPanel(panel)` | A side panel that is closed while it opens (a double click, Escape while its button still has the focus) closes once it is open, so that it takes the focus the next time. Used by **All screens**, Activity, the settings panel and the conversation sidebar |
 | `webui.openScreen(screenName, onShown)` | Opens a screen by its hash and calls `onShown` once `webui-shell.js` has focused the heading, so that `onShown` can put the focus elsewhere; at once when the screen is open already |
 | `webui.announce(text)` | Sentence for `#job-announcer`; sentences that come within its 50 ms wait are read together, in order (a classify result and the end of the training it waited for arrive in one poll); while the tab is hidden they wait until it shows |
 | `webui.askBeforeUnload(isNeeded)` | The browser asks before the page closes or reloads while any registered `isNeeded()` is true; a route change never asks |
@@ -198,8 +199,7 @@ beside **All** and the scroll buttons and brings the active screen into view.
 links and the screens without one, except a screen with `data-parent-screen`: it is opened from that
 screen, whose links are the current ones while it shows. `closeScreensPanel()` in `webui.js` closes
 it on `webui:route`, on a click on the address already open and at 992 px,
-then focuses the shown screen's `h1`. A close asked for while the panel opens
-waits until it is open. `revealTask()` keeps
+then focuses the shown screen's `h1`. `revealTask()` keeps
 the selected Models task or Datasets type visible on route changes, focus,
 selection and changes to the label widths.
 
@@ -1750,7 +1750,7 @@ Find Duplicates sends its `columns` and `rows` with `column()`, the place of the
 - **Limits**: 64 MB unpacked per part, 100 MB for the shared parts and one sheet, 1,000,000 filled cells with 100 million characters, 20,000,000 cells for
   the filled rows times the width. The unpacked bytes are counted; the size that the file states is not used.
 - **XML**: `scan` goes through the text of a part, compares names without their prefix, refuses `<!DOCTYPE` and lets the page react every 40 ms.
-- **Cells**: whole numbers with every digit, others with 15 digits and a decimal point; `TRUE`, `FALSE`; errors such as `#N/A`; the stored result of a formula; a sheet
+- **Cells**: whole numbers with every digit, and with the leading zeros of a number format of zeros only (`01234` for 1234 under `00000`), others with 15 digits and a decimal point; `TRUE`, `FALSE`; errors such as `#N/A`; the stored result of a formula; a sheet
   with a formula without one is refused, because its cells would look empty. The number format of the style (`dateKindOf`) decides whether a number is written as `2024-01-31`, `2024-01-31 14:05:00` or
   `14:05:00`, so every date of a column looks the same. Elapsed time (`[h]:mm`) stays a number of days.
 - **Refusals** are the sentences at the top of the script; any other error means a damaged file.

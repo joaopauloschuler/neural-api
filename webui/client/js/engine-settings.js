@@ -228,6 +228,7 @@
       webui.setTextIfChanged(invalidText, '');
       send(defaults);
     });
+    webui.guardOpeningPanel(panel);
     // The trigger names the scope: Chat's button the whole panel, Music's and
     // Image's link only this section.
     panel.addEventListener('show.bs.offcanvas', function (event) {
