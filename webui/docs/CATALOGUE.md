@@ -323,6 +323,12 @@ entry pins the commit `82a37760796d32b1411fe092ab5d4e227313294b`; its `pytorch_m
 has 989,820,849 bytes and the SHA-256
 `d6638651a5526cc2ede56f2b5104d6851b0755816d220e5e046870430180c767`.
 
+`all-minilm-l6-v2` (Search by Meaning) comes from
+`sentence-transformers/all-MiniLM-L6-v2`, whose page states the Apache 2.0 licence. The
+entry pins the commit `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`; its `model.safetensors`
+has 90,868,376 bytes and the SHA-256
+`53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db`.
+
 The `opus-mt-*` entries (Translate) come from `Helsinki-NLP/opus-mt-*`. The page of
 `opus-mt-en-de` states CC BY 4.0, so its `licence` sentence names the authors; the pages of
 the others state Apache 2.0. The pinned commits are in the catalogue file. The SHA-256 of
@@ -408,6 +414,7 @@ for memory. Where the numbers come from:
 | `retinaface-mobilenet0.25` | 1250000000 | The server's peak RSS (VmHWM) while it finds faces in photos of up to 2048 × 2048, the load included: 1,166,108 KiB, 1.19 GB (AVX2, CPU). The 1280 × 1280 net takes most of it; a picture of at most 640 pixels a side does not need it and stays at 231,852 KiB |
 | `blip-image-captioning-base` | 2450000000 | The server's peak RSS (VmHWM) while it describes a 2048 × 2048 photo, the load included: 2,387,016 KiB, 2.44 GB (AVX2, CPU); 2,340,992 KiB for a 941 × 518 photo. Every picture is resized to the model's 384 × 384 input |
 | `opus-mt-*` | 950000000 | The server's peak RSS (VmHWM) while it translates sentences of up to 235 tokens with Spanish to English, then English to German, the loads included: 885,000 KiB, 0.91 GB (AVX2, CPU). Short sentences stay near 0.75 GB |
+| `all-minilm-l6-v2` | 620000000 | The server's peak RSS while it searches, the load included: 574 MB (AVX2, CPU) |
 | `musicgen-small` | 19700000000 | The server's peak RSS (VmHWM) for one 8 s clip at the page defaults (conditions below) |
 | `qwen3-0.6b` | 7200000000 | 7.13 GB, at the default context of 32768 tokens (conditions below) |
 | `qwen3.5-0.8b`, `qwen3.5-4b` | 2300000000, 6600000000 | 2.23 and 6.55 GB (conditions below) |

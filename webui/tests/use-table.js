@@ -1,5 +1,5 @@
 /*
- * use-table.js -- checks in a browser that a table chosen on Home opens in each of the eight table screens without starting a
+ * use-table.js -- checks in a browser that a table chosen on Home opens in each of the nine table screens without starting a
  * job, how Home tells the kinds of files apart, that a picture and a sound open in their screens, that a busy screen keeps its
  * own file, and that an open panel for another file does not take the table. Then "Use in…" on table results: its screens, the
  * cells that arrive with ticks and corrections, a table that is not on the server, and what it refuses. Run:
@@ -21,6 +21,7 @@ const TOOLS = {
   'Sort Texts': { screen: 'sort-texts', jobKind: 'sort_texts' },
   'Label Texts': { screen: 'label-texts', jobKind: 'text_labels' },
   'Make a Table': { screen: 'text-table', jobKind: 'text_table' },
+  'Search by Meaning': { screen: 'search-texts', jobKind: 'text_search' },
   'Predict a Column': { screen: 'predict-column', jobKind: 'column_prediction' },
   Forecast: { screen: 'forecast', jobKind: 'forecast' },
   'Find Duplicates': { screen: 'find-duplicates', jobKind: 'find_duplicates' },

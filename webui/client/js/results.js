@@ -35,6 +35,7 @@
     sort_texts: { name: 'Sort Texts', icon: 'sort-texts' },
     text_labels: { name: 'Label Texts from Examples', icon: 'label-texts' },
     text_table: { name: 'Make a Table', icon: 'text-table' },
+    text_search: { name: 'Search by Meaning', icon: 'search-texts' },
     column_prediction: { name: 'Predict a Column', icon: 'predict-column' },
     forecast: { name: 'Forecast a Column', icon: 'forecast' },
     find_duplicates: { name: 'Find Duplicates', icon: 'find-duplicates' },

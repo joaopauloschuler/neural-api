@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Similar Photos, Check a Sound, Set the loudness, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Similar Photos, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -44,6 +44,7 @@ folder.
   - [Excel files](#excel-files)
   - [Excel files written](#excel-files-written)
 - [Make a Table from Texts](#make-a-table-from-texts)
+- [Search by Meaning](#search-by-meaning)
 - [Predict a Column](#predict-a-column)
   - [CSV tables](#csv-tables)
   - [Typed table](#typed-table)
@@ -224,12 +225,12 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#similar-photos/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#similar-photos/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
 `#checkpoints/<task>` opens Models with `chat`, `speech`, `music`, `image`,
-`upscale`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `transcribe`, `translate` or `classify` selected. Entering a task
+`upscale`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `transcribe`, `translate`, `search` or `classify` selected. Entering a task
 from another screen clears the search. `#checkpoints/<task>/<id>` and
 `#checkpoints/all/<id>` also open the model’s pane. `#checkpoints/add`
 opens **Add a chat model** over the current list. Other sub-paths open All.
@@ -1596,7 +1597,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows and Find Similar Photos use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Similar Photos and Search by Meaning use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1759,7 +1760,7 @@ is the submit reason about the texts. The owner calls `update()` once at the sta
 
 With "Keep the other columns" (`#<prefix>-keep-columns`, for a table of 2 or more columns) `source()` is the whole file, without empty columns at its end, as
 [`API.md`](API.md#source-of-a-list) describes it, else `null`; its cells are not trimmed. `problem(limits)` then also has the limits of the source.
-Find Duplicates sends its `columns` and `rows` with `column()`, the place of the column with the texts, and `columnName()`; `fileName()` is '' for typed texts.
+Find Duplicates and Search by Meaning send its `columns` and `rows` with `column()`, the place of the column with the texts, and `columnName()`; `fileName()` is '' for typed texts.
 
 ### Excel files
 
@@ -1809,6 +1810,7 @@ entries.
 table. The options are described at `create`.
 
 - **Limits** come from `GET <path>` when the screen first shows; `problem(limits)` gives the submit reason.
+- **Screen state**: `generating` during a job, else that of the option `idleState()`, or `ready` without it.
 - **Start**: `send(request)` posts what `request()` promises and promises whether the program took it. `sizedRequest` makes such
   a request and refuses a body above the limit of the route.
 - **Job**: `newestJob` follows the newest `jobKind` job of `webui.jobs`, so a reload and another tab show it too.
@@ -1866,6 +1868,16 @@ It is not the shared task screen, because a stopped or failed job also has an ou
   page has (`addOnlyHere`), so they can still be saved as a file.
 - `cellValue` gives the user's value, else the model's; the table and the saved files use it. `webui.cellEdit.numberText` writes a
   number without an exponent.
+
+## Search by Meaning
+
+`client/js/search-texts.js` ([`DESIGN.md`](../DESIGN.md) "Search by Meaning", [`API.md`](API.md#search-by-meaning)) has a
+[text list](#text-list) and the question on the [table job](#table-job), and draws the results.
+
+- The download panel is that of `checkpoints.js` (`attachPanel('search')`). `idleState` gives the availability of the model, so the
+  table job does not hide the panel. The results also show without a model.
+- Every search sends the whole list again; the server computes only the question when the list is the last one.
+- `savedRows` puts the rank and the score before the columns of the file and the closest passage behind them.
 
 ## Predict a Column
 

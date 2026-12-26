@@ -102,6 +102,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   text, number, yes or no, or one of your choices, for example the product and the price of each message. The rows appear
   while it works; save the table as a CSV or Excel file. The answers are guesses, so check them. You can correct each cell and use the columns again;
   the tables stay on the server, as those of Sort Texts do.
+- **Search by Meaning**: type a question and get the texts of a list, or of a CSV or Excel (.xlsx) file (up to 20,000), that are closest in
+  meaning, also when they use other words. It searches English texts with all-MiniLM-L6-v2 (a 91 MB download). Each of the best
+  100 texts has a score from 0 to 100 and its closest passage; the best one can still be wrong, or the list may have no answer. A second
+  question about the same list takes about a second. Save the results as CSV or Excel; they stay on the server, as the tables of Sort Texts do.
 - **Predict a Column**: a small network learns from the rows of a CSV or Excel (.xlsx) file (50 to 20,000) whose cell of one column is
   filled, then fills the empty cells: a number, or one of up to 50 categories. It says how often it was right on rows it
   had not seen, next to always giving the same answer, and says so when it is no better. The predictions are guesses, so check them. Save the
