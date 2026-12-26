@@ -1,6 +1,6 @@
 /*
- * predict-column.js -- the Predict a Column screen (no model from Models): a CSV or Excel file read in the page (csv-table.js), the
- * types of its columns, the column to predict, and a job that trains a small network on the table and fills the empty
+ * predict-column.js -- the Predict a Column screen (no model from Models): a CSV or Excel file with the types of
+ * its columns (typed-table.js), the column to predict, and a job that trains a small network on the table and fills the empty
  * cells (POST /api/predict-column, <id>/fill for another file, <id>/try for typed values). webui.tableJob follows the job
  * and shows the saved tables. All texts of the file are inserted as text. See docs/CLIENT.md "Predict a Column".
  */
@@ -17,6 +17,7 @@
   var wireFileInput = csvTable.wireFileInput;
   var renderDecimal = csvTable.renderDecimal;
   var addCell = csvTable.addCell;
+  var typedTable = webui.typedTable;
   var predictionText = webui.predictionText;
   var percentOf = predictionText.percentOf;
   var scoreText = predictionText.scoreText;
@@ -24,20 +25,13 @@
 
   var PATH = '/api/predict-column';
   var SHOWN_ROWS = 200;
-  var EXAMPLES = 3;
   var MAX_TRIES = 20;
   // The predictor cuts a number off so many times scale from mean.
   var MAX_SCALES = 10;
   var EMPTY_CELL = '–';
   var GUESS_TEXT = 'Predictions are guesses. Check them before you use them.';
-  var DEFAULT_LIMITS = { max_columns: 50, max_values: 50 };   // until GET /api/predict-column is answered
 
-  var screen = byId('screen-predict-column');
-  var fileInput = byId('predict-column-file');
-  var headerBox = byId('predict-column-header');
-  var markSelect = byId('predict-column-decimal');
   var targetSelect = byId('predict-column-target');
-  var columnList = byId('predict-column-columns');
   var resultBox = byId('predict-column-box');
   var showButton = byId('predict-column-show');
   var fillButton = byId('predict-column-fill-choose');
@@ -45,26 +39,30 @@
   var fillPanel = byId('predict-column-fill');
   var fillMarkSelect = byId('predict-column-fill-decimal');
   var fillSubmit = byId('predict-column-fill-submit');
-  var sheetSelect = byId('predict-column-sheet');
   var fillSheetSelect = byId('predict-column-fill-sheet');
   var tryButton = byId('predict-column-try-open');
   var tryPanel = byId('predict-column-try');
   var trySubmit = byId('predict-column-try-submit');
   var tryRowInput = byId('predict-column-try-row');
 
-  // The chosen file of webui.textList.readFile, its table (csvTable.create), decimal (csvTable.decimalOf), mark,
-  // columns (csvTable.describeColumn), userTypes by column position, target and longCell; null without one.
-  var chosen = null;
+  var trainingTarget = 0;     // the position of the column to predict
+  var isTargetByUser = false;
   // The file for the predictor of a saved table: {output, file, name, table, positions of its number columns, decimal, mark}.
   var fill = null;
-  var fileSerial = 0;         // a file read before the last choice is dropped
-  var fillSerial = 0;
-  var isReading = false;      // the file of the form
+  var fillSerial = 0;         // a file read before the last choice is dropped
   var isReadingFill = false;
   var shownOutput = null;     // of the drawn table
   // The values to try with the predictor of the drawn table: {output, table, encoder of encoder_url, null until it is read,
   // fields of createField, tries, newest first: {answer, confidence, cells, notedFields}, isReading, isSending}.
   var trying = null;
+
+  var trainingTable = typedTable.create('predict-column', {
+    limits: function () { return job.limits(); },
+    onReading: function () { job.renderForm(); },
+    onTable: takeColumns,
+    markedColumnNote: function (columnPos) { return columnPos === trainingTarget ? 'This column is predicted' : ''; },
+    onChange: renderTarget
+  });
 
   var job = webui.tableJob.create('predict-column', {
     jobKind: 'column_prediction',
@@ -77,12 +75,7 @@
       headingBefore: 'Table with predictions from before'
     },
     problem: formProblem,
-    onLimits: function () {
-      if (chosen) {
-        describeColumns();
-        renderChoice();
-      }
-    },
+    onLimits: trainingTable.applyLimits,
     request: trainingRequest,
     hasRows: function (shownJob) { return Boolean(shownJob.result && shownJob.result.output); },
     stoppedText: function () { return 'Stopped. Nothing was kept.'; },
@@ -108,97 +101,33 @@
     }
   });
 
+  // {} until they are read.
   function limits() {
-    return job.limits() || DEFAULT_LIMITS;
+    return job.limits() || {};
   }
 
-  // ---------------------------------------------------------------- the file and its columns
-
-  function typeOf(columnPos) {
-    return chosen.userTypes[columnPos] || chosen.columns[columnPos].type;
-  }
+  // ---------------------------------------------------------------- the column to predict
 
   // Of the columns in use the one with the most empty cells; when none has one, the last.
   function likelyTarget() {
-    var used = chosen.columns.map(function (unused, columnPos) { return columnPos; }).filter(function (columnPos) {
-      return chosen.columns[columnPos].type !== 'ignore';
+    var columns = trainingTable.columns();
+    var used = columns.map(function (unused, columnPos) { return columnPos; }).filter(function (columnPos) {
+      return columns[columnPos].type !== 'ignore';
     });
-    var mostEmpty = Math.max.apply(null, used.map(function (columnPos) { return chosen.columns[columnPos].emptyCount; }).concat(0));
+    var mostEmpty = Math.max.apply(null, used.map(function (columnPos) { return columns[columnPos].emptyCount; }).concat(0));
     return used.length === 0 ? 0 : mostEmpty === 0 ? used[used.length - 1] : used.find(function (columnPos) {
-      return chosen.columns[columnPos].emptyCount === mostEmpty;
+      return columns[columnPos].emptyCount === mostEmpty;
     });
   }
 
-  function describeColumns() {
-    chosen.columns = chosen.table.names.map(function (unused, columnPos) {
-      return csvTable.describeColumn(chosen.table, columnPos, chosen.mark, limits().max_values);
-    });
-  }
-
-  // The first cell longer than the server takes, {row, column}, or null; a column that is left out counts too.
-  function longCellOf(table, maxChars) {
-    for (var rowPos = 0; rowPos < table.rows.length; rowPos++) {
-      var columnPos = table.rows[rowPos].findIndex(function (cell) {
-        return cell.length > maxChars && webui.textList.charCount(cell) > maxChars;
-      });
-      if (columnPos >= 0) {
-        return { row: rowPos, column: columnPos };
-      }
+  function takeColumns(isNewFile) {
+    isTargetByUser = isTargetByUser && !isNewFile;
+    if (!isTargetByUser) {
+      trainingTarget = likelyTarget();
     }
-    return null;
-  }
-
-  // Reads the table again after a new file or a change of "The first line has the column names".
-  function readTable() {
-    var allColumns = Array.from({ length: chosen.columnCount }, function (unused, columnPos) { return columnPos; });
-    chosen.table = csvTable.create(chosen, headerBox.checked);
-    chosen.decimal = csvTable.decimalOf(chosen.table, allColumns, chosen);
-    chosen.mark = chosen.userMark || chosen.decimal.mark;
-    describeColumns();
-    if (!chosen.isTargetByUser) {
-      chosen.target = likelyTarget();
-    }
-    drawColumns();
-    renderChoice();
-  }
-
-  function columnPart(row, name) {
-    return row.querySelector('[data-part="' + name + '"]');
-  }
-
-  function drawColumns() {
-    var names = chosen.table.names;
-    targetSelect.replaceChildren.apply(targetSelect, names.map(function (name, columnPos) {
+    targetSelect.replaceChildren.apply(targetSelect, trainingTable.table().names.map(function (name, columnPos) {
       return new Option(excerpt(name, 60), columnPos);
     }));
-    columnList.replaceChildren.apply(columnList, names.map(function (name, columnPos) {
-      var row = webui.cloneTemplate('tpl-predict-column');
-      var typeSelect = columnPart(row, 'type');
-      columnPart(row, 'name').textContent = name;
-      typeSelect.setAttribute('aria-label', 'Type of the column ' + name);
-      typeSelect.addEventListener('change', function () {
-        chosen.userTypes[columnPos] = typeSelect.value;
-        renderChoice();
-      });
-      return row;
-    }));
-  }
-
-  function columnNote(columnPos) {
-    var column = chosen.columns[columnPos];
-    return [columnPos === chosen.target ? 'This column is predicted' : column.note,
-      column.emptyCount > 0 && column.cells.length > 0 ? count(column.emptyCount, 'empty cell') : ''].filter(Boolean).join(' · ');
-  }
-
-  function renderColumns() {
-    Array.from(columnList.children).forEach(function (row, columnPos) {
-      row.classList.toggle('is-target', columnPos === chosen.target);
-      columnPart(row, 'type').value = typeOf(columnPos);
-      columnPart(row, 'examples').textContent = Array.from(chosen.columns[columnPos].counts.keys()).slice(0, EXAMPLES)
-        .map(function (cell) { return excerpt(cell, 40); }).join(' · ');
-      columnPart(row, 'note').textContent = columnNote(columnPos);
-    });
-    targetSelect.value = chosen.target;
   }
 
   // The rows the network can learn from: a category needs its values in several rows.
@@ -210,22 +139,15 @@
   }
 
   function planText() {
-    var column = chosen.columns[chosen.target];
+    var column = trainingTable.columns()[trainingTarget];
     return formProblem(job.limits()) ? '' : column.emptyCount > 0
-      ? 'Learns from ' + count(learningRowCount(column, typeOf(chosen.target)), 'row') + ' and fills ' + count(column.emptyCount, 'empty cell') + '.'
+      ? 'Learns from ' + count(learningRowCount(column, trainingTable.typeOf(trainingTarget)), 'row') + ' and fills ' + count(column.emptyCount, 'empty cell') + '.'
       : 'No cell of this column is empty, so nothing is filled. The result shows how well the column can be predicted, and can then fill another file.';
   }
 
-  function renderChoice() {
-    byId('predict-column-drop').setAttribute('data-state', chosen ? 'chosen' : 'empty');
-    byId('predict-column-table').hidden = !chosen;
-    if (chosen) {
-      byId('predict-column-file-name').textContent = chosen.name;
-      byId('predict-column-file-size').textContent = count(chosen.table.rows.length, 'row') + ', ' + count(chosen.columnCount, 'column');
-      webui.setTextIfChanged(byId('predict-column-file-note'), csvTable.fileNote(chosen.table));
-      renderDecimal('predict-column-decimal', chosen.table, chosen.columns.map(function (unused, columnPos) { return columnPos; }),
-        chosen.decimal, chosen.mark);
-      renderColumns();
+  function renderTarget() {
+    if (trainingTable.file()) {
+      targetSelect.value = trainingTarget;
       webui.setTextIfChanged(byId('predict-column-plan'), planText());
     }
     job.renderForm();
@@ -233,62 +155,18 @@
 
   // ---------------------------------------------------------------- what cannot be sent
 
-  function columnCountProblem(columnCount, max) {
-    return columnCount <= max.max_columns ? '' : 'A table can have up to ' + max.max_columns + ' columns. This file has ' +
-      columnCount.toLocaleString('en-US') + '. Remove some in the file.';
-  }
-
-  // For a file just read, before its table is made: a very wide one would stop the page for seconds.
-  function refuseManyColumns(file) {
-    var problem = columnCountProblem(file.columnCount, limits());
-    if (problem) {
-      throw new Error(problem);
-    }
-  }
-
-  function sizeProblem(table, max) {
-    var columnCount = table.names.length;
-    var rowCount = table.rows.length;
-    if (rowCount === 0) {
-      return 'This file has no rows below the column names. Choose another file.';
-    }
-    var columnProblem = columnCountProblem(columnCount, max);
-    if (columnProblem) {
-      return columnProblem;
-    }
-    if (rowCount > max.max_rows) {
-      return 'A table can have up to ' + max.max_rows.toLocaleString('en-US') + ' rows. This file has ' +
-        rowCount.toLocaleString('en-US') + '. Split it into smaller files.';
-    }
-    if (rowCount * columnCount > max.max_cells) {
-      return 'This table has ' + (rowCount * columnCount).toLocaleString('en-US') + ' cells; up to ' +
-        max.max_cells.toLocaleString('en-US') + ' can be used. Remove columns or rows in the file.';
-    }
-    table.longCell = table.longCell === undefined ? longCellOf(table, max.max_cell_chars) : table.longCell;
-    return !table.longCell ? '' : cellText(table, table.longCell.row, table.longCell.column) + ' is longer than ' +
-      max.max_cell_chars.toLocaleString('en-US') + ' characters. Shorten it in the file.';
-  }
-
-  function cellText(table, rowPos, columnPos) {
-    return 'Row ' + (rowPos + 1) + ' of the column "' + excerpt(table.names[columnPos], 40) + '"';
-  }
-
-  function numberProblem(table, rowPos, columnPos, mark) {
-    return cellText(table, rowPos, columnPos) + ' is not a number: "' + excerpt(table.rows[rowPos][columnPos], 30) +
-      '". The decimal mark is "' + mark + '", and a number has no other separators or units.';
-  }
-
   function targetProblem(max) {
-    var column = chosen.columns[chosen.target];
-    var type = typeOf(chosen.target);
-    var name = '"' + excerpt(chosen.table.names[chosen.target], 40) + '"';
+    var column = trainingTable.columns()[trainingTarget];
+    var type = trainingTable.typeOf(trainingTarget);
+    var mark = trainingTable.mark();
+    var name = '"' + excerpt(trainingTable.table().names[trainingTarget], 40) + '"';
     var values = Array.from(column.counts.keys());
     var learningCount = learningRowCount(column, type);
     if (type === 'ignore') {
       return 'Choose Number or Category for ' + name + ', the column to predict.';
     }
     if (values.length > 0 && (values.length === 1 || (type === 'number' && values.every(function (value) {
-      return csvTable.numberOf(value, chosen.mark) === csvTable.numberOf(values[0], chosen.mark);
+      return csvTable.numberOf(value, mark) === csvTable.numberOf(values[0], mark);
     })))) {
       return 'Every row has the same value in ' + name + ', so there is nothing to predict. Choose another column.';
     }
@@ -308,45 +186,23 @@
 
   // The first reason why Start is off, or ''. max: the limits of the server, null until they are read.
   function formProblem(max) {
-    if (isReading) {
-      return webui.textList.READING_TEXT;
+    var problem = trainingTable.fileProblem();
+    if (problem || !max) {
+      return problem;
     }
-    if (!chosen) {
-      return 'Choose a CSV or Excel file first.';
-    }
-    if (!max) {
-      return '';
-    }
-    if (chosen.columnCount < max.min_columns) {
+    var columns = trainingTable.columns();
+    if (columns.length < max.min_columns) {
       return 'This file has only one column. The network needs other columns to learn from. ' +
-        (chosen.sheets ? 'Choose another one.' : 'If the file has more, save it as CSV again.');
+        (trainingTable.file().sheets ? 'Choose another one.' : 'If the file has more, save it as CSV again.');
     }
-    var problem = sizeProblem(chosen.table, max);
+    problem = trainingTable.tableProblem(max) || targetProblem(max);
     if (problem) {
       return problem;
     }
-    var others = chosen.columns.filter(function (column, columnPos) {
-      return columnPos !== chosen.target && typeOf(columnPos) !== 'ignore';
-    });
-    var badPos = chosen.columns.findIndex(function (column, columnPos) {
-      return typeOf(columnPos) === 'number' && column.badRow >= 0;
-    });
-    if (badPos >= 0) {
-      return numberProblem(chosen.table, chosen.columns[badPos].badRow, badPos, chosen.mark);
-    }
-    problem = targetProblem(max);
-    if (problem) {
-      return problem;
-    }
-    if (others.length === 0) {
-      return 'Every other column is left out. Choose Number or Category for at least one more.';
-    }
-    // Two for a number; for a category one for each value, one for other values and one for an empty cell.
-    var inputCount = chosen.columns.reduce(function (sum, column, columnPos) {
-      var type = columnPos === chosen.target ? 'ignore' : typeOf(columnPos);
-      return sum + (type === 'ignore' ? 0 : type === 'number' ? 2 : Math.min(max.max_values, column.counts.size) + 2);
-    }, 0);
-    return inputCount <= max.max_inputs ? '' : 'The categories have too many different values together. Leave out a column with many values.';
+    return columns.some(function (unused, columnPos) {
+      return columnPos !== trainingTarget && trainingTable.typeOf(columnPos) !== 'ignore';
+    }) ? trainingTable.inputProblem(max, trainingTarget)
+      : 'Every other column is left out. Choose Number or Category for at least one more.';
   }
 
   // {path, body} for webui.tableJob; rejects with the sentence when the table is too large to send.
@@ -357,52 +213,7 @@
   }
 
   function trainingRequest() {
-    return requestOf(PATH, {
-      name: webui.fileChoice.displayName(chosen.name),
-      decimal: chosen.mark,
-      columns: chosen.table.names.map(function (name, columnPos) { return { name: name, type: typeOf(columnPos) }; }),
-      target: chosen.target,
-      rows: chosen.table.rows
-    });
-  }
-
-  // ---------------------------------------------------------------- choosing files
-
-  function takeFiles(files) {
-    takeRead(readCsv(files, false, refuseManyColumns));
-  }
-
-  // reading: the promise of a file, or of another sheet of this one.
-  function takeRead(reading) {
-    var serial = ++fileSerial;
-    isReading = true;
-    webui.setAlertText(byId('predict-column-file-error'), '');
-    job.renderForm();
-    reading.then(function (file) {
-      if (serial !== fileSerial) {
-        return;
-      }
-      refuseManyColumns(file);
-      isReading = false;
-      chosen = Object.assign(file, { userTypes: {}, target: 0, isTargetByUser: false, userMark: '' });
-      webui.textList.drawSheets('predict-column', chosen);
-      headerBox.checked = file.rows.length > 1;
-      readTable();
-      webui.announce(file.name + ' has ' + count(chosen.table.rows.length, 'row') + ' and ' + count(file.columnCount, 'column') + '.');
-      if (document.activeElement === document.body) {
-        byId('predict-column-choose-other').focus({ preventScroll: true });
-      }
-    }).catch(function (error) {
-      if (serial === fileSerial) {
-        isReading = false;
-        webui.setAlertText(byId('predict-column-file-error'), error.message);
-        if (chosen) {
-          // Back to the sheet the table is from.
-          webui.textList.drawSheets('predict-column', chosen);
-        }
-        renderChoice();
-      }
-    });
+    return requestOf(PATH, Object.assign(trainingTable.body(), { target: trainingTarget }));
   }
 
   // ---------------------------------------------------------------- the result
@@ -560,7 +371,7 @@
   function takeFillFiles(files) {
     var settings = shownOutput.settings;
     takeReadFill(readCsv(files, false, function (file) {
-      refuseManyColumns(file);
+      typedTable.refuseManyColumns(file, job.limits());
       fillOf(file, settings);
     })).then(function (isTaken) {
       if (isTaken) {
@@ -583,7 +394,7 @@
       if (serial !== fillSerial) {
         return false;
       }
-      refuseManyColumns(file);
+      typedTable.refuseManyColumns(file, job.limits());
       fill = Object.assign(fillOf(file, output.settings), { output: output });
       isReadingFill = false;
       webui.textList.drawSheets('predict-column-fill', file);
@@ -609,13 +420,13 @@
     if (!max) {
       return 'Reading the limits…';
     }
-    var problem = sizeProblem(fill.table, max);
+    var problem = typedTable.sizeProblem(fill.table, max);
     for (var place = 0; place < fill.positions.length && !problem; place++) {
       var columnPos = fill.positions[place];
       var badRow = fill.table.rows.findIndex(function (row) {
         return row[columnPos] && !csvTable.isNumber(row[columnPos], fill.mark);
       });
-      problem = badRow < 0 ? '' : numberProblem(fill.table, badRow, columnPos, fill.mark);
+      problem = badRow < 0 ? '' : typedTable.numberProblem(fill.table, badRow, columnPos, fill.mark);
     }
     return problem;
   }
@@ -669,6 +480,10 @@
 
   function categoryOption(value) {
     return new Option(excerpt(value, 60), value);
+  }
+
+  function columnPart(row, name) {
+    return row.querySelector('[data-part="' + name + '"]');
   }
 
   // The field of an input of the encoder: {input, columnPos of the table, control, note, range, otherValue}.
@@ -906,31 +721,13 @@
 
   // ---------------------------------------------------------------- start
 
-  ['predict-column-choose', 'predict-column-choose-other'].forEach(function (id) {
-    byId(id).addEventListener('click', function () { fileInput.click(); });
-  });
-  wireFileInput(fileInput, takeFiles);
-  webui.fileChoice.wireFileDrop(screen, byId('predict-column-drop'), function () {
-    return !screen.hidden;
-  }, function (event) {
-    takeFiles(Array.from(event.dataTransfer.files));
-  });
-  sheetSelect.addEventListener('change', function () {
-    takeRead(chosen.readSheet(Number(sheetSelect.value)));
-  });
-  headerBox.addEventListener('change', readTable);
-  markSelect.addEventListener('change', function () {
-    chosen.mark = chosen.userMark = markSelect.value;
-    describeColumns();
-    renderChoice();
-  });
   targetSelect.addEventListener('change', function () {
-    chosen.target = Number(targetSelect.value);
-    chosen.isTargetByUser = true;
-    if (typeOf(chosen.target) === 'ignore') {
-      chosen.userTypes[chosen.target] = chosen.columns[chosen.target].isNumber ? 'number' : 'category';
+    trainingTarget = Number(targetSelect.value);
+    isTargetByUser = true;
+    if (trainingTable.typeOf(trainingTarget) === 'ignore') {
+      trainingTable.setType(trainingTarget, trainingTable.columns()[trainingTarget].isNumber ? 'number' : 'category');
     }
-    renderChoice();
+    trainingTable.render();
   });
   showButton.addEventListener('click', function () {
     setPredictionsShown(showButton.getAttribute('aria-expanded') !== 'true');
@@ -967,6 +764,6 @@
     }
   });
 
-  renderChoice();
+  trainingTable.render();
   job.start();
 })();

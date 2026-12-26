@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Check a Sound, Set the loudness, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -45,11 +45,13 @@ folder.
 - [Make a Table from Texts](#make-a-table-from-texts)
 - [Predict a Column](#predict-a-column)
   - [CSV tables](#csv-tables)
+  - [Typed table](#typed-table)
   - [Table file](#table-file)
   - [Prediction text](#prediction-text)
 - [Forecast a Column](#forecast-a-column)
 - [Find Duplicates](#find-duplicates)
 - [Match Two Tables](#match-two-tables)
+- [Group Rows](#group-rows)
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
@@ -220,7 +222,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -352,8 +354,8 @@ download size.
 
 ## Chat
 
-`client/js/chat.js` (loaded after the vendored marked, DOMPurify and
-highlight.js, and after `file-choice.js`, `image-choice.js` and
+`client/js/chat.js` (loaded after the vendored marked, DOMPurify,
+highlight.js and KaTeX, and after `math-text.js`, `file-choice.js`, `image-choice.js` and
 `sound-file.js`, whose shared functions it uses) runs the Chat screen:
 
 | Part | Does |
@@ -374,7 +376,8 @@ highlight.js, and after `file-choice.js`, `image-choice.js` and
 | Default instructions | `webui.chat.instructionsDefault.v1` holds the id (a JSON string) of the saved instructions new chats start with; an id without an item counts as none. `createConversation` copies the text and sets `hasDefaultInstructions`; `setInstructions` and `branchConversation` remove the flag. `hasContent` ignores the instructions of a conversation with the flag, so an untouched new chat is empty: New chat stays in it and a reload drops it. `applyDefaultInstructions` gives the default to the open conversation when it is empty, or to the box when none is open: on New chat, and when the default or its text changes here or in another tab. It leaves a conversation alone whose stored version has content: another tab filled it and the `storage` event is still on the way |
 | Settings | `localStorage` key `webui.chat.settings.v1`; only the values the user chose are sent (`temperature` from Creativity, `max_tokens`, `top_p`, `top_k`, `min_p`, `repetition_penalty`, `frequency_penalty`, `presence_penalty`). The engine uses one sampler, top-k before top-p before min-p: filling one of the three boxes empties the other two, and the request sends those two as 0. Placeholders show `GET /api/chat/defaults/<id>` of the chosen model |
 | Rendering | `answerMarkdown.parse` (a private `marked.Marked`: a single line break is a new line, a raw tag shows as text, except `<br>` and closed pairs of `<sub>`, `<sup>`, `<b>`, `<i>` and `<kbd>` without attributes), then each image is replaced by its alternative text in an inert `<template>`, so no image is requested, then `DOMPurify.sanitize` (forms, styles, embedded media, `id`, `name` and `data-*` attributes removed), then every `class` is removed except `language-*` on `<code>`, then each `<pre>` becomes a `tpl-code-block` highlighted with highlight.js when the language is known (the common build plus Delphi/Pascal). Clicks act only on `button[data-action]`, so reply text cannot trigger an action. Only the streaming message is redrawn, at most every 80 ms; a finished reply updates only its own element and a failed one is announced once through `#job-announcer`. Reasoning: see `GET /api/chat/defaults/<id>` in [`API.md`](API.md#chat) and the next row |
-| Speak | `plainAnswerText(message)` parses the `answerText` with `safeHtml`, the parse and sanitize step of `renderMarkdown` (images as their alternative text), and `plainText` walks the result in an inert `<template>`: one line per block, ordered items with their numbers, the cells of a table row joined with ", ", links as their text, code unchanged. The text goes to `webui.speakScreen.takeText` |
+| Formulas | `client/js/math-text.js` (`webui.mathText`). `markedExtension` puts each formula, with its delimiters, into a `<span class="chat-math">`; `fill` draws the spans with KaTeX as MathML after `DOMPurify.sanitize` and after the classes are removed. `\( … \)` is inline; `\[ … \]` and `$$ … $$` are display formulas; none may hold a blank line. `$ … $` is inline on one line, without a space inside next to the marks and without a letter or digit directly outside them, and holds one of `\ ^ _ = + { } < >` or is a plain formula such as `f(x)`, `n-1` or `2n` (`PLAIN_FORMULA`: no word of three letters, a space only next to an operator, brackets in order), so prices and shell variables stay text. Its `emStrong` hides the formulas from marked's search for the end of an emphasis. A refused formula, or one over 5,000 characters, keeps its source. The last 200 drawn formulas are kept, because a streaming message is redrawn often. An answer with the format `choices` is rendered without formulas (`withoutMath` of `renderMarkdown` and `safeHtml`): `answerAsMarkdown` escapes "(a)" to `\(a\)` |
+| Speak | `plainAnswerText(message)` parses the `answerText` with `safeHtml`, the parse and sanitize step of `renderMarkdown` (images as their alternative text), and `plainText` walks the result in an inert `<template>`: one line per block, ordered items with their numbers, the cells of a table row joined with ", ", links as their text, formulas as their LaTeX, code unchanged. The text goes to `webui.speakScreen.takeText` |
 | Text from another screen | `webui.chatScreen.startWithText(text)` asks when there are cards or files being read, drops them, calls `startNewConversation` and fills the message box as typing does. It needs no chat model and may run while a reply streams. When the saved chats could not be read it only opens Chat, which shows that error |
 | Picture from another screen | `webui.chatScreen.startWithPicture(url, name)` asks and starts the new chat as `startWithText` does, fetches the picture, then waits for the defaults of the selected model (`waitForDefaults`; a failed request is sent once more), then adds it with `addFiles`, so a refusal is the one for a chosen file. Send waits meanwhile. A picture that arrives after another conversation was opened is not added |
 | Thinking block | One splitter, `splitReasoning(message)`, for two mark pairs. The reply's `reasoningMarks` (from `reasoning_marks` of the defaults when it started: Gemma 4's `<|channel>` / `<channel|>`, special tokens the model cannot write as text) go through `splitModelMarks`: every block between the marks is reasoning (the channel word "thought" after the start mark dropped; the blocks joined by a blank line), the rest the answer, as `Gemma4StripThinking` cuts them; no code-block rule. `<think>` / `</think>` for a reply with `hasReasoning`: the start mark optional, the first end mark outside a fenced code block ends the one block. Without an end mark, a reply with `isReasoningOpen` is all reasoning and its answer is empty; but a code block left open in the reasoning must not hide the answer, so `reasoningClosePos` also takes an end mark inside a code block once the reply has ended (`isReasoningOpen` or a start mark): the last one of a `done` reply without `cutOff`, the last one alone on its line of a stopped, failed or cut-off reply. Without `isReasoningOpen` and a start mark, such a text is the answer. It works on the whole text so far, so a mark cut between two chunks is found once its second part arrives; meanwhile a streaming tail that is a beginning of a mark is not shown. When the defaults had not arrived at Send, `readMissingDefaults` takes those that arrived during the load or asks for them once more after it; Stop ends that wait, and a failure leaves the reply without marks |
@@ -1589,7 +1592,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables and Group Rows use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1813,11 +1816,14 @@ It is not the shared task screen, because a stopped or failed job also has an ou
   and again when `versionOf(item)` (address and correction revision) changes. Until `current` is drawn the table before it stays
   and its buttons are disabled. A table that cannot be read gives the reason and leaves the one before.
 - **Address**: as on a task screen; a table the user or a run chose takes its place (`leaveLink`).
+- **Change of the drawn table**: `sendChange(change)` posts it with the revision of the drawn table, puts it into that table with
+  `change.take`, and updates the list and the mark Keep. After 409 `reread` reads the list and the table; when the table then has the
+  same change (`change.hasChange`), an earlier try whose answer was lost had arrived, and it counts as saved. Otherwise it rejects with
+  `change.changedText`, or, without one, resolves with ''.
 - **Correction**, only with the option `cell`: `client/js/cell-edit.js` (`webui.cellEdit`) turns the cells made with `createButton` in `#<prefix>-rows` into
   fields; the option `cell(table, row, column)` describes one. `correctCell` posts it
-  ([route](API.md#post-apisaved-tableskindidcell)) with the revision of the drawn table, puts the row of the answer into `drawn`
-  and has only that row drawn (`drawRow`). After 409 `reread` reads the list and the table; when the table then has the same
-  correction, an earlier try whose answer was lost had arrived, and it counts as saved. A table drawn again keeps its scroll
+  ([route](API.md#post-apisaved-tableskindidcell)) with `sendChange`, puts the row of the answer into `drawn`
+  and has only that row drawn (`drawRow`). A table drawn again keeps its scroll
   position and the focused cell. Tables not on the server's disk have no buttons. A changed field
   must be saved or cancelled before another cell or saved table; when a run or an address shows another table the page says that
   the correction was not saved, and `webui.askBeforeUnload` asks while a field is changed.
@@ -1842,8 +1848,8 @@ It is not the shared task screen, because a stopped or failed job also has an ou
 ## Predict a Column
 
 `client/js/predict-column.js` ([`DESIGN.md`](../DESIGN.md) "Predict a Column", [`API.md`](API.md#predict-a-column)) has the
-file, the columns and the result on the [table job](#table-job); training and filling another file are jobs of one kind.
-`chosen` is the file for the training, `fill` the one for a stored predictor; a file read before the last choice is dropped.
+column to predict and the result on the [table job](#table-job); training and filling another file are jobs of one kind.
+`trainingTable` is the file for the training, a [typed table](#typed-table); `fill` is the one for a stored predictor.
 `formProblem` and `fillProblem` check what the server checks, so that a wrong table is told before it is sent.
 
 "Try your own values" (`trying`) belongs to the drawn table: `renderTryFor` starts a new one when another output is drawn, and a
@@ -1858,8 +1864,8 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
 - `create(file, hasHeader, keepsSpaces)`: the cells, trimmed without `keepsSpaces`, rows of empty cells left out (in a file with one column they stay, as gaps), `rowNumbers` with the place of each row in the file, and names the server takes (not empty, no two
   equal, at most 200 characters). The same first line always gives the same names, because a predictor finds its columns by name.
   Its time grows with the number of cells, whatever the names.
-- **Too many columns**: `takeFiles` of both screens and `takeFillFiles` refuse a file by its `columnCount` before `create`: above
-  `max_columns` of the server (50 until it is read) in Predict a Column, above 1,000 in Forecast a Column. The file chosen before stays.
+- **Too many columns**: `takeFiles` of the typed table and of Forecast a Column, and `takeFillFiles`, refuse a file by its `columnCount` before `create`: above
+  `max_columns` of the server (50 until it is read) in a typed table, above 1,000 in Forecast a Column. The file chosen before stays.
   A fill file also keeps an empty column at its end that the predictor needs as "Column 3".
 - `decimalOf(table, columnPositions, file)`: the mark for the whole file. An Excel file has its `decimalMark`, `isFixed`, and `renderDecimal` hides the choice. Columns, then cells, such as 3.5 or 1.234,5 decide;
   1,234 alone decides nothing, and then a file with ";" between its fields has the comma. `decimalNote` is the sentence about it.
@@ -1867,9 +1873,22 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
 - `datesOf(cells)`: null for cells that are not all dates in one format, else their order and, with an equal step in time or months,
   `textAt(rowPos)`, the date of any row in the same format. `3/4/2020` needs a column that proves which number is the day. All
   times count as UTC, so the time zone of the computer changes nothing. A clock set back by an hour, at most once a year, keeps the order.
-- `readCsv`, `wireFileInput`, `fileNote`, `renderDecimal`, `amountText` and `addCell` are shared by the two screens.
+- `readCsv`, `wireFileInput`, `fileNote`, `renderDecimal`, `amountText` and `addCell` are parts that the screens share.
 
 In the CSV file `csvField(cell, mark)` writes a cell that is a number without the apostrophe of `webui.csvFile.quotedText`.
+
+### Typed table
+
+`client/js/typed-table.js`: `webui.typedTable.create(prefix, options)` is one CSV or Excel file of a form, with its sheet, the box for the
+column names, the decimal mark and a type per column (template `tpl-typed-column`). The options are at the top of the file.
+
+- It draws itself after each change, then calls `onChange`. Before the columns of a new table are drawn, `onTable` lets the owner
+  choose what depends on them. After a change of its own, such as `setType`, the owner calls `render()`.
+- The owner builds the submit reason from `fileProblem()`, `tableProblem(limits)` and `inputProblem(limits, columnLeftOut)`, with its own
+  reasons between them. Without `max_values` in the limits, a category can have 50 values.
+- `body()` has `name`, `decimal`, `columns` with their types, and `rows` of the request.
+- A file read before the last choice is dropped. A file or sheet that is refused leaves the one before.
+- `refuseManyColumns`, `sizeProblem` and `numberProblem` of `webui.typedTable` also check a file without the form, as `fill` of Predict a Column.
 
 ### Table file
 
@@ -1923,6 +1942,17 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
   adds the names of the columns Match and Similarity (%), which `matchCells` fills.
 - `shown.positions.unused` holds rows of the second table, the other kinds rows of the first one. `renderUnused` finds them
   from `matches` and the rejected rows, again after each tick; `saveUnused` saves them.
+
+## Group Rows
+
+`client/js/group-rows.js` ([`DESIGN.md`](../DESIGN.md) "Group Rows", [`API.md`](API.md#group-rows)) has a
+[typed table](#typed-table) and the cards of the groups on the [table job](#table-job).
+
+- `rowsProblem` counts the rows and the different rows as the server does, so that a table is not sent in vain.
+- `columnParts` gives the words for one column of a card from `whole` and `groups[].columns` of the table.
+- `saveName` posts the names of all groups with `sendChange` of the [kept table](#kept-tables), one request after the other. Only
+  names change on the server, so `drawTable` leaves the cards of a table that is read again and draws the names only (`drawNames`);
+  a name that is being typed stays.
 
 ## Label Texts from Examples
 

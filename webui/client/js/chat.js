@@ -2274,7 +2274,7 @@
   // A closed pair without attributes and without the same tag inside; the inside skips code spans.
   var FORMAT_PAIR = /^<(sub|sup|b|i|kbd)>((?:`[^`]*`|(?!<\/?\1>)[^`])+)<\/\1>/i;
   // Markdown with single line breaks kept. Raw tags are text, so none hides the words after it.
-  var answerMarkdown = new window.marked.Marked({
+  var MARKDOWN_OPTIONS = {
     gfm: true,
     breaks: true,
     tokenizer: {
@@ -2306,13 +2306,20 @@
         return '<' + token.tagName + '>' + this.parser.parseInline(token.tokens) + '</' + token.tagName + '>';
       }
     }]
-  });
+  };
+  var answerMarkdown = new window.marked.Marked(MARKDOWN_OPTIONS, webui.mathText.markedExtension);
+  var answerMarkdownWithoutMath = new window.marked.Marked(MARKDOWN_OPTIONS);
 
-  // Sanitized HTML of Markdown, each image replaced by its alternative text.
+  // A choice is shown character by character: the escaped "(a)" is not the formula "\(a\)".
+  function isWithoutMath(message) {
+    return message.answerFormat === 'choices';
+  }
+
+  // Sanitized HTML of Markdown, each image replaced by its alternative text, each formula in a placeholder.
   // The template is inert: no image is requested.
-  function safeHtml(markdownText) {
+  function safeHtml(markdownText, withoutMath) {
     var template = document.createElement('template');
-    template.innerHTML = answerMarkdown.parse(markdownText);
+    template.innerHTML = (withoutMath ? answerMarkdownWithoutMath : answerMarkdown).parse(markdownText);
     template.content.querySelectorAll('img').forEach(function (image) {
       image.replaceWith(image.alt);
     });
@@ -2399,12 +2406,13 @@
   // An answer without its reasoning and without Markdown marks, for Speak.
   function plainAnswerText(message) {
     var template = document.createElement('template');
-    template.innerHTML = safeHtml(answerAsMarkdown(message));
+    template.innerHTML = safeHtml(answerAsMarkdown(message), isWithoutMath(message));
     return plainText(template.content);
   }
 
-  function renderMarkdown(container, markdownText) {
-    container.innerHTML = safeHtml(markdownText);
+  function renderMarkdown(container, markdownText, withoutMath) {
+    container.innerHTML = safeHtml(markdownText, withoutMath);
+    var mathPlaceholders = webui.mathText.placeholders(container);
     stripClasses(container);
     container.querySelectorAll('a[href]').forEach(function (link) {
       link.setAttribute('target', '_blank');
@@ -2423,6 +2431,8 @@
       }
       pre.replaceWith(block);
     });
+    // After the sanitizer, which forbids <math>, and after stripClasses.
+    webui.mathText.fill(mathPlaceholders);
   }
 
   function tokensText(count) {
@@ -2525,7 +2535,7 @@
     if (element.renderedAnswer !== parts.answer) {
       element.renderedAnswer = parts.answer;
       var answerField = webui.field(element, 'text');
-      renderMarkdown(answerField, answerAsMarkdown(message));
+      renderMarkdown(answerField, answerAsMarkdown(message), isWithoutMath(message));
       element.querySelector('[data-action="speak"]').hidden = !answerField.textContent.trim();
     }
     element.setAttribute('data-state', message.state);
@@ -3922,7 +3932,7 @@
   }
 
   webui.localChat = { load: loadLocalChat, ask: askLocalChat };
-  // renderMarkdown(container, markdownText): the sanitized rendering, for the Coder's answer too.
+  // renderMarkdown(container, markdownText, withoutMath): the sanitized rendering, for the Coder's answer too.
   webui.renderMarkdown = renderMarkdown;
 
   // False, with the reason shown, when no chat model is chosen or the list is unread.

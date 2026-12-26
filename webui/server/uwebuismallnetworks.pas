@@ -28,8 +28,8 @@ Coded by Claude (AI).
 //   TWebUISmallNetworkFit      the fit, on samples a subclass loads;
 //   TWebUISmallNetworkJob      an output job that trains a network with it;
 //   TWebUISmallNetworkFeature  the body rule and the submit of their routes,
-//                              and of those of Find Duplicates and
-//                              Match Two Tables.
+//                              and of those of Find Duplicates, Match Two
+//                              Tables and Group Rows.
 
 {$mode objfpc}{$H+}
 

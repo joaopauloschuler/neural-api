@@ -39,6 +39,7 @@
     forecast: { name: 'Forecast a Column', icon: 'forecast' },
     find_duplicates: { name: 'Find Duplicates', icon: 'find-duplicates' },
     match_tables: { name: 'Match Two Tables', icon: 'match-tables' },
+    group_rows: { name: 'Group Rows', icon: 'group-rows' },
     sound_check: { name: 'Check a Sound', icon: 'sound-check' },
     sound_loudness: { name: 'Set the loudness', icon: 'speak' }
   };

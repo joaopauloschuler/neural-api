@@ -15,7 +15,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   to the message (choose, drop or paste it). A message can carry pictures
   (Gemma 4, Qwen3.5, Qwen3.6, Qwen3.8) and sounds (Gemma 4): add, drop or
   paste them. **Continue the answer** goes on with a stopped or cut-off
-  answer. When a conversation is longer than the model can read, **Go on without the
+  answer. LaTeX formulas in an answer show as mathematics; Copy and Save keep
+  the LaTeX. When a conversation is longer than the model can read, **Go on without the
   oldest messages** answers from the newest ones; the others stay on the page. **Continue in a new chat** under a message copies the conversation up to there. **Search
   conversations** shows the text around the words it found and opens the chat
   at that message. The list groups chats by the day of their last use, and
@@ -111,6 +112,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   repetition. Save the history and the forecast as CSV. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Find Duplicates**: shows the rows of a list, or of a CSV or Excel (.xlsx) file (up to 20,000), whose texts are the same, nearly the same or differ by a typing error; tick the ones to remove and save the rest as CSV. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Match Two Tables**: adds the columns of one CSV or Excel (.xlsx) file to the rows of another (up to 20,000 each), by a key column such as a name or a code. The keys can be the same, nearly the same or differ by a typing error; look at the similar ones, reject the wrong ones and save the result as CSV, with how each row matched. The rows of the second file that no row used can be saved too. It needs no download; the tables stay on the server, as those of Sort Texts do.
+- **Group Rows**: puts the rows of a CSV or Excel (.xlsx) file (up to 20,000), such as customers or products, into 2 to 12 groups of similar ones, by the columns you choose. Each group has a card that tells what its rows have in common, compared with the whole table; give the groups names and save the file as CSV with the group of each row. It always makes groups, so look whether they make sense. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not

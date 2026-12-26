@@ -28,7 +28,7 @@ reach it.
 | Folder | Holds |
 | --- | --- |
 | `server/` | `WebUIServer.lpr`, `.lpi` and its units (`uwebui*.pas`) |
-| `client/` | `index.html`, `css/`, `js/`, vendored Bootstrap, marked, DOMPurify and highlight.js; see [`../DESIGN.md`](../DESIGN.md) and [`CLIENT.md`](CLIENT.md) |
+| `client/` | `index.html`, `css/`, `js/`, vendored Bootstrap, marked, DOMPurify, highlight.js and KaTeX; see [`../DESIGN.md`](../DESIGN.md) and [`CLIENT.md`](CLIENT.md) |
 | `catalogue/` | The model list the server offers: `<task>/<group>.json` (see [`CATALOGUE.md`](CATALOGUE.md)) |
 
 ## Threading model
@@ -36,7 +36,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast, find_duplicates, match_tables, text_labels, sound_check, sound_loudness) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast, find_duplicates, match_tables, text_labels, group_rows, sound_check, sound_loudness) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves, `ChangePicture`'s record writes and rename, and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing, finishing or changing, first).
@@ -1065,8 +1065,10 @@ because `RandSeed` belongs to the job that runs.
 
 **Predict a Column (`server/uwebuipredictcolumn.pas`)**: the [routes](API.md#predict-a-column) submit a
 `TWebUIColumnTrainingJob` or a `TWebUIColumnFillJob`, both `TWebUISmallNetworkJob`s. `TWebUIColumnPredictor`
-holds the encoding, learned from the training rows only, and the network (64 and 32 ReLU neurons, then a softmax or one
-linear output). Each column of a row sets at most one input, so a row is kept as input positions and values, and
+holds the target, the network (64 and 32 ReLU neurons, then a softmax or one linear output) and a
+`TWebUIColumnEncoder`, learned from the training rows only. `server/uwebuitablecolumns.pas` has that encoder, the
+column types and the checks of a table that has them; it knows no target: the caller names the column to leave out, if
+any. Each column of a row sets at most one input, so a row is kept as input positions and values, and
 `TWebUIColumnFit` fills a volume from it for each sample. An input that no training row used stays 0, because its
 weights are random. `<id>/try` answers one row on the request's thread, with its own predictor.
 
@@ -1108,6 +1110,15 @@ trains on 3. The epochs get fewer with more rows (300,000 samples together, 20 t
 when 15 epochs lower the loss by less than 0.01: each better epoch writes the network file, which takes longer than the
 epoch itself on a small table. An input that no training text used stays 0, because its weights are random; the encoder
 names the used ones.
+
+**Group Rows (`server/uwebuigrouprows.pas`)**: the [routes](API.md#group-rows) submit a `TWebUIGroupRowsJob` and store
+the user's names. `TWebUIColumnEncoder` encodes the rows, with missing cells that set no input, so that empty cells do
+not make a group. `TWebUIRowGrouper` runs `TNNetKMeans` with the squared Euclidean distance on dense rows; 500 inputs for
+20,000 rows are 40 MB. It chooses the start rows itself (k-means++) with a private generator: `TNNetKMeans.Randomize`
+can take one row twice and draws from `Random`, which HTTP threads use too. An empty cluster moves to the row farthest
+from its centre. A try ends when no row changes its cluster, after at most 100 steps; the try with the least total
+distance stays. The names go through `ReadTableToChange` and `StoreChangedTable` of `server/uwebuisavedtables.pas`, as
+the corrected cells of Sort Texts and Make a Table from Texts do.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the

@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -1519,6 +1519,18 @@ begin
 end;
 
 type
+  // Draws from Random until it is terminated, as threads that sort lists do.
+  TRandomDrawThread = class(TThread)
+  protected
+    procedure Execute(); override;
+  end;
+
+procedure TRandomDrawThread.Execute();
+begin
+  while not Terminated do Random(1000);
+end;
+
+type
   // Counts the OnTile calls of a tiled run.
   TTileCounter = class(TObject)
   public
@@ -1841,6 +1853,102 @@ begin
   if (UploadReply <> nil) and (UploadReply.Find('upload') is TJSONObject) then
     Result := UploadReply.Objects['upload'].Get('id', '');
   UploadReply.Free;
+end;
+
+type
+  // Frees Server on its own thread and measures how long that takes.
+  TServerFreeThread = class(TThread)
+  protected
+    procedure Execute(); override;
+  public
+    Server: TChatHTTPServer;
+    ElapsedMs: int64;
+  end;
+
+  // A server on a free loopback port whose handler has other options: its Host
+  // checks use HandlerPort (0 = the free port). Has the debug feature only.
+  TLoopbackTestServer = class(TObject)
+  private
+    FJobSystem: TWebUIJobSystem;
+    FServerThread: TServerThread;
+  public
+    Handler: TWebUIHTTPHandler;
+    Port: integer;
+    constructor Create(const ClientDir, HandlerHost: string;
+      HandlerPort: integer);
+    destructor Destroy; override;
+    function HTTPServer(): TWebUIHTTPServer;
+    // Ends the accept loop and hands the server to a started thread.
+    function StartFreeing(): TServerFreeThread;
+  end;
+
+procedure TServerFreeThread.Execute();
+var
+  StartTick: QWord;
+begin
+  StartTick := GetTickCount64();
+  Server.Free;
+  ElapsedMs := GetTickCount64() - StartTick;
+end;
+
+constructor TLoopbackTestServer.Create(const ClientDir, HandlerHost: string;
+  HandlerPort: integer);
+var
+  Opt: TWebUIOptions;
+  StartTick: QWord;
+begin
+  inherited Create;
+  Port := FindFreeLoopbackPort();
+  Opt := Default(TWebUIOptions);
+  Opt.Host := HandlerHost;
+  Opt.Port := HandlerPort;
+  if HandlerPort = 0 then Opt.Port := Port;
+  Opt.DataDir := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+    Format('webui-selftest-loopback-%d', [GetProcessID()]);
+  Opt.ClientDir := ClientDir;
+  Opt.DebugEndpoints := true;
+  FJobSystem := TWebUIJobSystem.Create(50);
+  Handler := TWebUIHTTPHandler.Create(Opt, FJobSystem);
+  Handler.AddFeature(TWebUIDebugFeature.Create);
+  FServerThread := TServerThread.Create(true);
+  FServerThread.FreeOnTerminate := false;
+  FServerThread.Server := CreateWebUIHTTPServer(Handler, '127.0.0.1', Port);
+  FServerThread.Start;
+  StartTick := GetTickCount64();
+  while (RawStatusCode(RawHttpExchange(Port, 'GET / HTTP/1.0'#13#10#13#10)) < 0)
+    and (GetTickCount64() - StartTick < 3000) do Sleep(50);
+end;
+
+destructor TLoopbackTestServer.Destroy;
+begin
+  if FServerThread.Server <> nil then
+    with StartFreeing() do
+    begin
+      WaitFor;
+      Free;
+    end;
+  FServerThread.Free;
+  FJobSystem.StopWorkers();
+  RemoveFolderTree(Handler.Options.DataDir);
+  Handler.Free;
+  FJobSystem.Free;
+  inherited Destroy;
+end;
+
+function TLoopbackTestServer.HTTPServer(): TWebUIHTTPServer;
+begin
+  Result := FServerThread.Server as TWebUIHTTPServer;
+end;
+
+function TLoopbackTestServer.StartFreeing(): TServerFreeThread;
+begin
+  Handler.RequestStop();
+  FServerThread.WaitFor;
+  FJobSystem.Jobs.CancelAll();
+  Result := TServerFreeThread.Create(true);
+  Result.Server := FServerThread.Server;
+  FServerThread.Server := nil;
+  Result.Start;
 end;
 
 type
@@ -2904,6 +3012,178 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Handler.Free;
       JobSystem.Free;
     end;
+  end;
+
+  // Port 80: browsers leave it out of Host and Origin. The handler has that
+  // port; the socket listens on a free one.
+  procedure DefaultPortChecks(const ClientDir: string);
+  var
+    Server: TLoopbackTestServer;
+    HandlerHost: string;
+
+    // Without Origin a GET, else a POST that starts a job.
+    procedure CheckRequest(const Host, Origin: string; WantedCode: integer);
+    const
+      csJobBody = '{"seconds":0.1}';
+    var
+      RequestText: string;
+      Code: integer;
+    begin
+      if Origin = '' then
+        RequestText := 'GET /api/system HTTP/1.1'#13#10'Host: ' + Host +
+          #13#10#13#10
+      else
+        RequestText := 'POST /api/debug/job HTTP/1.1'#13#10'Host: ' + Host +
+          #13#10'Origin: ' + Origin + #13#10'Content-Type: application/json' +
+          #13#10'Content-Length: ' + IntToStr(Length(csJobBody)) +
+          #13#10#13#10 + csJobBody;
+      Code := RawStatusCode(RawHttpExchange(Server.Port, RequestText));
+      Check(Code = WantedCode, Format('port 80 on %s: Host "%s", Origin "%s"' +
+        ' is %d (%d)', [HandlerHost, Host, Origin, WantedCode, Code]));
+    end;
+
+  begin
+    for HandlerHost in TStringArray.Create('127.0.0.1',
+      csWebUIAllNetworksHost) do
+    begin
+      Server := TLoopbackTestServer.Create(ClientDir, HandlerHost, 80);
+      try
+        CheckRequest('127.0.0.1', '', 200);
+        CheckRequest('localhost', '', 200);
+        CheckRequest('[::1]', '', 200);
+        CheckRequest('127.0.0.1:80', '', 200);
+        CheckRequest('127.0.0.1:8090', '', 403);
+        CheckRequest('attacker.example', '', 403);
+        CheckRequest('', '', 403);
+        CheckRequest('127.0.0.1', 'http://127.0.0.1', 200);
+        CheckRequest('127.0.0.1', 'http://127.0.0.1:80', 200);
+        CheckRequest('127.0.0.1', 'http://attacker.example', 403);
+        if HandlerHost = csWebUIAllNetworksHost then
+        begin
+          CheckRequest('192.168.1.5', '', 200);
+          CheckRequest('192.168.1.5', 'http://192.168.1.5', 200);
+          CheckRequest('192.168.1.5', 'http://192.168.1.66', 403);
+        end
+        else CheckRequest('192.168.1.5', '', 403);
+      finally
+        Server.Free;
+      end;
+    end;
+  end;
+
+  // Freeing the server ends connections that stand still and lets a reply
+  // that makes progress arrive whole.
+  procedure ServerStopChecks(const ClientDir: string);
+  const
+    csFileName = 'stop.bin';
+  var
+    Server: TLoopbackTestServer;
+    FreeThread: TServerFreeThread;
+    Requests: TSmallSendBufferRequests;
+    Client: TInetSocket;
+    Reply: string;
+
+    procedure StartServer(FileBytesCount: int64; GraceMs: integer);
+    var
+      FileStream: TFileStream;
+    begin
+      Server := TLoopbackTestServer.Create(ClientDir, '127.0.0.1', 0);
+      Server.HTTPServer().StopGraceMs := GraceMs;
+      ForceDirectories(Server.Handler.OutputsDir);
+      FileStream := TFileStream.Create(IncludeTrailingPathDelimiter(
+        Server.Handler.OutputsDir) + csFileName, fmCreate);
+      try
+        FileStream.Size := FileBytesCount;
+      finally
+        FileStream.Free;
+      end;
+    end;
+
+    // Leaves in Client a connection that has read only the start of the file.
+    procedure StartDownload();
+    var
+      RequestText: string;
+      BufferBytes: longint;
+    begin
+      RequestText := Format('GET /files/%s HTTP/1.1'#13#10 +
+        'Host: 127.0.0.1:%d'#13#10#13#10, [csFileName, Server.Port]);
+      // With a handler given, Create does not connect: the receive buffer
+      // must be small before that.
+      Client := TInetSocket.Create('127.0.0.1', Server.Port,
+        TSocketHandler.Create);
+      BufferBytes := csSmallSocketBufferBytes;
+      fpsetsockopt(Client.Handle, SOL_SOCKET, SO_RCVBUF, @BufferBytes,
+        SizeOf(BufferBytes));
+      Client.Connect;
+      Client.IOTimeout := 5000;
+      Client.WriteBuffer(RequestText[1], Length(RequestText));
+      Reply := '';
+      RawReadUntil(Client, Reply, #13#10#13#10);
+    end;
+
+    // Closes Client after 5 s, so a server that waits for it fails the check
+    // instead of blocking the selftest.
+    procedure WaitUntilFreed();
+    var
+      StartTick: QWord;
+    begin
+      StartTick := GetTickCount64();
+      while not FreeThread.Finished and
+        (GetTickCount64() - StartTick < 5000) do Sleep(20);
+      FreeAndNil(Client);
+      FreeThread.WaitFor;
+    end;
+
+  const
+    csGraceMs = 500;
+    csLargeFileBytes = 64 * 1024 * 1024;
+    csShortFileBytes = 32 * 1024;
+  begin
+    StartServer(csLargeFileBytes, csGraceMs);
+    StartDownload();
+    FreeThread := Server.StartFreeing();
+    WaitUntilFreed();
+    Check((RawStatusCode(Reply) = 200) and
+      (FreeThread.ElapsedMs >= csGraceMs) and
+      (FreeThread.ElapsedMs < csGraceMs + 1500), Format('stop: a client that' +
+      ' stopped reading a download does not hold the server (%d ms)',
+      [FreeThread.ElapsedMs]));
+    FreeThread.Free;
+    Server.Free;
+
+    StartServer(0, csGraceMs);
+    Client := TInetSocket.Create('127.0.0.1', Server.Port);
+    // Answered, so the server has accepted the connection before it too.
+    Reply := RawHttpExchange(Server.Port, 'GET / HTTP/1.0'#13#10#13#10);
+    FreeThread := Server.StartFreeing();
+    WaitUntilFreed();
+    Check((RawStatusCode(Reply) = 403) and
+      (FreeThread.ElapsedMs >= csGraceMs) and
+      (FreeThread.ElapsedMs < csGraceMs + 1500), Format('stop: a connection' +
+      ' that never sent a byte does not hold the server (%d ms)',
+      [FreeThread.ElapsedMs]));
+    FreeThread.Free;
+    Server.Free;
+
+    StartServer(csShortFileBytes, csWebUIStopGraceMs);
+    Requests := TSmallSendBufferRequests.Create;
+    Requests.Handler := Server.Handler;
+    Server.HTTPServer().OnRequest := @Requests.HandleRequest;
+    StartDownload();
+    FreeThread := Server.StartFreeing();
+    Sleep(200);
+    Check(not FreeThread.Finished,
+      'stop: the server waits for a short reply that is under way');
+    RawReadUntil(Client, Reply, '');
+    WaitUntilFreed();
+    Check((RawStatusCode(Reply) = 200) and (Length(Reply) =
+      Pos(#13#10#13#10, Reply) + 3 + csShortFileBytes) and
+      (FreeThread.ElapsedMs < csWebUIStopGraceMs), Format('stop: a short' +
+      ' reply under way arrives whole although its client paused (%d ms)',
+      [FreeThread.ElapsedMs]));
+    FreeThread.Free;
+    Requests.Free;
+    Server.Free;
   end;
 
   // Points the Hub cache at TempRoot/cache, written as ExpandFileName gives it
@@ -31399,6 +31679,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   var
     Table: TWebUIPredictTable;
     Predictor, Reloaded: TWebUIColumnPredictor;
+    Encoder: TWebUIColumnEncoder;
+    EncodedRow: TWebUIEncodedRow;
     TrainingRows, NewRows: TIntegerDynArray;
     Samples, ReloadedSamples: TWebUIEncodedSamples;
     Text, Problems: string;
@@ -31425,13 +31707,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Table.Target := 3;
     SetLength(Table.Columns, 5);
     Table.Columns[0].Name := 'Many';
-    Table.Columns[0].ColumnType := wpcCategory;
+    Table.Columns[0].ColumnType := wtyCategory;
     Table.Columns[1].Name := 'Size';
     Table.Columns[2].Name := 'Flag';
-    Table.Columns[2].ColumnType := wpcCategory;
+    Table.Columns[2].ColumnType := wtyCategory;
     Table.Columns[3].Name := 'Answer';
     Table.Columns[4].Name := 'Id';
-    Table.Columns[4].ColumnType := wpcIgnore;
+    Table.Columns[4].ColumnType := wtyIgnore;
     SetLength(Table.Rows, 121);
     SetLength(TrainingRows, 120);
     for RowPos := 0 to 119 do
@@ -31445,6 +31727,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     NewRows := TIntegerDynArray.Create(0, 1, 120, 119);
     Predictor := TWebUIColumnPredictor.Create;
     Reloaded := nil;
+    Encoder := nil;
     try
       Predictor.LearnEncoding(Table, TrainingRows, nil);
       // 50 values, others and missing; a value and missing; one value, others
@@ -31478,7 +31761,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Samples := Predictor.EncodeRows(Table, NewRows);
       Check((Samples[0].Row[1].Value = 0) and (Samples[2].Row[1].Value = 0),
         'predict-column: a column without different numbers says nothing');
+      // Many, Size, Flag and Answer; every row has a Flag and an Answer.
+      Encoder := TWebUIColumnEncoder.CreateFromRows(Table, TrainingRows, -1);
+      EncodedRow := Encoder.EncodeRows(Table, [119])[0];
+      Check((Encoder.InputCount = 52 + 2 + 3 + 2) and (Length(EncodedRow) = 4) and
+        (EncodedRow[3].InputPos = 57) and (EncodedRow[3].Value > 1),
+        'predict-column: an encoder without a left-out column has inputs for' +
+        ' every column that is used');
     finally
+      Encoder.Free;
       Reloaded.Free;
       Predictor.Free;
     end;
@@ -33737,6 +34028,560 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // A table of number (n), category (c) and ignored (i) columns named A, B, C...
+  function GroupRowsTestTable(const ColumnTypes: string;
+    const Rows: array of TStringArray; DecimalMark: char = '.'): TWebUITypedTable;
+  var
+    ColumnPos, RowPos: integer;
+  begin
+    Result := Default(TWebUITypedTable);
+    Result.DecimalMark := DecimalMark;
+    SetLength(Result.Columns, Length(ColumnTypes));
+    for ColumnPos := 0 to High(Result.Columns) do
+    begin
+      Result.Columns[ColumnPos].Name := Chr(Ord('A') + ColumnPos);
+      Result.Columns[ColumnPos].ColumnType := TWebUITypedColumnType(
+        Pos(ColumnTypes[ColumnPos + 1], 'nci') - 1);
+    end;
+    SetLength(Result.Rows, Length(Rows));
+    for RowPos := 0 to High(Rows) do Result.Rows[RowPos] := Copy(Rows[RowPos]);
+  end;
+
+  // The grouping of Group Rows, without a server.
+  procedure RowGrouperChecks();
+  const
+    csClusterRowCount = 30;
+  var
+    Table: TWebUITypedTable;
+    Encoder: TWebUIColumnEncoder;
+    Grouper: TWebUIRowGrouper;
+    Rows: array of TStringArray;
+    Order, UsedRows, SharedGroups: TIntegerDynArray;
+    Drawer: TRandomDrawThread;
+    Problems, Text, LastText: string;
+    OrderPos, RowPos, TryNumber: integer;
+    LastDistance: double;
+
+    // Groups Table; the encoder and the grouper stay for the caller.
+    procedure GroupTable(MaxGroupCount, TryCount: integer);
+    var
+      TryPos: integer;
+    begin
+      FreeAndNil(Grouper);
+      FreeAndNil(Encoder);
+      UsedRows := RowsToGroup(Table);
+      Encoder := TWebUIColumnEncoder.CreateFromRows(Table, UsedRows, -1, false);
+      Grouper := TWebUIRowGrouper.Create(Encoder, Encoder.EncodeRows(Table,
+        UsedRows), MaxGroupCount, nil);
+      for TryPos := 1 to TryCount do Grouper.RunTry();
+    end;
+
+    // The sum over all rows of the squared distance to the mean of their group.
+    function LoopDistance(): double;
+    var
+      Encoded: TWebUIEncodedRows;
+      Inputs, Means: array of array of double;
+      RowCounts: TIntegerDynArray;
+      Row, Group, InputPos: integer;
+      Cell: TWebUIEncodedCell;
+    begin
+      Result := 0;
+      Inputs := nil;
+      Means := nil;
+      RowCounts := nil;
+      Encoded := Encoder.EncodeRows(Table, UsedRows);
+      SetLength(Inputs, Length(Encoded), Encoder.InputCount);
+      SetLength(Means, Grouper.GroupCount, Encoder.InputCount);
+      SetLength(RowCounts, Grouper.GroupCount);
+      for Row := 0 to High(Encoded) do
+      begin
+        Group := Grouper.GroupOfRow[Row];
+        Inc(RowCounts[Group]);
+        for Cell in Encoded[Row] do
+        begin
+          if Cell.InputPos < 0 then continue;
+          Inputs[Row][Cell.InputPos] := Cell.Value;
+          Means[Group][Cell.InputPos] := Means[Group][Cell.InputPos] + Cell.Value;
+        end;
+      end;
+      for Row := 0 to High(Encoded) do
+      begin
+        Group := Grouper.GroupOfRow[Row];
+        for InputPos := 0 to Encoder.InputCount - 1 do
+          Result := Result + Sqr(Inputs[Row][InputPos] - Means[Group][InputPos] /
+            RowCounts[Group]);
+      end;
+    end;
+
+    // Every group has rows, the first one the most, and all rows have one.
+    procedure CheckGroups(const Name: string; ExpectedCount: integer);
+    var
+      RowCounts: TIntegerDynArray;
+      Row, Group: integer;
+      IsRight: boolean;
+    begin
+      RowCounts := nil;
+      SetLength(RowCounts, csWebUIGroupRowsMaxGroups);
+      for Row := 0 to High(Grouper.GroupOfRow) do
+        Inc(RowCounts[Grouper.GroupOfRow[Row]]);
+      IsRight := Grouper.GroupCount = ExpectedCount;
+      for Group := 0 to Grouper.GroupCount - 1 do
+        IsRight := IsRight and (RowCounts[Group] > 0) and ((Group = 0) or
+          (RowCounts[Group] <= RowCounts[Group - 1]));
+      Check(IsRight and (Abs(Grouper.TotalDistance - LoopDistance()) <=
+        1e-3 * (1 + Grouper.TableDistance)), Format('group-rows: %s: %d groups,' +
+        ' total distance %g, by a loop %g', [Name, Grouper.GroupCount,
+        Grouper.TotalDistance, LoopDistance()]));
+    end;
+
+    function TableText(): string;
+    var
+      Grouped: TJSONObject;
+    begin
+      Grouped := GroupedTableJSON(Table, Grouper.GroupOfRow, Grouper.GroupCount,
+        nil);
+      try
+        Result := Grouped.AsJSON;
+      finally
+        Grouped.Free;
+      end;
+    end;
+
+  begin
+    Encoder := nil;
+    Grouper := nil;
+    Rows := nil;
+    try
+      // Clusters of 30, 29 and 28 rows; the first cell names the cluster.
+      Problems := '';
+      SetLength(Rows, 3 * csClusterRowCount - 3);
+      for OrderPos := 0 to 4 do
+      begin
+        Order := ShuffledPositions(3 * csClusterRowCount, OrderPos);
+        RowPos := 0;
+        for TryNumber in Order do
+        begin
+          if TryNumber in [1, 2, 5] then continue;
+          Rows[RowPos] := TStringArray.Create(IntToStr(TryNumber mod 3),
+            IntToStr(100 * (TryNumber mod 3) + TryNumber mod 7),
+            IntToStr(TryNumber mod 5 - 40 * Ord(TryNumber mod 3 = 1)),
+            StrUtils.IfThen(TryNumber mod 3 = 2, 'Rome', 'Oslo'));
+          Inc(RowPos);
+        end;
+        Table := GroupRowsTestTable('innc', Rows);
+        GroupTable(3, csWebUIGroupRowsTryCount);
+        for RowPos := 0 to High(Rows) do
+          if IntToStr(Grouper.GroupOfRow[RowPos]) <> Rows[RowPos][0] then
+            Problems := Problems + Format(' %d/%d', [OrderPos, RowPos]);
+      end;
+      Check(Problems = '', 'group-rows: three clear clusters are found in any' +
+        ' order of the rows:' + Problems);
+      LastText := TableText();
+      Drawer := TRandomDrawThread.Create(false);
+      try
+        GroupTable(3, csWebUIGroupRowsTryCount);
+        Text := TableText();
+      finally
+        Drawer.Terminate();
+        Drawer.WaitFor();
+        Drawer.Free;
+      end;
+      Check(Text = LastText, 'group-rows: the same table gives the same bytes' +
+        ' while another thread draws random numbers');
+
+      // Rows without clear groups, with empty cells and rows.
+      SetLength(Rows, 400);
+      Order := ShuffledPositions(1600, 7);
+      for RowPos := 0 to High(Rows) do
+      begin
+        Rows[RowPos] := TStringArray.Create(IntToStr(Order[4 * RowPos] mod 97),
+          IntToStr(Order[4 * RowPos + 1] mod 89), 'v' + IntToStr(
+          Order[4 * RowPos + 2] mod 11), IntToStr(Order[4 * RowPos + 3] mod 3));
+        if RowPos mod 9 = 0 then Rows[RowPos][RowPos mod 4] := '';
+        if RowPos mod 50 = 0 then Rows[RowPos] := TStringArray.Create('', '', '',
+          '');
+      end;
+      Table := GroupRowsTestTable('nncc', Rows);
+      GroupTable(6, 0);
+      LastDistance := 0;
+      Problems := '';
+      for TryNumber := 1 to 12 do
+      begin
+        Grouper.RunTry();
+        if (TryNumber > 1) and (Grouper.TotalDistance > LastDistance) then
+          Problems := Problems + ' ' + IntToStr(TryNumber);
+        LastDistance := Grouper.TotalDistance;
+      end;
+      Check((Problems = '') and (LastDistance < Grouper.TableDistance) and
+        (Length(UsedRows) = 392), 'group-rows: more tries never give a larger' +
+        ' distance:' + Problems);
+      CheckGroups('rows without clear groups', 6);
+
+      // Tables that could leave a group empty.
+      SetLength(Rows, 0);
+      SetLength(Rows, 12);
+      for RowPos := 0 to 11 do
+        Rows[RowPos] := TStringArray.Create('0.1', 'x', '');
+      Rows[11][1] := 'y';
+      Table := GroupRowsTestTable('ncn', Rows);
+      GroupTable(2, 8);
+      CheckGroups('equal rows and a constant and an empty column', 2);
+      for RowPos := 0 to 11 do
+        Rows[RowPos] := TStringArray.Create(IntToStr(RowPos div 3) +
+          StrUtils.IfThen(Odd(RowPos), ',0', ''), '7');
+      Table := GroupRowsTestTable('nn', Rows, ',');
+      GroupTable(8, 8);
+      CheckGroups('eight texts of four numbers', 4);
+      for RowPos := 0 to 11 do
+        Rows[RowPos] := TStringArray.Create(StrUtils.IfThen(Odd(RowPos), '1',
+          '1.0'));
+      Table := GroupRowsTestTable('n', Rows);
+      GroupTable(2, 8);
+      CheckGroups('two texts of one number', 1);
+      for RowPos := 0 to 11 do
+        Rows[RowPos] := TStringArray.Create(IntToStr(RowPos * RowPos), 'x');
+      Table := GroupRowsTestTable('nc', Rows);
+      GroupTable(12, 8);
+      CheckGroups('12 groups of 12 rows', 12);
+      Rows[5][0] := '1e30';
+      Table := GroupRowsTestTable('nc', Rows);
+      GroupTable(2, 8);
+      CheckGroups('an outlier', 2);
+      Check((Pos('"rows" : 1,', TableText()) > 0) and (Pos('"median" : "36"',
+        TableText()) > 0), 'group-rows: an outlier is a group: ' +
+        Copy(TableText(), 1, 900));
+      // Empty cells are no group of their own.
+      for RowPos := 0 to 11 do
+        Rows[RowPos] := TStringArray.Create(StrUtils.IfThen(RowPos < 6, '1', '9'),
+          StrUtils.IfThen(RowPos < 6, 'a', 'b'), StrUtils.IfThen(Odd(RowPos), '',
+          '5'));
+      Table := GroupRowsTestTable('ncn', Rows);
+      GroupTable(2, 8);
+      Problems := '';
+      for RowPos := 0 to 11 do
+        if Grouper.GroupOfRow[RowPos] <> RowPos div 6 then
+          Problems := Problems + ' ' + IntToStr(RowPos);
+      Check(Problems = '', 'group-rows: empty cells do not make a group:' +
+        Problems);
+
+      // Worked out by hand. C differs by 0.81 and 1.21 scales, D by a share of
+      // 1/6 and 1/2, and A has the same mean in both groups.
+      Table := GroupRowsTestTable('nincc', [
+        TStringArray.Create('45', 'n1', '1,5', 'Rome', ''),
+        TStringArray.Create('55', 'n2', '2,5', 'Rome', ''),
+        TStringArray.Create('', 'n3', '', '', ''),
+        TStringArray.Create('50', 'n4', '2,0', 'Oslo', ''),
+        TStringArray.Create('20', '', '9', 'Oslo', ''),
+        TStringArray.Create('80', '', '8', '', 'z')], ',');
+      SharedGroups := TIntegerDynArray.Create(0, 0, -1, 0, 1, 1);
+      with GroupedTableJSON(Table, SharedGroups, 2, nil) do
+        try
+          Text := Find('row_groups').AsJSON + Find('whole').AsJSON +
+            Find('groups').AsJSON;
+        finally
+          Free;
+        end;
+      Check(Text = '[0, 0, -1, 0, 1, 1]' +
+        '[{ "median" : "50", "filled" : 5 }, null, { "median" : "2,5", "filled"' +
+        ' : 5 }, { "values" : [{ "text" : "Oslo", "rows" : 2 }, { "text" :' +
+        ' "Rome", "rows" : 2 }], "filled" : 4 }, { "values" : [{ "text" : "z",' +
+        ' "rows" : 1 }], "filled" : 1 }]' +
+        '[{ "name" : "", "rows" : 3, "columns" : [{ "median" : "50", "filled" :' +
+        ' 3 }, null, { "median" : "2,0", "filled" : 3 }, { "values" : [{ "text"' +
+        ' : "Rome", "rows" : 2, "whole_rows" : 2 }, { "text" : "Oslo", "rows" :' +
+        ' 1, "whole_rows" : 2 }], "filled" : 3 }, { "values" : [], "filled" : 0' +
+        ' }], "order" : [2, 3, 0, 4] }, { "name" : "", "rows" : 2, "columns" :' +
+        ' [{ "median" : "50", "filled" : 2 }, null, { "median" : "8,5",' +
+        ' "filled" : 2 }, { "values" : [{ "text" : "Oslo", "rows" : 1,' +
+        ' "whole_rows" : 2 }], "filled" : 1 }, { "values" : [{ "text" : "z",' +
+        ' "rows" : 1, "whole_rows" : 1 }], "filled" : 1 }], "order" : [2, 3, 0,' +
+        ' 4] }]', 'group-rows: a small table is described right: ' + Text);
+    finally
+      Grouper.Free;
+      Encoder.Free;
+    end;
+  end;
+
+  // Group Rows end to end.
+  procedure GroupRowsChecks(const ClientDir: string);
+  const
+    csKind = csWebUIGroupRowsKind;
+    csColumns = '[{"name": "Id", "type": "ignore"}, {"name": " Size ", "type":' +
+      ' "number"}, {"name": "City", "type": "category"}]';
+    csHead = '{"name": "my\nlist.csv", "decimal": ",", "groups": 2, "columns": ' +
+      csColumns;
+    csGood = csHead + ', "rows": [["1", "0", "x"], ["2", "10", "x"], ["3", "0",' +
+      ' "x"], ["4", "10", "x"], ["5", "", " "], ["6", "2", "x"], ["7", "12",' +
+      ' "x"], ["8", "2", "x"], ["9", "12", "x"], ["10", "1,0", "x"], ["11",' +
+      ' "11", "x"]]}';
+    csRefusals: array[0..18, 0..3] of string = (
+      ('"top": 1, "columns"', '"columns"', '400 unknown_field', '"top"'),
+      ('"name": 1', '"name": "my\nlist.csv"', '400 name_invalid', ''),
+      ('"decimal": ";"', '"decimal": ","', '400 decimal_invalid', ''),
+      ('[]', csColumns, '400 columns_invalid', '1 to 50 columns'),
+      ('"type": "text"', '"type": "number"', '400 columns_invalid', ''),
+      ('"name": "City"', '"name": "Id"', '400 columns_invalid', '"City"'),
+      ('[{"name": "a", "type": "ignore"}, {"name": "b", "type": "ignore"},' +
+        ' {"name": "c", "type": "ignore"}]', csColumns, '400 columns_invalid',
+        'Every column is left out'),
+      ('"groups": 1', '"groups": 2', '400 groups_invalid', '2 to 12'),
+      ('"groups": 13', '"groups": 2', '400 groups_invalid', ''),
+      ('"groups": 2.5', '"groups": 2', '400 groups_invalid', ''),
+      ('"groups": "2"', '"groups": 2', '400 groups_invalid', ''),
+      ('"groups": 1e999', '"groups": 2', '400 groups_invalid', ''),
+      ('"groups": null', '"groups": 2', '400 groups_invalid', ''),
+      ('"rows": [], "x"', '"rows"', '400 unknown_field', ''),
+      ('["1", "0"]', '["1", "0", "x"]', '400 rows_invalid', 'Row 1 '),
+      ('["1", 0, "x"]', '["1", "0", "x"]', '400 rows_invalid', 'Row 1,'),
+      ('["1", "1.5", "x"]', '["1", "0", "x"]', '400 number_invalid', '"1.5"'),
+      ('["1", "", ""], ["2", "", ""]', '["1", "0", "x"], ["2", "10", "x"]',
+        '400 too_few_rows', 'Only 8 rows'),
+      ('"groups": 8', '"groups": 2', '400 too_few_different_rows',
+        'Fewer than 8 rows'));
+    csNameRefusals: array[0..10, 0..2] of string = (
+      ('"revision": 0, "names": ["a", "b"], "x": 1', '400 unknown_field', '"x"'),
+      ('"names": ["a", "b"]', '400 revision_invalid', ''),
+      ('"revision": 1e999, "names": ["a", "b"]', '400 revision_invalid', ''),
+      ('"revision": 1, "names": ["a", "b"]', '409 table_changed',
+        'make your change once more'),
+      ('"revision": 0', '400 names_invalid', '2 texts'),
+      ('"revision": 0, "names": ["a"]', '400 names_invalid', '2 texts'),
+      ('"revision": 0, "names": ["a", null]', '400 names_invalid', 'group 2'),
+      ('"revision": 0, "names": ["a", " a "]', '400 names_invalid', '"a"'),
+      ('"revision": 0, "names": ["Group 2", ""]', '400 names_invalid',
+        '"Group 2"'),
+      ('"revision": 0, "names": ["a\nb", "c"]', '400 names_invalid', 'group 1'),
+      ('"revision": 0, "names": ["%s", "c"]', '400 names_invalid',
+        '60 characters'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Item: TJSONObject;
+    TempRoot, Body, FirstBody, Answer, Files, Id, OriginalUrl: string;
+    JobId, JobCount, RefusalPos, PollCount: integer;
+    IsRight: boolean;
+
+    procedure CheckRefusal(const Path, Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(Path, Request);
+      ErrorText := Server.Call('POST', Path, Request);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(StringReplace(
+        Sentence, '"', '\"', [rfReplaceAll]), ErrorText) > 0)), 'group-rows:' +
+        ' refused with ' + Expected + ', "' + Sentence + '": ' + Refused + ' ' +
+        Copy(ErrorText, 1, 300));
+    end;
+
+    // Item is the output of a finished run and Body its table.
+    function RunGroups(const Request: string; TimeoutMs: integer): boolean;
+    begin
+      Item := nil;
+      JobId := Server.Submit(csWebUIGroupRowsPath, Request);
+      if (JobId > 0) and Server.WaitJob(JobId, 'done', TimeoutMs) then
+        Item := Server.OutputOfJob();
+      Result := Item <> nil;
+      Check(Result, 'group-rows: a run ends with an output: ' + Copy(
+        Server.Reply.AsJSON, 1, 300));
+      if Result then Body := Server.Call('GET', Item.Get('url', ''), '');
+    end;
+
+    // RowCount rows; a category column has 50 values in no order.
+    function LargeTable(RowCount, NumberCount, CategoryCount, MaxGroups: integer):
+      string;
+    var
+      Rows, Cells, Columns: TStringArray;
+      Row, Column: integer;
+      State: UInt64;
+    begin
+      Rows := nil;
+      Cells := nil;
+      Columns := nil;
+      SetLength(Rows, RowCount);
+      SetLength(Cells, NumberCount + CategoryCount);
+      SetLength(Columns, Length(Cells));
+      for Column := 0 to High(Columns) do
+        Columns[Column] := Format('{"name": "c%d", "type": "%s"}', [Column,
+          StrUtils.IfThen(Column < NumberCount, 'number', 'category')]);
+      State := 1;
+      for Row := 0 to RowCount - 1 do
+      begin
+        for Column := 0 to High(Cells) do
+        begin
+          State := SplitMix64(State);
+          Cells[Column] := IntToStr(State mod UInt64(IfThen(Column < NumberCount,
+            1000, 50)));
+        end;
+        Rows[Row] := '["' + string.Join('","', Cells) + '"]';
+      end;
+      Result := Format('{"groups": %d, "columns": [', [MaxGroups]) + string.Join(
+        ', ', Columns) + '], "rows": [' + string.Join(',', Rows) + ']}';
+    end;
+
+    procedure CheckTime(const Name, Request: string; MaxMs: integer);
+    var
+      StartTick: QWord;
+    begin
+      StartTick := GetTickCount64();
+      IsRight := RunGroups(Request, MaxMs);
+      StartTick := GetTickCount64() - StartTick;
+      Check(IsRight and (Item.Objects['info'].Get('group_count', 0) = 12) and
+        (StartTick < MaxMs), Format('group-rows: %s are grouped in %d ms', [Name,
+        StartTick]));
+    end;
+
+    procedure NameChecks();
+    var
+      Path, Request: string;
+      NamePos: integer;
+
+      // The answer to names, in short: "<status> <revision> <kept> <file part>".
+      function SavedNames(const Fields: string): string;
+      var
+        Reply: TJSONObject;
+        IsCorrected: boolean;
+      begin
+        Result := '';
+        Reply := ParseJSONObject(Server.Call('POST', Path, '{' + Fields + '}'));
+        if (Reply <> nil) and (Reply.Find('output') is TJSONObject) then
+          with Reply.Objects['output'] do
+          begin
+            Result := Format('%d %d %s %s', [Server.Code, OutputRevision(
+              Reply.Objects['output'], IsCorrected), BoolToStr(Get('kept_by_user',
+              false), 'kept', 'free'), Objects['info'].Get('preview', '')]);
+            Body := Server.Call('GET', Get('url', ''), '');
+          end;
+        Reply.Free;
+      end;
+
+    begin
+      Path := csWebUIGroupRowsPath + '/' + Id + '/names';
+      for NamePos := 0 to High(csNameRefusals) do
+      begin
+        Request := '{' + StringReplace(csNameRefusals[NamePos, 0], '%s',
+          StringOfChar('x', 61), []) + '}';
+        CheckRefusal(Path, Request, csNameRefusals[NamePos, 1],
+          csNameRefusals[NamePos, 2]);
+      end;
+      CheckRefusal(csWebUIGroupRowsPath + '/20200101-000000-000/names',
+        '{"revision": 0, "names": ["a", "b"]}', '404 unknown_output', '');
+      CheckRefusal(csWebUIGroupRowsPath + '/' + Id + '/name', '{}', '404 ', '');
+      Answer := SavedNames('"revision": 0, "names": [" Small \u00e9 ", ""]');
+      Check((Answer = '200 1 kept Size, City') and (Body = StringReplace(FirstBody,
+        '"name" : ""', '"name" : "Small '#$C3#$A9'"', [])),
+        'group-rows: names are saved: ' + Answer + ' ' + Body);
+      CheckRefusal(Path, '{"revision": 0, "names": ["a", "b"]}',
+        '409 table_changed', '');
+      Answer := SavedNames('"revision": 1, "names": ["", "' + StringOfChar('x',
+        60) + '"]');
+      Check((Answer = '200 2 kept Size, City') and (Pos('"name" : "' + StringOfChar(
+        'x', 60) + '"', Body) > 0) and (Pos('Small', Body) = 0),
+        'group-rows: names are changed again: ' + Answer);
+      Answer := SavedNames('"revision": 2, "names": ["", " "]');
+      Check((Answer = '200 3 kept Size, City') and (Body = FirstBody) and
+        (Server.Call('GET', OriginalUrl, '') = FirstBody),
+        'group-rows: without a name the original table is back: ' + Answer);
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-group-rows-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'group-rows-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIGroupRowsFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUIGroupRowsPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_rows" : 10,' +
+        ' "max_rows" : 20000, "min_columns" : 1, "max_columns" : 50,' +
+        ' "max_cells" : 500000, "max_cell_chars" : 1000, "max_name_chars" : 200,' +
+        ' "max_inputs" : 500, "min_groups" : 2, "max_groups" : 12,' +
+        ' "max_group_name_chars" : 60, "max_body_bytes" : 16777216 }', Body) > 0),
+        'group-rows: GET gives the limits: ' + Body);
+      JobCount := Server.JobSystem.Jobs.Count();
+      for RefusalPos := 0 to High(csRefusals) do
+        CheckRefusal(csWebUIGroupRowsPath, StringReplace(csGood,
+          csRefusals[RefusalPos, 1], csRefusals[RefusalPos, 0], []),
+          csRefusals[RefusalPos, 2], csRefusals[RefusalPos, 3]);
+      CheckRefusal(csWebUIGroupRowsPath, csHead + '}', '400 rows_invalid',
+        '1 to 20000 rows');
+      CheckRefusal(csWebUIGroupRowsPath, LargeTable(20001, 1, 0, 2),
+        '400 rows_invalid', '1 to 20000 rows');
+      CheckRefusal(csWebUIGroupRowsPath, LargeTable(10001, 50, 0, 2),
+        '400 rows_invalid', '500050 cells');
+      CheckRefusal(csWebUIGroupRowsPath, LargeTable(2000, 0, 10, 2),
+        '400 too_many_inputs', '520 inputs, and the limit is 500');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' +
+        csWebUIGroupRowsPath + ' HTTP/1.1'#13#10 + Format(
+        'Host: 127.0.0.1:%d'#13#10, [Server.Handler.Options.Port]) +
+        'Content-Type: application/json'#13#10'Content-Length: 16777217' +
+        #13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('larger than 16 MB', Answer) >
+        0), 'group-rows: a body above 16 MB is 413: ' + Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'group-rows: a refused request makes no job');
+      // The distances of the 10 numbers: 8 to their groups, 258 to the mean.
+      if not RunGroups(csGood, 10000) then exit;
+      FirstBody := Body;
+      Id := Item.Get('id', '');
+      OriginalUrl := Item.Get('url', '');
+      Check((Server.Code = 200) and (Pos('{ "version" : 1, "decimal" : ",",' +
+        ' "columns" : [{ "name" : "Id", "type" : "ignore" }, { "name" : "Size",' +
+        ' "type" : "number" }, { "name" : "City", "type" : "category" }],' +
+        ' "rows" : [["1", "0", "x"], ["2", "10", "x"]', Body) = 1) and
+        (Pos('["5", "", ""]', Body) > 0) and (Pos('"row_groups" : [0, 1, 0, 1,' +
+        ' -1, 0, 1, 0, 1, 0, 1]', Body) > 0) and (Pos('"whole" : [null, {' +
+        ' "median" : "6,0", "filled" : 10 }', Body) > 0) and (Pos('"rows" : 5,' +
+        ' "columns" : [null, { "median" : "11,0"', Body) > 0),
+        'group-rows: the saved table: ' + Body);
+      Check((Item.Objects['settings'].AsJSON = '{ "columns" : [{ "name" : "Id",' +
+        ' "type" : "ignore" }, { "name" : "Size", "type" : "number" }, { "name" :' +
+        ' "City", "type" : "category" }], "groups" : 2, "source" : { "kind" :' +
+        ' "upload", "name" : "my list.csv" } }') and (Pos('{ "row_count" : 11,' +
+        ' "group_count" : 2, "no_group_count" : 1, "explained_share" : ',
+        Item.Objects['info'].AsJSON) = 1) and (Abs(Item.Objects['info'].Get(
+        'explained_share', 0.0) - 0.969) < 1e-9) and
+        (Item.Objects['info'].Get('preview', '') = 'Size, City') and
+        (Pos('my list.csv', Server.JobObject.Get('title', '')) > 0),
+        'group-rows: the settings and the info: ' + Item.AsJSON);
+      NameChecks();
+      // Texts that differ but mean the same number.
+      if RunGroups('{"groups": 2, "columns": [{"name": "a", "type": "number"}],' +
+        ' "rows": [["1"]' + DupeString(', ["1.0"]', 9) + ']}', 10000) then
+        Check((Item.Objects['info'].Get('group_count', 0) = 1) and
+          (Item.Objects['info'].Get('explained_share', 1.0) = 0),
+          'group-rows: equal numbers are one group: ' + Item.AsJSON);
+      CheckTime('20,000 rows of 20 columns', LargeTable(20000, 17, 3, 12), 30000);
+      CheckTime('20,000 rows of 500 inputs', LargeTable(20000, 16, 9, 12), 90000);
+      // Stop and the limit of one job.
+      Files := OutputFileNames(Server.Store, csKind);
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csWebUIGroupRowsPath, csGood);
+      for PollCount := 1 to 200 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Try 3 of 8', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check((Pos('Try 3 of 8', Answer) > 0) and (Pos('"step_count" : 8',
+        Answer) > 0), 'group-rows: the job reports its tries: ' + Answer);
+      CheckRefusal(csWebUIGroupRowsPath, csGood, '429 group_jobs_busy',
+        'another table');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'group-rows: Stop leaves no file: ' + Answer);
+    finally
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -33765,6 +34610,8 @@ begin
     begin
       LoopbackChecks(ClientDir);
       AllNetworksHostChecks(ClientDir);
+      DefaultPortChecks(ClientDir);
+      ServerStopChecks(ClientDir);
     end;
     if IsAsked('catalogue') then CatalogueChecks();
     if (ClientDir <> '') and IsAsked('catalogue-folder') then CatalogueFolderChecks(ClientDir);
@@ -33827,6 +34674,8 @@ begin
     if (ClientDir <> '') and IsAsked('match-tables') then MatchTablesChecks(ClientDir);
     if IsAsked('label-texts') then LabelInputChecks();
     if (ClientDir <> '') and IsAsked('label-texts') then LabelTextsChecks(ClientDir);
+    if IsAsked('group-rows') then RowGrouperChecks();
+    if (ClientDir <> '') and IsAsked('group-rows') then GroupRowsChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

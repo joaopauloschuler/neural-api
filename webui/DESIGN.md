@@ -23,6 +23,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/results.js` | The Results screen, and the tools and row builder it shares with Home; see `docs/CLIENT.md` "Results" |
 | `client/js/home-file.js` | The file area on Home; see `docs/CLIENT.md` "Home" |
 | `client/js/chat.js` | The Chat screen |
+| `client/js/math-text.js` | The formulas in the answers of Chat and the Coder (`webui.mathText`); see `docs/CLIENT.md` "Chat" |
 | `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js`, `client/js/sound-loudness.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video, Check a Sound and Set the loudness share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
@@ -52,18 +53,20 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/forecast.js` | The Forecast a Column screen, on `csv-table.js` too; see "Forecast a Column" |
 | `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
 | `client/js/match-tables.js` | The Match Two Tables screen; see "Match Two Tables" |
+| `client/js/group-rows.js` | The Group Rows screen; see "Group Rows" |
 | `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, two each for Match Two Tables and Label Texts from Examples; see `docs/CLIENT.md` "Table file" |
+| `client/js/typed-table.js` | A CSV or Excel file of a form with a type per column, for Predict a Column and Group Rows; see `docs/CLIENT.md` "Typed table" |
 | `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
-| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables; see `docs/CLIENT.md` "Table job" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables and Group Rows; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
-| `client/js/xlsx-file.js` | Excel files read in the page, for the seven screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables, and read in the page, for the last seven; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/xlsx-file.js` | Excel files read in the page, for the eight screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables and Group Rows, and read in the page, for all of these but Describe Pictures and Classify; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
-| `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
+| `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), KaTeX, and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
 
@@ -133,7 +136,8 @@ The item id goes in the attribute named in the table.
 | `tpl-sort-category` | `#sort-texts-categories` | none |
 | `tpl-cell-edit` | In the pressed cell of `#sort-texts-rows` and `#text-table-rows` | none |
 | `tpl-table-column` | `#text-table-columns` | none |
-| `tpl-predict-column` | `#predict-column-columns` | none |
+| `tpl-typed-column` | `#predict-column-columns`, `#group-rows-columns` | none |
+| `tpl-group-card` | `#group-rows-rows` | `data-state` (`idle`, `renaming`) on its name |
 | `tpl-predict-column-try` | `#predict-column-try-fields` | none |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
@@ -154,7 +158,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -305,7 +309,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-group-rows`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -899,7 +903,7 @@ reply cut by a reload; shows "Stopped" and Regenerate), `failed`.
 | `data-field="reasoning-block"` | `<details>`, closed; remove `hidden` when the reply has reasoning text |
 | `data-field="reasoning"` | Reasoning text, plain |
 | `data-field="wait"` | "Waiting for Image · cat to finish" while the reply's job waits behind another task; else `hidden` |
-| `data-field="text"` (`.markdown-body`) | Rendered Markdown. CSS draws the blinking cursor while `streaming` |
+| `data-field="text"` (`.markdown-body`) | Rendered Markdown, LaTeX formulas as mathematics (`.chat-math`; a wide one scrolls inside itself). A formula that cannot be drawn, or is over 5,000 characters, shows its LaTeX with the delimiters, without an error sentence. CSS draws the blinking cursor while `streaming` |
 | `data-field="error"` | Failure sentence, visible while `failed`; the partial text stays. Not a live region: the page announces a new failure once through `#job-announcer` |
 | `data-field="stats"` | "12 tokens · 8.3 tokens per second" ("1 token"; without the rate when it is unknown; empty when no token came), visible while `done` or `stopped` |
 | `data-action="copy"` | Copies the Markdown source |
@@ -1571,6 +1575,27 @@ The two files have the prefixes `match-tables-first` and `match-tables-second`:
 | `#match-tables-rejected` | "3 of 25 similar rows are rejected."; announced |
 | `#match-tables-save` | "Save CSV": every row and column of the first table in its order, then all columns of the second one, a name that the first one has too as "Name (2)", then "Match" (`Exact`, `Similar`, `Rejected`, `Not found`, `No key`) and "Similarity (%)" (100 for `Exact`, the number on the screen for `Similar` and `Rejected`, else empty), with a number behind a name that is taken. The cells of the second table are empty for a row that is rejected, was not found or has no key. `orders-matched.csv` without a user's name. A save from Results has every match, a reload loses the ticks, and the screen says both |
 | `#match-tables-save-unused` | "Save the rows not used": every column of these rows of the second table, `customers-not-used.csv`; disabled without such a row |
+
+## Group Rows (`#screen-group-rows`)
+
+Puts the rows of a table into groups of similar rows and describes each group in words
+([`docs/API.md`](docs/API.md#group-rows)). It needs no model from Models. Home tile `#home-tile-group-rows`, always "Ready";
+navigation link "Group" after "Match". The file, its sheet, its header line, its decimal mark and the type of each column work as in
+[Predict a Column](#predict-a-column-screen-predict-column); Stop, the error and the saved tables as in
+[Sort Texts](#sort-texts-screen-sort-texts), with the prefix `group-rows`. Stop keeps nothing.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#group-rows-columns` | "Leave out columns that should not count, such as a customer number or a name." A column "Group" or "Group (2)", as "Save CSV" adds, starts as "Leave out": "May be the groups of an earlier run. If it should count, choose Category" |
+| `#group-rows-groups` | "Number of groups", 2 to 12, at first 3 |
+| `#group-rows-submit`, `-submit-reason` | "Make groups"; the reason names the first thing the server would refuse: "Only 2 rows are different in the columns that count, so they cannot make 3 groups. Choose fewer groups or use more columns." |
+| `#group-rows-progress-text` | "Preparing the table…", "Try 3 of 8", "Describing the groups" |
+| `#group-rows-result-detail` | "Age, City · customers.csv" |
+| `#group-rows-found` | "340 rows in 3 groups. The groups account for 62% of the differences between the rows."; with rows without a group "336 of 340 rows in 3 groups. 4 rows have no group, because every cell that counts is empty."; with fewer groups than asked for also "You asked for 5, but too few rows are different." Below it, always, that the program makes groups also when the rows have no natural ones |
+| `#group-rows-rows` | One card per group, the largest first: its name or "Group 2", "120 rows (35%)", then the columns, the one that tells the group apart most first: "Age: typically 29 (all rows: 41)" (the median), "City: Rome 75% (all rows: 35%), Oslo 20% (all rows: 40%)" (up to three values). A column that is mostly empty adds "filled in 2 of 120 rows". "Show all columns" for more than five |
+| "Rename" on a card | A field in its place, at most 60 characters: Enter saves, Escape cancels, the focus returns. Empty restores "Group 2". Two groups cannot have the same name. After a change from another page: "The groups were renamed somewhere else. The names were read again; save this one once more."; the typed name stays. The first name marks the table Keep |
+| `#group-rows-group`, `#group-rows-list-rows` | "Rows of the group": a group, or "No group", and its rows with every column. `#group-rows-more`: 100 more rows |
+| `#group-rows-save` | "Save CSV": every row and column in the order of the file, then "Group", with a number behind it when the file has that name, with the name of the group; empty without one. `customers-groups.csv` without a user's name |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 

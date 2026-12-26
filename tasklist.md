@@ -2107,19 +2107,16 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Training or checking with a dataset in state `broken` answers "Finish
       sending its pictures", which the user cannot do
       (`uwebuiclassifiers.pas`, `uwebuiclassifiercheck.pas`).
-- [ ] A client that stops reading a large `/files/` reply blocks the shutdown:
-      `TFPCustomHttpServer.Destroy` (fcl-web, `fphttpserver.pp`) waits without
-      limit after `CloseSocket`, which does not wake a blocked send. Read in the
-      code. Idea: `fpShutdown` on the open connections at the stop.
 - [ ] Datasets, full held-out check: a start request that times out while its
       check is already listed shows a failure sentence during that check
       (`webui/client/js/dataset-check.js`).
 - [ ] Static-file containment (`uwebuihttp.pas`) does not resolve symbolic
       links: a link inside the client folder or `<data-dir>/outputs/` is
       served. No request can create one.
-- [ ] With `--port 80` every page gets 403: browsers leave `:80` out of `Host`
-      and `Origin`, and the checks want it (`IsAcceptedHost`,
-      `uwebuihttp.pas`).
+- [ ] Too many open connections (no file handle left for `accept`) end the
+      program with exit code 1 and the text "cannot use port": fcl-web's
+      `DoAcceptError` raises for every accept error (`uwebuihttp.pas`,
+      `WebUIServer.lpr`). Seen with 200 connections under `ulimit -n 64`.
 - [ ] The `[error ...]` lines on stdout show `Host`, `Origin` and the path as
       sent: a request can put terminal control characters there (`SendError`,
       `neuralchathttp.pas`).

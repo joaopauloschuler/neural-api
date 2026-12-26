@@ -7,7 +7,7 @@
   var PANEL_GROUPS = [
     { title: 'Home and chat', screens: ['home', 'chat', 'coder', 'results'] },
     { title: 'Texts', screens: ['translate', 'sort-texts', 'label-texts', 'text-table'] },
-    { title: 'Tables', screens: ['predict-column', 'forecast', 'find-duplicates', 'match-tables'] },
+    { title: 'Tables', screens: ['predict-column', 'forecast', 'find-duplicates', 'match-tables', 'group-rows'] },
     { title: 'Speech and sound', screens: ['speak', 'transcribe', 'music', 'synth-music', 'synth-sound', 'sound-check'] },
     { title: 'Pictures and video', screens: ['image', 'enlarge', 'cutout', 'colorize', 'blur', 'detect', 'erase', 'describe'] },
     { title: 'Training and models', screens: ['classifiers', 'datasets', 'checkpoints', 'dependencies'] }

@@ -44,15 +44,15 @@ validation, not a login: anyone who can reach the port can use the UI.
 
 | Check | Answer |
 | --- | --- |
-| `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>`; with `--host 0.0.0.0`, any `A.B.C.D:<port>` in plain decimal form passes too. Other names never pass (stops DNS rebinding) | 403 |
+| `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>`; with `--host 0.0.0.0`, any `A.B.C.D:<port>` in plain decimal form passes too. Without a port, port 80 is meant, here and in `Origin`. Other names never pass (stops DNS rebinding) | 403 |
 | A `Content-Length` that is not 1 to 18 plain digits (`$10`, `+16`, `0x10`, 19 or more digits) | 400 `invalid_content_length` |
-| `Content-Length` over the route's limit (1 MiB; 4 MiB for `POST /api/sort-texts`, `POST /api/text-tables` and `POST /api/forecast`; 16 MiB for `POST /api/predict-column`, its `fill` and its `try`, for `POST /api/label-texts`, its `fill` and its `try`, and for `POST /api/find-duplicates` and `POST /api/match-tables`; 32 MiB for `POST /api/uploads` and `POST /api/datasets/pictures/...`; 110 MiB for `POST /api/uploads/audio`; 64 MiB for `POST /api/uploads/classifier`); the body is not read | 413, `error.code` `request_too_large` |
+| `Content-Length` over the route's limit (1 MiB; 4 MiB for `POST /api/sort-texts`, `POST /api/text-tables` and `POST /api/forecast`; 16 MiB for `POST /api/predict-column`, its `fill` and its `try`, for `POST /api/label-texts`, its `fill` and its `try`, and for `POST /api/find-duplicates`, `POST /api/match-tables` and `POST /api/group-rows`; 32 MiB for `POST /api/uploads` and `POST /api/datasets/pictures/...`; 110 MiB for `POST /api/uploads/audio`; 64 MiB for `POST /api/uploads/classifier`); the body is not read | 413, `error.code` `request_too_large` |
 | A binary route (`POST /api/uploads`, `POST /api/uploads/audio`, `POST /api/uploads/classifier`, `POST /api/datasets/pictures/...`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
 | Not GET/HEAD, and an `Origin` header whose `host:port` is not one of the above (`null` included). With `--host 0.0.0.0` it must equal the `Host` of the same request, so a page on another computer's address cannot change things here | 403 |
 | Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for `/api/uploads` and `/api/datasets/pictures/` `application/octet-stream` or `image/`, for `/api/uploads/audio` `application/octet-stream` or `audio/`, for `/api/uploads/classifier` `application/octet-stream` or `application/zip`) | 415 |
-| The route's transfer slots are all taken (uploads: one in transfer per kind, so one image and one sound at a time; dataset pictures: one at a time, on their own slot; tables of Predict a Column, tables of Forecast a Column, tables of Find Duplicates, requests of Match Two Tables, tables of Label Texts from Examples, lists of Sort Texts and lists of Make a Table from Texts: two each) | 429 `busy` |
+| The route's transfer slots are all taken (uploads: one in transfer per kind, so one image and one sound at a time; dataset pictures: one at a time, on their own slot; tables of Predict a Column, tables of Forecast a Column, tables of Find Duplicates, requests of Match Two Tables, tables of Label Texts from Examples, tables of Group Rows, lists of Sort Texts and lists of Make a Table from Texts: two each) | 429 `busy` |
 | The body stopped before its `Content-Length` (the peer ended the stream) | 400 `body_incomplete`; the body is dropped |
-| No byte for `csWebUIReceiveTimeoutMs` (30 s) while the body is read, or the whole body not in the route's time (30 s for JSON, 120 s for uploads, tables of Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables and Label Texts from Examples, and the lists of Sort Texts and Make a Table from Texts) | 408 `request_timeout`; the body is dropped |
+| No byte for `csWebUIReceiveTimeoutMs` (30 s) while the body is read, or the whole body not in the route's time (30 s for JSON, 120 s for uploads, tables of Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Label Texts from Examples and Group Rows, and the lists of Sort Texts and Make a Table from Texts) | 408 `request_timeout`; the body is dropped |
 
 A body-less POST (cancel) passes with no `Origin` or this page's `Origin`.
 No CORS header is ever sent, so other sites' pages cannot read replies.
@@ -90,14 +90,15 @@ reply also gets a send timeout (`SO_SNDTIMEO`, `csWebUIStreamSendTimeoutMs`,
 30 s): the compute thread writes it, so a client that takes no data for that
 long ends its answer as if it had left, and the next job starts. The limit is
 on time without progress, not on the whole answer. Other replies have no send
-limit, so a `/files/` download may be paused. The
+limit, so a `/files/` download may be paused; when the program stops, the
+server shuts down connections still open after `csWebUIStopGraceMs` (2 s). The
 request line and headers must arrive within `csWebUIRequestHeadTimeMs`
 (30 s), a body within the rule's `MaxBodyMs`: `TWebUISocketHandler` (the
 server's `GetSocketHandler`) fails a read once that deadline has passed. So a
 stalled or trickling client frees its thread and the upload's slot. 30 s
 without a byte does not happen while a browser is sending. The selftest sets
-shorter limits (`TWebUIHTTPServer.ReceiveTimeoutMs` and `StreamSendTimeoutMs`,
-`TWebUIUploadsFeature.BodyTimeMs`).
+shorter limits (`TWebUIHTTPServer.ReceiveTimeoutMs`, `StreamSendTimeoutMs` and
+`StopGraceMs`, `TWebUIUploadsFeature.BodyTimeMs`).
 
 What else fcl-web 3.2.2 does not do, and what follows from it:
 
@@ -150,6 +151,10 @@ the user; browsers offer it only to secure pages (HTTPS, or `127.0.0.1` and
 raises an exception answers 500 with "The program could not do this. Try
 again; if it keeps failing, restart the program."; the class and message go
 to stdout.
+
+The page sanitizes a model's answer with DOMPurify, which removes `<math>`.
+KaTeX makes the formulas after that, from text and with `trust` off, so a
+formula cannot add a link, a picture or a script.
 
 ## Files served
 

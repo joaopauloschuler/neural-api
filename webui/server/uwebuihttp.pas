@@ -41,7 +41,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, fpjson, ssockets, httpdefs, httpprotocol, fphttpserver,
+  Classes, SysUtils, SyncObjs, fpjson, ssockets, httpdefs, httpprotocol, fphttpserver,
   neuralvolume, neuralthread, neuralhfhub, neuralchathttp,
   neuralchatengine, uwebuioptions, uwebuijobs, uwebuisettings;
 
@@ -57,6 +57,8 @@ const
   // A streamed answer ends when its client takes no data for this long: the
   // compute thread writes it. Other replies have no such limit.
   csWebUIStreamSendTimeoutMs = 30 * 1000;
+  // At the stop, open connections get this long to end by themselves.
+  csWebUIStopGraceMs = 2000;
   // The request line and headers must arrive within this time.
   csWebUIRequestHeadTimeMs = 30 * 1000;
   // A refused request's body up to this size is read and dropped, so the
@@ -202,14 +204,24 @@ type
     procedure ReadRequestContent(ARequest: TFPHTTPConnectionRequest); override;
   public
     SocketHandler: TWebUISocketHandler;   // not owned (the socket owns it)
+    destructor Destroy; override;
   end;
 
   TWebUIHTTPServer = class(TChatHTTPServer)
   private
     FNewSocketHandler: TWebUISocketHandler;   // accept thread only
+    // The live connections, each with an open socket; FConnectionsLock guards it.
+    FOpenConnections: TFPList;
+    FConnectionsLock: TCriticalSection;
+    procedure ForgetConnection(Connection: TWebUIHTTPConnection);
+    // Wakes every connection thread that waits in a send or a receive.
+    procedure ShutdownOpenConnections();
   protected
     function CreateRequest: TFPHTTPConnectionRequest; override;
     function CreateConnection(Data: TSocketStream): TFPHTTPConnection; override;
+    // The thread touches nothing of the server once ConnectionCount is lowered.
+    function CreateConnectionThread(
+      Conn: TFPHTTPConnection): TFPHTTPConnectionThread; override;
     function GetSocketHandler(const AUseSSL: boolean): TSocketHandler; override;
   public
     // Not owned; its routes give the body rules. Set by CreateWebUIHTTPServer.
@@ -218,6 +230,11 @@ type
     ReceiveTimeoutMs: integer;
     // Likewise csWebUIStreamSendTimeoutMs.
     StreamSendTimeoutMs: integer;
+    // Likewise csWebUIStopGraceMs.
+    StopGraceMs: integer;
+    constructor Create(AOwner: TComponent); override;
+    // Ends the connections still open after StopGraceMs; waits for all threads.
+    destructor Destroy; override;
   end;
 
   // The OnRequest handler of the web UI server. Owns its features; not the
@@ -567,6 +584,14 @@ end;
 
 { TWebUIHTTPConnection }
 
+destructor TWebUIHTTPConnection.Destroy;
+begin
+  // Before the inherited destructor closes the socket.
+  if Server is TWebUIHTTPServer then
+    TWebUIHTTPServer(Server).ForgetConnection(Self);
+  inherited Destroy;
+end;
+
 procedure TWebUIHTTPConnection.SetupSocket;
 var
   TimeoutMs: integer;
@@ -657,6 +682,82 @@ end;
 
 { TWebUIHTTPServer }
 
+constructor TWebUIHTTPServer.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  FOpenConnections := TFPList.Create;
+  FConnectionsLock := TCriticalSection.Create;
+  ReceiveTimeoutMs := csWebUIReceiveTimeoutMs;
+  StreamSendTimeoutMs := csWebUIStreamSendTimeoutMs;
+  StopGraceMs := csWebUIStopGraceMs;
+end;
+
+destructor TWebUIHTTPServer.Destroy;
+const
+  csPollMs = 50;
+var
+  StartTick: QWord;
+begin
+  Active := false;
+  StartTick := GetTickCount64();
+  while (ConnectionCount > 0) and
+    (GetTickCount64() - StartTick < QWord(StopGraceMs)) do Sleep(csPollMs);
+  // No time limit: a connection thread may wait for a job that is ending, and
+  // the features must outlive it.
+  while ConnectionCount > 0 do
+  begin
+    ShutdownOpenConnections();
+    Sleep(csPollMs);
+  end;
+  inherited Destroy;
+  FOpenConnections.Free;
+  FConnectionsLock.Free;
+end;
+
+procedure TWebUIHTTPServer.ForgetConnection(Connection: TWebUIHTTPConnection);
+begin
+  FConnectionsLock.Enter;
+  try
+    FOpenConnections.Remove(Connection);
+  finally
+    FConnectionsLock.Leave;
+  end;
+end;
+
+procedure TWebUIHTTPServer.ShutdownOpenConnections();
+const
+  csBothDirections = 2;
+var
+  ConnectionPos: integer;
+begin
+  FConnectionsLock.Enter;
+  try
+    for ConnectionPos := 0 to FOpenConnections.Count - 1 do
+      fpShutdown(TWebUIHTTPConnection(
+        FOpenConnections[ConnectionPos]).Socket.Handle, csBothDirections);
+  finally
+    FConnectionsLock.Leave;
+  end;
+end;
+
+function TWebUIHTTPServer.CreateConnectionThread(
+  Conn: TFPHTTPConnection): TFPHTTPConnectionThread;
+begin
+  // Without fcl-web's thread list, which the thread would use after its
+  // connection is freed, when the server may be gone.
+  try
+    Result := TFPHTTPConnectionThread.CreateConnection(Conn);
+  except
+    // No thread could start: this connection is dropped. Left open, it would
+    // stay in ConnectionCount and Destroy would never end.
+    on E: EThread do
+    begin
+      Conn.Free;
+      Result := nil;
+    end;
+  end;
+end;
+
 function TWebUIHTTPServer.CreateRequest: TFPHTTPConnectionRequest;
 begin
   Result := TWebUIConnectionRequest.Create;
@@ -677,6 +778,12 @@ begin
   if (FNewSocketHandler <> nil) and (FNewSocketHandler.Socket = Data) then
     TWebUIHTTPConnection(Result).SocketHandler := FNewSocketHandler;
   FNewSocketHandler := nil;
+  FConnectionsLock.Enter;
+  try
+    FOpenConnections.Add(Result);
+  finally
+    FConnectionsLock.Leave;
+  end;
 end;
 
 function CreateWebUIHTTPServer(Handler: TWebUIHTTPHandler; const Host: string;
@@ -684,8 +791,6 @@ function CreateWebUIHTTPServer(Handler: TWebUIHTTPHandler; const Host: string;
 begin
   Result := TWebUIHTTPServer.Create(nil);
   Result.Handler := Handler;
-  Result.ReceiveTimeoutMs := csWebUIReceiveTimeoutMs;
-  Result.StreamSendTimeoutMs := csWebUIStreamSendTimeoutMs;
   Result.Address := Host;
   // fcl-net does not look names up: it would listen on every network.
   if SameText(Host, 'localhost') then Result.Address := '127.0.0.1';
@@ -739,6 +844,16 @@ begin
     Result := '[' + Host + ']:' + IntToStr(Port)
   else
     Result := Host + ':' + IntToStr(Port);
+end;
+
+// Trimmed, and with ":80" when no port follows the host: browsers leave that
+// port out of Host and Origin. '' stays ''.
+function WithDefaultPort(const HostPort: string): string;
+begin
+  Result := Trim(HostPort);
+  // The colons inside the brackets of an IPv6 host are not a port's.
+  if (Result <> '') and (Pos(':', Copy(Result, Pos(']', Result) + 1,
+    MaxInt)) = 0) then Result := Result + ':80';
 end;
 
 // True for "A.B.C.D:<Port>" with both numbers in their one usual form.
@@ -1282,9 +1397,12 @@ begin
 end;
 
 function TWebUIHTTPHandler.IsAcceptedHost(const HostPort: string): boolean;
+var
+  FullHostPort: string;
 begin
-  Result := (FAcceptedHosts.IndexOf(LowerCase(Trim(HostPort))) >= 0) or
-    (ListensOnAllNetworks() and IsIPv4HostPort(Trim(HostPort), Options.Port));
+  FullHostPort := WithDefaultPort(HostPort);
+  Result := (FAcceptedHosts.IndexOf(LowerCase(FullHostPort)) >= 0) or
+    (ListensOnAllNetworks() and IsIPv4HostPort(FullHostPort, Options.Port));
 end;
 
 function TWebUIHTTPHandler.IsAcceptedOriginHost(const OriginHostPort,
@@ -1292,7 +1410,8 @@ function TWebUIHTTPHandler.IsAcceptedOriginHost(const OriginHostPort,
 begin
   // Any IPv4 address would let another computer's page change things here.
   if ListensOnAllNetworks() then
-    Result := SameText(OriginHostPort, Trim(RequestHost))
+    Result := SameText(WithDefaultPort(OriginHostPort),
+      WithDefaultPort(RequestHost))
   else
     Result := IsAcceptedHost(OriginHostPort);
 end;

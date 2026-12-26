@@ -36,6 +36,7 @@ them too. The request checks every route passes are in
 - [Find Duplicates](#find-duplicates)
 - [Match Two Tables](#match-two-tables)
 - [Label Texts from Examples](#label-texts-from-examples)
+- [Group Rows](#group-rows)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -221,7 +222,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -994,7 +995,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`) has no
 `checkpoint`.
 
 ```json
@@ -3717,6 +3718,99 @@ Body: `{"text": "Where is my parcel?"}`.
 `scores` has the best three labels, or two when only two were learned, the best one first. When no part of the text was
 in the examples, every `confidence` is 0. Refusals: 400 `text_invalid` for not a text of 1 to 10,000 characters or one
 of spaces only, 400 `unknown_field`, and 404 and 409 as for a fill.
+
+## Group Rows
+
+Puts the rows of a table into groups of similar rows and describes each group. It needs no model from the Models screen.
+It always makes groups, also when the rows have no natural ones.
+
+### `POST /api/group-rows`
+
+```json
+{"name": "customers.csv", "decimal": ".", "groups": 3,
+ "columns": [{"name": "Id", "type": "ignore"}, {"name": "Age", "type": "number"}, {"name": "City", "type": "category"}],
+ "rows": [["1", "34", "Rome"], ["2", "61", "Oslo"], ["3", "", "Rome"]]}
+```
+
+`name`, `decimal`, `columns` and `rows` are those of [Predict a Column](#post-apipredict-column); one column is enough.
+`groups` is the number of groups, 2 to 12. A number counts by its distance in standard deviations of its column, cut at 10
+from the mean. A category counts as the same or different: two rows of different categories are as far apart as two
+random rows of a number column are on average. The values of a category after its 50 commonest count as one. An empty
+cell says nothing about its row.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `group_rows` titled "Groups · customers.csv", or "Groups · 340 rows"
+without a `name`.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid`, `decimal_invalid`, `number_invalid` | as in Predict a Column |
+| 400 | `columns_invalid` | not 1 to 50 columns; a column without a name, with the name of another one or an unknown `type`; every column is `ignore` |
+| 400 | `groups_invalid` | not a whole number from 2 to 12 |
+| 400 | `rows_invalid` | not 1 to 20,000 rows; more than 500,000 cells; a row without exactly one text per column; a cell above 1,000 characters |
+| 400 | `too_few_rows` | fewer than 10 rows with a filled cell in a column that is not `ignore` |
+| 400 | `too_few_different_rows` | fewer than `groups` different rows, without the `ignore` columns |
+| 400 | `too_many_inputs` | the table needs more than 500 inputs: 2 for a number column; for a category column one per value, at most 50, and 2 more |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `group_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other tables are being sent |
+
+The job reports "Try 3 of 8" in `detail`, `step` and `step_count`: it groups the rows from 8 different starts and keeps
+the best grouping. Then only `detail` has a text, "Describing the groups". Stop keeps nothing. The same table gives the
+same groups. A finished job has its [output](#outputs) in `result.output`. Its main file is `<id>.table.json`; here for a
+larger table:
+
+```json
+{"version": 1, "decimal": ".", "columns": [{"name": "Id", "type": "ignore"}, …], "rows": [["1", "34", "Rome"], …],
+ "row_groups": [0, 1, …],
+ "whole": [null, {"median": "41", "filled": 340}, {"values": [{"text": "Rome", "rows": 120}, …], "filled": 338}],
+ "groups": [{"name": "", "rows": 150,
+   "columns": [null, {"median": "29", "filled": 148}, {"values": [{"text": "Rome", "rows": 90, "whole_rows": 120}, …], "filled": 149}],
+   "order": [2, 1]}, …]}
+```
+
+| Field | Holds |
+| --- | --- |
+| `rows` | Every row and column, each cell without the spaces around it |
+| `row_groups` | The group of each row, from 0; -1 for a row whose cells are all empty, without the `ignore` columns |
+| `groups` | The largest group first, equal ones by their first row. There can be fewer than asked for when different texts mean the same, such as "1" and "1.0" |
+| `whole`, `groups[].columns` | One entry per column of `columns`, for the whole table and for the group; `null` for an `ignore` column. `filled` counts the filled cells |
+| `median` | Of a number, with the most decimals of the column; "" without a filled cell |
+| `values` | Of a category: the three commonest values, equals in text order. `whole_rows` of a group's value counts its rows in the whole table |
+| `groups[].order` | The positions of the used columns, the one that tells the group apart most first: by the difference from the whole table, of the means in standard deviations or, for a category, the largest one of the share of a value among the filled cells. A column without a filled cell in the group comes last |
+| `groups[].name` | The user's name, see below; "" at first |
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `columns`, `groups` (the number asked for), `source` (`{"kind": "upload", "name"}`) |
+| `info.row_count`, `info.group_count`, `info.no_group_count` | All rows; the groups; the rows without a group |
+| `info.explained_share` | 0 to 1: how much smaller the sum of the squared distances is to the centres of the groups than to the centre of the table |
+| `info.preview` | The names of the used columns |
+
+### `GET /api/group-rows`
+
+`{"now_ms", "limits": {"min_rows": 10, "max_rows": 20000, "min_columns": 1, "max_columns": 50, "max_cells": 500000, "max_cell_chars": 1000, "max_name_chars": 200, "max_inputs": 500, "min_groups": 2, "max_groups": 12, "max_group_name_chars": 60, "max_body_bytes": 16777216}}`
+
+`max_name_chars` is for the name of a column.
+
+### `POST /api/group-rows/<id>/names`
+
+```json
+{"revision": 0, "names": ["Young", "", "Oslo"]}
+```
+
+Names the groups of output `<id>`. `revision` is the item's `correction.revision`, 0 without one. `names` has one text
+per group, in the order of `groups`; the spaces around it are dropped, and an empty one stands for "Group 2" after its
+place. The table is stored as the next revision, which the item's `url` then names. The first change marks the output
+Keep. Without any name the original file is back. Answer: `{"now_ms", "output"}`, with `"keep_limit_reached": true` when
+no place for the Keep mark was left.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `revision_invalid` | another field; no whole number from 0 |
+| 400 | `names_invalid` | not exactly one text per group; a name above 60 characters, with a line break, a control character or a text-direction mark; two groups with the same name, "Group 2" for an empty one included |
+| 404 | `unknown_output` | no such output |
+| 409 | `table_changed` | `revision` is not the current one; read the output again |
+| 500 | `table_not_saved` | the file could not be written |
 
 ## Datasets
 
