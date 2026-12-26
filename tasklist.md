@@ -2611,6 +2611,9 @@ Open points left by removed tasks:
 
 ### Open items from the code reviews of the web UI (2026-12-14)
 
+- [ ] Home: cells copied in a spreadsheet and pasted there open as a picture when
+      the clipboard also holds one of the cells, else nothing happens. The table
+      screens take such cells with `wireTablePaste` (`webui/client/js/file-choice.js`).
 - [ ] The whole-number flag reader exists twice: `TakeEngineSettingNumber`
       (`webui/server/uwebuioptions.pas` about 269) and `NextInt` in
       `ParseArgs` (`neural/neuralchatengine.pas` 1239).

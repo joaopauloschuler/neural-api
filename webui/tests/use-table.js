@@ -1,8 +1,8 @@
 /*
  * use-table.js -- checks in a browser that a table chosen on Home opens in each of the eight table screens without starting a
- * job, how Home tells the kinds of files apart, that a busy screen keeps its own file, and that an open panel for another file
- * does not take the table. Run: node webui/tests/use-table.js http://127.0.0.1:PORT/  (a server of its own with a throwaway
- * --data-dir and --debug-endpoints)
+ * job, how Home tells the kinds of files apart, that a picture and a sound open in their screens, that a busy screen keeps its
+ * own file, and that an open panel for another file does not take the table. Run:
+ * node webui/tests/use-table.js http://127.0.0.1:PORT/  (a server of its own with a throwaway --data-dir and --debug-endpoints)
  */
 'use strict';
 
@@ -28,6 +28,24 @@ const EXAMPLE_ROWS = 90;
 
 const fileOf = (name, content, mimeType = '') => ({ name: name, mimeType: mimeType, buffer: Buffer.from(content) });
 const csvOf = (name, rowCount = 3) => fileOf(name, 'Name,Price\n' + 'Ann,2\n'.repeat(rowCount), 'application/vnd.ms-excel');
+
+// One second of silence: 8000 samples of 8 bits, whose middle value is 128.
+function wavFile(name) {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + 8000, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(8000, 24);
+  header.writeUInt32LE(8000, 28);
+  header.writeUInt16LE(1, 32);
+  header.writeUInt16LE(8, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(8000, 40);
+  return fileOf(name, Buffer.concat([header, Buffer.alloc(8000, 128)]), 'audio/wav');
+}
 
 // Every fifth row has no topic, so that Label Texts and Predict a Column both have rows to fill.
 function examplesFile() {
@@ -104,6 +122,15 @@ function examplesFile() {
     await chooseOnHome(fileOf('sound.wav', 'x', 'audio/wav'));
     assert.deepStrictEqual(await toolNames(), ['Transcribe', 'Check a Sound']);
     console.log('kinds: ok');
+
+    const picture = fileOf('photo.png', await page.screenshot(), 'image/png');
+    for (const [name, screen, file] of [['Enlarge', 'enlarge', picture], ['Check a Sound', 'sound-check', wavFile('sound.wav')]]) {
+      await chooseOnHome(file);
+      await pressTool(name);
+      await page.locator('#' + screen + '-heading').waitFor();
+      await waitText(screen + '-choice-name', file.name);
+      console.log(name + ': ok');
+    }
 
     for (const name of Object.keys(TOOLS)) {
       await openWith(name, csvOf(TOOLS[name].screen + '.csv'));
