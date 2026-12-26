@@ -89,7 +89,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   of your 2 to 26 categories, for example customer messages into praise, complaint and question. The table shows how
   clearly the model preferred the category, can show only the unsure rows, and is saved as a CSV file. The answers are
   guesses, so check them. You can correct a category, bring the
-  model's answer back and use the categories again for a new list. The tables stay on the server: open, rename, keep or delete them there or in Results.
+  model's answer back and use the categories again for a new list. For a CSV file, here and in Make a Table from Texts, the saved file can keep
+  your other columns; they are then stored on the server with the table. The tables stay on the server: open, rename, keep or delete them there or in Results.
 - **Make a Table from Texts**: a chat model reads each text of a list (up to 500) and fills in one row of your own columns:
   text, number, yes or no, or one of your choices, for example the product and the price of each message. The rows appear
   while it works; save the table as a CSV file. The answers are guesses, so check them. You can correct each cell and use the columns again;

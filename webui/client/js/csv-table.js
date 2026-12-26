@@ -1,6 +1,7 @@
 /*
  * csv-table.js -- the rows of a CSV file as a table with named columns (webui.csvTable): names the server takes, the
- * decimal mark of the whole file, and what each column looks like. Used by Predict a Column. See docs/CLIENT.md.
+ * decimal mark of the whole file, and what each column looks like. Used by Predict a Column; Sort Texts and
+ * Make a Table from Texts use its csvField and uniqueName. See docs/CLIENT.md.
  */
 (function () {
   'use strict';
@@ -38,6 +39,13 @@
 
   function numberOf(text, mark) {
     return Number(mark === ',' ? text.replace(',', '.') : text);
+  }
+
+  // cell as a field of a CSV file: a number for mark stays a number for a spreadsheet, also "-5". Without mark, a number
+  // with either mark counts.
+  function csvField(cell, mark) {
+    return (mark ? [mark] : MARKS).some(function (tried) { return isNumber(cell, tried); })
+      ? webui.csvFile.numberField(cell) : webui.csvFile.quotedText(cell);
   }
 
   // name, or "name (2)" and so on when it is in taken, an object with the names in use.
@@ -192,6 +200,6 @@
     return column;
   }
 
-  webui.csvTable = { create: create, isNumber: isNumber, numberOf: numberOf, uniqueName: uniqueName, decimalOf: decimalOf,
-    decimalNote: decimalNote, describeColumn: describeColumn };
+  webui.csvTable = { create: create, isNumber: isNumber, numberOf: numberOf, csvField: csvField, uniqueName: uniqueName,
+    decimalOf: decimalOf, decimalNote: decimalNote, describeColumn: describeColumn };
 })();

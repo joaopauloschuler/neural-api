@@ -1381,6 +1381,7 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | --- | --- |
 | `#sort-texts-input`, `#sort-texts-count` | "Texts, one per line"; "340 texts", blank lines not counted |
 | `#sort-texts-file-choose` | "Load a CSV or text file"; a file dropped on the screen does the same. The file takes the place of the text box: its name, for a CSV file "Column with the texts" (first the column with the longest texts) and "The first line has the column names", the first 3 texts, how many rows without a text are left out, and a warning when a row has more columns than the first line. "Type texts instead" brings the text box back with its text |
+| `#sort-texts-keep-columns` | "Keep the other columns", on at first; only for a CSV file with 2 or more columns: "The saved CSV file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them." A file that is too large is a submit reason: "This file has 80 columns; up to 50 can be kept. Turn off Keep the other columns, or remove some in the file." |
 | `#sort-texts-file-error` | "This file is not UTF-8 text. Save it as CSV UTF-8 and try again."; the texts from before stay |
 | `#sort-texts-categories` | Rows of "Name" and "Description (optional)". "Remove" (a cross) shows from three rows on; "Add category" stops at the most the server takes |
 | `#sort-texts-checkpoint-choice` | The model, the same choice as in Chat |
@@ -1392,9 +1393,10 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | `#sort-texts-guess-note` | "These are guesses by the model. Check them before you use them. Confidence shows how clearly the model preferred one category, not how likely it is to be right." |
 | `#sort-texts-unsure` | "Show only unsure rows (below 50%)" with "23 of 340"; too long rows count as unsure, corrected ones do not. A row corrected under this filter stays until the filter changes |
 | `#sort-texts-saved` | "Saved tables": the user's name or "340 texts" ("40 of 340 texts" after Stop), and the date, newest first. A finished run shows its table; `#sort-texts/<id>` opens one, and `#sort-texts-link-notice` says "This table is no longer on the server." or "Wait until the running task ends, then open this table again." |
-| `#sort-texts-save` | "Save CSV": always every row, with the columns Text, Category, Confidence (%), Unsure and Corrected (Yes or No); a corrected row has the user's category and no confidence; the file has the user's name, else `sorted-texts.csv` |
+| `#sort-texts-save` | "Save CSV": always every row, with the columns Text, Category, Confidence (%), Unsure and Corrected (Yes or No); a corrected row has the user's category and no confidence; the file has the user's name, else `sorted-texts.csv`. With the other columns kept: the columns and rows of the file, then the new columns without Text; a name the file already has becomes "Category (2)" |
+| `#sort-texts-source-note` | Only with the other columns kept: "The CSV file also has the 4 other columns of your file. Rows without a text, or after a Stop, have empty cells in the new columns." |
 | `#sort-texts-reuse` | "Use these categories": puts the categories, their descriptions and "More careful" of the table into the form; the texts and the model stay. When the form has other categories: "Replace the categories in the form?" |
-| `#sort-texts-rename`, `#sort-texts-keep`, `#sort-texts-delete` | As on the task screens. "Delete this table?" "The table and its texts are deleted from the server." A failure shows in `#sort-texts-action-error` |
+| `#sort-texts-rename`, `#sort-texts-keep`, `#sort-texts-delete` | As on the task screens. "Delete this table?" "The table and its texts are deleted from the server.", or "The table, its texts and the other columns of the file are deleted from the server." A failure shows in `#sort-texts-action-error` |
 | `#sort-texts-keep-note` | "Saved on the server. The newest 200 tables are kept; Keep protects a table." When the server could not save the table: the reason and "Save the CSV file before you close the page." The list then says "Not saved", only Save CSV shows, and the browser asks before the page closes until the CSV file is saved |
 | `#sort-texts-result-heading` | The user's name, else "Sorted texts"; "Sorted texts from before" for a table that is not the newest, and when the newest run made no row |
 
@@ -1403,7 +1405,7 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 A chat model fills one row of the user's columns per text
 ([`docs/API.md`](docs/API.md#make-a-table-from-texts)). Navigation link "Table" after "Sort"; Home tile
 `#home-tile-text-table` ("Get names, prices or dates out of each text of a list."), which has the state of Chat.
-The texts, the model, Stop, the error and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts),
+The texts, the kept columns, the model, Stop, the error and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts),
 with the prefix `text-table`.
 
 | Element | Shows / sends |
@@ -1414,7 +1416,7 @@ with the prefix `text-table`.
 | `#text-table-rows` | Text, then the columns; numbers at the right. An empty cell is "–". A text without values has a line in the warning colour below it, until the user corrected every column: "Too long for this model", "The answer was cut off" or "No usable answer". Each cell can be corrected as in Sort Texts, in a text box or a list with "– (empty)"; a number takes a decimal point or comma: "Type a number such as 1234.5, without spaces or units." "1,234" could be 1234 or 1.234 and is not saved: "Does 1,234 mean 1234 or 1.234? Type it that way." Many columns scroll sideways inside the table |
 | `#text-table-result-detail` | "340 texts · Qwen2.5 0.5B Instruct · 3 texts without an answer" |
 | `#text-table-guess-note` | "These are guesses by the model. Check them. “–” means that the model found nothing for this column." |
-| `#text-table-save` | "Save CSV": Text, the columns with the user's corrections, Problem and Corrected; Yes or No, an empty field for an empty cell; `table-from-texts.csv` without a user's name |
+| `#text-table-save` | "Save CSV": Text, the columns with the user's corrections, Problem and Corrected; Yes or No, an empty field for an empty cell; `table-from-texts.csv` without a user's name. With the other columns kept, as in Sort Texts |
 | `#text-table-reuse` | "Use these columns", as in Sort Texts |
 | `#text-table-error` | "The table was not made." or "The table was not finished." and the reason. After a restart in the middle of a run the screen shows the table the program saved, else the rows read so far as a table that only the page has |
 

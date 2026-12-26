@@ -68,18 +68,79 @@
     var fileError = byId(prefix + '-file-error');
     var columnSelect = byId(prefix + '-column');
     var headerBox = byId(prefix + '-header');
+    var keepBox = byId(prefix + '-keep-columns');
     var file = null;            // {name, rows, isTable, columnCount}: the texts come from it instead of the text box
     var fileSerial = 0;         // a file read before the last choice is dropped
     var texts = [];             // the texts to send, blank ones left out
+    var sourceChars = null;     // the characters of source(), counted when problem() needs them
 
     function hasHeader() {
       return file.isTable && headerBox.checked;
     }
 
-    function columnCells(columnPos, isHeaderLeftOut) {
-      return file.rows.slice(isHeaderLeftOut ? 1 : 0).map(function (row) {
+    function dataRows() {
+      return file.rows.slice(hasHeader() ? 1 : 0);
+    }
+
+    function columnCells() {
+      var columnPos = file.isTable ? Number(columnSelect.value) : 0;
+      return dataRows().map(function (row) {
         return row[columnPos] || '';
       });
+    }
+
+    function hasOtherColumns() {
+      return Boolean(file) && file.isTable && file.columnCount > 1;
+    }
+
+    // The cells of row as they are in the file, with an empty one for each that a short row lacks.
+    function wholeRow(row) {
+      return Array.from({ length: file.columnCount }, function (unused, columnPos) { return row[columnPos] || ''; });
+    }
+
+    // The file as the server keeps it, {columns, rows, text_rows}; null when its other columns are not kept.
+    function source() {
+      if (!hasOtherColumns() || !keepBox.checked) {
+        return null;
+      }
+      var textRows = [];
+      columnCells().forEach(function (cell, rowPos) {
+        if (!isBlank(cell)) {
+          textRows.push(rowPos);
+        }
+      });
+      return {
+        columns: hasHeader() ? wholeRow(file.rows[0]) : wholeRow([]).map(function (unused, columnPos) {
+          return 'Column ' + (columnPos + 1);
+        }),
+        rows: dataRows().map(wholeRow),
+        text_rows: textRows
+      };
+    }
+
+    function sourceProblem(limits) {
+      if (!hasOtherColumns() || !keepBox.checked) {
+        return '';
+      }
+      function tooMany(number, noun, most, remedy) {
+        return 'This file has ' + count(number, noun) + '; up to ' + most.toLocaleString('en-US') +
+          ' can be kept. Turn off Keep the other columns, or ' + remedy + ' the file.';
+      }
+      var rowCount = dataRows().length;
+      if (file.columnCount > limits.max_source_columns) {
+        return tooMany(file.columnCount, 'column', limits.max_source_columns, 'remove some in');
+      }
+      if (rowCount > limits.max_source_rows) {
+        return tooMany(rowCount, 'row', limits.max_source_rows, 'remove some in');
+      }
+      if (sourceChars === null) {
+        var kept = source();
+        sourceChars = [kept.columns].concat(kept.rows).reduce(function (sum, row) {
+          return sum + charCount(row.join(''));
+        }, 0);
+      }
+      return sourceChars <= limits.max_source_chars ? ''
+        : tooMany(sourceChars, 'character', limits.max_source_chars, 'shorten');
     }
 
     // The column with the most characters in the first rows: the texts are longer than ids and dates.
@@ -116,7 +177,8 @@
 
     // Reads the texts again after a change of the box, the file or its column.
     function updateTexts() {
-      var cells = file ? columnCells(file.isTable ? Number(columnSelect.value) : 0, hasHeader()) : linesOf(typedBox.value);
+      var cells = file ? columnCells() : linesOf(typedBox.value);
+      sourceChars = null;
       texts = cells.filter(function (text) { return !isBlank(text); });
       byId(prefix + '-count').textContent = count(texts.length, 'text');
       byId(prefix + '-typed').hidden = Boolean(file);
@@ -124,6 +186,7 @@
       if (file) {
         byId(prefix + '-file-name').textContent = file.name;
         byId(prefix + '-file-table').hidden = !file.isTable;
+        byId(prefix + '-keep-columns-box').hidden = !hasOtherColumns();
         byId(prefix + '-file-note').textContent = fileNote(cells);
         byId(prefix + '-preview').replaceChildren.apply(byId(prefix + '-preview'),
           texts.slice(0, PREVIEW_TEXTS).map(function (text) {
@@ -160,7 +223,7 @@
       });
     }
 
-    // The sentence for the submit button about the texts, or ''.
+    // The sentence for the submit button about the texts and the kept columns, or ''.
     function problem(limits) {
       if (!texts.length) {
         return file ? 'This column has no texts. Choose another column or file.' : 'Enter the texts first.';
@@ -178,7 +241,7 @@
         }
         totalChars += chars;
       }
-      return totalChars <= limits.max_total_chars ? '' : 'The texts are too long together: they have ' +
+      return totalChars <= limits.max_total_chars ? sourceProblem(limits) : 'The texts are too long together: they have ' +
         totalChars.toLocaleString('en-US') + ' characters, and up to ' + limits.max_total_chars.toLocaleString('en-US') +
         ' can be ' + options.doneWord + ' at once. ' + options.smallerHint;
     }
@@ -205,6 +268,7 @@
       typedBox.focus();
     });
     columnSelect.addEventListener('change', updateTexts);
+    keepBox.addEventListener('change', updateTexts);
     headerBox.addEventListener('change', function () {
       renderColumns(columnSelect.value);
       updateTexts();
@@ -214,6 +278,7 @@
       // Shows the texts; the owner calls it once, when onChange can run.
       update: updateTexts,
       texts: function () { return texts; },
+      source: source,
       problem: problem
     };
   }

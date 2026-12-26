@@ -16,6 +16,25 @@
     return (rowCount < textCount ? rowCount.toLocaleString('en-US') + ' of ' : '') + count(textCount, 'text');
   }
 
+  // The CSV file of a table with a source: the columns and rows of the file, then newNames with newFields(row), the fields
+  // for a row of the table. They are empty for a row of the file without a text or after the end of a stopped job.
+  function sourceCsvLines(table, newNames, newFields) {
+    var csvTable = webui.csvTable;
+    var source = table.source;
+    var taken = new Set(source.columns.map(function (name) { return name.trim(); }));
+    var names = source.columns.concat(newNames.map(function (name) {
+      var unique = csvTable.uniqueName(name, taken);
+      taken.add(unique);
+      return unique;
+    }));
+    var rowOfSource = new Map(table.rows.map(function (row, rowPos) { return [source.text_rows[rowPos], row]; }));
+    var noFields = newNames.map(function () { return ''; });
+    return [names.map(webui.csvFile.quotedText).join(',')].concat(source.rows.map(function (cells, sourcePos) {
+      var row = rowOfSource.get(sourcePos);
+      return cells.map(function (cell) { return csvTable.csvField(cell); }).concat(row ? newFields(row) : noFields).join(',');
+    }));
+  }
+
   // The rows of fields in list, made from a template with [data-part="name"] and [data-action="remove"]. options: list;
   // templateId; noun ('columns'); addButton; min() and max(); mostText(max); label(row, number); onChange() after a row came or went.
   function createEntries(options) {
@@ -104,8 +123,7 @@
         var entry = webui.checkpoints.selected('chat');
         return webui.checkpoints.confirmMemory(entry).then(function (isAccepted) {
           sentModelId = entry.id;
-          return isAccepted ? { path: options.path, body: Object.assign({ model: entry.id, texts: textList.texts() },
-            options.settings()) } : null;
+          return isAccepted ? listRequest(entry.id) : null;
         });
       },
       onSent: function () { webui.checkpoints.noteUsed('chat', sentModelId); },
@@ -125,17 +143,40 @@
       onLostRun: options.onLostRun,
       keptTable: {
         automaticName: function (info) { return countText(info.row_count, info.text_count); },
-        draw: options.draw,
+        draw: function (table, canCorrect, isReread) {
+          renderSourceNote(table.source);
+          return options.draw(table, canCorrect, isReread);
+        },
         drawRow: options.drawRow,
         cell: options.cell,
         hasColumns: options.hasColumns,
         reuse: options.reuse,
         csvLines: options.csvLines,
         csvName: function () { return options.csvName; },
-        deleteText: function () { return 'The table and its texts are deleted from the server.'; },
+        deleteText: function (output) {
+          return (output.info.source_columns ? 'The table, its texts and the other columns of the file' : 'The table and its texts') +
+            ' are deleted from the server.';
+        },
         readUnsaved: function (jobId) { return webui.api.get(options.path + '/' + jobId); }
       }
     });
+
+    function listRequest(modelId) {
+      var source = textList.source();
+      return webui.tableJob.sizedRequest(options.path, Object.assign({ model: modelId, texts: textList.texts() },
+        options.settings(), source ? { source: source } : {}), job.limits().max_body_bytes, function (maxText) {
+        return source ? "The list and the file's other columns are larger than " + maxText +
+          '. Turn off Keep the other columns, then try again.' : 'The list is larger than ' + maxText + '. ' + words.smallerHint;
+      });
+    }
+
+    function renderSourceNote(source) {
+      var note = byId(prefix + '-source-note');
+      var otherCount = source ? source.columns.length - 1 : 0;
+      note.hidden = !source;
+      note.textContent = !source ? '' : 'The CSV file also has the ' + (otherCount === 1 ? 'other column' : otherCount + ' other columns') +
+        ' of your file. Rows without a text, or after a Stop, have empty cells in the new columns.';
+    }
 
     function modelProblem() {
       var store = webui.checkpoints;
@@ -175,5 +216,5 @@
     };
   }
 
-  webui.textJob = { create: create, createEntries: createEntries, countText: countText };
+  webui.textJob = { create: create, createEntries: createEntries, countText: countText, sourceCsvLines: sourceCsvLines };
 })();

@@ -1721,12 +1721,16 @@ rest is `webui.textJob` below. It is not a shared task screen, because a stopped
 out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, any other file by its lines, up to 20 MB. `problem(limits)`
 is the submit reason about the texts. The owner calls `update()` once at the start.
 
+With "Keep the other columns" (`#<prefix>-keep-columns`, for a table of 2 or more columns) `source()` is the whole file as
+[`API.md`](API.md#source-of-a-list) describes it, else `null`; its cells are not trimmed. `problem(limits)` then also has the limits of the source.
+
 ### Text job
 
 `client/js/text-job.js`: `webui.textJob.create(prefix, options)` is the rest of a screen that sends such a list to a chat model
-(`store.selected('chat')`), on the [table job](#table-job). Submit posts the model, the texts and `settings()`; its reason is
+(`store.selected('chat')`), on the [table job](#table-job). Submit posts the model, the texts, their `source()` and `settings()`; its reason is
 the model's, the texts', then `settingsProblem(limits)`. `words` has the sentences that differ. `draw(table)` draws a table and
-returns its detail line, `csvLines(table)` gives its CSV file. `start()`: the screen calls it once, when its own fields are there.
+returns its detail line, `csvLines(table)` gives its CSV file; for a table with a `source` it calls
+`webui.textJob.sourceCsvLines(table, newNames, newFields)`, which puts the new columns behind those of the file. `start()`: the screen calls it once, when its own fields are there.
 
 `webui.textJob.createEntries` keeps the rows of fields (categories, columns): add, remove with the focus on the next row, the
 least and the most. `reuse(items, current, write, opener)` fills them from another table and asks first when they hold other
@@ -1738,7 +1742,8 @@ entries.
 table. The options are described at `create`.
 
 - **Limits** come from `GET <path>` when the screen first shows; `problem(limits)` gives the submit reason.
-- **Start**: `send(request)` posts what `request()` promises and promises whether the program took it.
+- **Start**: `send(request)` posts what `request()` promises and promises whether the program took it. `sizedRequest` makes such
+  a request and refuses a body above the limit of the route.
 - **Job**: `newestJob` follows the newest `jobKind` job of `webui.jobs`, so a reload and another tab show it too.
 - **Tables**: a [kept table](#kept-tables) lists them. At the end of a job the screen shows the table of that job.
 - **Restart in the middle of a run**: `lostRun` waits for the next list of the saved tables. `settleLostRun` shows the table that
@@ -1799,7 +1804,7 @@ file, the columns and the result on the [table job](#table-job); training and fi
   1,234 alone decides nothing, and then a file with ";" between its fields has the comma. `decimalNote` is the sentence about it.
 - `describeColumn`: the suggested type and note of a column for one mark.
 
-In the CSV file `webui.csvFile.numberField` writes a cell that is a number without the apostrophe of `quotedText`.
+In the CSV file `csvField(cell, mark)` writes a cell that is a number without the apostrophe of `webui.csvFile.quotedText`.
 
 ## Subtitles into a video
 

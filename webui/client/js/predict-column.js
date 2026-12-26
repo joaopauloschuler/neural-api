@@ -18,7 +18,6 @@
   var SHOWN_ROWS = 200;
   var EXAMPLES = 3;
   var EMPTY_CELL = '–';
-  var SEND_TIMEOUT_MS = 120000;
   var GUESS_TEXT = 'Predictions are guesses. Check them before you use them.';
   var DEFAULT_LIMITS = { max_values: 50 };   // until GET /api/predict-column is answered
 
@@ -337,12 +336,9 @@
 
   // {path, body} for webui.tableJob; rejects with the sentence when the table is too large to send.
   function requestOf(path, body) {
-    var maxBytes = limits().max_body_bytes;
-    if (new window.Blob([JSON.stringify(body)]).size > maxBytes) {
-      return Promise.reject(new Error('The table is larger than ' + Math.round(maxBytes / 1024 / 1024) +
-        ' MB. Remove columns or rows in the file, then choose it again.'));
-    }
-    return Promise.resolve({ path: path, body: body, requestOptions: { timeoutMs: SEND_TIMEOUT_MS } });
+    return webui.tableJob.sizedRequest(path, body, limits().max_body_bytes, function (maxText) {
+      return 'The table is larger than ' + maxText + '. Remove columns or rows in the file, then choose it again.';
+    });
   }
 
   function trainingRequest() {
@@ -546,16 +542,13 @@
       outputSource(output).name].filter(Boolean).join(' · ');
   }
 
-  // Every row; a number stays a number for a spreadsheet, also "-5".
+  // Every row.
   function csvLines(table) {
     var filledRows = new Set(table.filled);
     var names = table.columns.map(function (column) { return column.name; });
-    var field = function (cell) {
-      return csvTable.isNumber(cell, table.decimal) ? webui.csvFile.numberField(cell) : webui.csvFile.quotedText(cell);
-    };
     return [names.concat(csvTable.uniqueName('Predicted', new Set(names))).map(webui.csvFile.quotedText).join(',')]
       .concat(table.rows.map(function (row, rowPos) {
-        return row.map(field).concat(filledRows.has(rowPos) ? 'Yes' : 'No').join(',');
+        return row.map(function (cell) { return csvTable.csvField(cell, table.decimal); }).concat(filledRows.has(rowPos) ? 'Yes' : 'No').join(',');
       }));
   }
 

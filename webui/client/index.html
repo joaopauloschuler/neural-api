@@ -3179,6 +3179,11 @@
                     <input class="form-check-input" type="checkbox" id="sort-texts-header" autocomplete="off">
                     <label class="form-check-label" for="sort-texts-header">The first line has the column names</label>
                   </div>
+                  <div class="form-check mb-2" id="sort-texts-keep-columns-box">
+                    <input class="form-check-input" type="checkbox" id="sort-texts-keep-columns" checked aria-describedby="sort-texts-keep-columns-hint" autocomplete="off">
+                    <label class="form-check-label" for="sort-texts-keep-columns">Keep the other columns</label>
+                    <p class="form-text mt-0 mb-0" id="sort-texts-keep-columns-hint">The saved CSV file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them.</p>
+                  </div>
                 </div>
                 <p class="form-text mb-1" id="sort-texts-preview-label">The first texts:</p>
                 <ul class="text-list-preview" id="sort-texts-preview" aria-labelledby="sort-texts-preview-label"></ul>
@@ -3262,10 +3267,11 @@
                   <p class="empty-hint" id="sort-texts-no-unsure" role="status" hidden>No row is below 50%.</p>
                 </div>
                 <div class="result-actions">
-                  <button type="button" class="btn btn-outline-secondary" id="sort-texts-save" aria-describedby="sort-texts-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="sort-texts-save" aria-describedby="sort-texts-source-note sort-texts-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
                   <button type="button" class="btn btn-outline-secondary" id="sort-texts-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg> Use these categories</button>
                   <button type="button" class="btn btn-outline-secondary" id="sort-texts-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <p class="result-note" id="sort-texts-source-note" hidden></p>
                 <p class="result-note" id="sort-texts-keep-note"></p>
               </div>
             </div>
@@ -3300,6 +3306,11 @@
                   <div class="form-check mb-2">
                     <input class="form-check-input" type="checkbox" id="text-table-header" autocomplete="off">
                     <label class="form-check-label" for="text-table-header">The first line has the column names</label>
+                  </div>
+                  <div class="form-check mb-2" id="text-table-keep-columns-box">
+                    <input class="form-check-input" type="checkbox" id="text-table-keep-columns" checked aria-describedby="text-table-keep-columns-hint" autocomplete="off">
+                    <label class="form-check-label" for="text-table-keep-columns">Keep the other columns</label>
+                    <p class="form-text mt-0 mb-0" id="text-table-keep-columns-hint">The saved CSV file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them.</p>
                   </div>
                 </div>
                 <p class="form-text mb-1" id="text-table-preview-label">The first texts:</p>
@@ -3374,10 +3385,11 @@
                   <table class="table table-sm classifiers-table text-job-table text-table" id="text-table-rows" aria-labelledby="text-table-result-heading"></table>
                 </div>
                 <div class="result-actions">
-                  <button type="button" class="btn btn-outline-secondary" id="text-table-save" aria-describedby="text-table-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="text-table-save" aria-describedby="text-table-source-note text-table-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
                   <button type="button" class="btn btn-outline-secondary" id="text-table-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg> Use these columns</button>
                   <button type="button" class="btn btn-outline-secondary" id="text-table-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <p class="result-note" id="text-table-source-note" hidden></p>
                 <p class="result-note" id="text-table-keep-note"></p>
               </div>
             </div>

@@ -262,14 +262,17 @@
   }
 
   function csvLines(table) {
-    var head = ['Text'].concat(table.columns.map(function (column) { return column.name; }), 'Problem', 'Corrected');
-    return [head.map(csvText).join(',')].concat(table.rows.map(function (row) {
-      var values = table.columns.map(function (column, columnPos) {
+    var names = table.columns.map(function (column) { return column.name; }).concat('Problem', 'Corrected');
+    function answerFields(row) {
+      return table.columns.map(function (column, columnPos) {
         var value = cellValue(row, columnPos);
         return typeof value === 'string' ? csvText(value) : valueText(value);
-      });
-      return [csvText(row.text)].concat(values, problemText(row, table.columns), row.corrected ? 'Yes' : 'No').join(',');
-    }));
+      }).concat(problemText(row, table.columns), row.corrected ? 'Yes' : 'No');
+    }
+    return table.source ? webui.textJob.sourceCsvLines(table, names, answerFields)
+      : [['Text'].concat(names).map(csvText).join(',')].concat(table.rows.map(function (row) {
+        return [csvText(row.text)].concat(answerFields(row)).join(',');
+      }));
   }
 
   // ---------------------------------------------------------------- the rows while the job runs

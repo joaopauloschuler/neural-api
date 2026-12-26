@@ -8,6 +8,8 @@
   var webui = window.webui;
   var byId = webui.byId;
 
+  var SEND_TIMEOUT_MS = 120000;
+
   // The screen #screen-<prefix>, whose elements have ids that start with prefix. options: jobKind; path, whose GET gives
   // the limits; words {lost, notDone, partlyDone, heading, headingBefore}; problem(limits), the submit reason or '';
   // request(), which promises {path, body} to post, null when the user declined; hasRows(job), it made a table or rows;
@@ -283,5 +285,13 @@
     };
   }
 
-  webui.tableJob = { create: create };
+  // Promises what send() posts, with time for a large body. Rejects with tooLargeText('4 MB') when body is larger than
+  // maxBytes, because the server may end the connection of such a request without an answer.
+  function sizedRequest(path, body, maxBytes, tooLargeText) {
+    return new window.Blob([JSON.stringify(body)]).size > maxBytes
+      ? Promise.reject(new Error(tooLargeText(Math.round(maxBytes / 1024 / 1024) + ' MB')))
+      : Promise.resolve({ path: path, body: body, requestOptions: { timeoutMs: SEND_TIMEOUT_MS } });
+  }
+
+  webui.tableJob = { create: create, sizedRequest: sizedRequest };
 })();
