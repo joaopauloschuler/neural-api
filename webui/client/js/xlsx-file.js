@@ -12,6 +12,8 @@
   var MAX_PART_BYTES = 64 * 1024 * 1024;
   var MAX_TOGETHER_BYTES = 100 * 1024 * 1024;
   var MAX_FILLED_CELLS = 1000000;
+  // Of all cells of a sheet together: a million of them can share one long text.
+  var MAX_SHEET_CHARS = 100 * 1024 * 1024;
   // Filled rows times the width of the sheet: a few cells far to the right must not make long rows by the thousand.
   var MAX_GRID_CELLS = 20000000;
   var MAX_ROWS = 1048576;
@@ -25,6 +27,7 @@
   var PASSWORD_TEXT = 'This Excel file is protected with a password. Remove the password in your spreadsheet program, then choose it again.';
   var DAMAGED_TEXT = 'This Excel file could not be read. It may be damaged. Save it again in your spreadsheet program.';
   var TOO_LARGE_TEXT = 'This Excel file is too large when unpacked. Save the sheet you need as CSV UTF-8.';
+  var NO_RESULTS_TEXT = 'This sheet has formulas without results. Open the file in your spreadsheet program, save it, then choose it again.';
   var NO_UNPACK_TEXT = 'This browser cannot open Excel files. Update it, or save the table as CSV UTF-8.';
 
   // An error whose message is for the user; every other one means a damaged file.
@@ -138,7 +141,7 @@
   function attributesOf(text) {
     check(text.length <= MAX_ATTRIBUTES_CHARS);
     var attributes = {};
-    text.replace(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g, function (unused, name, doubleQuoted, singleQuoted) {
+    text.replace(/(?:^|\s)([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g, function (unused, name, doubleQuoted, singleQuoted) {
       if (!/^xmlns(:|$)/.test(name)) {
         attributes[name.replace(/^.*:/, '')] = plainText(doubleQuoted === undefined ? singleQuoted : doubleQuoted);
       }
@@ -260,6 +263,10 @@
     if (!text.trim() || !isFinite(number)) {
       return text.trim();
     }
+    if (!kind && /^-?[1-9]\d*$/.test(text)) {
+      // A long id, written by a program, keeps every digit.
+      return text;
+    }
     return kind && number >= (is1904 ? -DAYS_1904 : 0) && number < MAX_DATE_NUMBER + 1 - (is1904 ? DAYS_1904 : 0)
       ? dateText(number, kind, is1904) : String(Number(number.toPrecision(15)));
   }
@@ -373,8 +380,10 @@
       var cell = null;          // the attributes of the open one
       var text = '';
       var isText = false;
+      var isFormula = false;
       var filledRowCount = 0;
       var filledCellCount = 0;
+      var charCount = 0;
       var width = 0;
 
       function cellText() {
@@ -403,8 +412,9 @@
           filledRowCount++;
         }
         filledCellCount++;
+        charCount += added.length;
         width = Math.max(width, columnPos + 1);
-        if (filledCellCount > MAX_FILLED_CELLS || filledRowCount * width > MAX_GRID_CELLS) {
+        if (filledCellCount > MAX_FILLED_CELLS || filledRowCount * width > MAX_GRID_CELLS || charCount > MAX_SHEET_CHARS) {
           throw refusal(TOO_LARGE_TEXT);
         }
         while (row.length < columnPos) {
@@ -419,12 +429,14 @@
           columnPos = cell.r ? columnPosOf(cell.r) : columnPos + 1;
           check(columnPos < MAX_COLUMNS);
           text = '';
+          isFormula = false;
         } else if (name === 'row' && parent === 'sheetData') {
           var rowNumber = attributesOf(attributesText).r;
           rowPos = rowNumber ? Number(rowNumber) - 1 : rowPos + 1;
           columnPos = -1;
           check(Number.isInteger(rowPos) && rowPos >= 0 && rowPos < MAX_ROWS);
         }
+        isFormula = isFormula || name === 'f';
         isText = Boolean(cell) && (cell.t === 'inlineStr' ? name === 't' && parent !== 'rPh' : name === 'v' && parent === 'c');
       }, function (part) {
         text += isText ? part : '';
@@ -432,6 +444,10 @@
         isText = false;
         if (name === 'c' && cell) {
           var added = cellText();
+          // The result "" has the type "str".
+          if (isFormula && added === '' && (cell.t || 'n') === 'n') {
+            throw refusal(NO_RESULTS_TEXT);
+          }
           if (added !== '') {
             addCell(added);
           }

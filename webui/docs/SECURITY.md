@@ -180,7 +180,7 @@ answers only GET, plugs into the `httproute`/module framework instead of
 ## Excel files
 
 The server gets the cells of an Excel file, never the file: the page unpacks it, up to a 20 MB file, 64 MB per part and 100 MB
-together, counted while it unpacks, and 1,000,000 filled cells, and refuses one with `<!DOCTYPE`
+together, counted while it unpacks, and 1,000,000 filled cells with 100 million characters, and refuses one with `<!DOCTYPE`
 ([`CLIENT.md`](CLIENT.md#excel-files)).
 
 ## Uploaded images
