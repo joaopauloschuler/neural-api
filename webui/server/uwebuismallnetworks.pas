@@ -21,8 +21,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 Coded by Claude (AI).
 *)
 
-// uwebuismallnetworks -- what Predict a Column and Forecast a Column share: a
-// small network that a compute job trains on the numbers of a user's table.
+// uwebuismallnetworks -- what Predict a Column, Forecast a Column and Label Texts
+// from Examples share: a small network that a compute job trains on a user's table.
 //   ParsePredictNumber ... FormatTableNumber  the number texts of a table;
 //   TWebUIStoredPredictor      a network that an output keeps for later use;
 //   TWebUISmallNetworkFit      the fit, on samples a subclass loads;
@@ -116,9 +116,10 @@ type
     // Calls BuildNetwork so that its first weights are always the same.
     procedure BuildWithFixedSeed(BuildNetwork: TThreadMethod);
     // Trains Network, reports each round and leaves it with the weights that
-    // did best on the stopping samples. Frees Fit. A Stop raises.
+    // did best on the stopping samples. Frees Fit. A Stop raises. The training
+    // ends when 15 epochs do not lower the loss by more than LeastGain.
     procedure Train(Fit: TWebUISmallNetworkFit; Network: TNNet;
-      TrainingCount, StoppingCount, MaxEpochs: integer);
+      TrainingCount, StoppingCount, MaxEpochs: integer; LeastGain: double = 0);
     // Writes the network and the encoder as companions of the output. Predictor
     // then has the network of the stored text.
     procedure StorePredictor(Predictor: TWebUIStoredPredictor);
@@ -570,7 +571,8 @@ begin
 end;
 
 procedure TWebUISmallNetworkJob.Train(Fit: TWebUISmallNetworkFit;
-  Network: TNNet; TrainingCount, StoppingCount, MaxEpochs: integer);
+  Network: TNNet; TrainingCount, StoppingCount, MaxEpochs: integer;
+  LeastGain: double);
 var
   Optimizer: TNeuralOptimizerAdam;
   Callback: TWebUISmallNetworkCallback;
@@ -582,7 +584,8 @@ begin
   try
     Optimizer := TNeuralOptimizerAdam.Create();
     Callback := TWebUISmallNetworkCallback.Create(Self, TrainingCount, MaxEpochs);
-    EarlyStopping := TNeuralFitEarlyStopping.Create(csPatienceEpochs);
+    EarlyStopping := TNeuralFitEarlyStopping.Create(csPatienceEpochs,
+      LeastGain);
     Fit.HideMessages();
     Fit.Verbose := false;
     Fit.FileNameBase := CompanionTempName('fit');

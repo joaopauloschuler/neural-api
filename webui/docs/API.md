@@ -35,6 +35,7 @@ them too. The request checks every route passes are in
 - [Forecast a Column](#forecast-a-column)
 - [Find Duplicates](#find-duplicates)
 - [Match Two Tables](#match-two-tables)
+- [Label Texts from Examples](#label-texts-from-examples)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -220,7 +221,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -993,7 +994,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`) has no
 `checkpoint`.
 
 ```json
@@ -3620,6 +3621,101 @@ but among many look-alike keys a similar one can be missed; for `near` only when
 `{"now_ms", "limits"}` with the names and values of [`GET /api/find-duplicates`](#get-apifind-duplicates), except
 `min_texts`, which is 1. `max_source_cells`, `max_source_chars` and `max_body_bytes` are for both tables together, the
 others for each.
+
+## Label Texts from Examples
+
+A small network learns from the rows of a table that have a label and labels the other rows. It reads the letters of a
+text, so it takes any language, and needs no model from the Models screen. Every result says how often the network was
+right on rows it never saw, next to always answering the commonest label.
+
+### `POST /api/label-texts`
+
+```json
+{"name": "mails.csv", "columns": ["Id", "Mail", "Topic"], "column": 1, "label_column": 2,
+ "rows": [["1", "Where is my parcel?", "Delivery"], ["2", "Please send the invoice again", "Payment"], ["3", "The parcel is late", ""]]}
+```
+
+`column` is the position of the column with the texts, `label_column` of the one with the labels, from 0. `name` is
+optional. Every cell is a text and stays as it was sent. A label counts without the spaces around it; upper and lower
+case are different. A label that fewer than 5 rows have is not learned, but its rows keep it. A row without a text is
+neither learned nor labelled.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `text_labels` titled "Label · Topic".
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid`, `columns_invalid`, `column_invalid` | as in [Find Duplicates](#find-duplicates) |
+| 400 | `label_column_invalid` | not the position of a column, or that of the texts |
+| 400 | `rows_invalid` | not 1 to 20,000 rows; a row without exactly one text per column; a text above 10,000 characters; more than 500,000 cells or 5,000,000 characters in the table |
+| 400 | `too_few_rows` | fewer than 50 rows with a text and a label that 5 rows have |
+| 400 | `labels_invalid` | more than 50 different labels; fewer than 2 that 5 rows have; a label above 200 characters |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `label_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other tables are being sent |
+
+The job reports "Training round 12, at most 200" in `detail`, `step` and `step_count`; it usually ends earlier. Before
+and after the training only `detail` has a text, "Labelling the rows: 512 of 1,760". Stop keeps nothing. A finished job
+has its [output](#outputs) in `result.output`. Its main file is `<id>.table.json`:
+
+```json
+{"version": 1, "name": "mails.csv", "columns": ["Id", "Mail", "Topic"], "column": 1, "label_column": 2,
+ "labels": [{"name": "Delivery", "rows": 120}, {"name": "Payment", "rows": 80}],
+ "rows": [["1", "Where is my parcel?", "Delivery"], ["2", "Please send the invoice again", "Payment"], ["3", "The parcel is late", "Delivery"]],
+ "filled": [2], "confidence": [0.9312]}
+```
+
+`labels` are the learned ones with their rows, the commonest first. `filled` has the positions, from 0, of the rows the
+network labelled, and `confidence` its probability, 0 to 1, for each of them. It is 0 when no part of the text was in
+the examples; the label then says nothing. The network keeps 4,096 different parts of words, so after many examples
+even an unknown text shares some, and its confidence is only low.
+
+The item also gives `network_url` (`<id>.nn`, about 2 MB, a file of `TNNet.SaveToFile`) and `encoder_url`
+(`<id>.encoder.json`): `{"version", "network_md5", "label_column", "labels", "used_inputs"}`, where `label_column` is a
+name and `used_inputs` has a `1` or `0` for each input of the network.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `column` and `label_column` (the names), `source` (`{"kind": "upload", "name"}`); of a [fill](#post-apilabel-textsidfill) also `predictor` (`{id, name}`) |
+| `info.kind` | `category` |
+| `info.score`, `info.baseline_score`, `info.baseline_value`, `info.is_better`, `info.left_out_values` | as in [Predict a Column](#post-apipredict-column); the constant answer is the commonest label |
+| `info.held_out_rows`, `info.training_rows` | About 15% and 70% of the rows of each learned label, at least one held out; the others end the training |
+| `info.row_count`, `info.filled_count`, `info.preview` | All rows; the ones the network labelled; the name of the label column |
+| `info.no_text_count` | The rows without a text, with or without a label |
+
+The same table gives the same answers again.
+
+### `GET /api/label-texts`
+
+`{"now_ms", "limits": {"min_texts": 1, "max_texts": 20000, "max_text_chars": 10000, "max_total_chars": 5000000, "max_source_columns": 50, "max_source_rows": 20000, "max_source_cells": 500000, "max_source_chars": 5000000, "max_body_bytes": 16777216, "max_labels": 50, "max_label_chars": 200, "min_labelled_rows": 50, "min_label_rows": 5}}`
+
+### `POST /api/label-texts/<id>/fill`
+
+Labels another table with the network of output `<id>`, without training. The body is that of `POST /api/label-texts`.
+`label_column` `null`, or left out, adds a column at the end with the name of the learned label column; when the table
+has that name, "Topic (2)". Else only rows without a label get one, and any label is allowed. One row is enough.
+
+The answer is a job as above. Its output has no network of its own. Its `labels` and the quality in its `info` are those
+of output `<id>`.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 404 | `unknown_output` | no such output |
+| 409 | `predictor_missing` | the output is itself a fill, or its network is damaged |
+| 400, 413, 429 | as above | not `too_few_rows` and `labels_invalid` |
+
+### `POST /api/label-texts/<id>/try`
+
+Labels one text at once with the network of output `<id>`. It makes no job and no output, and works while a job runs.
+Body: `{"text": "Where is my parcel?"}`.
+
+```json
+{"now_ms": 1798290527612, "prediction": {"answer": "Delivery", "confidence": 0.9312,
+ "scores": [{"label": "Delivery", "confidence": 0.9312}, {"label": "Payment", "confidence": 0.0521}, {"label": "Account", "confidence": 0.0167}]}}
+```
+
+`scores` has the best three labels, or two when only two were learned, the best one first. When no part of the text was
+in the examples, every `confidence` is 0. Refusals: 400 `text_invalid` for not a text of 1 to 10,000 characters or one
+of spaces only, 400 `unknown_field`, and 404 and 409 as for a fill.
 
 ## Datasets
 
