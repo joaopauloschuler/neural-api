@@ -102,6 +102,19 @@ type
       out Status: integer; out ErrorCode, ErrorText: string): boolean;
   end;
 
+// Reads "revision" of a request and the table it changes, whose revision it must
+// be; false with the refusal. ChangeName: what the user made, 'correction'.
+function ReadTableToChange(Store: TWebUIOutputStore; const Kind, Id: string;
+  RequestObject: TJSONObject; HasMathError: boolean; const ChangeName: string;
+  out Table: TJSONObject; out Revision: integer; out Preview: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// Stores Table, nil for the original one, as the next revision of the output;
+// false with the refusal.
+function StoreChangedTable(Store: TWebUIOutputStore; const Kind, Id: string;
+  Table: TJSONObject; Revision: integer; const Preview, ChangeName: string;
+  out Item: TJSONObject; out IsKeepLimitReached: boolean; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+
 implementation
 
 uses
@@ -293,6 +306,80 @@ begin
   Result := false;
 end;
 
+// ChangeName: that of ReadTableToChange.
+function RefuseStaleTable(const ChangeName: string; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  Result := WebUIRefuse(409, 'table_changed', Format('This table was changed' +
+    ' somewhere else. It was read again; make your %s once more.', [ChangeName]),
+    Status, ErrorCode, ErrorText);
+end;
+
+function ReadTableToChange(Store: TWebUIOutputStore; const Kind, Id: string;
+  RequestObject: TJSONObject; HasMathError: boolean; const ChangeName: string;
+  out Table: TJSONObject; out Revision: integer; out Preview: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  RevisionNode: TJSONData;
+  Item: TJSONObject;
+  MainText, CompanionText: string;
+  IsCorrected: boolean;
+begin
+  Table := nil;
+  Revision := 0;
+  Preview := '';
+  RevisionNode := RequestObject.Find('revision');
+  if HasMathError or not IsWebUINumberIn(RevisionNode, 0, MaxInt, true) then
+    Exit(WebUIRefuse(400, 'revision_invalid', '"revision" must be the' +
+      ' "correction.revision" of the table, or 0 without one.', Status,
+      ErrorCode, ErrorText));
+  Revision := RevisionNode.AsInteger;
+  Item := Store.ItemWithTexts(Kind, Id, '', MainText, CompanionText);
+  if Item = nil then Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+  try
+    Preview := Item.Objects['info'].Get('preview', '');
+    // The user made the change for another table.
+    if OutputRevision(Item, IsCorrected) <> Revision then
+      Exit(RefuseStaleTable(ChangeName, Status, ErrorCode, ErrorText));
+  finally
+    Item.Free;
+  end;
+  Table := GetJSON(MainText) as TJSONObject;
+  Result := true;
+end;
+
+function StoreChangedTable(Store: TWebUIOutputStore; const Kind, Id: string;
+  Table: TJSONObject; Revision: integer; const Preview, ChangeName: string;
+  out Item: TJSONObject; out IsKeepLimitReached: boolean; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Files: TWebUICorrectedFiles;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Files := nil;
+  if Table <> nil then
+  begin
+    SetLength(Files, 1);
+    Files[0].Name := '';
+    Files[0].Extension := csWebUISavedTableExtension;
+    Files[0].Text := Table.AsJSON;
+  end;
+  case Store.ReplaceItemFiles(Kind, Id, Revision, Files, Preview, Item,
+    IsKeepLimitReached) of
+    wcrDone: Result := true;
+    wcrUnknownOutput: Result := RefuseUnknownOutput(Status, ErrorCode, ErrorText);
+    wcrNotSaved: Result := WebUIRefuse(500, 'table_not_saved', Format('The' +
+      ' %s could not be saved in %s. Free some disk space or check the' +
+      ' folder''s rights, then try again.', [ChangeName,
+      ExcludeTrailingPathDelimiter(Store.KindDir(Kind))]), Status, ErrorCode,
+      ErrorText);
+  else
+    Result := RefuseStaleTable(ChangeName, Status, ErrorCode, ErrorText);
+  end;
+end;
+
 function TWebUISavedTablesFeature.CorrectCell(const Kind, Id: string;
   RequestObject: TJSONObject; out Item, Row: TJSONObject;
   out IsKeepLimitReached: boolean; out Status: integer;
@@ -301,13 +388,6 @@ var
   Table: TJSONObject;
   Preview: string;
   Revision: integer;
-
-  function RefuseStale(): boolean;
-  begin
-    Result := WebUIRefuse(409, 'table_changed', 'This table was changed' +
-      ' somewhere else. It was read again; make your correction once more.',
-      Status, ErrorCode, ErrorText);
-  end;
 
   // True once the user's value, or its removal, is in Row, a row of Table.
   function ChangeRow(): boolean;
@@ -376,37 +456,10 @@ var
     Result := true;
   end;
 
-  // Writes Table as the output's next revision; the original file when no
-  // correction is left.
-  function SaveChangedTable(): boolean;
-  var
-    Files: TWebUICorrectedFiles;
-  begin
-    Files := nil;
-    if HasCorrections(Table.Arrays['rows']) then
-    begin
-      SetLength(Files, 1);
-      Files[0].Name := '';
-      Files[0].Extension := csWebUISavedTableExtension;
-      Files[0].Text := Table.AsJSON;
-    end;
-    case FStore.ReplaceItemFiles(Kind, Id, Revision, Files, Preview, Item,
-      IsKeepLimitReached) of
-      wcrDone: Result := true;
-      wcrUnknownOutput: Result := RefuseUnknownOutput(Status, ErrorCode, ErrorText);
-      wcrNotSaved: Result := WebUIRefuse(500, 'table_not_saved', Format('The' +
-        ' correction could not be saved in %s. Free some disk space or check' +
-        ' the folder''s rights, then try again.', [ExcludeTrailingPathDelimiter(
-        FStore.KindDir(Kind))]), Status, ErrorCode, ErrorText);
-    else
-      Result := RefuseStale();
-    end;
-  end;
-
 var
-  RevisionNode: TJSONData;
-  UnknownField, MainText, CompanionText: string;
-  HasMathError, IsCorrected, IsStale: boolean;
+  ChangedTable: TJSONObject;
+  UnknownField: string;
+  HasMathError: boolean;
 begin
   Item := nil;
   Row := nil;
@@ -426,22 +479,18 @@ begin
   if HasMathError and (RequestObject.Find('value') is TJSONNumber) then
     Exit(WebUIRefuse(400, 'value_invalid', 'The number is too large. Type a' +
       ' smaller one.', Status, ErrorCode, ErrorText));
-  RevisionNode := RequestObject.Find('revision');
-  if HasMathError or not IsWebUINumberIn(RevisionNode, 0, MaxInt, true) then
-    Exit(WebUIRefuse(400, 'revision_invalid', '"revision" must be the' +
-      ' "correction.revision" of the table, or 0 without one.', Status,
-      ErrorCode, ErrorText));
-  Revision := RevisionNode.AsInteger;
-  Item := FStore.ItemWithTexts(Kind, Id, '', MainText, CompanionText);
-  if Item = nil then Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
-  Preview := Item.Objects['info'].Get('preview', '');
-  IsStale := OutputRevision(Item, IsCorrected) <> Revision;
-  FreeAndNil(Item);
-  // Before the row: the user made the correction for another table.
-  if IsStale then Exit(RefuseStale());
+  // It checks the revision before the row: the user made the correction for
+  // another table.
+  if not ReadTableToChange(FStore, Kind, Id, RequestObject, HasMathError,
+    'correction', Table, Revision, Preview, Status, ErrorCode, ErrorText) then
+    Exit(false);
   try
-    Table := GetJSON(MainText) as TJSONObject;
-    Result := ChangeRow() and SaveChangedTable();
+    Result := ChangeRow();
+    if not Result then exit;
+    ChangedTable := Table;
+    if not HasCorrections(Table.Arrays['rows']) then ChangedTable := nil;
+    Result := StoreChangedTable(FStore, Kind, Id, ChangedTable, Revision, Preview,
+      'correction', Item, IsKeepLimitReached, Status, ErrorCode, ErrorText);
     if Result then Row := TJSONObject(Row.Clone);
   finally
     Table.Free;

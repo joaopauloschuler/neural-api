@@ -49,7 +49,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisavedtables, uwebuisorttexts, uwebuitexttables, uwebuitablecolumns, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts,
+  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisavedtables, uwebuisorttexts, uwebuitexttables, uwebuitablecolumns, uwebuigrouprows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts,
   uwebuinetworks, uwebuidependencies, uwebuicoder,
   {$IFDEF UNIX}nccommand,{$ENDIF} uwebuiselftest;
 
@@ -299,6 +299,7 @@ begin
   Handler.AddFeature(TWebUIFindDuplicatesFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIMatchTablesFeature.Create(OutputStore));
   Handler.AddFeature(TWebUILabelTextsFeature.Create(OutputStore));
+  Handler.AddFeature(TWebUIGroupRowsFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg,
     OutputsFeature));
   Handler.AddFeature(TWebUIDependencies.Create(Ffmpeg));

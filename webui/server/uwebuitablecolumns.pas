@@ -93,10 +93,11 @@ type
     FInputCount: integer;
     procedure PlaceInputs();
   public
-    // Learns every column that is used from the rows RowPositions, but not
-    // LeftOutColumn (-1: none).
+    // Learns every used column but LeftOutColumn (-1: none) from the rows
+    // RowPositions. MissingSetsInput false: a missing cell sets no input.
     constructor CreateFromRows(const Table: TWebUITypedTable;
-      const RowPositions: TIntegerDynArray; LeftOutColumn: integer);
+      const RowPositions: TIntegerDynArray; LeftOutColumn: integer;
+      MissingSetsInput: boolean = true);
     // From what EncodingsJSON gave; raises when damaged.
     constructor CreateFromJSON(EncodingNodes: TJSONArray);
     // The caller owns the result.
@@ -359,7 +360,8 @@ begin
 end;
 
 constructor TWebUIColumnEncoder.CreateFromRows(const Table: TWebUITypedTable;
-  const RowPositions: TIntegerDynArray; LeftOutColumn: integer);
+  const RowPositions: TIntegerDynArray; LeftOutColumn: integer;
+  MissingSetsInput: boolean);
 var
   ColumnPos, ValuePos, FilledCount, RowPos: integer;
   Encoding: TWebUIColumnEncoding;
@@ -374,7 +376,8 @@ begin
     FilledCount := 0;
     for RowPos in RowPositions do
       if Table.Rows[RowPos][ColumnPos] <> '' then Inc(FilledCount);
-    Encoding.HasMissing := FilledCount < Length(RowPositions);
+    Encoding.HasMissing := MissingSetsInput and
+      (FilledCount < Length(RowPositions));
     if Encoding.ColumnType = wtyCategory then
     begin
       Values := CountValues(ColumnCells(Table, ColumnPos, RowPositions),
