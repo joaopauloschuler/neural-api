@@ -48,6 +48,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/text-table.js` | The Make a Table from Texts screen; see "Make a Table from Texts" |
 | `client/js/predict-column.js`, `client/js/csv-table.js` | The Predict a Column screen, and the names, decimal mark and column types of its CSV file; see "Predict a Column" |
 | `client/js/forecast.js` | The Forecast a Column screen, on `csv-table.js` too; see "Forecast a Column" |
+| `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
 | `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Predict a Column and Forecast a Column; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
@@ -1464,6 +1465,7 @@ work as in [Predict a Column](#predict-a-column-screen-predict-column), with the
 | `#forecast-submit-reason` | The first thing the server would refuse, and "The dates are not in order. Sort the file by date, oldest first." A row number is that of the file in a spreadsheet: it counts the line of the names |
 | `#forecast-quality` | "Off by 4.2 on average in the last 120 rows, which it had not seen. Repeating the last value would be off by 7.9; repeating the last season, by 5.6."; when it is no better: "The network did not do better than simply repeating the last season, so this forecast repeats the last season.", with all errors below |
 | `#forecast-pattern-note` | "The pattern repeats every 7 rows, found automatically." or, only after a search, "No repeating pattern was found." |
+| `#forecast-chart` | The history as a solid line, broken at empty cells, the forecast as a dashed line and its range as a band; a vertical line marks where the forecast starts. It has the last 4 rows of the history for each row to forecast, at least 50 and at most 200. `#forecast-chart-note`: "The chart shows the last 200 of 5,000 rows." |
 | `#forecast-rows` | The rows to forecast: date, "+1" or row number, Forecast, Lowest likely, Highest likely |
 | `#forecast-range-note` | "In the last 120 rows, about 8 of 10 values were inside a range this wide. The future can differ more. Those rows also chose the method, so expect somewhat larger errors on new rows." |
 | `#forecast-save` | "Save CSV": the history, then the forecast, with the columns of the table and the forecast column of the file; `sales-forecast.csv` without a user's name |

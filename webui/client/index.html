@@ -3627,6 +3627,15 @@
                   <p class="mb-0" id="forecast-quality-figures"></p>
                 </div>
                 <p class="form-text" id="forecast-pattern-note"></p>
+                <div class="forecast-chart">
+                  <ul class="training-chart-legend" aria-hidden="true">
+                    <li><span class="line-chart-key"></span> History</li>
+                    <li><span class="line-chart-key" data-series="forecast"></span> Forecast</li>
+                    <li><span class="line-chart-key" data-series="range"></span> Lowest to highest likely</li>
+                  </ul>
+                  <div class="line-chart" id="forecast-chart"></div>
+                  <p class="form-text" id="forecast-chart-note"></p>
+                </div>
                 <div class="classifiers-table-box text-job-table-box" id="forecast-box" tabindex="0" role="region" aria-labelledby="forecast-result-heading">
                   <table class="table table-sm classifiers-table text-job-table forecast-table" id="forecast-rows" aria-labelledby="forecast-result-heading"></table>
                 </div>
@@ -6562,6 +6571,7 @@ end.</code></pre>
 <script src="js/text-table.js"></script>
 <script src="js/csv-table.js"></script>
 <script src="js/predict-column.js"></script>
+<script src="js/line-chart.js"></script>
 <script src="js/forecast.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/subtitle-video.js"></script>

@@ -18,6 +18,10 @@
   var PATH = '/api/forecast';
   var DEFAULT_HORIZON = 12;
   var NO_COLUMN = -1;
+  // The rows of the history in the chart: so many for each row to forecast, within these limits.
+  var CHART_ROWS_PER_STEP = 4;
+  var CHART_ROWS_MIN = 50;
+  var CHART_ROWS_MAX = 200;
 
   var screen = byId('screen-forecast');
   var fileInput = byId('forecast-file');
@@ -34,6 +38,7 @@
   var chosen = null;
   var fileSerial = 0;         // a file read before the last choice is dropped
   var isHorizonByUser = false;
+  var chart = webui.lineChart.create(byId('forecast-chart'));
 
   var job = webui.tableJob.create('forecast', {
     jobKind: 'forecast',
@@ -410,6 +415,33 @@
     byId('forecast-box').scrollTo(0, 0);
   }
 
+  // The last rows of the history, then the forecast.
+  function drawChart(table) {
+    var rowCount = table.values.length;
+    var shownCount = Math.min(rowCount, CHART_ROWS_MAX, Math.max(CHART_ROWS_MIN, CHART_ROWS_PER_STEP * table.forecast.length));
+    var firstRow = rowCount - shownCount;
+    var lastStep = table.forecast.length - 1;
+    function numbersOf(cells) {
+      return cells.map(function (cell) { return cell === '' ? null : csvTable.numberOf(cell, table.decimal); });
+    }
+    chart.draw({
+      values: numbersOf(table.values.slice(firstRow)),
+      forecast: numbersOf(table.forecast),
+      low: numbersOf(table.low),
+      high: numbersOf(table.high),
+      rowLabels: table.values.slice(firstRow).map(function (unused, place) {
+        return table.label_column ? excerpt(table.labels[firstRow + place], 16) : String(firstRow + place + 1);
+      }).concat(table.forecast.map(function (unused, step) { return excerpt(stepLabel(table, step), 16); })),
+      firstRowNumber: table.label_column ? 0 : firstRow + 1,
+      mark: table.decimal,
+      label: 'Chart of ' + excerpt(table.column, 40) + ': the last ' + count(shownCount, 'row') + ' and a forecast of ' +
+        count(table.forecast.length, 'row') + '. It ends at ' + table.forecast[lastStep] + ', likely between ' + table.low[lastStep] +
+        ' and ' + table.high[lastStep] + '. The table below has the numbers of the forecast.'
+    });
+    byId('forecast-chart-note').textContent = firstRow === 0 ? '' : 'The chart shows the last ' + shownCount + ' of ' +
+      count(rowCount, 'row') + '.';
+  }
+
   function drawTable(table, canCorrect, isReread, output) {
     var info = output.info;
     var quality = byId('forecast-quality');
@@ -420,6 +452,7 @@
     byId('forecast-pattern-note').textContent = patternText(info);
     byId('forecast-range-note').textContent = 'In the last ' + count(info.held_out_rows, 'row') +
       ', about 8 of 10 values were inside a range this wide. The future can differ more. Those rows also chose the method, so expect somewhat larger errors on new rows.';
+    drawChart(table);
     drawRows(table);
     return [table.column, count(table.forecast.length, 'row') + ' after ' + count(table.values.length, 'row'), outputSource(output).name]
       .filter(Boolean).join(' · ');

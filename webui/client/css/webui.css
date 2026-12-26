@@ -3114,6 +3114,30 @@ h4[tabindex="-1"]:focus {
   font-variant-numeric: tabular-nums;
 }
 
+.forecast-chart {
+  margin-bottom: 0.75rem;
+}
+
+.line-chart-range {
+  fill: var(--chart-training);
+  fill-opacity: 0.3;
+}
+
+.line-chart-dot {
+  fill: var(--chart-held-out);
+}
+
+.line-chart-dot[data-series="forecast"] {
+  fill: var(--chart-training);
+}
+
+.line-chart-key[data-series="range"] {
+  height: 0.75rem;
+  border: 0;
+  background: var(--chart-training);
+  opacity: 0.3;
+}
+
 /* ---------- Transcribe ---------- */
 
 .sound-player {
@@ -5627,9 +5651,11 @@ button.transcript-cue .transcript-cue-time {
 
 /* The accuracy chart (classifiers-train.js): the first two slots of the dataviz reference palette,
    stepped for each theme; training is also dashed, so the lines never differ by colour alone.
-   A comparison's third and fourth runs use the next two slots, with dashes of their own. */
+   A comparison's third and fourth runs use the next two slots, with dashes of their own.
+   The chart of a forecast (line-chart.js) has the first two for the history and the dashed forecast. */
 .classifiers-epochs,
-.classifiers-compare {
+.classifiers-compare,
+.forecast-chart {
   --chart-held-out: #257de0;
   --chart-training: #f47230;
   --chart-run-3: #00b894;
@@ -5637,7 +5663,8 @@ button.transcript-cue .transcript-cue-time {
 }
 
 [data-bs-theme="dark"] .classifiers-epochs,
-[data-bs-theme="dark"] .classifiers-compare {
+[data-bs-theme="dark"] .classifiers-compare,
+[data-bs-theme="dark"] .forecast-chart {
   --chart-held-out: #338ced;
   --chart-training: #e76624;
   --chart-run-3: #00a888;
@@ -5659,7 +5686,8 @@ button.transcript-cue .transcript-cue-time {
   color: var(--bs-secondary-color);
 }
 
-.training-chart-key {
+.training-chart-key,
+.line-chart-key {
   display: inline-block;
   width: 1.5rem;
   margin-right: 0.25rem;
@@ -5667,34 +5695,40 @@ button.transcript-cue .transcript-cue-time {
   border-top: 2px solid var(--chart-held-out);
 }
 
-.training-chart-key[data-series="training"] {
+.training-chart-key[data-series="training"],
+.line-chart-key[data-series="forecast"] {
   border-top: 2px dashed var(--chart-training);
 }
 
-.training-chart svg {
+.training-chart svg,
+.line-chart svg {
   display: block;
   max-width: 100%;
   height: auto;
 }
 
-.training-chart-grid {
+.training-chart-grid,
+.line-chart-grid {
   stroke: var(--bs-border-color);
   stroke-width: 1;
 }
 
-.training-chart-axis {
+.training-chart-axis,
+.line-chart-axis {
   fill: var(--bs-secondary-color);
   font-size: 12px;
 }
 
-/* Where a continued training's own epochs begin. */
-.training-chart-continued {
+/* Where a continued training's own epochs, or a forecast, begin. */
+.training-chart-continued,
+.line-chart-start {
   stroke: var(--bs-secondary-color);
   stroke-width: 1;
   stroke-dasharray: 4 3;
 }
 
-.training-chart-line {
+.training-chart-line,
+.line-chart-line {
   fill: none;
   stroke: var(--chart-held-out);
   stroke-width: 2;
@@ -5703,7 +5737,8 @@ button.transcript-cue .transcript-cue-time {
 }
 
 .training-chart-line[data-series="training"],
-.training-chart-line[data-series="run-2"] {
+.training-chart-line[data-series="run-2"],
+.line-chart-line[data-series="forecast"] {
   stroke: var(--chart-training);
   stroke-dasharray: 6 4;
 }

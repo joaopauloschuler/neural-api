@@ -79,6 +79,7 @@ scripts loaded after it.
 | `webui.searchWords(text)`, `webui.matchesWords(searchText, words)` | The lower-case words of a search box, and whether a lower-case text contains all of them (Models, Chat and the recent lists) |
 | `webui.newId(prefix)` | A new id that starts with `prefix`; works on plain HTTP, where `crypto.randomUUID` is missing |
 | `webui.setTextIfChanged(element, text)` | The same rule for one element |
+| `webui.svgElement(name, attributes, text)` | A new SVG element, for the charts |
 | `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`, the Chat screen `chat`); the button is disabled while any key has a reason, and the first reason sentence shows in the element its `aria-describedby` names. `true` disables without a sentence (a cause the page already shows, such as an empty message box). `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
 | `webui.videoTimeText(seconds)` | "0:02.5": a time in a video or sound, to a hundredth of a second (the Video modes and Transcribe) |
 | `webui.setProgress(element, fraction)` | Progress bar; `null` = indeterminate |
@@ -1820,6 +1821,10 @@ In the CSV file `csvField(cell, mark)` writes a cell that is a number without th
 form and the result on the [table job](#table-job). `seriesOf` makes the rows to send: oldest first, from the first to the last
 number, each with its row number in the file; its `labelAt(step)` names a row to forecast by the date the file already has, the next date, or
 "+1". `formProblem` checks what the server checks, because the server can only count the rows sent.
+
+`client/js/line-chart.js` (`webui.lineChart.create(box)`) draws the chart: `draw(data)` makes an `svg` with `webui.svgElement`, as
+wide as `box`, and a `ResizeObserver` draws it again when that width changes, also when a hidden screen is shown. `drawChart` of
+`forecast.js` chooses the rows and writes the `aria-label` with the last number and its range. Colours are classes of `webui.css`.
 
 ## Subtitles into a video
 

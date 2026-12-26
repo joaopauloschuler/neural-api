@@ -243,6 +243,18 @@
     return root.querySelector('[data-field="' + name + '"]');
   }
 
+  // An SVG element with attributes and, when given, a text.
+  function svgElement(name, attributes, text) {
+    var element = document.createElementNS('http://www.w3.org/2000/svg', name);
+    Object.keys(attributes).forEach(function (attributeName) {
+      element.setAttribute(attributeName, String(attributes[attributeName]));
+    });
+    if (text !== undefined) {
+      element.textContent = text;
+    }
+    return element;
+  }
+
   // Sets text only when it changed, so a role="alert" element is not read out again.
   function setTextIfChanged(element, text) {
     if (element.textContent !== text) {
@@ -816,6 +828,7 @@
   webui.fillFields = fillFields;
   webui.placeRows = placeRows;
   webui.setTextIfChanged = setTextIfChanged;
+  webui.svgElement = svgElement;
   webui.setErrorText = setErrorText;
   webui.setDisabledReason = setDisabledReason;
   webui.setProgress = setProgress;
