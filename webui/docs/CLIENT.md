@@ -1913,6 +1913,8 @@ the chosen sound can go and calls `webui.soundLoudnessScreen.openFile(file)`.
 `loudnessText`, `peakText`, `clippingText` and `voiceTexts` make the sentences from
 the output's `info`; a figure that is null is left out, except a loudness that could not be
 measured. The rows are `tpl-transcript-row` with the figures as the preview.
+The result is a picture, but not one of the picture screens: it has no Enlarge,
+Edit or Ask in Chat, and Home and Results show the tool's icon.
 
 ## Set the loudness
 
@@ -1920,10 +1922,8 @@ measured. The rows are `tpl-transcript-row` with the figures as the preview.
 `#sound-loudness` (`data-parent-screen` `sound-check`), on the shared task screen (`task` null, output `kind`
 `sound_loudness`, [`POST /api/sound-loudness`](API.md#post-apisound-loudness), `hasMp3`) with a
 [sound choice](#sound-choice-clientjssound-choicejs). `openFile(file)` opens the screen and chooses the file, unless it
-is the chosen one already. The saved form holds the target; the file is lost at a reload.
+is the chosen one already; while another sound is being sent, it takes the file after that. The saved form holds the target; the file is lost at a reload.
 The result player and the player of the chosen file pause each other, and leaving the screen pauses both.
-The result is a picture, but not one of the picture screens: it has no Enlarge,
-Edit or Ask in Chat, and Home and Results show the tool's icon.
 
 ## Datasets
 

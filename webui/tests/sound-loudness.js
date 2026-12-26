@@ -168,6 +168,31 @@ const long = wavFile('long.wav', 280, tone(0.05));
     assert.strictEqual(await el('list').locator('li').count(), 4);
     console.log('silent sound and Stop: OK');
 
+    // A file opened from Check a Sound while the last one is being sent takes its place after that.
+    let sendUpload = null;
+    await page.route('**/api/uploads/audio', (route) => {
+      sendUpload = () => route.continue();
+    });
+    await page.goto(new URL('#sound-check', process.argv[2]).href);
+    await page.locator('#sound-check-file').setInputFiles(talk);
+    await waitReady('sound-check');
+    await openButton.click();
+    await waitReady('sound-loudness');
+    await el('submit').click();
+    await waitText(PREFIX + 'send-status', 'Sending the sound…');
+    await page.goBack();
+    await page.locator('#sound-check-file').setInputFiles(peaks);
+    await waitText('#sound-check-choice-name', 'peaks.wav');
+    await waitReady('sound-check');
+    await openButton.click();
+    await page.locator('#screen-sound-loudness').waitFor();
+    assert.strictEqual(await textOf('choice-name'), 'talk.wav');
+    sendUpload();
+    await waitText(PREFIX + 'choice-name', 'peaks.wav');
+    await waitText(PREFIX + 'result-name', 'talk.wav');
+    await page.unroute('**/api/uploads/audio');
+    console.log('file opened during an upload: OK');
+
     // Narrow: no sideways scrolling.
     await page.setViewportSize({ width: 400, height: 900 });
     const isWide = () => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
@@ -185,7 +210,7 @@ const long = wavFile('long.wav', 280, tone(0.05));
     await waitText(PREFIX + 'result-name', 'peaks.wav');
     await el('delete').click();
     await page.locator('#confirm-dialog-accept').click();
-    await page.waitForFunction(() => document.querySelectorAll('#sound-loudness-list > li').length === 3);
+    await page.waitForFunction(() => document.querySelectorAll('#sound-loudness-list > li').length === 4);
     console.log('Results, delete and 400 px: OK');
 
     // Check a Sound still measures, and refuses what it cannot read.
