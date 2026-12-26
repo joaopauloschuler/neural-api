@@ -651,6 +651,8 @@
     columnPart(element, isNumber ? 'category' : 'number').remove();
     if (isNumber) {
       field.range = rangeOf(table, field.columnPos);
+      // The number keys of a phone may have no minus.
+      control.inputMode = field.range && field.range.lowest.charAt(0) === '-' ? 'text' : 'decimal';
     } else {
       field.otherValue = csvTable.uniqueName('Another value', new Set(input.values));
       control.append.apply(control, [new Option(EMPTY_CELL + ' (empty)', '')].concat(input.values.slice().sort(function (first, second) {
@@ -676,7 +678,7 @@
     var mark = trying.table.decimal;
     var number = csvTable.numberOf(cell, mark);
     if (input.scale === 0) {
-      return 'This number changes nothing: the predictor learned from only one number here.';
+      return 'Every number here gives the same answer: the predictor did not learn from different numbers.';
     }
     var isOutside = field.range && (number < csvTable.numberOf(field.range.lowest, mark) || number > csvTable.numberOf(field.range.highest, mark));
     return [isOutside ? 'The table has numbers from ' + field.range.lowest + ' to ' + field.range.highest + '. The answer may be wrong for ' +
@@ -806,7 +808,8 @@
         drawTries();
         renderTry();
         byId('predict-column-try-answer').scrollIntoView({ block: 'nearest' });
-        webui.announce(byId('predict-column-try-value').textContent + '. ' + byId('predict-column-try-detail').textContent);
+        webui.announce([byId('predict-column-try-value').textContent + '.', byId('predict-column-try-warning').textContent,
+          byId('predict-column-try-detail').textContent].filter(Boolean).join(' '));
       }
     }).catch(function (error) {
       if (sent === trying) {

@@ -3085,8 +3085,10 @@ h4[tabindex="-1"]:focus {
   width: 7rem;
 }
 
-/* Many fields scroll here, so that Predict and the answer stay near. */
+/* Many fields scroll here, so that Predict and the answer stay near. A shadow at an edge tells that more fields follow:
+   the first two layers move with the fields and cover it at the ends. */
 .predict-column-try-fields {
+  --edge-shadow: rgba(var(--bs-body-color-rgb), 0.25);
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(12rem, 100%), 1fr));
   gap: 0.75rem;
@@ -3094,6 +3096,11 @@ h4[tabindex="-1"]:focus {
   margin-block: 0.75rem;
   padding: 0.75rem;
   overflow-y: auto;
+  background:
+    linear-gradient(var(--bs-body-bg) 50%, transparent) top / 100% 1.5rem no-repeat local,
+    linear-gradient(transparent, var(--bs-body-bg) 50%) bottom / 100% 1.5rem no-repeat local,
+    linear-gradient(var(--edge-shadow), transparent) top / 100% 0.75rem no-repeat scroll,
+    linear-gradient(transparent, var(--edge-shadow)) bottom / 100% 0.75rem no-repeat scroll;
   border: 1px solid var(--bs-border-color);
   border-radius: 0.5rem;
 }
