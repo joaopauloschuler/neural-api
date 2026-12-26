@@ -188,7 +188,7 @@
     options.querySelectorAll('label').forEach(function (label) { taskSize.observe(label); });
   });
   wideWindow.addEventListener('change', arrangeLinks);
-  // A window or an Activity title of another width leaves another room for the links.
+  // A window or an Activity button of another width leaves another room for the links.
   new ResizeObserver(arrangeLinks).observe(nav.parentElement);
   window.addEventListener('hashchange', function () {
     showScreenFromHash(true);

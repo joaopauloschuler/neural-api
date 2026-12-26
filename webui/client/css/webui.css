@@ -883,18 +883,43 @@ h4[tabindex="-1"]:focus {
   }
 }
 
+/* One width while a task runs: a new title or progress must not move the links beside it. */
+@media (min-width: 992px) {
+  .job-indicator[data-state="running"] .job-indicator-text {
+    display: flex;
+    gap: 0.25rem;
+    width: 9.5rem;
+    text-align: left;
+  }
+
+  /* A long title gives way to the progress. */
+  #job-indicator-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .job-indicator-progress {
+    flex: none;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
 @media (min-width: 1200px) {
-  /* A long title gives way to the progress, which is cut last. */
-  .job-indicator-text {
-    max-width: 22rem;
+  .job-indicator[data-state="running"] .job-indicator-text {
+    width: 18rem;
+    max-width: none;
   }
 
   #job-indicator-title {
-    display: inline-block;
-    max-width: 11rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    vertical-align: bottom;
+    display: block;
+  }
+
+  .job-indicator-progress {
+    max-width: 12rem;
   }
 
   .job-indicator[data-state="running"] + .job-indicator-cancel {

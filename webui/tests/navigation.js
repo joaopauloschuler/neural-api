@@ -82,6 +82,21 @@ const LONG_JOB = { id: 1, kind: 'find_duplicates', lane: 'compute', title: 'Find
       const counts = [];
       for (const width of WIDE_WIDTHS) {
         await setWidth(width);
+        if (isLong) {
+          // Another progress text or title leaves the links where they are.
+          const shownLinks = () => page.locator('#screen-nav a:visible').evaluateAll((links) =>
+            links.map((link) => link.dataset.screenLink + ' ' + link.getBoundingClientRect().left));
+          const waitDetail = (text) => page.waitForFunction((wanted) =>
+            document.getElementById('job-indicator').getAttribute('aria-label').includes(wanted), text, { timeout: 15000 });
+          await show('blur');
+          const linksBefore = await shownLinks();
+          jobs = [Object.assign({}, LONG_JOB, { title: 'Chat', detail: '7%' })];
+          await waitDetail('Activity: Chat,');
+          await show('blur');
+          assert.deepStrictEqual(await shownLinks(), linksBefore, `${width} px, another progress`);
+          jobs = [LONG_JOB];
+          await waitDetail('a very long name');
+        }
         const linkCounts = [];
         for (const screen of screens) {
           await show(screen.name);
