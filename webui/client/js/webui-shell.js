@@ -19,7 +19,7 @@
     panelList.appendChild(item);
   }
 
-  // "All screens": the bar's screens in its order, then the screens it leaves out,
+  // "All screens": the screens of the bar's links in their order, also of a hidden link, then the screens without one,
   // but not one opened from another screen (data-parent-screen).
   function buildPanelList() {
     var otherScreens = Array.from(document.querySelectorAll('[data-screen]'));
@@ -71,7 +71,7 @@
     var widest = Math.max.apply(null, Array.from(screenLinks, function (link) { return link.offsetWidth; }));
     var visible = Math.max(1, Math.floor(nav.clientWidth / widest));
     nav.style.setProperty('--screen-link-width', (100 / visible) + '%');
-    var current = nav.querySelector('[aria-current="page"]');
+    var current = nav.querySelector('[aria-current="page"]:not([hidden])');
     if (current) {
       revealChoice(nav, current);
     }

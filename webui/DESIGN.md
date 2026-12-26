@@ -191,7 +191,7 @@ program."; the details go to the browser console or the program's output.
 | `#screen-nav a[data-screen-link]` | `webui-shell.js` marks the active link with `aria-current="page"`. The last four links are Train (`#classifiers`), Models (`#checkpoints`), Datasets (`#datasets`) and Results (`#results`). |
 | `#screen-nav-left`, `#screen-nav-right` | Below 992 px the bottom bar scrolls sideways by swipe or by one visible group of links per button press. The buttons appear only on overflow, from 576 px. The bar brings the active link into view after navigation or resize. From 992 px the links wrap beside the brand and Activity. |
 | `#screens-open` | "All" (`aria-label` "All screens"), fixed at the right end of the bottom bar below 992 px. Opens `#screens-panel` |
-| `#screens-panel` | "All screens": a panel from the bottom edge with every screen's icon and `data-screen-title` in two columns. `webui-shell.js` builds the list from `#screen-nav`, then adds the screens the bar leaves out (System Dependencies), and marks the open one with `aria-current="page"`. It is as high as its content, at most 85% of the window, and scrolls. Choosing a screen (the open one too), Back or a window of 992 px closes it, and the screen’s `h1` takes focus. Escape, Close and the backdrop return the focus to "All" |
+| `#screens-panel` | "All screens": a panel from the bottom edge with every screen's icon and `data-screen-title` in two columns. `webui-shell.js` builds the list from `#screen-nav` with its hidden link (Match Two Tables, for which the bar has no room), then adds the screens without a link (System Dependencies), and marks the open one with `aria-current="page"`. It is as high as its content, at most 85% of the window, and scrolls. Choosing a screen (the open one too), Back or a window of 992 px closes it, and the screen’s `h1` takes focus. Escape, Close and the backdrop return the focus to "All" |
 | `section[data-screen]` | `webui-shell.js` shows the screen named by the hash and writes the part after the first slash to `data-route`. An unknown screen opens Home. When the user changes screens, the new screen’s `h1` takes focus and the page scrolls to the top. |
 | `<title>` | The open screen: "Chat · CAI Neural API". While a job runs or waits, its state and its own screen, whichever screen is open: "42% · Image · CAI Neural API", "Working · Chat · …" without a percentage, "Waiting · Image · …" when jobs only wait. With several, the job of `#job-indicator`. When a job ended while the tab was hidden and none is active: "Done · Image · …" or "Failed · Image · …" (a failure wins) until the tab shows. Only ends that count in Activity read Done or Failed; studio renders (`synth_render`) never change the title |
 | `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running", "Activity: nothing is running; 1 failed, 2 finished since you last looked". `data-unseen`: `none`, `finished`, `failed` (at least one failed) |
@@ -1508,9 +1508,9 @@ and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts), wit
 ## Match Two Tables (`#screen-match-tables`)
 
 Adds the columns of a second table to the rows of a first one, by the text in a key column of each
-([`docs/API.md`](docs/API.md#match-two-tables)). It needs no model from Models. Navigation link "Match" after "Duplicates";
-Home tile `#home-tile-match-tables`, always "Ready". Stop, the error and the saved tables work as in
-[Sort Texts](#sort-texts-screen-sort-texts), with the prefix `match-tables`; Stop keeps nothing.
+([`docs/API.md`](docs/API.md#match-two-tables)). It needs no model from Models. It opens from the Home tile
+`#home-tile-match-tables`, always "Ready", and from "All screens", after Find Duplicates; its navigation link is
+hidden. Stop, the error and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts), with the prefix `match-tables`; Stop keeps nothing.
 
 The two files have the prefixes `match-tables-first` and `match-tables-second`:
 
