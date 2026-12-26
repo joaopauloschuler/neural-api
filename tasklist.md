@@ -2126,7 +2126,7 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `uwebuihttp.pas`).
 - [ ] The `[error ...]` lines on stdout show `Host`, `Origin` and the path as
       sent: a request can put terminal control characters there (`SendError`,
-      `uwebuioutputs.pas`).
+      `neuralchathttp.pas`).
 - [ ] A reply body over 2 GiB is refused (`Content-Length` is an Integer in
       fcl-web 3.2.2).
 - [ ] The card of a video above 2 GB in "Recent" still offers "Save video"
