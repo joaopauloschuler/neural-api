@@ -127,6 +127,7 @@ The item id goes in the attribute named in the table.
 | `tpl-cell-edit` | In the pressed cell of `#sort-texts-rows` and `#text-table-rows` | none |
 | `tpl-table-column` | `#text-table-columns` | none |
 | `tpl-predict-column` | `#predict-column-columns` | none |
+| `tpl-predict-column-try` | `#predict-column-try-fields` | none |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
 | `tpl-training-row` | `#classifiers-training-list` | `data-job-id`, `data-state` |
@@ -1449,6 +1450,10 @@ Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the s
 | `#predict-column-rows` | At most 200 rows, the filled ones first: the row number, counted from 1 without the column names, the predicted column with the word "Predicted", the confidence of a category, the other columns |
 | `#predict-column-save` | "Save CSV": every row and a column "Predicted" (Yes or No); `customers-filled.csv` without a user's name |
 | `#predict-column-fill-choose`, `#predict-column-fill` | "Fill another CSV file…", on a table with its predictor: the file, its decimal mark, "Fill" and "Cancel". The columns are found by name: "This file has no column "Age". The predictor needs it under the same name." |
+| `#predict-column-try-open`, `#predict-column-try` | "Try your own values", on a table with its predictor: opens a form with one field per column the predictor reads, filled from row 1; "Fill from row" takes another. A category is a list of the values it knows, with "– (empty)" and "Another value" |
+| `#predict-column-try-fields` | Under a field a note, which does not stop "Predict": "The table has numbers from 0 to 100. The answer may be wrong for 150.", "Every larger number gives the same answer.", "The predictor has not learned “green”, so this tells it nothing.", "Never empty in the rows the predictor learned from, so an empty field tells it nothing.". Only a wrong number stops it |
+| `#predict-column-try-answer` | "Stayed: **Yes**", the confidence of a category, how good the predictor is and which fields have notes. When it is no better than always the same answer, that sentence comes first. After a change: "The values have changed since this answer." |
+| `#predict-column-tries` | "Your tries": the newest 20, newest first, until another table is opened |
 | `#predict-column-delete` | "The table is deleted from the server. Its predictor is deleted too." |
 
 ## Forecast a Column (`#screen-forecast`)

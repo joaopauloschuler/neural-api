@@ -2240,6 +2240,13 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `drawRow` in both screens finds a row by its position, so sorting needs the stored row number.
 - [ ] Proposal: "Use in…" for several selected pictures in Results (`wireSelection`, `takeFiles`).
 - [ ] Proposal: find near-duplicate texts in a list or a CSV column (`TNeuralMinHasher`, `neural/neuralminhash.pas`).
+- [ ] Proposal: "Find unusual rows" of a CSV file with a small autoencoder (`examples/AnomalyAutoencoder`, the encoder of
+      `webui/server/uwebuipredictcolumn.pas`).
+- [ ] Proposal: "Pronunciation" in Speak: show the words whose sound is guessed and let the user respell them
+      (`TNeuralEnglishG2P`, `SpeakPhonemesToWav`).
+- [ ] Proposal: Synth Music downloads its separate tracks as a ZIP file (`SynthMixTrackStems`).
+- [ ] Proposal: "Summarize" a long text or transcript in parts with the chat model (`TWebUIChatEngineJob`).
+- [ ] Owner decision: whether the 20,000 characters of Translate should rise for the subtitles of whole films.
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 

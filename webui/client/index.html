@@ -3514,6 +3514,7 @@
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="predict-column-save" aria-describedby="predict-column-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
                   <button type="button" class="btn btn-outline-secondary" id="predict-column-fill-choose" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Fill another CSV file…</button>
+                  <button type="button" class="btn btn-outline-secondary" id="predict-column-try-open" aria-expanded="false" aria-controls="predict-column-try" hidden><svg class="icon" aria-hidden="true"><use href="#icon-predict-column"/></svg> Try your own values</button>
                   <button type="button" class="btn btn-outline-secondary" id="predict-column-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <input type="file" id="predict-column-fill-file" accept=".csv,.tsv,text/csv,text/tab-separated-values" hidden>
@@ -3536,6 +3537,34 @@
                   </div>
                   <div class="disabled-reason text-start" id="predict-column-fill-reason"></div>
                 </div>
+                <div class="form-error" id="predict-column-try-open-error" role="alert"></div>
+                <form class="predict-column-fill" id="predict-column-try" aria-labelledby="predict-column-try-heading" novalidate hidden>
+                  <h3 class="picture-several-heading mb-1" id="predict-column-try-heading">Try your own values</h3>
+                  <p class="form-text mt-0 mb-2">Change the values of a row and see what the predictor answers.</p>
+                  <div class="predict-column-try-row">
+                    <label class="form-label mb-0" for="predict-column-try-row">Values of row</label>
+                    <input type="number" class="form-control" id="predict-column-try-row" min="1" step="1" inputmode="numeric" autocomplete="off" aria-describedby="predict-column-try-row-error">
+                    <button type="button" class="btn btn-outline-secondary" id="predict-column-try-take">Fill from row</button>
+                  </div>
+                  <div class="form-error" id="predict-column-try-row-error" role="alert"></div>
+                  <div class="predict-column-try-fields" id="predict-column-try-fields" role="group" aria-label="Values"></div>
+                  <button type="submit" class="btn btn-primary" id="predict-column-try-submit" aria-describedby="predict-column-try-reason">Predict</button>
+                  <div class="disabled-reason text-start" id="predict-column-try-reason"></div>
+                  <div class="form-error" id="predict-column-try-error" role="alert"></div>
+                  <div class="predict-column-try-answer" id="predict-column-try-answer" hidden>
+                    <p class="mb-1" id="predict-column-try-warning"></p>
+                    <p class="predict-column-try-value" id="predict-column-try-value"></p>
+                    <p class="result-detail mb-0" id="predict-column-try-detail"></p>
+                    <p class="result-detail mb-0" id="predict-column-try-old">The values have changed since this answer.</p>
+                  </div>
+                  <div id="predict-column-tries-box" hidden>
+                    <h4 class="picture-several-heading mb-1" id="predict-column-tries-heading">Your tries</h4>
+                    <p class="form-text mt-0 mb-2">The newest 20, until you open another table or leave this page.</p>
+                    <div class="classifiers-table-box" id="predict-column-tries-scroll" tabindex="0" role="region" aria-labelledby="predict-column-tries-heading">
+                      <table class="table table-sm classifiers-table text-job-table predict-column-table predict-column-tries" id="predict-column-tries" aria-labelledby="predict-column-tries-heading"></table>
+                    </div>
+                  </div>
+                </form>
                 <p class="result-note" id="predict-column-keep-note"></p>
               </div>
             </div>
@@ -6467,6 +6496,15 @@ end.</code></pre>
     </div>
     <button type="button" class="icon-button" data-action="remove"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
   </li>
+</template>
+
+<template id="tpl-predict-column-try">
+  <div class="predict-column-try-field">
+    <label class="form-label mb-1" data-part="name"></label>
+    <input type="text" class="form-control" data-part="number" inputmode="decimal" autocomplete="off" placeholder="empty">
+    <select class="form-select" data-part="category" autocomplete="off"></select>
+    <p class="result-detail mb-0" data-part="note"></p>
+  </div>
 </template>
 
 <template id="tpl-predict-column">

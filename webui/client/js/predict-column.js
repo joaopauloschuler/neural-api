@@ -1,8 +1,8 @@
 /*
  * predict-column.js -- the Predict a Column screen (no model from Models): a CSV file read in the page (csv-table.js), the
  * types of its columns, the column to predict, and a job that trains a small network on the table and fills the empty
- * cells (POST /api/predict-column, and <id>/fill for another file). webui.tableJob follows the job and shows the saved
- * tables. All texts of the file are inserted as text. See docs/CLIENT.md "Predict a Column".
+ * cells (POST /api/predict-column, <id>/fill for another file, <id>/try for typed values). webui.tableJob follows the job
+ * and shows the saved tables. All texts of the file are inserted as text. See docs/CLIENT.md "Predict a Column".
  */
 (function () {
   'use strict';
@@ -22,6 +22,9 @@
   var PATH = '/api/predict-column';
   var SHOWN_ROWS = 200;
   var EXAMPLES = 3;
+  var MAX_TRIES = 20;
+  // The predictor cuts a number off so many times scale from mean.
+  var MAX_SCALES = 10;
   var EMPTY_CELL = '–';
   var GUESS_TEXT = 'Predictions are guesses. Check them before you use them.';
   var DEFAULT_LIMITS = { max_values: 50 };   // until GET /api/predict-column is answered
@@ -39,6 +42,10 @@
   var fillPanel = byId('predict-column-fill');
   var fillMarkSelect = byId('predict-column-fill-decimal');
   var fillSubmit = byId('predict-column-fill-submit');
+  var tryButton = byId('predict-column-try-open');
+  var tryPanel = byId('predict-column-try');
+  var trySubmit = byId('predict-column-try-submit');
+  var tryRowInput = byId('predict-column-try-row');
 
   // The chosen file: {name, rows, separator, columnCount}, its table (csvTable.create), decimal (csvTable.decimalOf), mark,
   // columns (csvTable.describeColumn), userTypes by column position, target and longCell; null without one.
@@ -48,6 +55,9 @@
   var fileSerial = 0;         // a file read before the last choice is dropped
   var fillSerial = 0;
   var shownOutput = null;     // of the drawn table
+  // The values to try with the predictor of the drawn table: {output, table, encoder of encoder_url, null until it is read,
+  // fields of createField, tries, newest first: {answer, confidence, cells, notedFields}, isReading, isSending}.
+  var trying = null;
 
   var job = webui.tableJob.create('predict-column', {
     jobKind: 'column_prediction',
@@ -482,6 +492,7 @@
     drawRows(table);
     fillButton.hidden = !hasPredictor(output);
     closeFill();
+    renderTryFor(output, table);
     return [table.columns[table.target].name, filledCount.toLocaleString('en-US') + ' of ' + count(table.rows.length, 'row') + ' filled',
       outputSource(output).name].filter(Boolean).join(' · ');
   }
@@ -604,6 +615,257 @@
     });
   }
 
+  // ---------------------------------------------------------------- trying values
+
+  // The smallest and the largest number of a column, {lowest, highest} as its cells write them; null without one.
+  function rangeOf(table, columnPos) {
+    var range = null;
+    table.rows.forEach(function (row) {
+      var cell = row[columnPos];
+      if (cell) {
+        var number = csvTable.numberOf(cell, table.decimal);
+        range = range || { lowest: cell, highest: cell };
+        range.lowest = number < csvTable.numberOf(range.lowest, table.decimal) ? cell : range.lowest;
+        range.highest = number > csvTable.numberOf(range.highest, table.decimal) ? cell : range.highest;
+      }
+    });
+    return range;
+  }
+
+  function categoryOption(value) {
+    return new Option(excerpt(value, 60), value);
+  }
+
+  // The field of an input of the encoder: {input, columnPos of the table, control, note, range, otherValue}.
+  function createField(input, inputPos, table) {
+    var element = webui.cloneTemplate('tpl-predict-column-try');
+    var isNumber = input.type === 'number';
+    var control = columnPart(element, input.type);
+    var field = { input: input, control: control, note: columnPart(element, 'note'),
+      columnPos: table.columns.findIndex(function (column) { return column.name === input.name; }) };
+    control.id = 'predict-column-try-field-' + inputPos;
+    field.note.id = control.id + '-note';
+    control.setAttribute('aria-describedby', field.note.id);
+    columnPart(element, 'name').htmlFor = control.id;
+    columnPart(element, 'name').textContent = input.name;
+    columnPart(element, isNumber ? 'category' : 'number').remove();
+    if (isNumber) {
+      field.range = rangeOf(table, field.columnPos);
+    } else {
+      field.otherValue = csvTable.uniqueName('Another value', new Set(input.values));
+      control.append.apply(control, [new Option(EMPTY_CELL + ' (empty)', '')].concat(input.values.slice().sort(function (first, second) {
+        return first.localeCompare(second, undefined, { numeric: true });
+      }).map(categoryOption), categoryOption(field.otherValue)));
+    }
+    control.addEventListener('input', renderTry);
+    byId('predict-column-try-fields').append(element);
+    return field;
+  }
+
+  function cellOf(field) {
+    return field.control.value.trim();
+  }
+
+  function isWrongNumber(field) {
+    var cell = cellOf(field);
+    return field.input.type === 'number' && cell !== '' && !csvTable.isNumber(cell, trying.table.decimal);
+  }
+
+  function numberNote(field, cell) {
+    var input = field.input;
+    var mark = trying.table.decimal;
+    var number = csvTable.numberOf(cell, mark);
+    if (input.scale === 0) {
+      return 'This number changes nothing: the predictor learned from only one number here.';
+    }
+    var isOutside = field.range && (number < csvTable.numberOf(field.range.lowest, mark) || number > csvTable.numberOf(field.range.highest, mark));
+    return [isOutside ? 'The table has numbers from ' + field.range.lowest + ' to ' + field.range.highest + '. The answer may be wrong for ' +
+      excerpt(cell, 30) + '.' : '',
+    Math.abs(number - input.mean) <= MAX_SCALES * input.scale ? ''
+      : 'Every ' + (number > input.mean ? 'larger' : 'smaller') + ' number gives the same answer.'].filter(Boolean).join(' ');
+  }
+
+  // What the user must know about the value of a field, or ''.
+  function fieldNote(field) {
+    var input = field.input;
+    var cell = cellOf(field);
+    if (!cell) {
+      return input.has_missing ? '' : 'Never empty in the rows the predictor learned from, so an empty field tells it nothing.';
+    }
+    if (isWrongNumber(field)) {
+      return 'Not a number. The decimal mark is "' + trying.table.decimal + '".';
+    }
+    if (input.type === 'number') {
+      return numberNote(field, cell);
+    }
+    if (input.values.indexOf(cell) >= 0) {
+      return '';
+    }
+    var isAnyOther = cell === field.otherValue;
+    var name = isAnyOther ? 'other values' : '“' + excerpt(cell, 40) + '”';
+    return !input.has_other ? 'The predictor has not learned ' + name + ', so this tells it nothing.'
+      : isAnyOther ? 'Stands for every value that is not in this list.'
+        : 'The predictor does not know ' + name + ' and treats it like every other unknown value.';
+  }
+
+  function fieldNames(fields) {
+    return fields.slice(0, 5).map(function (field) { return '"' + excerpt(field.input.name, 40) + '"'; }).join(', ') +
+      (fields.length > 5 ? ' and ' + (fields.length - 5) + ' more' : '');
+  }
+
+  function renderTry() {
+    var wrongFields = trying.fields.filter(isWrongNumber);
+    trying.fields.forEach(function (field) {
+      var isWrong = wrongFields.indexOf(field) >= 0;
+      webui.setTextIfChanged(field.note, fieldNote(field));
+      field.control.classList.toggle('is-invalid', isWrong);
+      field.control.setAttribute('aria-invalid', String(isWrong));
+    });
+    webui.setDisabledReason(trySubmit, 'form', wrongFields.length === 0 ? '' : 'Not a number: ' + fieldNames(wrongFields) + '.');
+    var isOld = trying.tries.length > 0 && trying.tries[0].cells.join('\n') !== trying.fields.map(cellOf).join('\n');
+    byId('predict-column-try-old').hidden = !isOld;
+    byId('predict-column-try-answer').classList.toggle('is-old', isOld);
+  }
+
+  function takeRow() {
+    var rowCount = trying.table.rows.length;
+    var rowNumber = Number(tryRowInput.value);
+    var isRow = Number.isInteger(rowNumber) && rowNumber >= 1 && rowNumber <= rowCount;
+    webui.setAlertText(byId('predict-column-try-row-error'), isRow ? '' : 'Type a row number from 1 to ' + rowCount.toLocaleString('en-US') + '.');
+    tryRowInput.classList.toggle('is-invalid', !isRow);
+    if (isRow) {
+      trying.fields.forEach(function (field) {
+        var cell = trying.table.rows[rowNumber - 1][field.columnPos];
+        if (field.input.type === 'category' && !Array.from(field.control.options).some(function (option) { return option.value === cell; })) {
+          field.control.append(categoryOption(cell));
+        }
+        field.control.value = cell;
+      });
+      renderTry();
+    }
+    return isRow;
+  }
+
+  function drawTries() {
+    var target = trying.encoder.target;
+    var isNumber = target.type === 'number';
+    var headGroup = document.createElement('thead');
+    var body = document.createElement('tbody');
+    var head = headGroup.insertRow();
+    addCell(head, 'th', target.name, isNumber);
+    if (!isNumber) {
+      addCell(head, 'th', 'Confidence', true);
+    }
+    trying.fields.forEach(function (field) { addCell(head, 'th', excerpt(field.input.name, 40), field.input.type === 'number'); });
+    head.childNodes.forEach(function (cell) { cell.scope = 'col'; });
+    trying.tries.forEach(function (tried) {
+      var row = body.insertRow();
+      addCell(row, 'td', tried.answer, isNumber);
+      if (!isNumber) {
+        addCell(row, 'td', percentOf(tried.confidence), true);
+      }
+      trying.fields.forEach(function (field, fieldPos) {
+        addCell(row, 'td', tried.cells[fieldPos] || EMPTY_CELL, field.input.type === 'number');
+      });
+    });
+    byId('predict-column-tries').replaceChildren(headGroup, body);
+    byId('predict-column-tries-scroll').scrollTo(0, 0);
+    byId('predict-column-tries-box').hidden = trying.tries.length === 0;
+  }
+
+  function drawAnswer() {
+    var tried = trying.tries[0];
+    byId('predict-column-try-answer').hidden = !tried;
+    if (tried) {
+      var info = trying.output.info;
+      var answer = document.createElement('strong');
+      answer.textContent = tried.answer;
+      byId('predict-column-try-warning').textContent = info.is_better ? '' : qualityText(info, trying.table.decimal);
+      byId('predict-column-try-value').replaceChildren(trying.encoder.target.name + ': ', answer);
+      byId('predict-column-try-detail').textContent = [tried.confidence === null ? '' : 'Confidence ' + percentOf(tried.confidence) + '.',
+        info.is_better ? scoreText(info, trying.table.decimal) : '',
+        tried.notedFields.length === 0 ? '' : 'See the notes at ' + fieldNames(tried.notedFields) + '.'].filter(Boolean).join(' ');
+    }
+  }
+
+  function sendTry() {
+    var sent = trying;
+    if (trySubmit.disabled || sent.isSending) {
+      return;
+    }
+    var cells = sent.fields.map(cellOf);
+    // The note of a column with one number says nothing about the values typed.
+    var notedFields = sent.fields.filter(function (field) { return field.input.scale !== 0 && fieldNote(field); });
+    sent.isSending = true;
+    webui.api.post(PATH + '/' + encodeURIComponent(sent.output.id) + '/try', { decimal: sent.table.decimal,
+      columns: sent.fields.map(function (field) { return field.input.name; }), rows: [cells] }).then(function (reply) {
+      if (sent === trying) {
+        sent.tries = [Object.assign({ cells: cells, notedFields: notedFields }, reply.prediction)].concat(sent.tries).slice(0, MAX_TRIES);
+        webui.setAlertText(byId('predict-column-try-error'), '');
+        drawAnswer();
+        drawTries();
+        renderTry();
+        byId('predict-column-try-answer').scrollIntoView({ block: 'nearest' });
+        webui.announce(byId('predict-column-try-value').textContent + '. ' + byId('predict-column-try-detail').textContent);
+      }
+    }).catch(function (error) {
+      if (sent === trying) {
+        webui.setAlertText(byId('predict-column-try-error'), error.message);
+      }
+    }).then(function () { sent.isSending = false; });
+  }
+
+  function setTryShown(isShown) {
+    tryPanel.hidden = !isShown;
+    tryButton.setAttribute('aria-expanded', String(isShown));
+  }
+
+  // For the drawn table. The same one drawn again keeps the values and the tries.
+  function renderTryFor(output, table) {
+    tryButton.hidden = !hasPredictor(output);
+    if (trying && output && trying.output.id === output.id) {
+      trying.output = output;
+      return;
+    }
+    trying = { output: output, table: table, encoder: null, fields: [], tries: [], isReading: false, isSending: false };
+    setTryShown(false);
+    ['predict-column-try-open-error', 'predict-column-try-row-error', 'predict-column-try-error'].forEach(function (id) {
+      webui.setAlertText(byId(id), '');
+    });
+    byId('predict-column-try-fields').replaceChildren();
+    byId('predict-column-try-answer').hidden = true;
+    byId('predict-column-tries-box').hidden = true;
+  }
+
+  function toggleTry() {
+    var opened = trying;
+    if (opened.encoder) {
+      setTryShown(tryPanel.hidden);
+    } else if (!opened.isReading) {
+      opened.isReading = true;
+      webui.setAlertText(byId('predict-column-try-open-error'), '');
+      webui.api.get(opened.output.encoder_url).then(function (encoder) {
+        if (opened === trying) {
+          opened.encoder = encoder;
+          opened.fields = encoder.inputs.map(function (input, inputPos) { return createField(input, inputPos, opened.table); });
+          tryRowInput.max = opened.table.rows.length;
+          tryRowInput.value = 1;
+          takeRow();
+          setTryShown(true);
+        }
+      }).catch(function (error) {
+        if (opened === trying) {
+          webui.setAlertText(byId('predict-column-try-open-error'), error.message);
+        }
+      }).then(function () {
+        opened.isReading = false;
+        if (opened === trying && !tryPanel.hidden) {
+          tryPanel.scrollIntoView({ block: 'nearest' });
+        }
+      });
+    }
+  }
+
   // ---------------------------------------------------------------- start
 
   ['predict-column-choose', 'predict-column-choose-other'].forEach(function (id) {
@@ -642,6 +904,23 @@
   byId('predict-column-fill-cancel').addEventListener('click', function () {
     closeFill();
     fillButton.focus();
+  });
+
+  tryButton.addEventListener('click', toggleTry);
+  tryPanel.addEventListener('submit', function (event) {
+    event.preventDefault();
+    sendTry();
+  });
+  byId('predict-column-try-take').addEventListener('click', function () {
+    if (!takeRow()) {
+      tryRowInput.focus();
+    }
+  });
+  tryRowInput.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      takeRow();
+    }
   });
 
   renderChoice();

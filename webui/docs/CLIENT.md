@@ -1808,6 +1808,11 @@ file, the columns and the result on the [table job](#table-job); training and fi
 `chosen` is the file for the training, `fill` the one for a stored predictor; a file read before the last choice is dropped.
 `formProblem` and `fillProblem` check what the server checks, so that a wrong table is told before it is sent.
 
+"Try your own values" (`trying`) belongs to the drawn table: `renderTryFor` starts a new one when another output is drawn, and a
+reply for an earlier one is dropped. Its fields come from `encoder_url`, their first values and number ranges from the table.
+`fieldNote` tells what the encoder says about a value ([fields](API.md#predict-a-column)); `<id>/try` gets only the columns of the
+encoder. A category is a `select`, because a `datalist` shows only the values that match a filled field.
+
 ### CSV tables
 
 `client/js/csv-table.js` (`webui.csvTable`) reads the rows of `webui.textList.readFile` as a table:

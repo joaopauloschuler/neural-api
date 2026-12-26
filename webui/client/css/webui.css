@@ -3074,6 +3074,57 @@ h4[tabindex="-1"]:focus {
   gap: 0.5rem;
 }
 
+.predict-column-try-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.predict-column-try-row .form-control {
+  width: 7rem;
+}
+
+/* Many fields scroll here, so that Predict and the answer stay near. */
+.predict-column-try-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(12rem, 100%), 1fr));
+  gap: 0.75rem;
+  max-height: 26rem;
+  margin-block: 0.75rem;
+  padding: 0.75rem;
+  overflow-y: auto;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+}
+
+.predict-column-try-field {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.predict-column-try-answer {
+  margin-top: 0.75rem;
+}
+
+.predict-column-try-value {
+  margin-bottom: 0.25rem;
+  font-size: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.predict-column-try-answer.is-old .predict-column-try-value {
+  color: var(--bs-secondary-color);
+}
+
+#predict-column-tries-box {
+  margin-top: 1rem;
+}
+
+.predict-column-tries.text-job-table td {
+  overflow-wrap: break-word;
+}
+
 /* Many columns scroll sideways instead of becoming too narrow to read. */
 .predict-column-table th,
 .predict-column-table td {
@@ -3086,7 +3137,7 @@ h4[tabindex="-1"]:focus {
   min-width: 3rem;
 }
 
-.predict-column-table td:first-child {
+.predict-column-table:not(.predict-column-tries) td:first-child {
   color: var(--bs-secondary-color);
 }
 
