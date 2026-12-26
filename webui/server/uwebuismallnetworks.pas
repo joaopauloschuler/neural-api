@@ -24,6 +24,7 @@ Coded by Claude (AI).
 // uwebuismallnetworks -- what Predict a Column and Forecast a Column share: a
 // small network that a compute job trains on the numbers of a user's table.
 //   ParsePredictNumber ... FormatTableNumber  the number texts of a table;
+//   TWebUIStoredPredictor      a network that an output keeps for later use;
 //   TWebUISmallNetworkFit      the fit, on samples a subclass loads;
 //   TWebUISmallNetworkJob      an output job that trains a network with it;
 //   TWebUISmallNetworkFeature  the body rule and the submit of their routes,
@@ -45,6 +46,42 @@ const
   csWebUISmallNetworkSeed = 20261225;
 
 type
+  // A small network and its encoder: what its inputs and answers mean, which a
+  // subclass keeps. Both are stored as texts.
+  // Coded by Claude (AI).
+  TWebUIStoredPredictor = class(TObject)
+  private
+    FNetwork: TNNet;
+    // A new FNetwork; without IsTrainable its weights stay 0 and Random, which
+    // the compute lane owns, is not used.
+    procedure MakeNetwork(IsTrainable: boolean);
+  protected
+    FNetworkMD5: string;                   // of the text of FNetwork; '': new
+    FInput, FOutput: TNNetVolume;          // of ComputeAnswer
+    procedure AddLayer(Layer: TNNetLayer; IsTrainable: boolean);
+    // Adds every layer with AddLayer.
+    procedure AddLayers(IsTrainable: boolean); virtual; abstract;
+    // Reads what EncoderText gave; raises when damaged.
+    procedure ReadEncoder(const Text: string); virtual; abstract;
+    // Computes FOutput from FInput and returns the position of its largest
+    // value; raises when that is not a number.
+    function ComputeAnswer(): integer;
+  public
+    constructor Create;
+    // From the text EncoderText gave, without a network; raises when damaged.
+    constructor CreateFromText(const Text: string);
+    destructor Destroy; override;
+    // A new network for the encoder.
+    procedure BuildNetwork();
+    // Raises when the text is not the one the encoder was stored with.
+    procedure LoadNetwork(const NetworkText: string);
+    // Names the network by its MD5, so it comes after LoadNetwork.
+    function EncoderText(): string; virtual; abstract;
+    function NetworkText(): string;
+    property Network: TNNet read FNetwork;
+  end;
+  TWebUIStoredPredictorClass = class of TWebUIStoredPredictor;
+
   // Each epoch takes every training sample once, on one thread.
   // Coded by Claude (AI).
   TWebUISmallNetworkFit = class(TNeuralDataLoadingFit)
@@ -65,6 +102,9 @@ type
       pInput, pOutput: TNNetVolume); virtual; abstract;
     // For number outputs: the loss is the mean over the outputs.
     procedure EnableSquaredError();
+    // For classes, whose samples come from SetClassOutput.
+    procedure EnableClasses();
+    procedure SetClassOutput(ClassPos, ClassCount: integer; pOutput: TNNetVolume);
   public
     procedure ShuffleTraining(Epoch, TrainingCount: integer);
     procedure FitNetwork(Network: TNNet; TrainingCount, StoppingCount,
@@ -79,6 +119,9 @@ type
     // did best on the stopping samples. Frees Fit. A Stop raises.
     procedure Train(Fit: TWebUISmallNetworkFit; Network: TNNet;
       TrainingCount, StoppingCount, MaxEpochs: integer);
+    // Writes the network and the encoder as companions of the output. Predictor
+    // then has the network of the stored text.
+    procedure StorePredictor(Predictor: TWebUIStoredPredictor);
   end;
 
   // The base of the routes that take a table and submit a job of one kind, of
@@ -97,6 +140,12 @@ type
     // Submits Job unless another one is active, and answers; nil: sends the refusal.
     procedure SubmitAndAnswer(AResponse: TFPHTTPConnectionResponse;
       Job: TWebUIJob; Status: integer; const ErrorCode, ErrorText: string);
+    // Reads output Id of the job kind and the predictor StorePredictor stored
+    // with it; false with the refusal, else the caller owns both.
+    function ReadStoredPredictor(const Id: string;
+      PredictorClass: TWebUIStoredPredictorClass; out Item: TJSONObject;
+      out Predictor: TWebUIStoredPredictor; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean;
   public
     constructor Create(AStore: TWebUIOutputStore; const AJobKind, ABusyCode,
       ABusyText: string);
@@ -120,11 +169,25 @@ function CheckTableFields(RequestObject: TJSONObject;
   const Fields: array of string; out SourceName: string;
   out DecimalMark: char; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
+// Adds how good a predictor is to the info of its output. The scores are means
+// over the held-out rows; Advantages: score minus baseline score of each row,
+// positive when the predictor is better.
+procedure AddPredictorQuality(Info: TJSONObject; const AnswerKind: string;
+  Score, BaselineScore: double; const BaselineValue: string;
+  const Advantages: array of double; TrainingCount: integer;
+  const LeftOutValues: TStringArray);
+// Copies what AddPredictorQuality added.
+procedure CopyPredictorQuality(PredictorInfo, Info: TJSONObject);
+// {id, name} of the output a predictor is from, for "predictor" of the settings.
+function PredictorSettingJSON(PredictorItem: TJSONObject): TJSONObject;
+// The refusal of an output without a predictor that works.
+procedure RefuseMissingPredictor(out Status: integer;
+  out ErrorCode, ErrorText: string);
 
 implementation
 
 uses
-  Math, neuralchathttp, uwebuidatasets, uwebuisavedtables;
+  Math, md5, neuralchathttp, uwebuidatasets, uwebuisavedtables;
 
 const
   csLearningRate = 0.001;
@@ -133,6 +196,14 @@ const
   csMaxDecimals = 15;
   csBodyTimeMs = 120 * 1000;
   csMaxBodies = 2;
+  csNetworkCompanion = 'network';
+  csNetworkExtension = 'nn';
+  csEncoderCompanion = 'encoder';
+  csEncoderExtension = 'encoder.json';
+  // What a filled table takes over from the info of its predictor.
+  csPredictorInfoFields: array[0..7] of string = ('kind', 'score',
+    'baseline_score', 'baseline_value', 'is_better', 'held_out_rows',
+    'training_rows', 'left_out_values');
 
 type
   // Reports the epochs of the fit and ends it when the job is stopped.
@@ -262,6 +333,137 @@ begin
   Result := true;
 end;
 
+procedure AddPredictorQuality(Info: TJSONObject; const AnswerKind: string;
+  Score, BaselineScore: double; const BaselineValue: string;
+  const Advantages: array of double; TrainingCount: integer;
+  const LeftOutValues: TStringArray);
+var
+  Advantage, Mean, SquareSum: double;
+  RowCount: integer;
+begin
+  RowCount := Length(Advantages);
+  Mean := Sum(Advantages) / RowCount;
+  SquareSum := 0;
+  for Advantage in Advantages do SquareSum := SquareSum + Sqr(Advantage - Mean);
+  Info.Add('kind', AnswerKind);
+  Info.Add('score', TWebUIPlainNumber.Create(Score));
+  Info.Add('baseline_score', TWebUIPlainNumber.Create(BaselineScore));
+  Info.Add('baseline_value', BaselineValue);
+  // More than two standard errors of the mean advantage.
+  Info.Add('is_better', Mean > 2 * Sqrt(SquareSum / (RowCount - 1) / RowCount));
+  Info.Add('held_out_rows', RowCount);
+  Info.Add('training_rows', TrainingCount);
+  Info.Add('left_out_values', StringArrayJSON(LeftOutValues));
+end;
+
+procedure CopyPredictorQuality(PredictorInfo, Info: TJSONObject);
+var
+  Field: string;
+  Value: TJSONData;
+begin
+  for Field in csPredictorInfoFields do
+  begin
+    Value := PredictorInfo.Find(Field);
+    if Value <> nil then Info.Add(Field, Value.Clone);
+  end;
+end;
+
+function PredictorSettingJSON(PredictorItem: TJSONObject): TJSONObject;
+var
+  PredictorName: string;
+  SourceName: TJSONData;
+begin
+  PredictorName := PredictorItem.Get(csWebUINameByUserField, '');
+  SourceName := PredictorItem.FindPath('settings.source.name');
+  if (PredictorName = '') and (SourceName is TJSONString) then
+    PredictorName := SourceName.AsString;
+  Result := TJSONObject.Create(['id', PredictorItem.Get('id', ''), 'name',
+    PredictorName]);
+end;
+
+procedure RefuseMissingPredictor(out Status: integer;
+  out ErrorCode, ErrorText: string);
+begin
+  WebUIRefuse(409, 'predictor_missing', 'This result has no predictor that' +
+    ' can be used again. Open the result it was made with, or train a new' +
+    ' one.', Status, ErrorCode, ErrorText);
+end;
+
+{ TWebUIStoredPredictor }
+
+constructor TWebUIStoredPredictor.Create;
+begin
+  inherited Create;
+  FInput := TNNetVolume.Create();
+  FOutput := TNNetVolume.Create();
+end;
+
+constructor TWebUIStoredPredictor.CreateFromText(const Text: string);
+begin
+  Create;
+  ReadEncoder(Text);
+end;
+
+destructor TWebUIStoredPredictor.Destroy;
+begin
+  FNetwork.Free;
+  FInput.Free;
+  FOutput.Free;
+  inherited Destroy;
+end;
+
+procedure TWebUIStoredPredictor.AddLayer(Layer: TNNetLayer; IsTrainable: boolean);
+begin
+  // Before the layer gets its weights.
+  if not IsTrainable then Layer.SetTrainable(false);
+  FNetwork.AddLayer(Layer);
+end;
+
+procedure TWebUIStoredPredictor.MakeNetwork(IsTrainable: boolean);
+begin
+  FreeAndNil(FNetwork);
+  FNetwork := TNNet.Create();
+  AddLayers(IsTrainable);
+end;
+
+procedure TWebUIStoredPredictor.BuildNetwork();
+begin
+  MakeNetwork(true);
+end;
+
+function TWebUIStoredPredictor.NetworkText(): string;
+begin
+  // The two lines of TNNet.SaveToFile.
+  Result := StringReplace(FNetwork.SaveToString(), '>', #10, []) + #10;
+end;
+
+procedure TWebUIStoredPredictor.LoadNetwork(const NetworkText: string);
+var
+  StructureLength: integer;
+  TextMD5: string;
+begin
+  // LoadDataFromString only prints that a text is damaged.
+  TextMD5 := MD5Print(MD5String(NetworkText));
+  MakeNetwork(false);
+  StructureLength := Pos(#10, NetworkText) - 1;
+  if ((FNetworkMD5 <> '') and (FNetworkMD5 <> TextMD5)) or
+    (Copy(NetworkText, 1, StructureLength) <> FNetwork.SaveStructureToString()) then
+    raise Exception.Create('the network file is damaged');
+  FNetwork.LoadDataFromString(TrimRight(Copy(NetworkText, StructureLength + 2,
+    MaxInt)));
+  FNetworkMD5 := TextMD5;
+end;
+
+function TWebUIStoredPredictor.ComputeAnswer(): integer;
+begin
+  FNetwork.Compute(FInput);
+  FNetwork.GetOutput(FOutput);
+  // GetClass answers -1 for a network with one output.
+  Result := Max(0, FOutput.GetClass());
+  if IsNan(FOutput.FData[Result]) or IsInfinite(FOutput.FData[Result]) then
+    raise Exception.Create('the training did not lead to numbers');
+end;
+
 { TWebUISmallNetworkFit }
 
 procedure TWebUISmallNetworkFit.GetTrainingSample(Idx, ThreadId: integer;
@@ -298,6 +500,21 @@ begin
   // Without a hit function the fit counts no validation row, so its
   // validation loss would stay 0.
   EnableRegressionComparison();
+end;
+
+procedure TWebUISmallNetworkFit.EnableClasses();
+begin
+  EnableDefaultLoss();
+  EnableClassComparison();
+end;
+
+procedure TWebUISmallNetworkFit.SetClassOutput(ClassPos, ClassCount: integer;
+  pOutput: TNNetVolume);
+begin
+  pOutput.ReSize(ClassCount, 1, 1);
+  pOutput.SetClassForSoftMax(ClassPos);
+  // The default loss reads the Tag.
+  pOutput.Tag := ClassPos;
 end;
 
 procedure TWebUISmallNetworkFit.ShuffleTraining(Epoch, TrainingCount: integer);
@@ -397,6 +614,18 @@ begin
   end;
 end;
 
+procedure TWebUISmallNetworkJob.StorePredictor(Predictor: TWebUIStoredPredictor);
+var
+  StoredNetwork: string;
+begin
+  StoredNetwork := Predictor.NetworkText();
+  Predictor.LoadNetwork(StoredNetwork);
+  AddCompanion(csNetworkCompanion, csNetworkExtension);
+  SaveTextFile(CompanionTempName(csNetworkExtension), StoredNetwork);
+  AddCompanion(csEncoderCompanion, csEncoderExtension);
+  SaveTextFile(CompanionTempName(csEncoderExtension), Predictor.EncoderText());
+end;
+
 { TWebUISmallNetworkFeature }
 
 constructor TWebUISmallNetworkFeature.Create(AStore: TWebUIOutputStore;
@@ -461,6 +690,45 @@ begin
   if Snapshot = nil then
     SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())
   else SendJSONWithTime(AResponse, 200, 'job', Snapshot);
+end;
+
+function TWebUISmallNetworkFeature.ReadStoredPredictor(const Id: string;
+  PredictorClass: TWebUIStoredPredictorClass; out Item: TJSONObject;
+  out Predictor: TWebUIStoredPredictor; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+
+  procedure ReadPredictor();
+  begin
+    if (Item.Find(csNetworkCompanion + '_url') = nil) or
+      (Item.Find(csEncoderCompanion + '_url') = nil) or
+      not (Item.Find('info') is TJSONObject) then exit;
+    try
+      Predictor := PredictorClass.CreateFromText(ReadFileBytes(
+        FStore.ItemFileName(FJobKind, Id, csEncoderExtension)));
+      Predictor.LoadNetwork(ReadFileBytes(FStore.ItemFileName(FJobKind, Id,
+        csNetworkExtension)));
+    except
+      // Deleted meanwhile, or damaged.
+      on E: Exception do FreeAndNil(Predictor);
+    end;
+  end;
+
+begin
+  Predictor := nil;
+  // Clears it: reading the output would raise the error of a number of the
+  // request like 1e999.
+  HasPendingMathError();
+  Item := FStore.ItemJSON(FJobKind, Id);
+  if Item = nil then
+  begin
+    RefuseUnknownOutput(Status, ErrorCode, ErrorText);
+    Exit(false);
+  end;
+  ReadPredictor();
+  Result := Predictor <> nil;
+  if Result then exit;
+  FreeAndNil(Item);
+  RefuseMissingPredictor(Status, ErrorCode, ErrorText);
 end;
 
 end.

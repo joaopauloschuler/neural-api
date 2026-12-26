@@ -1056,16 +1056,19 @@ loss stays 0 and early stopping ends the run; a learning rate that changes resta
 `<FileNameBase>.nn` and `.csv`, which the job deletes. The callback raises on a Stop, which ends the fit. The fit
 uses one thread: more are no faster on so small a network, and one gives the same table the same answers.
 `RestartRandSeed` fixes the first weights.
+`TWebUIStoredPredictor` is a network that an output keeps, with its encoder; a subclass adds the layers and writes and
+reads the encoder. `StorePredictor` stores both as companions of the output and gives the predictor the network read
+back from the text, so the job measures and uses what it stored. The encoder holds the MD5 of that text:
+`TNNet.LoadDataFromString` does not refuse a damaged text, so `LoadNetwork` compares it, and the layers.
+`ReadStoredPredictor` does so before a fill becomes a job. `LoadNetwork` makes the layers without random start weights,
+because `RandSeed` belongs to the job that runs.
 
 **Predict a Column (`server/uwebuipredictcolumn.pas`)**: the [routes](API.md#predict-a-column) submit a
 `TWebUIColumnTrainingJob` or a `TWebUIColumnFillJob`, both `TWebUISmallNetworkJob`s. `TWebUIColumnPredictor`
 holds the encoding, learned from the training rows only, and the network (64 and 32 ReLU neurons, then a softmax or one
 linear output). Each column of a row sets at most one input, so a row is kept as input positions and values, and
 `TWebUIColumnFit` fills a volume from it for each sample. An input that no training row used stays 0, because its
-weights are random. The job measures and uses the network it has read back from the text it stores. The encoder holds
-the MD5 of that text: `TNNet.LoadDataFromString` does not refuse a damaged text, so `LoadNetwork` compares it, and the
-layers, before a fill becomes a job. `<id>/try` answers one row on the request's thread, with its own predictor:
-`LoadNetwork` makes the layers without random start weights, because `RandSeed` belongs to the job that runs.
+weights are random. `<id>/try` answers one row on the request's thread, with its own predictor.
 
 **Forecast a Column (`server/uwebuiforecast.pas`)**: the [route](API.md#forecast-a-column) submits a
 `TWebUIForecastJob`, a `TWebUISmallNetworkJob`. `TWebUIForecaster` holds the numbers and splits them by time: training

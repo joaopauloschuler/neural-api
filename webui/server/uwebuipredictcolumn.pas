@@ -100,34 +100,22 @@ type
 
   // A network with the encoding of its columns.
   // Coded by Claude (AI).
-  TWebUIColumnPredictor = class(TObject)
+  TWebUIColumnPredictor = class(TWebUIStoredPredictor)
   private
     FInputs: array of TWebUIColumnEncoding;
     FTarget: TWebUIColumnEncoding;
     FInputCount: integer;
     FTargetDecimals: integer;              // of a predicted number
-    FNetwork: TNNet;
-    FNetworkMD5: string;                   // of the text of FNetwork; '': new
-    FInput, FOutput: TNNetVolume;
     procedure PlaceInputs();
-    // A new FNetwork; without IsTrainable its weights stay 0 and Random, which
-    // the compute lane owns, is not used.
-    procedure AddLayers(IsTrainable: boolean);
     procedure FillInput(const Row: TWebUIEncodedRow; Volume: TNNetVolume);
+  protected
+    procedure AddLayers(IsTrainable: boolean); override;
+    procedure ReadEncoder(const Text: string); override;
   public
-    constructor Create;
-    // From the text EncoderText gave; raises when damaged.
-    constructor CreateFromText(const EncoderText: string);
-    destructor Destroy; override;
     // Learns the encoding from TrainingRows; ClassValues: of a category target.
     procedure LearnEncoding(const Table: TWebUIPredictTable;
       const TrainingRows: TIntegerDynArray; const ClassValues: TStringArray);
-    // A new network for the encoding.
-    procedure BuildNetwork();
-    // Raises when the text is not the one the encoder was stored with.
-    procedure LoadNetwork(const NetworkText: string);
-    function EncoderText(): string;
-    function NetworkText(): string;
+    function EncoderText(): string; override;
     // The rows RowPositions of Table, its columns found by name.
     function EncodeRows(const Table: TWebUIPredictTable;
       const RowPositions: TIntegerDynArray): TWebUIEncodedSamples;
@@ -139,7 +127,6 @@ type
       out Confidence: TJSONData): string;
     property InputCount: integer read FInputCount;
     property Target: TWebUIColumnEncoding read FTarget;
-    property Network: TNNet read FNetwork;
   end;
 
   // The jobs of this unit: each fills the empty target cells of its table with
@@ -221,15 +208,26 @@ type
     procedure RegisterRoutes(); override;
   end;
 
+  TWebUIValueCount = record
+    Text: string;
+    RowCount: integer;
+  end;
+  TWebUIValueCounts = array of TWebUIValueCount;
+
 const
   // The "type" of a column.
   csWebUIPredictColumnTypeNames: array[TWebUIPredictColumnType] of string =
     ('number', 'category', 'ignore');
 
+// The different texts of Cells that are not empty by frequency, the most
+// frequent first and equals in text order; at most MaxValues of them.
+function CountValues(const Cells: TStringArray; MaxValues: integer):
+  TWebUIValueCounts;
+
 implementation
 
 uses
-  Classes, Math, StrUtils, md5, Generics.Collections,
+  Classes, Math, StrUtils, Generics.Collections,
   neuralchathttp, neuralhftokenizer, uwebuicheckpoints, uwebuidatasets,
   uwebuisavedtables;
 
@@ -239,17 +237,9 @@ const
   csFillFields: array[0..3] of string = ('name', 'decimal', 'columns', 'rows');
   csTryFields: array[0..2] of string = ('decimal', 'columns', 'rows');
   csColumnFields: array[0..1] of string = ('name', 'type');
-  // What a filled table takes over from the info of its predictor.
-  csPredictorInfoFields: array[0..7] of string = ('kind', 'score',
-    'baseline_score', 'baseline_value', 'is_better', 'held_out_rows',
-    'training_rows', 'left_out_values');
   csColumnsInvalid = 'columns_invalid';
   csRowsInvalid = 'rows_invalid';
   csTargetInvalid = 'target_invalid';
-  csNetworkCompanion = 'network';
-  csNetworkExtension = 'nn';
-  csEncoderCompanion = 'encoder';
-  csEncoderExtension = 'encoder.json';
   csEncoderVersion = 1;
   // Of each eligible row: the share that ends the training early, and the
   // share the predictor is measured on.
@@ -279,37 +269,28 @@ type
       const ATraining, AStopping: TWebUIEncodedSamples); reintroduce;
   end;
 
-type
-  TValueCount = record
-    Text: string;
-    RowCount: integer;
-  end;
-  TValueCounts = array of TValueCount;
-
-// The filled cells of a column in the rows RowPositions by frequency, the most
-// frequent first and equals in text order; at most MaxValues of them.
-function CountValues(const Table: TWebUIPredictTable; ColumnPos: integer;
-  const RowPositions: TIntegerDynArray; MaxValues: integer): TValueCounts;
+function CountValues(const Cells: TStringArray; MaxValues: integer):
+  TWebUIValueCounts;
 var
-  Cells: TStringList;
-  RowPos, CellPos, RunStart, Place: integer;
-  Found: TValueCount;
+  Sorted: TStringList;
+  Cell: string;
+  CellPos, RunStart, Place: integer;
+  Found: TWebUIValueCount;
 begin
   Result := nil;
-  Cells := TStringList.Create;
+  Sorted := TStringList.Create;
   try
-    Cells.CaseSensitive := true;
-    Cells.UseLocale := false;
-    for RowPos in RowPositions do
-      if Table.Rows[RowPos][ColumnPos] <> '' then
-        Cells.Add(Table.Rows[RowPos][ColumnPos]);
-    Cells.Sort();
+    Sorted.CaseSensitive := true;
+    Sorted.UseLocale := false;
+    for Cell in Cells do
+      if Cell <> '' then Sorted.Add(Cell);
+    Sorted.Sort();
     RunStart := 0;
-    for CellPos := 1 to Cells.Count do
+    for CellPos := 1 to Sorted.Count do
     begin
-      if (CellPos < Cells.Count) and (Cells[CellPos] = Cells[RunStart]) then
+      if (CellPos < Sorted.Count) and (Sorted[CellPos] = Sorted[RunStart]) then
         continue;
-      Found.Text := Cells[RunStart];
+      Found.Text := Sorted[RunStart];
       Found.RowCount := CellPos - RunStart;
       RunStart := CellPos;
       Place := Length(Result);
@@ -320,8 +301,20 @@ begin
       if Length(Result) > MaxValues then SetLength(Result, MaxValues);
     end;
   finally
-    Cells.Free;
+    Sorted.Free;
   end;
+end;
+
+// The cells of a column in the rows RowPositions.
+function ColumnCells(const Table: TWebUIPredictTable; ColumnPos: integer;
+  const RowPositions: TIntegerDynArray): TStringArray;
+var
+  CellPos: integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(RowPositions));
+  for CellPos := 0 to High(Result) do
+    Result[CellPos] := Table.Rows[RowPositions[CellPos]][ColumnPos];
 end;
 
 // The rows of Table whose target cell is filled (IsFilled) or empty.
@@ -352,21 +345,6 @@ begin
 end;
 
 { TWebUIColumnPredictor }
-
-constructor TWebUIColumnPredictor.Create;
-begin
-  inherited Create;
-  FInput := TNNetVolume.Create();
-  FOutput := TNNetVolume.Create();
-end;
-
-destructor TWebUIColumnPredictor.Destroy;
-begin
-  FNetwork.Free;
-  FInput.Free;
-  FOutput.Free;
-  inherited Destroy;
-end;
 
 // The last input of a column.
 function MissingInput(const Encoding: TWebUIColumnEncoding): integer;
@@ -426,7 +404,7 @@ procedure TWebUIColumnPredictor.LearnEncoding(const Table: TWebUIPredictTable;
 var
   ColumnPos, ValuePos, FilledCount, RowPos: integer;
   Encoding: TWebUIColumnEncoding;
-  Values: TValueCounts;
+  Values: TWebUIValueCounts;
 begin
   FInputs := nil;
   for ColumnPos := 0 to High(Table.Columns) do
@@ -449,7 +427,8 @@ begin
     Encoding.HasMissing := FilledCount < Length(TrainingRows);
     if Encoding.ColumnType = wpcCategory then
     begin
-      Values := CountValues(Table, ColumnPos, TrainingRows, csMaxCategoryInputs);
+      Values := CountValues(ColumnCells(Table, ColumnPos, TrainingRows),
+        csMaxCategoryInputs);
       SetLength(Encoding.Values, Length(Values));
       for ValuePos := 0 to High(Values) do
       begin
@@ -471,56 +450,18 @@ begin
 end;
 
 procedure TWebUIColumnPredictor.AddLayers(IsTrainable: boolean);
-
-  procedure AddLayer(Layer: TNNetLayer);
-  begin
-    // Before the layer gets its weights.
-    if not IsTrainable then Layer.SetTrainable(false);
-    FNetwork.AddLayer(Layer);
-  end;
-
 begin
-  FreeAndNil(FNetwork);
-  FNetwork := TNNet.Create();
-  AddLayer(TNNetInput.Create(InputCount));
-  AddLayer(TNNetFullConnectReLU.Create(64));
-  AddLayer(TNNetFullConnectReLU.Create(32));
+  AddLayer(TNNetInput.Create(InputCount), IsTrainable);
+  AddLayer(TNNetFullConnectReLU.Create(64), IsTrainable);
+  AddLayer(TNNetFullConnectReLU.Create(32), IsTrainable);
   if FTarget.ColumnType = wpcNumber then
-    AddLayer(TNNetFullConnectLinear.Create(1))
+    AddLayer(TNNetFullConnectLinear.Create(1), IsTrainable)
   else
   begin
-    AddLayer(TNNetFullConnectLinear.Create(Length(FTarget.Values)));
+    AddLayer(TNNetFullConnectLinear.Create(Length(FTarget.Values)), IsTrainable);
     // 1: the layer passes on the gradient of the cross entropy.
-    AddLayer(TNNetSoftMax.Create(1));
+    AddLayer(TNNetSoftMax.Create(1), IsTrainable);
   end;
-end;
-
-procedure TWebUIColumnPredictor.BuildNetwork();
-begin
-  AddLayers(true);
-end;
-
-function TWebUIColumnPredictor.NetworkText(): string;
-begin
-  // The two lines of TNNet.SaveToFile.
-  Result := StringReplace(FNetwork.SaveToString(), '>', #10, []) + #10;
-end;
-
-procedure TWebUIColumnPredictor.LoadNetwork(const NetworkText: string);
-var
-  StructureLength: integer;
-  TextMD5: string;
-begin
-  // LoadDataFromString only prints that a text is damaged.
-  TextMD5 := MD5Print(MD5String(NetworkText));
-  AddLayers(false);
-  StructureLength := Pos(#10, NetworkText) - 1;
-  if ((FNetworkMD5 <> '') and (FNetworkMD5 <> TextMD5)) or
-    (Copy(NetworkText, 1, StructureLength) <> FNetwork.SaveStructureToString()) then
-    raise Exception.Create('the network file is damaged');
-  FNetwork.LoadDataFromString(TrimRight(Copy(NetworkText, StructureLength + 2,
-    MaxInt)));
-  FNetworkMD5 := TextMD5;
 end;
 
 function EncodingJSON(const Encoding: TWebUIColumnEncoding): TJSONObject;
@@ -586,14 +527,13 @@ begin
   end;
 end;
 
-constructor TWebUIColumnPredictor.CreateFromText(const EncoderText: string);
+procedure TWebUIColumnPredictor.ReadEncoder(const Text: string);
 var
   Encoder: TJSONData;
   Inputs: TJSONArray;
   ColumnPos: integer;
 begin
-  Create;
-  Encoder := GetJSON(EncoderText);
+  Encoder := GetJSON(Text);
   try
     if not (Encoder is TJSONObject) or
       (TJSONObject(Encoder).Integers['version'] <> csEncoderVersion) then
@@ -710,13 +650,8 @@ var
   Value: double;
 begin
   FillInput(Row, FInput);
-  FNetwork.Compute(FInput);
-  FNetwork.GetOutput(FOutput);
-  // GetClass answers -1 for the one output of a number.
-  ClassPos := Max(0, FOutput.GetClass());
+  ClassPos := ComputeAnswer();
   Confidence := FOutput.FData[ClassPos];
-  if IsNan(Confidence) or IsInfinite(Confidence) then
-    raise Exception.Create('the training did not lead to numbers');
   if FTarget.ColumnType = wpcCategory then Exit(FTarget.Values[ClassPos]);
   Value := Confidence * FTarget.Scale + FTarget.Mean;
   Confidence := 0;
@@ -747,10 +682,7 @@ begin
     pOutput.FData[0] := Sample.Target;
     exit;
   end;
-  pOutput.ReSize(Length(FPredictor.Target.Values), 1, 1);
-  // Its Tag is what the default loss reads.
-  pOutput.SetClassForSoftMax(Round(Sample.Target));
-  pOutput.Tag := Round(Sample.Target);
+  SetClassOutput(Round(Sample.Target), Length(FPredictor.Target.Values), pOutput);
 end;
 
 constructor TWebUIColumnFit.Create(APredictor: TWebUIColumnPredictor;
@@ -761,11 +693,7 @@ begin
   FTraining := ATraining;
   FStopping := AStopping;
   if FPredictor.Target.ColumnType = wpcNumber then EnableSquaredError()
-  else
-  begin
-    EnableDefaultLoss();
-    EnableClassComparison();
-  end;
+  else EnableClasses();
 end;
 
 procedure TWebUIColumnFit.LoadTrainingSample(SamplePos: integer;
@@ -887,7 +815,7 @@ var
   Expected, Baseline, Found: string;
   Numbers: array of double;
   Confidence, ExpectedNumber, BaselineNumber, FoundNumber: double;
-  Score, BaselineScore, ScoreSum, BaselineSum, Mean, SquareSum: double;
+  Score, BaselineScore, ScoreSum, BaselineSum: double;
   Advantages: array of double;
   IsNumber: boolean;
 begin
@@ -909,7 +837,8 @@ begin
     end;
   end
   else
-    Baseline := CountValues(FTable, FTable.Target, TrainingRows, 1)[0].Text;
+    Baseline := CountValues(ColumnCells(FTable, FTable.Target, TrainingRows),
+      1)[0].Text;
   Samples := FPredictor.EncodeRows(FTable, HeldOutRows);
   SetLength(Advantages, Length(Samples));
   ScoreSum := 0;
@@ -937,21 +866,9 @@ begin
     ScoreSum := ScoreSum + Score;
     BaselineSum := BaselineSum + BaselineScore;
   end;
-  Mean := Sum(Advantages) / Length(Advantages);
-  SquareSum := 0;
-  for SamplePos := 0 to High(Advantages) do
-    SquareSum := SquareSum + Sqr(Advantages[SamplePos] - Mean);
-  Info.Add('kind', csWebUIPredictColumnTypeNames[FPredictor.Target.ColumnType]);
-  Info.Add('score', TWebUIPlainNumber.Create(ScoreSum / Length(Samples)));
-  Info.Add('baseline_score', TWebUIPlainNumber.Create(BaselineSum /
-    Length(Samples)));
-  Info.Add('baseline_value', Baseline);
-  // More than two standard errors of the mean advantage.
-  Info.Add('is_better', Mean > 2 * Sqrt(SquareSum / (Length(Samples) - 1) /
-    Length(Samples)));
-  Info.Add('held_out_rows', Length(HeldOutRows));
-  Info.Add('training_rows', Length(TrainingRows));
-  Info.Add('left_out_values', StringArrayJSON(FLeftOutValues));
+  AddPredictorQuality(Info, csWebUIPredictColumnTypeNames[
+    FPredictor.Target.ColumnType], ScoreSum / Length(Samples), BaselineSum /
+    Length(Samples), Baseline, Advantages, Length(TrainingRows), FLeftOutValues);
 end;
 
 procedure TWebUIColumnTrainingJob.WriteOutput(const FileName: string;
@@ -959,7 +876,6 @@ procedure TWebUIColumnTrainingJob.WriteOutput(const FileName: string;
 var
   Eligible, Order, TrainingRows, StoppingRows, HeldOutRows: TIntegerDynArray;
   RowPos, EligibleCount, PartCount: integer;
-  StoredNetwork: string;
 
   // Count rows of Order from First on.
   function PartOf(First, Count: integer): TIntegerDynArray;
@@ -996,13 +912,8 @@ begin
     FPredictor.Network, Length(TrainingRows), Length(StoppingRows), csMaxEpochs);
   CheckCancelled();
   // The stored network is the one that is measured and fills the table.
-  StoredNetwork := FPredictor.NetworkText();
-  FPredictor.LoadNetwork(StoredNetwork);
+  StorePredictor(FPredictor);
   Measure(TrainingRows, HeldOutRows, Info);
-  AddCompanion(csNetworkCompanion, csNetworkExtension);
-  SaveTextFile(CompanionTempName(csNetworkExtension), StoredNetwork);
-  AddCompanion(csEncoderCompanion, csEncoderExtension);
-  SaveTextFile(CompanionTempName(csEncoderExtension), FPredictor.EncoderText());
   FillAndSave(FileName, Info);
 end;
 
@@ -1011,17 +922,9 @@ end;
 constructor TWebUIColumnFillJob.Create(AStore: TWebUIOutputStore;
   const ATable: TWebUIPredictTable; APredictor: TWebUIColumnPredictor;
   PredictorItem: TJSONObject; AStepDelayMs: integer);
-var
-  PredictorName: string;
-  SourceName: TJSONData;
 begin
-  PredictorName := PredictorItem.Get(csWebUINameByUserField, '');
-  SourceName := PredictorItem.FindPath('settings.source.name');
-  if (PredictorName = '') and (SourceName is TJSONString) then
-    PredictorName := SourceName.AsString;
   inherited Create(AStore, ATable, TJSONObject.Create(['predictor',
-    TJSONObject.Create(['id', PredictorItem.Get('id', ''), 'name',
-    PredictorName])]), AStepDelayMs);
+    PredictorSettingJSON(PredictorItem)]), AStepDelayMs);
   FPredictor := APredictor;
   FPredictorInfo := TJSONObject(PredictorItem.Objects['info'].Clone);
 end;
@@ -1034,15 +937,8 @@ end;
 
 procedure TWebUIColumnFillJob.WriteOutput(const FileName: string;
   Info: TJSONObject);
-var
-  Field: string;
-  Value: TJSONData;
 begin
-  for Field in csPredictorInfoFields do
-  begin
-    Value := FPredictorInfo.Find(Field);
-    if Value <> nil then Info.Add(Field, Value.Clone);
-  end;
+  CopyPredictorQuality(FPredictorInfo, Info);
   ReportStep(-1, 0, 0, 'Filling the empty cells');
   FillAndSave(FileName, Info);
 end;
@@ -1216,8 +1112,8 @@ function CheckTargetCells(const Table: TWebUIPredictTable; out ClassValues,
   out ErrorCode, ErrorText: string): boolean;
 var
   Filled: TIntegerDynArray;
-  Value: TValueCount;
-  Values: TValueCounts;
+  Value: TWebUIValueCount;
+  Values: TWebUIValueCounts;
   RowCount, RowPos: integer;
   IsSame: boolean;
   Name: string;
@@ -1234,7 +1130,8 @@ begin
   Name := Table.Columns[Table.Target].Name;
   Filled := TargetRows(Table, true);
   RowCount := Length(Filled);
-  Values := CountValues(Table, Table.Target, Filled, csWebUIPredictMaxValues + 1);
+  Values := CountValues(ColumnCells(Table, Table.Target, Filled),
+    csWebUIPredictMaxValues + 1);
   if RowCount >= csWebUIPredictMinRows then
   begin
     IsSame := Length(Values) < 2;
@@ -1293,8 +1190,8 @@ begin
     if ColumnPos = Table.Target then continue;
     if Table.Columns[ColumnPos].ColumnType = wpcNumber then Inc(Result, 2)
     else if Table.Columns[ColumnPos].ColumnType = wpcCategory then
-      Inc(Result, Length(CountValues(Table, ColumnPos, AllRows,
-        csMaxCategoryInputs)) + 2);
+      Inc(Result, Length(CountValues(ColumnCells(Table, ColumnPos,
+        AllRows), csMaxCategoryInputs)) + 2);
   end;
 end;
 
@@ -1352,14 +1249,6 @@ begin
     LeftOutValues, Handler.Options.TestStepDelayMs);
 end;
 
-procedure RefuseMissingPredictor(out Status: integer;
-  out ErrorCode, ErrorText: string);
-begin
-  WebUIRefuse(409, 'predictor_missing', 'This result has no predictor that' +
-    ' can be used again. Open the result it was made with, or train a new' +
-    ' one.', Status, ErrorCode, ErrorText);
-end;
-
 function TWebUIPredictColumnFeature.ReadFillRequest(const Id: string;
   RequestObject: TJSONObject; const Fields: array of string;
   MaxRowCount: integer; out Item: TJSONObject;
@@ -1372,43 +1261,15 @@ var
   ColumnPos, SentColumnCount: integer;
   Problem: string;
   MissingNames: TStringArray;
-
-  procedure ReadPredictor();
-  begin
-    if (Item.Find(csNetworkCompanion + '_url') = nil) or
-      (Item.Find(csEncoderCompanion + '_url') = nil) or
-      not (Item.Find('info') is TJSONObject) then exit;
-    try
-      Predictor := TWebUIColumnPredictor.CreateFromText(ReadFileBytes(
-        FStore.ItemFileName(csWebUIColumnPredictionKind, Id, csEncoderExtension)));
-      Predictor.LoadNetwork(ReadFileBytes(FStore.ItemFileName(
-        csWebUIColumnPredictionKind, Id, csNetworkExtension)));
-    except
-      // Deleted meanwhile, or damaged.
-      on E: Exception do FreeAndNil(Predictor);
-    end;
-  end;
-
+  StoredPredictor: TWebUIStoredPredictor;
 begin
   Result := false;
   Predictor := nil;
   Table := Default(TWebUIPredictTable);
-  // Clears it: reading the output would raise the error of a cell like 1e999,
-  // which CheckRows refuses because it is not a text.
-  HasPendingMathError();
-  Item := FStore.ItemJSON(csWebUIColumnPredictionKind, Id);
-  if Item = nil then
-  begin
-    RefuseUnknownOutput(Status, ErrorCode, ErrorText);
-    exit;
-  end;
+  if not ReadStoredPredictor(Id, TWebUIColumnPredictor, Item, StoredPredictor,
+    Status, ErrorCode, ErrorText) then exit;
+  Predictor := TWebUIColumnPredictor(StoredPredictor);
   try
-    ReadPredictor();
-    if Predictor = nil then
-    begin
-      RefuseMissingPredictor(Status, ErrorCode, ErrorText);
-      exit;
-    end;
     if not CheckTableFields(RequestObject, Fields, Table.SourceName,
       Table.DecimalMark, Status, ErrorCode, ErrorText) then exit;
     Columns := FindRequestValue(RequestObject, 'columns');

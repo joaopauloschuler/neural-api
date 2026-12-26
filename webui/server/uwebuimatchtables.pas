@@ -243,8 +243,8 @@ var
       Exit(Refuse('table_invalid', Format('%s: "%s" must be an object with' +
         ' "columns", "column" and "rows".', [Title, Field])));
     Result := CheckComparedTable(TJSONObject(Node), csTableFields, false,
-      'Match Two Tables', csWebUIMatchTablesMinRows, Table, Status, ErrorCode,
-      ErrorText);
+      DuplicatesTableRule('Match Two Tables', csWebUIMatchTablesMinRows), Table,
+      Status, ErrorCode, ErrorText);
     if not Result then ErrorText := Title + ': ' + ErrorText;
   end;
 
@@ -294,8 +294,8 @@ procedure TWebUIMatchTablesFeature.HandleLimits(
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
   const PathRest: string);
 begin
-  SendJSONWithTime(AResponse, 200, 'limits', DuplicatesLimitsJSON(
-    csWebUIMatchTablesMinRows));
+  SendJSONWithTime(AResponse, 200, 'limits', TableLimitsJSON(
+    DuplicatesTableRule('Match Two Tables', csWebUIMatchTablesMinRows)));
 end;
 
 procedure TWebUIMatchTablesFeature.HandleMatch(
