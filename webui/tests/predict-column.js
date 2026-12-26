@@ -90,6 +90,17 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     assert.deepStrictEqual(await dropBeside('dropped.csv', 'Colour,Weight\nred,1\n'), { lit: ['fill'], litAfter: [] });
     await waitText('fill-name', 'dropped.csv');
     assert.strictEqual(await textOf('file-name'), 'sizes.csv');
+    // In a narrow window the panel is far below the place of the drop; the sentence of a refused file still shows.
+    await page.setViewportSize({ width: 800, height: 700 });
+    await page.locator('#screen-predict-column').getByRole('heading').first().scrollIntoViewIfNeeded();
+    await dropBeside('refused.csv', 'Length\n1\n');
+    await waitText('fill-error', 'This file has no column "Colour"');
+    assert(await el('fill-error').evaluate((error) => {
+      const box = error.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= window.innerHeight;
+    }));
+    assert.strictEqual(await textOf('fill-name'), 'dropped.csv');
+    await page.setViewportSize({ width: 1280, height: 1000 });
     await el('fill-cancel').click();
     assert.deepStrictEqual(await dropBeside('closed.csv', 'Colour,Weight\nred,1\n'), { lit: ['drop'], litAfter: [] });
     await waitText('file-name', 'closed.csv');

@@ -385,6 +385,8 @@
 
   function takeFillFiles(files) {
     var settings = shownOutput.settings;
+    // A file can be dropped far from the open panel; the sentence of a refused one shows just above it.
+    fillPanel.scrollIntoView({ block: 'nearest' });
     takeReadFill(readCsv(files, false, function (file) {
       typedTable.refuseManyColumns(file, job.limits());
       fillOf(file, settings);
