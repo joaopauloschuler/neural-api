@@ -2209,6 +2209,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Some API refusals say "a classifier trained here" for a classifier added from a file too.
 - [ ] A chat client that leaves during the last frames (`StreamFinish`, `neural/neuralchathttp.pas`) ends the job
       `failed` instead of `done`. Read in the code.
+- [ ] Forecast a Column: files without weekend rows (business days) get "+1", "+2" instead of dates. Two-digit years,
+      month names, plain years, AM/PM times and `20200131` are not read as dates (`datesOf`, `webui/client/js/csv-table.js`).
+- [ ] Forecast a Column: the season search misses a pattern whose noise is about 30% of its size, and one far outlier in
+      the learned rows removes decimals from the forecast (`webui/server/uwebuiforecast.pas`).
 
 ### Features to add in `webui/`
 
@@ -2229,7 +2233,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Proposal: Image gets "Improve description" with the local chat model, as Music has (`openAgentDialog`).
 - [ ] Proposal: sort pictures by typed words with CLIP (`BuildClipFromSafeTensors`, `EncodeCLIPText`) in Classify.
       Owner decision: it is next to the downloaded ViT that item C13 leaves out.
-- [ ] Proposal: search transcripts by meaning with all-MiniLM-L6-v2 (`examples/SemanticSearch`). English only.
+- [ ] Proposal: search transcripts and the user's own text files by meaning with all-MiniLM-L6-v2
+      (`examples/SemanticSearch`), one index for both, and send the passages found to Chat. English only.
+- [ ] Proposal: counts per category, word search and sortable headings on the tables of Sort Texts and Make a Table.
+      `drawRow` in both screens finds a row by its position, so sorting needs the stored row number.
+- [ ] Proposal: "Use in…" for several selected pictures in Results (`wireSelection`, `takeFiles`).
+- [ ] Proposal: find near-duplicate texts in a list or a CSV column (`TNeuralMinHasher`, `neural/neuralminhash.pas`).
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
