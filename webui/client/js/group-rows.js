@@ -22,6 +22,9 @@
   var NO_GROUP = -1;
   var NO_GROUP_NAME = 'No group';
   var EMPTY_CELL = '–';
+  // The column that Save CSV adds; its name can have a number.
+  var GROUP_COLUMN = 'Group';
+  var GROUP_COLUMN_PATTERN = /^Group( \(\d+\))?$/;
   var CHANGED_TEXT = 'The groups were renamed somewhere else. The names were read again; save this one once more.';
 
   var groupsSelect = byId('group-rows-groups');
@@ -35,6 +38,9 @@
 
   var groupedTable = webui.typedTable.create('group-rows', {
     limits: function () { return job.limits(); },
+    leftOutNote: function (name) {
+      return GROUP_COLUMN_PATTERN.test(name) ? 'May be the groups of an earlier run. If it should count, choose Category' : '';
+    },
     onReading: function () { job.renderForm(); },
     onChange: function () { job.renderForm(); }
   });
@@ -356,7 +362,7 @@
 
   // "Group", with a number when the file has such a column.
   function groupColumnName(table) {
-    return csvTable.uniqueName('Group', new Set(columnNames(table)));
+    return csvTable.uniqueName(GROUP_COLUMN, new Set(columnNames(table)));
   }
 
   // Every row in the order of the file; the last cell is empty for a row without a group.

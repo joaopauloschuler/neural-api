@@ -5,7 +5,8 @@
  *
  * Options of create: limits(), null until they are read; onReading(), a file is on its way; onChange(), after each render().
  * Optional: onTable(isNewFile), the columns were read again but are not drawn yet, isNewFile for another file or sheet;
- * markedColumnNote(columnPos), the note of a column to stand out, in place of the suggested one, else ''.
+ * markedColumnNote(columnPos), the note of a column to stand out, in place of the suggested one, else '';
+ * leftOutNote(name), the note of a column that Leave out is suggested for because of its name, else ''.
  */
 (function () {
   'use strict';
@@ -116,7 +117,9 @@
     function describeColumns() {
       var maxValues = withDefaults(options.limits()).max_values;
       columns = columnPositions().map(function (columnPos) {
-        return csvTable.describeColumn(table, columnPos, mark, maxValues);
+        var column = csvTable.describeColumn(table, columnPos, mark, maxValues);
+        var leftOutNote = options.leftOutNote && column.type !== 'ignore' ? options.leftOutNote(table.names[columnPos]) : '';
+        return leftOutNote ? Object.assign(column, { type: 'ignore', note: leftOutNote }) : column;
       });
     }
 

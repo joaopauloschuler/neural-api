@@ -1586,7 +1586,7 @@ navigation link "Group" after "Match". The file, its sheet, its header line, its
 
 | Element | Shows / sends |
 | --- | --- |
-| `#group-rows-columns` | "Leave out columns that should not count, such as a customer number or a name." |
+| `#group-rows-columns` | "Leave out columns that should not count, such as a customer number or a name." A column "Group" or "Group (2)", as "Save CSV" adds, starts as "Leave out": "May be the groups of an earlier run. If it should count, choose Category" |
 | `#group-rows-groups` | "Number of groups", 2 to 12, at first 3 |
 | `#group-rows-submit`, `-submit-reason` | "Make groups"; the reason names the first thing the server would refuse: "Only 2 rows are different in the columns that count, so they cannot make 3 groups. Choose fewer groups or use more columns." |
 | `#group-rows-progress-text` | "Preparing the table…", "Try 3 of 8", "Describing the groups" |

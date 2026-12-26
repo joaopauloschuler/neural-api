@@ -262,6 +262,11 @@ function customer(row) {
       cells[3] + '","' + cells[4] + '","old","' + (row === 0 ? '\'=1+1' : '') + '","' + names[kindOf(row)] + '"')
       .concat('151,"","","","","old","",""'));
     assert((await shownText('save-note')).startsWith('The CSV file has every row and column of customers.csv, then Group (2) with the name of the group.'));
+    // The groups of a saved file do not count in the next run, unless the user says so.
+    await choose(csvFile('customers-groups.csv', saved.lines));
+    assert.strictEqual((await types())[7], 'ignore');
+    assert.strictEqual(await el('columns').locator('> li').nth(7).locator('[data-field="note"]').textContent(),
+      'May be the groups of an earlier run. If it should count, choose Category · 1 empty cell');
     await choose(csvFile('customers.csv', lines));
     await page.waitForFunction(() => !document.body.innerText.includes('Contact is back.'), null, { timeout: 15000 });
     await takePictures();

@@ -2220,8 +2220,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Match Two Tables: among very many look-alike keys a similar match can be missed or a less similar row chosen:
       `csMaxBucketRows` (`webui/server/uwebuifindduplicates.pas`). This concerns "Also names with a typing error" and,
       in "Nearly the same text", keys with equal numbers. Equal keys are always found.
-- [ ] Group Rows: for a CSV file saved by Group Rows itself, the column "Group" is suggested as Category, so a second run
-      mostly finds the same groups again (`describeColumn`, `webui/client/js/csv-table.js`).
 - [ ] Label Texts from Examples: after about 150 examples nearly all of the 4,096 hashed inputs are used, so an
       unknown text, also one in another script, gets a low confidence instead of 0 (`TextInputsOf`,
       `webui/server/uwebuilabeltexts.pas`).
