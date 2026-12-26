@@ -3158,6 +3158,73 @@ h4[tabindex="-1"]:focus {
   font-size: 0.75rem;
 }
 
+/* ---------- Find Duplicates ---------- */
+
+.find-duplicates-tools,
+.find-duplicates-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.find-duplicates-foot {
+  margin: 0.5rem 0;
+}
+
+/* The frame shows that a row at its edge goes on. */
+#find-duplicates-box {
+  padding-inline: 0.5rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.375rem;
+}
+
+.find-duplicates-group {
+  padding: 0.5rem 0.25rem;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.find-duplicates-group-heading {
+  margin: 0 0 0.25rem;
+  font-size: 0.875rem;
+}
+
+.find-duplicates-members {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.find-duplicates-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  padding: 0.25rem 0;
+}
+
+.find-duplicates-row .form-check {
+  flex: none;
+}
+
+.find-duplicates-words {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The texts keep their line breaks. */
+.find-duplicates-text {
+  margin: 0;
+  white-space: pre-line;
+}
+
+.find-duplicates-warning {
+  margin: 0.25rem 0 0;
+  color: var(--bs-warning-text-emphasis);
+  font-weight: 600;
+}
+
 /* ---------- Forecast a Column ---------- */
 
 /* A date stays on one line on a phone. */

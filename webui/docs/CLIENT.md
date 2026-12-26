@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Check a Sound, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Check a Sound, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -46,6 +46,7 @@ folder.
 - [Predict a Column](#predict-a-column)
   - [CSV tables](#csv-tables)
 - [Forecast a Column](#forecast-a-column)
+- [Find Duplicates](#find-duplicates)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
 - [Datasets](#datasets)
@@ -208,7 +209,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#subtitle-video/<id>` and `#sound-check/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#subtitle-video/<id>` and `#sound-check/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1576,7 +1577,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Make a Table from Texts, Predict a Column and Forecast a Column use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column and Find Duplicates use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1728,7 +1729,7 @@ rest is `webui.textJob` below. It is not a shared task screen, because a stopped
 
 ### Text list
 
-`client/js/text-list.js`: `webui.textList.create(prefix, {screen, onChange, doneWord, smallerHint})` drives the elements
+`client/js/text-list.js`: `webui.textList.create(prefix, {screen, onChange, doneWord, smallerHint, blankRowWords})` drives the elements
 `#<prefix>-input`, `-file`, `-column` and so on. `texts()` are the lines of the box or the column of the file, blank ones left
 out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, a `.xlsx` or `.xlsm` file as an [Excel file](#excel-files), any
 other file by its lines, up to 20 MB. While a file or a sheet is read, `problem` gives "Reading the file…".
@@ -1739,6 +1740,7 @@ is the submit reason about the texts. The owner calls `update()` once at the sta
 
 With "Keep the other columns" (`#<prefix>-keep-columns`, for a table of 2 or more columns) `source()` is the whole file, without empty columns at its end, as
 [`API.md`](API.md#source-of-a-list) describes it, else `null`; its cells are not trimmed. `problem(limits)` then also has the limits of the source.
+Find Duplicates sends its `columns` and `rows` with `column()`, the place of the column with the texts; `fileName()` is '' for typed texts.
 
 ### Excel files
 
@@ -1867,6 +1869,16 @@ number, each with its row number in the file; its `labelAt(step)` names a row to
 `client/js/line-chart.js` (`webui.lineChart.create(box)`) draws the chart: `draw(data)` makes an `svg` with `webui.svgElement`, as
 wide as `box`, and a `ResizeObserver` draws it again when that width changes, also when a hidden screen is shown. `drawChart` of
 `forecast.js` chooses the rows and writes the `aria-label` with the last number and its range. Colours are classes of `webui.css`.
+
+## Find Duplicates
+
+`client/js/find-duplicates.js` ([`DESIGN.md`](../DESIGN.md) "Find Duplicates", [`API.md`](API.md#find-duplicates)) has a
+[text list](#text-list), the groups and the ticks on the [table job](#table-job). Without the other columns it sends one column "Text".
+
+- `ticksByOutput` holds the ticked rows of each output, so they stay when another table shows. `csvLines(table, output)` leaves
+  them out, also when Results saves the table.
+- `addGroups` and `addMembers` append the next groups and rows and leave those on the page; ticks and warnings are
+  counted over the whole table, also for rows that are not drawn.
 
 ## Subtitles into a video
 

@@ -48,13 +48,14 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/text-table.js` | The Make a Table from Texts screen; see "Make a Table from Texts" |
 | `client/js/predict-column.js`, `client/js/csv-table.js` | The Predict a Column screen, and the names, decimal mark and column types of its CSV file; see "Predict a Column" |
 | `client/js/forecast.js` | The Forecast a Column screen, on `csv-table.js` too; see "Forecast a Column" |
+| `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
-| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Predict a Column and Forecast a Column; see `docs/CLIENT.md` "Table job" |
-| `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Predict a Column, Forecast a Column and Find Duplicates; see `docs/CLIENT.md` "Table job" |
+| `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
-| `client/js/xlsx-file.js` | Excel files read in the page, for the four screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Make a Table from Texts, Predict a Column and Forecast a Column, and read in the page, for the last four; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/xlsx-file.js` | Excel files read in the page, for the five screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column and Find Duplicates, and read in the page, for the last five; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -148,7 +149,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -299,7 +300,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -1481,6 +1482,26 @@ work as in [Predict a Column](#predict-a-column-screen-predict-column), with the
 | `#forecast-rows` | The rows to forecast: date, "+1" or row number, Forecast, Lowest likely, Highest likely |
 | `#forecast-range-note` | "In the last 120 rows, about 8 of 10 values were inside a range this wide. The future can differ more. Those rows also chose the method, so expect somewhat larger errors on new rows." |
 | `#forecast-save` | "Save CSV": the history, then the forecast, with the columns of the table and the forecast column of the file; `sales-forecast.csv` without a user's name |
+
+## Find Duplicates (`#screen-find-duplicates`)
+
+Shows the rows whose texts are the same or nearly the same, and saves the list without the rows the user ticks
+([`docs/API.md`](docs/API.md#find-duplicates)). It needs no model from Models. Navigation link "Duplicates" after "Forecast";
+Home tile `#home-tile-find-duplicates`, always "Ready". The texts, the file, its sheet and column, "Keep the other columns", Stop, the error
+and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts), with the prefix `find-duplicates`; Stop keeps nothing.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#find-duplicates-match-near`, `-loose`, `-same` | "What counts as a duplicate": "Nearly the same text" at first; "Also names with a typing error", with "This also joins more texts that are really different, such as Maria Silva and Mario Silva."; "The same text, ignoring capitals and punctuation" |
+| `#find-duplicates-submit`, `-submit-reason` | "Find duplicates"; the reasons about the texts and the file, "Comparing needs at least 2 texts." |
+| `#find-duplicates-progress-text` | "Row 640 of 20,000" |
+| `#find-duplicates-result-detail` | "Name · 2 groups in 340 rows · nearly the same text · customers.csv" |
+| `#find-duplicates-none` | "No duplicates were found in 340 rows."; the groups, the ticks and Save CSV are then hidden |
+| `#find-duplicates-rows` | A heading per group, "Group 1 · 3 rows", and its rows: a box "Remove", off at first, the text, "Row 4 · 87% alike" ("First", "Same"; a text that is only nearly the same has at most 99%) and the filled cells of the other columns, shortened. A group shows 20 rows, then "Show 200 more rows". When every row is ticked: "Every row of this group is ticked, so none of them stays in the file."; it stops nothing |
+| `#find-duplicates-more` | "Show more": 100 more groups, with "100 of 340 groups are shown." |
+| `#find-duplicates-tick-repeats`, `#find-duplicates-clear` | "Tick all exact repeats": every row marked "Same", also those not shown; hidden without one. "Clear all ticks" |
+| `#find-duplicates-left-out`, `#find-duplicates-whole-groups` | "12 of 340 rows will be left out."; "In 1 group every row is ticked, so none of its rows stays in the file." Both are announced |
+| `#find-duplicates-save` | "Save CSV": every row that is not ticked, in the order of the file; `customers-cleaned.csv`, or `texts-cleaned.csv` for typed texts, without a user's name. Beside it "The CSV file has only the texts." or "The CSV file has all 5 columns of your file.", and "The ticks are only on this page; a reload loses them." Each saved table has its own ticks; saving it from Results uses them too |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 

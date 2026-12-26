@@ -1,6 +1,6 @@
 /*
  * text-list.js -- the list of texts of a screen (webui.textList): typed one per line, or read from a CSV, Excel or text
- * file of which the user chooses the column. Used by Sort Texts and Make a Table from Texts; Predict a Column and Forecast
+ * file of which the user chooses the column. Used by Sort Texts, Make a Table from Texts and Find Duplicates; Predict a Column and Forecast
  * a Column use its readFile and drawSheets, Translate its readText. See docs/CLIENT.md "Text list".
  */
 (function () {
@@ -169,7 +169,8 @@
   }
 
   // The list whose elements have ids that start with prefix. options: screen; onChange() after a change of the texts;
-  // doneWord ("sorted") and smallerHint, for the sentences about a list that is too long.
+  // doneWord ("sorted") and smallerHint, for the sentences about a list that is too long. Optional: blankRowWords, what
+  // becomes of one row and of several rows without a text when the other columns are kept.
   function create(prefix, options) {
     var typedBox = byId(prefix + '-input');
     var fileInput = byId(prefix + '-file');
@@ -177,6 +178,7 @@
     var columnSelect = byId(prefix + '-column');
     var headerBox = byId(prefix + '-header');
     var keepBox = byId(prefix + '-keep-columns');
+    var blankRowWords = options.blankRowWords || ['gets no answer', 'get no answer'];
     var sheetSelect = byId(prefix + '-sheet');
     var file = null;            // of readFile: the texts come from it instead of the text box
     var fileSerial = 0;         // a file read before the last choice is dropped
@@ -192,8 +194,13 @@
       return file.rows.slice(hasHeader() ? 1 : 0);
     }
 
+    // The place of the column with the texts, from 0; 0 also without a table.
+    function column() {
+      return file && file.isTable ? Number(columnSelect.value) : 0;
+    }
+
     function columnCells() {
-      var columnPos = file.isTable ? Number(columnSelect.value) : 0;
+      var columnPos = column();
       return dataRows().map(function (row) {
         return row[columnPos] || '';
       });
@@ -247,6 +254,9 @@
       if (rowCount > limits.max_source_rows) {
         return tooMany(rowCount, 'row', limits.max_source_rows, 'remove some in');
       }
+      if (rowCount * file.columnCount > (limits.max_source_cells || Infinity)) {
+        return tooMany(rowCount * file.columnCount, 'cell', limits.max_source_cells, 'remove columns or rows in');
+      }
       if (sourceChars === null) {
         var kept = source();
         sourceChars = [kept.columns].concat(kept.rows).reduce(function (sum, row) {
@@ -283,7 +293,7 @@
       }).length;
       return [
         !emptyCount ? '' : count(emptyCount, file.isTable ? 'row' : 'line') + ' without a text ' + (isSourceKept()
-          ? (emptyCount === 1 ? 'gets no answer; it stays' : 'get no answer; they stay') + ' in the saved CSV file.'
+          ? (emptyCount === 1 ? blankRowWords[0] + '; it stays' : blankRowWords[1] + '; they stay') + ' in the saved CSV file.'
           : (emptyCount === 1 ? 'is' : 'are') + ' left out.'),
         !longRowCount ? '' : count(longRowCount, 'row') + (longRowCount === 1 ? ' has' : ' have') +
           ' more columns than the first line, so a text there may be cut. In the file, put quotes around a text that has commas.'
@@ -426,6 +436,8 @@
       update: updateTexts,
       texts: function () { return texts; },
       source: source,
+      column: column,
+      fileName: function () { return file ? file.name : ''; },
       problem: problem
     };
   }

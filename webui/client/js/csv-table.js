@@ -1,7 +1,7 @@
 /*
  * csv-table.js -- the rows of a CSV or Excel file as a table with named columns (webui.csvTable): names the server takes, the
  * decimal mark of the whole file, what each column looks like, and its dates. Used by Predict a Column and Forecast a
- * Column; Sort Texts and Make a Table from Texts use its csvField and uniqueName. See docs/CLIENT.md "CSV tables".
+ * Column; Sort Texts and Make a Table from Texts use its csvField and uniqueName, Find Duplicates its csvField. See docs/CLIENT.md "CSV tables".
  */
 (function () {
   'use strict';

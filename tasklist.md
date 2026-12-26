@@ -2249,7 +2249,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Proposal: counts per category, word search and sortable headings on the tables of Sort Texts and Make a Table.
       `drawRow` in both screens finds a row by its position, so sorting needs the stored row number.
 - [ ] Proposal: "Use in…" for several selected pictures in Results (`wireSelection`, `takeFiles`).
-- [ ] Proposal: find near-duplicate texts in a list or a CSV column (`TNeuralMinHasher`, `neural/neuralminhash.pas`).
 - [ ] Proposal: "Find unusual rows" of a CSV file with a small autoencoder (`examples/AnomalyAutoencoder`, the encoder of
       `webui/server/uwebuipredictcolumn.pas`).
 - [ ] Proposal: "Pronunciation" in Speak: show the words whose sound is guessed and let the user respell them

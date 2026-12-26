@@ -20,7 +20,7 @@
 
   // The elements are #<prefix>-result and so on. options: kind of the outputs; isShown() of the screen; isBusy(), a job
   // hides the tables; automaticName(info, output) of a table without a user's name; draw(table, canCorrect, isReread,
-  // output), which returns the detail line; heading(isNewest); csvLines(table); csvName(output), without extension;
+  // output), which returns the detail line; heading(isNewest); csvLines(table, output); csvName(output), without extension;
   // deleteText(output); onChange() after a change made here; onListRead(outputs) after each reading.
   // For tables with cells to correct: drawRow(table, rowPos) draws a corrected row and returns the detail line too;
   // cell(table, rowPos, columnPos) of webui.cellEdit; hasColumns, a correction names its column.
@@ -500,7 +500,7 @@
     // ------------------------------------------------------------ Save CSV, Rename, Keep, Delete
 
     function saveCsv(table, output, isQuiet) {
-      webui.csvFile.save(options.csvLines(table), fileName(output), isQuiet);
+      webui.csvFile.save(options.csvLines(table, output), fileName(output), isQuiet);
     }
 
     function fileName(output) {
