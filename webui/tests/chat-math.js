@@ -27,8 +27,13 @@ const FORMULAS = [
   ['quote', '> $$\n> x\n> $$', ['block']],
   ['heading and link', '# The \\(x\\)\n\n[see \\(y\\)](http://127.0.0.1/)', ['inline', 'inline']],
   ['two with marks inside', '\\(a*b_1\\) and \\(c*d_1\\)', ['inline', 'inline']],
-  ['after a code span', '`$a` and $b_1$', ['inline']]
+  ['after a code span', '`$a` and $b_1$', ['inline']],
+  ['round after an open round', 'an open \\( and \\(x\\)', ['inline']]
 ];
+
+// Plain formulas between single dollars, without a sign that only mathematics has.
+const PLAIN_FORMULAS = ['f(x)', 'n-1', 'n - 1', 'a/b', 'P(A|B)', 'P(A | B)', '2n', 'xy', '-1', '1/2', '3.5', '1,000', '|x|', 'n!', "f'(x)", 'a*b',
+  '(0, 1)', '[0, 1)', 'f(g(x), y)', 'f: A', 'β', '1, 2, ..., n'];
 
 const EMPHASIS = [
   ['strong', '**so \\(a**b\\) holds**'],
@@ -39,9 +44,15 @@ const EMPHASIS = [
 
 const TEXTS = [
   '$5 and $10', '5$ or 10$', '$5-$10', '$PATH:$HOME', 'US$5 = 4€, US$6 = 5€', '$$ - $$$', '$$$ and $$', 'echo $$ $$', 'a_b costs $5', '`$x^2$`',
+  '$HOME/bin', 'US$ 5 or A$ 6', '$HOME/bin and $PATH/', '$5/$10', '$5 or 5$', '$5 (or 5$)', '($5)/(6$)', '$5/kg, or 6$/kg', '$5, $6, $7.',
+  '$/kg or $/lb', '$1/$2, $a/$_', '${HOME}/${USER}', '$HOME$', '**$5**/**6$**', '从$5元或5$', '$.$ and $,$', '$-$',
   '`\\(x\\)`', '```\n$$\nx\n$$\n\\(y\\)\n```', '\\\\(x\\\\)', '\\$x^2\\$', '$ x^2 $', '\\[x\n\ny\\]',
   '<span class="chat-math">$</span>', '<math><mi>x</mi></math>', '![\\(x\\)](http://example.org/a.png)'
 ];
+
+// Long paragraphs of open formulas, code marks, or formulas with emphasis: each must be drawn at once.
+const LONG_TEXTS = ['\\( a *b* '.repeat(500), '\\[ a\n'.repeat(1500), '$$ a\n$ b\n'.repeat(800), '$a_ *b* '.repeat(1000),
+  Array.from({ length: 80 }, (unused, pos) => '`'.repeat(pos + 1) + 'a *b*').join(' '), '$' + 'a-'.repeat(20000)];
 
 const OPEN_BLOCK = 'Text\n\\[\n\\frac{a}{b} * c * d\n= \\sqrt{x_1}\n\\]\nmore $$x_1$$ and $y_1$ end';
 const WIDE = Array.from({ length: 60 }, (unused, pos) => `x_{${pos}}`).join(' + ');
@@ -79,6 +90,9 @@ const SAVED = 'With \\(x^2\\) and\n\\[\n\\frac{a}{b}\n\\]\ncosts $5.';
     for (const [name, text, modes] of FORMULAS) {
       assert.deepStrictEqual((await draw(text)).modes, modes, name);
     }
+    for (const formula of PLAIN_FORMULAS) {
+      assert.deepStrictEqual((await draw(`so $${formula}$, and $5.`)).modes, ['inline'], formula);
+    }
     for (const [tag, text] of EMPHASIS) {
       await draw(text);
       assert.strictEqual(await page.evaluate((name) => window.box.querySelectorAll(`p > ${name}:only-child math`).length, tag), 1, text);
@@ -86,6 +100,12 @@ const SAVED = 'With \\(x^2\\) and\n\\[\n\\frac{a}{b}\n\\]\ncosts $5.';
     for (const text of TEXTS) {
       assert.deepStrictEqual((await draw(text)).modes, [], text);
     }
+    for (const text of LONG_TEXTS) {
+      const startMs = Date.now();
+      await draw(text);
+      assert(Date.now() - startMs < 2000, `${Date.now() - startMs} ms: ${text.slice(0, 20)}`);
+    }
+    assert.strictEqual((await draw('![a **b** $5](http://example.org/a.png)')).text.trim(), 'a b $5');
     assert.strictEqual((await draw('![\\(x\\)](http://example.org/a.png)')).text.trim(), '\\(x\\)');
     console.log('formulas and texts: OK');
 

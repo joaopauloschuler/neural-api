@@ -12,23 +12,33 @@
   var SOURCE_MAX_CHARS = 5000;
   var CACHE_MAX_ENTRIES = 200;
 
-  // The four forms of a formula. None holds a blank line, so an open one cannot take in later paragraphs.
+  // The four forms of a formula. None holds a blank line, so an open one cannot take in later paragraphs. "\(" and "\["
+  // hold no second one of their kind: many open ones would each be searched to the end of the paragraph.
   var BLANK_LINE = '\\n[ \\t]*\\n';
   var CHARACTER = '(?:[^\\\\]|\\\\[^\\n]|\\\\(?=\\n))';
-  var ROUND = '\\\\\\((?!\\s*\\\\\\))(?:(?!\\\\\\)|' + BLANK_LINE + ')' + CHARACTER + ')+\\\\\\)';
-  var SQUARE = '\\\\\\[(?!\\s*\\\\\\])(?:(?!\\\\\\]|' + BLANK_LINE + ')' + CHARACTER + ')+\\\\\\]';
+  var ROUND = '\\\\\\((?!\\s*\\\\\\))(?:(?!\\\\[()]|' + BLANK_LINE + ')' + CHARACTER + ')+\\\\\\)';
+  var SQUARE = '\\\\\\[(?!\\s*\\\\\\])(?:(?!\\\\[\\[\\]]|' + BLANK_LINE + ')' + CHARACTER + ')+\\\\\\]';
   var DOUBLE_DOLLAR = '\\$\\$(?!\\$|\\s*\\$\\$)(?:(?!\\$\\$|' + BLANK_LINE + ')' + CHARACTER + ')+\\$\\$(?!\\$)';
-  // Told from prices and shell variables by a sign of mathematics, or by being one letter or number.
-  var SINGLE_DOLLAR = '\\$(?=[^$\\n]*[\\\\^_=+{}<>]|(?:\\p{L}|[\\p{N}.,]+)\\$)(?!\\s)' +
-    '(?:[^\\\\$\\n]|\\\\[^\\n])*(?:[^\\\\$\\s]|\\\\[^\\n])\\$(?![\\p{L}\\p{N}$])';
+  // Told from prices and shell variables by a sign of mathematics, or as a plain formula such as "f(x)" or "n-1": terms
+  // and operators, spaces only next to an operator, no word of three letters, no "**", brackets that open before they close.
+  var MATH_SIGN = '(?=[^$\\n]*[\\\\^_=+{}<>])';
+  var LETTER = '[\\p{Script=Latin}\\p{Script=Greek}]';
+  var OPERATOR = '[-/*,:|]';
+  var PLAIN_FORMULA = '(?![^$\\n]*(?:' + LETTER + '{3}|\\*\\*))(?![^()\\[\\]$\\n]*[)\\]])(?![^$\\n]*[(\\[][^()\\[\\]$\\n]*\\$)' +
+    '(?=[-|(\\[]*(?:' + LETTER + '|\\p{N}))' +
+    '(?=(?:' + LETTER + '|[\\p{N}.()\\[\\]!\']|' + OPERATOR + '| (?=' + OPERATOR + ')|(?<=' + OPERATOR + ') )+(?<![-/*,:. ])\\$)';
+  var SINGLE_DOLLAR = '\\$(?!\\s)(?:' + MATH_SIGN + '|' + PLAIN_FORMULA + ')' +
+    '(?:[^\\\\$\\n]|\\\\[^\\n])*(?:[^\\\\$\\s]|\\\\[^\\n])\\$(?![\\p{L}\\p{N}${])';
   var BLOCK = '(?:' + SQUARE + '|' + DOUBLE_DOLLAR + ')';
   var ANY = '(?:' + [ROUND, SQUARE, DOUBLE_DOLLAR, SINGLE_DOLLAR].join('|') + ')';
 
   var INLINE_START = new RegExp('^' + ANY, 'u');
   var BLOCK_START = new RegExp('^ {0,3}(' + BLOCK + ')[ \\t]*(?:\\n|$)', 'u');
+  var FORMULA = new RegExp(ANY, 'u');
+  var PARAGRAPH_END = new RegExp(BLANK_LINE);
   var NEXT_BLOCK = new RegExp('\\n {0,3}' + BLOCK + '[ \\t]*(?:\\n|$)', 'u');
   // Group 1 is a formula; the rest is what hides a "$" or "\(": a code span, an escape, a "$" after a word, "$$$".
-  var FORMULA_SCAN = new RegExp('(' + ANY + ')|(`+)(?:[^`]|[^`][^]*?[^`])\\2(?!`)|\\\\[^]|[\\p{L}\\p{N}]\\$(?!\\$)|\\$+', 'gu');
+  var FORMULA_SCAN = new RegExp('(' + ANY + ')|(`+)(?!`)(?:[^`]|[^`][^]*?[^`])\\2(?!`)|`+|\\\\[^]|[\\p{L}\\p{N}]\\$(?!\\$)|\\$+', 'gu');
   var DISPLAY_START = /^(?:\\\[|\$\$)/;
 
   // The drawn element by source, null for a source KaTeX refused; the oldest entry is first.
@@ -44,35 +54,40 @@
   // maskedText with "+" in the places of the formulas of text, which is its end.
   function withFormulasMasked(text, maskedText) {
     var offset = maskedText.length - text.length;
+    var parts = [];
+    var copiedTo = 0;
     text.replace(FORMULA_SCAN, function (match, formula, ticks, pos) {
       if (formula) {
-        maskedText = maskedText.slice(0, offset + pos) + '+'.repeat(formula.length) +
-          maskedText.slice(offset + pos + formula.length);
+        parts.push(maskedText.slice(copiedTo, offset + pos), '+'.repeat(formula.length));
+        copiedTo = offset + pos + formula.length;
       }
       return match;
     });
-    return maskedText;
+    return parts.join('') + maskedText.slice(copiedTo);
   }
 
   var markedExtension = {
     renderer: {
       // The alternative text of an image is plain text: its Markdown source, without placeholders.
       image: function (token) {
-        return token.text.search(FORMULA_SCAN) < 0 ? false
+        return !FORMULA.test(token.text) ? false
           : window.marked.Renderer.prototype.image.call(this, Object.assign({}, token, { tokens: null }));
       }
     },
     tokenizer: {
       // Without this a "*" or "_" inside a formula ends the emphasis around it.
       emStrong: function (text, maskedText, previousChar) {
-        return window.marked.Tokenizer.prototype.emStrong.call(this, text, withFormulasMasked(text, maskedText), previousChar);
+        // marked asks at every piece of text; only a mark is worth the scan.
+        var mask = /^[*_]/.test(text) ? withFormulasMasked(text, maskedText) : maskedText;
+        return window.marked.Tokenizer.prototype.emStrong.call(this, text, mask, previousChar);
       }
     },
     extensions: [{
       name: 'mathBlock',
       level: 'block',
       start: function (text) {
-        var pos = text.search(NEXT_BLOCK);
+        // The paragraph ends at a blank line; the rest of a long answer is not searched for each paragraph.
+        var pos = text.split(PARAGRAPH_END, 1)[0].search(NEXT_BLOCK);
         return pos < 0 ? undefined : pos + 1;
       },
       tokenizer: function (text) {
