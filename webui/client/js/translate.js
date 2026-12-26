@@ -234,9 +234,13 @@
     if (parsed.cues.length === 0) {
       throw new Error('This file has no subtitles that can be read. Choose an SRT or VTT file.');
     }
+    var wasTyping = document.activeElement === textBox; // which is hidden below
     showTextBox(); // also lets the model of a transcript go
     subtitles = { name: name, cues: parsed.cues, leftOutCount: parsed.leftOutCount };
     renderSource();
+    if (wasTyping) {
+      typeButton.focus();
+    }
     taskScreen.validate();
     webui.announce([name || 'Your file', byId('translate-source-lines').textContent].join(': '));
   }
@@ -315,10 +319,10 @@
     var longCue = subtitles.cues.find(function (cue) {
       return charCount(cue.text) > MAX_CUE_CHARS;
     });
-    // The line breaks between the lines count.
+    // The line break after each line counts, also after the last.
     var totalChars = subtitles.cues.reduce(function (sum, cue) {
       return sum + charCount(cue.text) + 1;
-    }, -1);
+    }, 0);
     if (limits && totalChars > limits.max_transcript_chars) {
       return 'The subtitles have ' + totalChars.toLocaleString('en-US') + ' characters; the limit is ' +
         limits.max_transcript_chars.toLocaleString('en-US') + '. Split the file into smaller parts.';

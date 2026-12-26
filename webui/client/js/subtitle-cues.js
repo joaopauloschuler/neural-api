@@ -34,7 +34,8 @@
   var MAX_MS = 100 * 3600 * 1000 - 1; // the server takes no later time
   // The tags of SRT and VTT with their classes, names and attributes, times inside a line, and "{\an8}".
   var MARKUP = /<\/?(?:[bisu]|em|strong|ruby|rt)(?:\.[^\s<>]*)?\s*\/?>|<\/?(?:[cv]|lang|font|span)(?:[.\s][^<>]*)?>|<(?:\d+:)+\d+[.,]\d+>|\{\\[^{}]*\}/gi;
-  var ENTITIES = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['nbsp', '\u00a0'], ['lrm', '\u200e'], ['rlm', '\u200f']]);
+  var ENTITIES = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"],
+    ['nbsp', '\u00a0'], ['lrm', '\u200e'], ['rlm', '\u200f']]);
 
   // The time of the four groups of a times line, ".5" being half a second; NaN when the server would refuse it.
   function millisecondsOf(hours, minutes, seconds, fraction) {
@@ -72,7 +73,7 @@
     var isAdjacent = lastPos >= 0 && lastPos === lines.length - 1;
     var isAfterGap = lastPos > 0 && lines[lastPos - 1].trim() === '';
     // A line of digits can also be the text of a cue without a number.
-    if (/^\d+$/.test(last) && ((isAdjacent && (isAfterGap || !isNaN(number))) || Number(last) === number + 1)) {
+    if (/^\d+$/.test(last) && (isAdjacent ? isAfterGap || !isNaN(number) : isAfterGap && Number(last) === number + 1)) {
       nextNumber = Number(last);
       lines.length = lastPos;
     } else if (isVtt && isAdjacent && isAfterGap) {
@@ -84,12 +85,12 @@
     return { textLines: lines, nextNumber: nextNumber };
   }
 
-  // In VTT an empty line ends the text; notes and styles are skipped when it has not begun.
+  // In VTT an empty line ends the text, one of spaces does not; notes and styles are skipped when it has not begun.
   function firstVttBlock(lines) {
     var isSkipping = false;
     var block = [];
     for (var linePos = 0; linePos < lines.length; linePos++) {
-      if (lines[linePos].trim() === '') {
+      if (lines[linePos] === '') {
         if (block.length > 0) {
           break;
         }
