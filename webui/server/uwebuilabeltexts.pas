@@ -39,7 +39,7 @@ interface
 uses
   SysUtils, Types, fpjson, fphttpserver, neuralvolume, neuralnetwork,
   uwebuihttp, uwebuijobs, uwebuioutputs, uwebuismallnetworks,
-  uwebuipredictcolumn, uwebuifindduplicates;
+  uwebuitablecolumns, uwebuifindduplicates;
 
 const
   csWebUILabelTextsPath = '/api/label-texts';
@@ -683,7 +683,7 @@ begin
     Advantages[SamplePos] := Ord(Found = Expected) - Ord(FLabels[0].Text =
       Expected);
   end;
-  AddPredictorQuality(Info, csWebUIPredictColumnTypeNames[wpcCategory],
+  AddPredictorQuality(Info, csWebUITypedColumnTypeNames[wtyCategory],
     RightCount / Length(HeldOutRows), BaselineCount / Length(HeldOutRows),
     FLabels[0].Text, Advantages, TrainingCount, FLeftOutLabels);
 end;

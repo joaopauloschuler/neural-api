@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -31667,6 +31667,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   var
     Table: TWebUIPredictTable;
     Predictor, Reloaded: TWebUIColumnPredictor;
+    Encoder: TWebUIColumnEncoder;
+    EncodedRow: TWebUIEncodedRow;
     TrainingRows, NewRows: TIntegerDynArray;
     Samples, ReloadedSamples: TWebUIEncodedSamples;
     Text, Problems: string;
@@ -31693,13 +31695,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Table.Target := 3;
     SetLength(Table.Columns, 5);
     Table.Columns[0].Name := 'Many';
-    Table.Columns[0].ColumnType := wpcCategory;
+    Table.Columns[0].ColumnType := wtyCategory;
     Table.Columns[1].Name := 'Size';
     Table.Columns[2].Name := 'Flag';
-    Table.Columns[2].ColumnType := wpcCategory;
+    Table.Columns[2].ColumnType := wtyCategory;
     Table.Columns[3].Name := 'Answer';
     Table.Columns[4].Name := 'Id';
-    Table.Columns[4].ColumnType := wpcIgnore;
+    Table.Columns[4].ColumnType := wtyIgnore;
     SetLength(Table.Rows, 121);
     SetLength(TrainingRows, 120);
     for RowPos := 0 to 119 do
@@ -31713,6 +31715,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     NewRows := TIntegerDynArray.Create(0, 1, 120, 119);
     Predictor := TWebUIColumnPredictor.Create;
     Reloaded := nil;
+    Encoder := nil;
     try
       Predictor.LearnEncoding(Table, TrainingRows, nil);
       // 50 values, others and missing; a value and missing; one value, others
@@ -31746,7 +31749,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Samples := Predictor.EncodeRows(Table, NewRows);
       Check((Samples[0].Row[1].Value = 0) and (Samples[2].Row[1].Value = 0),
         'predict-column: a column without different numbers says nothing');
+      // Many, Size, Flag and Answer; every row has a Flag and an Answer.
+      Encoder := TWebUIColumnEncoder.CreateFromRows(Table, TrainingRows, -1);
+      EncodedRow := Encoder.EncodeRows(Table, [119])[0];
+      Check((Encoder.InputCount = 52 + 2 + 3 + 2) and (Length(EncodedRow) = 4) and
+        (EncodedRow[3].InputPos = 57) and (EncodedRow[3].Value > 1),
+        'predict-column: an encoder without a left-out column has inputs for' +
+        ' every column that is used');
     finally
+      Encoder.Free;
       Reloaded.Free;
       Predictor.Free;
     end;

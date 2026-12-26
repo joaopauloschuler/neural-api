@@ -1065,8 +1065,10 @@ because `RandSeed` belongs to the job that runs.
 
 **Predict a Column (`server/uwebuipredictcolumn.pas`)**: the [routes](API.md#predict-a-column) submit a
 `TWebUIColumnTrainingJob` or a `TWebUIColumnFillJob`, both `TWebUISmallNetworkJob`s. `TWebUIColumnPredictor`
-holds the encoding, learned from the training rows only, and the network (64 and 32 ReLU neurons, then a softmax or one
-linear output). Each column of a row sets at most one input, so a row is kept as input positions and values, and
+holds the target, the network (64 and 32 ReLU neurons, then a softmax or one linear output) and a
+`TWebUIColumnEncoder`, learned from the training rows only. `server/uwebuitablecolumns.pas` has that encoder, the
+column types and the checks of a table that has them; it knows no target: the caller names the column to leave out, if
+any. Each column of a row sets at most one input, so a row is kept as input positions and values, and
 `TWebUIColumnFit` fills a volume from it for each sample. An input that no training row used stays 0, because its
 weights are random. `<id>/try` answers one row on the request's thread, with its own predictor.
 
