@@ -110,7 +110,8 @@
       : event.target.closest('[id^="match-tables-second-"]') ? second : usedSide;
   }
 
-  // Pasted cells go to an empty table, the last used one if it is empty; without one they replace the last used table.
+  // Pasted cells, or a table from another screen, go to an empty table, the last used one if it is empty; without one they
+  // replace the last used table.
   function takePasted(files) {
     usedSide = [usedSide || first, first, second].find(function (side) { return side.isEmpty(); }) || usedSide || second;
     usedSide.takeFiles(files);
@@ -343,5 +344,6 @@
   // A file dropped beside the two tables does not open in place of the page.
   webui.fileChoice.wireFileDrop(screen, screen, function () { return false; }, null, function () {});
 
+  job.acceptTables(takePasted);
   job.start();
 })();

@@ -649,5 +649,6 @@
   });
 
   renderTry();
+  job.acceptTables(file.takeFiles);
   job.start();
 })();

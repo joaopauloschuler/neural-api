@@ -384,5 +384,6 @@
     row.focus();
   });
 
+  job.acceptTables(groupedTable.takeFiles);
   job.start();
 })();

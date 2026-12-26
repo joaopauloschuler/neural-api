@@ -785,5 +785,6 @@
   });
 
   trainingTable.render();
+  job.acceptTables(trainingTable.takeFiles);
   job.start();
 })();

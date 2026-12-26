@@ -246,6 +246,8 @@
 
     return {
       render: render,
+      // Always fills this form; takePasted and isAcceptingDrop are not asked.
+      takeFiles: takeFiles,
       // Suggests the types again; for onLimits of webui.tableJob.
       applyLimits: function () {
         if (file) {

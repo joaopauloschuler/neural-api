@@ -266,5 +266,6 @@
   });
 
   textList.update();
+  job.acceptTables(textList.takeFiles);
   job.start();
 })();

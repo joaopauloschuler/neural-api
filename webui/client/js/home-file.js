@@ -16,6 +16,9 @@
     { name: 'video', pattern: /^video\/(mp4|quicktime|x-m4v)$|^\.(mp4|m4v|mov)$/i },
     { name: 'sound', pattern: /^audio\/|^video\/(webm|ogg)$|^\.(wav|mp3|aac|m4a|opus|flac|ogg|webm)$/i }
   ];
+  // Tested on ".<extension>" alone: a browser can give a .csv file the MIME type of an old Excel file.
+  var TABLE_EXTENSION = /^\.(csv|tsv|xlsx|xlsm)$/i;
+  var OLD_EXCEL_EXTENSION = /^\.xls$/i;
   var ANY_TYPE = /^/;
 
   var screen = byId('screen-home');
@@ -25,9 +28,17 @@
   var toolButtons = Array.from(area.querySelectorAll('[data-file-target]'));
   var chosenFile = null;
 
+  // ".csv"; '' without one.
+  function extensionOf(file) {
+    return (/\.[^.]*$/.exec(file.name) || [''])[0];
+  }
+
   // The kind's name; '' for a file no tool of Home takes.
   function kindOf(file) {
-    var type = file.type || (/\.[^.]*$/.exec(file.name) || [''])[0];
+    if (TABLE_EXTENSION.test(extensionOf(file))) {
+      return 'table';
+    }
+    var type = file.type || extensionOf(file);
     var kind = KINDS.filter(function (candidate) {
       return candidate.pattern.test(type);
     })[0];
@@ -82,7 +93,9 @@
         'Blur Background, Find Objects and Describe Pictures take several images, and Transcribe takes several sound files.');
     } else if (files.length === 1) {
       var isTaken = kindOf(files[0]) !== '';
-      setChosen(isTaken ? files[0] : null, isTaken ? '' : 'Home takes an image, an MP4 or MOV video, or a sound file.');
+      setChosen(isTaken ? files[0] : null, isTaken ? ''
+        : OLD_EXCEL_EXTENSION.test(extensionOf(files[0])) ? webui.xlsxFile.OLD_FILE_TEXT
+          : 'Home takes an image, an MP4 or MOV video, a sound file, or a CSV or Excel table.');
     }
   }
 

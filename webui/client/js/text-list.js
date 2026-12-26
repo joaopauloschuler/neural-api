@@ -436,6 +436,7 @@
     return {
       // Shows the texts; the owner calls it once, when onChange can run.
       update: updateTexts,
+      takeFiles: takeFiles,
       texts: function () { return texts; },
       source: source,
       column: column,

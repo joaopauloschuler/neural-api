@@ -168,7 +168,7 @@
         <h1 tabindex="-1" id="home-heading" class="home-heading">What would you like to do?</h1>
         <p class="home-notice" id="home-notice"><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg><span>Under construction: expect bugs and memory leaks.</span></p>
         <div class="file-choice-drop home-file" id="home-file" data-state="empty">
-          <input type="file" id="home-file-input" accept="image/*,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.m4a,.opus,.flac,.ogg,.webm" hidden>
+          <input type="file" id="home-file-input" accept="image/*,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.m4a,.opus,.flac,.ogg,.webm,.csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
           <div class="home-file-row" data-show-when="empty">
             <span>Have a file? Drop or paste it here.</span>
             <button type="button" class="btn btn-outline-primary" id="home-file-choose">Choose a file</button>
@@ -189,6 +189,14 @@
               <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="detect/video" data-task="detect" hidden><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Hide faces in video<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video sound" data-file-target="transcribe" data-task="transcribe" hidden><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Transcribe<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="sound" data-file-target="sound-check" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg> Check a Sound</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="sort-texts" data-task="chat" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg> Sort Texts<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="label-texts" hidden><svg class="icon" aria-hidden="true"><use href="#icon-label-texts"/></svg> Label Texts</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="text-table" data-task="chat" hidden><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg> Make a Table<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="predict-column" hidden><svg class="icon" aria-hidden="true"><use href="#icon-predict-column"/></svg> Predict a Column</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="forecast" hidden><svg class="icon" aria-hidden="true"><use href="#icon-forecast"/></svg> Forecast</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="find-duplicates" hidden><svg class="icon" aria-hidden="true"><use href="#icon-find-duplicates"/></svg> Find Duplicates</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="match-tables" hidden><svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg> Match Tables</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="group-rows" hidden><svg class="icon" aria-hidden="true"><use href="#icon-group-rows"/></svg> Group Rows</button>
               <button type="button" class="text-button" id="home-file-cancel">Cancel</button>
             </div>
           </div>

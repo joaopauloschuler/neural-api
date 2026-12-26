@@ -211,6 +211,7 @@
       // Shows the screen and follows the program; the owner calls it once, when its own fields are there.
       start: function () {
         textList.update();
+        job.acceptTables(textList.takeFiles);
         job.start();
         webui.checkpoints.subscribe(renderModels);
       }

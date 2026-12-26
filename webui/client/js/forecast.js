@@ -616,5 +616,6 @@
   seasonInput.addEventListener('input', renderChoice);
 
   renderChoice();
+  job.acceptTables(takeFiles);
   job.start();
 })();

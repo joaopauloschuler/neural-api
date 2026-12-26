@@ -10,6 +10,7 @@
   var byId = webui.byId;
 
   var SEND_TIMEOUT_MS = 120000;
+  var BUSY_TEXT = 'Wait until the job on that screen has ended, or stop it there.';
 
   // The screen #screen-<prefix>, whose elements have ids that start with prefix. options: jobKind; path, whose GET gives
   // the limits; words {lost, notDone, partlyDone, heading, headingBefore}; problem(limits), the submit reason or '';
@@ -270,6 +271,13 @@
       send: send,
       returnFocus: returnFocus,
       limits: function () { return limits; },
+      // Lets other screens open this one with a table, which goes to takeFiles([file]); no job starts.
+      acceptTables: function (takeFiles) {
+        webui.fileTargets[prefix] = {
+          busyText: function () { return isSending || isActive() ? BUSY_TEXT : ''; },
+          choose: function (file) { takeFiles([file]); }
+        };
+      },
       // Shows the screen and follows the program; the owner calls it once, when its own fields are there.
       start: function () {
         keptTable.start();

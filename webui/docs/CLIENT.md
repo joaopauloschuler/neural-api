@@ -251,11 +251,13 @@ also moves the ages on. A row is kept by its address
 
 `client/js/home-file.js` runs the file area. Its table `KINDS` tells pictures,
 videos and sounds apart by MIME type, or by extension when the browser gives no
-type. The tool buttons are in `index.html`: `data-file-kind` names the kinds the
+type. `kindOf` tests the extension of a table first, because Windows can give a `.csv` file the MIME
+type of an old Excel file. The tool buttons are in `index.html`: `data-file-kind` names the kinds the
 tool takes and `data-file-target` the address of the screen. That screen registers itself in
 `webui.fileTargets[<address>]`: `busyText()` says why it takes no file now (`''`
 when it does), `choose(file)` runs once the screen shows, and the optional
-`isOffered()` hides the button (Image, without a model that edits).
+`isOffered()` hides the button (Image, without a model that edits). A table screen registers with
+`acceptTables` of its [table job](#table-job).
 
 ## Results
 
@@ -1752,7 +1754,7 @@ out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, a `.xlsx` or `.
 other file by its lines, up to 20 MB. While a file or a sheet is read, `problem` gives "Reading the file…".
 `readFile` gives its `columnCount` up to the last column with a cell that is not blank, also in the first row, so a column with
 only a name counts; the rows can have blank cells behind it. It refuses a table of more than 16,384 columns. `webui.textList.readText(file, maxMegabytes, formatName)` is the size and UTF-8 check alone,
-also for Translate. `problem(limits)`
+also for Translate. `takeFiles(files)` reads a file as if it was dropped. `problem(limits)`
 is the submit reason about the texts. The owner calls `update()` once at the start.
 
 With "Keep the other columns" (`#<prefix>-keep-columns`, for a table of 2 or more columns) `source()` is the whole file, without empty columns at its end, as
@@ -1813,6 +1815,8 @@ table. The options are described at `create`.
 - **Tables**: a [kept table](#kept-tables) lists them. At the end of a job the screen shows the table of that job.
 - **Restart in the middle of a run**: `lostRun` waits for the next list of the saved tables. `settleLostRun` shows the table that
   the ending program saved (made after the start of the run, and `isOutputOfRun`), and tells `onLostRun(isSaved)`.
+- **Tables from other screens**: `acceptTables(takeFiles)` registers the screen in `webui.fileTargets`, busy while its job is
+  sent or active. Find Similar Photos does not call it, because it takes photos.
 
 ### Kept tables
 
@@ -1910,7 +1914,7 @@ column names, the decimal mark and a type per column (template `tpl-typed-column
 - `body()` has `name`, `decimal`, `columns` with their types, and `rows` of the request.
 - A file read before the last choice is dropped. A file or sheet that is refused leaves the one before.
 - The form takes a table pasted, or a file dropped, anywhere on its screen, unless `takePasted` or `isAcceptingDrop` of the owner says otherwise:
-  Predict a Column sends both to the panel for another file while that panel is open.
+  Predict a Column sends both to the panel for another file while that panel is open. `takeFiles(files)` always fills the form.
 - `refuseManyColumns`, `sizeProblem` and `numberProblem` of `webui.typedTable` also check a file without the form, as `fill` of Predict a Column.
 
 ### Table file
