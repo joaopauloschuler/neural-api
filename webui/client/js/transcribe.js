@@ -27,6 +27,7 @@
   var cancelRecordingButton = byId('transcribe-record-cancel');
   var recordNote = byId('transcribe-record-note');
   var saveRecordingButton = byId('transcribe-record-save');
+  var playButton = byId('transcribe-play');
   var partFieldset = byId('transcribe-part');
   var partWhole = byId('transcribe-part-whole');
   var partRange = byId('transcribe-part-range');

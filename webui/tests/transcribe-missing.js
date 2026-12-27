@@ -1,7 +1,7 @@
 /*
  * transcribe-missing.js -- checks in a browser that Transcribe sends the missing sections of a recording again: a failed and a stopped
- * section, a double press, a retry that fails, is refused or is stopped, the saved files, another model, another page, another sound
- * and a reload. No model is needed: the test answers for the models, the uploads, the jobs and the texts. Run:
+ * section, a double press, a retry that fails, is refused or is stopped, the saved files, another model, another page, another sound,
+ * a reload and a recording from the microphone. No model is needed: the test answers for the models, the uploads, the jobs and the texts. Run:
  * node webui/tests/transcribe-missing.js http://127.0.0.1:PORT/ [FOLDER]
  * (a server of its own with a throwaway --data-dir; FOLDER gets screenshots)
  */
@@ -35,7 +35,7 @@ function wavFile(name, seconds) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
     const pageErrors = [];
@@ -304,6 +304,38 @@ function wavFile(name, seconds) {
     await el('result-body').waitFor();
     assert(await el('missing').isHidden());
     console.log('another sound and a reload: ok');
+
+    // ------------------------------------------------ Record, Stop and the recording as the chosen sound
+
+    await sendRecording('third.wav');
+    ['done', 'failed', 'done', 'done'].forEach((state, sectionPos) => endJob(14 + sectionPos, state));
+    await refreshJobs();
+    await waitState('failed');
+    await el('missing-send').waitFor();
+    await el('play').click();
+    await page.waitForFunction(() => document.getElementById('transcribe-play').title === 'Pause');
+    await el('record-other').click();
+    await waitText('record-text', 'Recording 0:01');
+    assert.strictEqual(await el('play').getAttribute('title'), 'Play');
+    assert(await el('play').isDisabled());
+    assert(await el('choose-other').isDisabled());
+    assert(await el('missing-send').isDisabled());
+    assert.strictEqual(await el('missing-reason').textContent(), 'Stop the recording first.');
+    assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'transcribe-record-stop');
+    await picture('recording');
+    await el('record-stop').click();
+    await waitText('choice-name', 'Recording ');
+    await el('record-save').waitFor();
+    await page.waitForFunction(() => !document.getElementById('transcribe-submit').disabled);
+    assert(await el('record-panel').isHidden());
+    assert(await el('missing').isHidden());
+    assert(await el('choose-other').isEnabled());
+    await el('play').click();
+    await page.waitForFunction(() => document.getElementById('transcribe-play').title === 'Pause');
+    await el('submit').click();
+    await waitRequests(19);
+    assert.match(requests[18].name, /^Recording .+\.webm$/);
+    console.log('a recording: ok');
     assert.deepStrictEqual(pageErrors, []);
   } finally {
     await browser.close();
