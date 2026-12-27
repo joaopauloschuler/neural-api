@@ -570,17 +570,8 @@
         return '';
       }
       var output = drawn.item.output;
-      var rows = options.savedRows(drawn.table, output, false);
-      var target = webui.fileTargets[targetPrefix];
-      var refusal = rows.length < 2 ? 'This table has no rows to use.' : target.busyText();
-      if (!refusal) {
-        var file = new File([webui.csvFile.tsvOf(rows)], fileName(output, false, '.tsv'), { type: 'text/tab-separated-values' });
-        var name = (output && output.name_by_user) || options.csvName(output, false);
-        // The screens take the text after the last dot off the name of a file they save.
-        file.shownName = name.indexOf('.') < 0 ? name : name + '.tsv';
-        webui.openScreen(targetPrefix, function () { target.choose(file); });
-      }
-      return refusal;
+      return webui.fileChoice.openTableIn(targetPrefix, options.savedRows(drawn.table, output, false),
+        (output && output.name_by_user) || options.csvName(output, false), fileName(output, false, '.tsv'));
     }
 
     function saveName(outputId, name) {

@@ -22,7 +22,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   at that message. The list groups chats by the day of their last use, and
   **Pin** keeps a chat at the top. **Select** above the list deletes several
   chats at once. **Speak**
-  under an answer puts its text in the Speak screen. **Save these…** in Chat
+  under an answer puts its text in the Speak screen. Under a table of an answer,
+  **Save as Excel** and **Save CSV** save it, and **Use in…** opens it in a table tool such as Group Rows. **Save these…** in Chat
   settings keeps instructions under a name, to use in any chat; **Use for new
   chats** starts every new chat with them. **Answer format** there limits the
   answers of a chat to Yes or No, one of your choices, a list, JSON or fields

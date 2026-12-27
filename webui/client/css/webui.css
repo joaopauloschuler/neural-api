@@ -1709,6 +1709,18 @@ h4[tabindex="-1"]:focus {
   overflow-x: auto;
 }
 
+.chat-table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 0.5rem 1rem;
+}
+
+.chat-table-actions .form-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 /* A wide formula scrolls inside itself. A flex box, not inline-block, keeps the formula on the baseline of its line. */
 .chat-math {
   display: inline-flex;

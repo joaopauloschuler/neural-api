@@ -3,7 +3,7 @@
  * Classify's several pictures (classify-batch.js), Sort Texts (sort-texts.js), Make a Table from Texts (text-table.js),
  * Predict a Column and Forecast a Column (csv-table.js), Find Duplicates (find-duplicates.js), Match Two Tables (match-tables.js),
  * Label Texts from Examples (label-texts.js), Group Rows (group-rows.js), Find Unusual Rows (unusual-rows.js), Totals of a Table
- * (table-totals.js), Find Similar Photos (similar-photos.js) and Search by Meaning (search-texts.js).
+ * (table-totals.js), Find Similar Photos (similar-photos.js), Search by Meaning (search-texts.js) and the tables of an answer in Chat (chat.js).
  */
 (function () {
   'use strict';
