@@ -60,13 +60,13 @@ const
   csWebUISynthRenderKind = 'synth_render';
   // The kind of the Translate feature (uwebuitranslate).
   csWebUITranslationKind = 'translation';
-  csWebUIOutputKinds: array[0..32] of string = ('speech', 'music', 'image',
+  csWebUIOutputKinds: array[0..33] of string = ('speech', 'music', 'image',
     'upscale', 'transcript', 'cutout', 'colorize', 'blur', 'detect', 'erase',
     csWebUIDescribeTask, 'classify', 'video_upscale', 'video_cutout', 'video_detect', 'video_subtitle', 'synth', 'synth_sound', csWebUISynthRenderKind,
     'sound_check', 'sound_loudness', csWebUITranslationKind, 'sort_texts', 'text_table',
     'column_prediction', 'forecast', 'find_duplicates', 'match_tables',
     'text_labels', 'group_rows', 'unusual_rows',
-    'similar_photos', 'text_search');
+    'similar_photos', 'text_search', 'animated_gif');
   // Publish keeps the newest this many outputs per kind, except studio previews (byte limit).
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
@@ -519,6 +519,8 @@ function FindRequestValue(RequestObject: TJSONObject; const Name: string):
 // True when a number too large for a double (1e999) was parsed: its node holds
 // a stray value, and x87 raises only at its next operation.
 function HasPendingMathError(): boolean;
+// Decodes Node, a base64 text; false when it is none.
+function DecodeBase64Node(Node: TJSONData; out Bytes: string): boolean;
 // The entry of a generation request's "model" (absent or null: the
 // recommended entry of Task, else its first IsUsable one); false with the refusal.
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
@@ -582,7 +584,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  Math;
+  Math, base64;
 
 // Whether FileName is a regular file itself (a link, a FIFO or a device is not).
 function IsRegularFile(const FileName: string): boolean;
@@ -771,6 +773,19 @@ begin
     ClearExceptions(true);
   except
     on E: EMathError do Result := true;
+  end;
+end;
+
+function DecodeBase64Node(Node: TJSONData; out Bytes: string): boolean;
+begin
+  Bytes := '';
+  if not (Node is TJSONString) or (Length(Node.AsString) mod 4 <> 0) then
+    Exit(false);
+  try
+    Bytes := DecodeStringBase64(Node.AsString, true);
+    Result := true;
+  except
+    on E: EBase64DecodingException do Result := false;
   end;
 end;
 

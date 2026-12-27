@@ -40,6 +40,7 @@ them too. The request checks every route passes are in
 - [Find Unusual Rows](#find-unusual-rows)
 - [Find Similar Photos](#find-similar-photos)
 - [Search by Meaning](#search-by-meaning)
+- [Make an Animated GIF](#make-an-animated-gif)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -225,7 +226,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `similar_photos`, `text_search`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `similar_photos`, `text_search`, `animated_gif`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -999,7 +1000,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `similar_photos`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `similar_photos`, `animated_gif`) has no
 `checkpoint`.
 
 ```json
@@ -4055,6 +4056,51 @@ texts, the best first and equally good ones in the order of the table:
 ### `GET /api/search-texts`
 
 `{"now_ms", "limits": {"min_texts": 1, "max_texts": 20000, "max_text_chars": 20000, "max_total_chars": 1000000, "max_source_columns": 50, "max_source_rows": 20000, "max_source_cells": 500000, "max_source_chars": 5000000, "max_body_bytes": 16777216, "max_question_chars": 300, "max_hits": 100}}`
+
+## Make an Animated GIF
+
+Turns pictures into one GIF that shows them in turn. It needs no model from the Models screen.
+
+### `POST /api/animated-gif`
+
+```json
+{"pictures": ["/9j/…", "/9j/…"], "name": "beach.jpg", "frame_ms": 500, "repeat": true, "back_and_forth": false}
+```
+
+`pictures` are JPEG files in base64, in the order of the GIF. The client makes them: all have the same size, and the
+server does not turn a picture by its Exif data. `name`, the name of the first file, is optional. `frame_ms` is the time
+per picture. Without `repeat` (or with true) the GIF repeats for ever, with false it plays once. With `back_and_forth`
+(default false) pictures 1 to n are followed by n−1 to 2, so 50 pictures make 98 frames.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `animated_gif` titled "Animated GIF · beach.jpg", or "Animated GIF ·
+12 pictures" without a name.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid` | another field; not a text |
+| 400 | `frame_ms_invalid` | not a whole number from 100 to 10,000 that is a multiple of 10 |
+| 400 | `repeat_invalid`, `back_and_forth_invalid` | not true or false |
+| 400 | `pictures_invalid` | not 2 to 50 pictures. The sentence names the picture, counted from 1: not base64 of a JPEG that can be read; above 471,040 bytes; wider than 640 or higher than 960 pixels; another size than picture 1 |
+| 413 | `request_too_large` | a body above 32 MiB |
+| 429 | `animated_gif_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other requests of this route are being sent |
+
+The job reports "Picture 3 of 12" in `detail`, then "Picture 11 of 12, on the way back"; `step` and `step_count` count
+frames. A picture that turns out to be damaged only when its pixels are read fails the job with "Picture 3 could not be
+read. Leave it out." Stop keeps nothing. A finished job has its [output](#outputs) in `result.output`: `<id>.gif`, and
+`<id>.poster.png` (`poster_url`), the first picture with at most 320 pixels per side. The largest request with photos (98 frames
+of 640 x 960 pixels) gives about 30 MB in 6 s.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `frame_ms`, `repeat`, `back_and_forth`, `source` (`{"kind": "upload", "name"}`) |
+| `info` | `width`, `height`, `picture_count`, `frame_count`, `duration_seconds` (of one pass) |
+
+### `GET /api/animated-gif`
+
+`{"now_ms", "limits": {"min_pictures": 2, "max_pictures": 50, "max_side": 960, "widths": [240, 320, 480, 640], "min_frame_ms": 100, "max_frame_ms": 10000, "max_picture_bytes": 471040, "max_body_bytes": 33554432}}`
+
+`max_side` is the largest height; the largest width is the last of `widths`. Any smaller width is taken too.
 
 ## Datasets
 

@@ -49,10 +49,10 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, uwebuianimatedgif, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
-  FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
+  FPReadPNG, FPReadGif, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   base64, paszlib, zipper;
 
 type
@@ -651,20 +651,18 @@ const
     Kind: 'text'; Repo: 'hubdata/cut'; Revision: csFakeRevision; FilePath: 'data/';
     TrainingShards: 1; HasTestShard: true; DownloadBytes: 5 + csFakeHubCutBytes);
 
-// A W x H JPEG of one colour: red for an even Category, else blue.
-function SampleJpeg(W, H, Category: integer): string;
+// A W x H JPEG of one colour.
+function ColourJpeg(W, H: integer; const Colour: TFPColor): string;
 var
   Picture: TFPMemoryImage;
   Writer: TFPWriterJPEG;
   Stream: TMemoryStream;
   X, Y: integer;
-  Colour: TFPColor;
 begin
   Picture := TFPMemoryImage.Create(W, H);
   Writer := TFPWriterJPEG.Create;
   Stream := TMemoryStream.Create;
   try
-    Colour := FPColor($FFFF * ((Category + 1) mod 2), 0, $FFFF * (Category mod 2));
     for Y := 0 to H - 1 do
       for X := 0 to W - 1 do Picture.Colors[X, Y] := Colour;
     Picture.SaveToStream(Stream, Writer);
@@ -674,6 +672,13 @@ begin
     Writer.Free;
     Picture.Free;
   end;
+end;
+
+// ColourJpeg in red for an even Category, else in blue.
+function SampleJpeg(W, H, Category: integer): string;
+begin
+  Result := ColourJpeg(W, H, FPColor($FFFF * ((Category + 1) mod 2), 0,
+    $FFFF * (Category mod 2)));
 end;
 
 // The rows the fake viewer has of Category in Split of Dataset.
@@ -2453,6 +2458,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       (ContentTypeForFile('a.png') = 'image/png') and
       (ContentTypeForFile('a.jpg') = 'image/jpeg') and
       (ContentTypeForFile('a.jpeg') = 'image/jpeg') and
+      (ContentTypeForFile('a.gif') = 'image/gif') and
       (ContentTypeForFile('a.wav') = 'audio/wav') and
       (ContentTypeForFile('a.mid') = 'audio/midi') and
       (ContentTypeForFile('a.json') = 'application/json') and
@@ -36411,6 +36417,306 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // Make an Animated GIF end to end.
+  procedure AnimatedGIFChecks(const ClientDir: string);
+  const
+    csKind = csWebUIAnimatedGIFKind;
+    csHeaderBytes = 6 + 7 + 768;             // with the palette
+    csLoopBlock = #$21#$FF#$0B'NETSCAPE2.0'#3#1#0#0#0;
+    // What replaces a part of a good request, the code and a part of the sentence.
+    csRefusals: array[0..13, 0..3] of string = (
+      ('"name"', '"title": "x", "name"', 'unknown_field', '"title" is not a field'),
+      ('"beach.jpg"', '5', 'name_invalid', 'name of the first file'),
+      ('"frame_ms": 250', '"frame_ms": 90', 'frame_ms_invalid', '0.1 to 10 seconds'),
+      ('"frame_ms": 250', '"frame_ms": 10010', 'frame_ms_invalid', '0.1 to 10 seconds'),
+      ('"frame_ms": 250', '"frame_ms": 255', 'frame_ms_invalid', 'steps of 0.01'),
+      ('"frame_ms": 250', '"frame_ms": 250.5', 'frame_ms_invalid', '0.1 to 10'),
+      ('"frame_ms": 250', '"frame_ms": "250"', 'frame_ms_invalid', '0.1 to 10'),
+      ('"frame_ms": 250', '"frame_ms": 1e999', 'frame_ms_invalid', '0.1 to 10'),
+      ('"frame_ms": 250, ', '', 'frame_ms_invalid', '0.1 to 10'),
+      ('"repeat": true', '"repeat": 1', 'repeat_invalid', 'true or false'),
+      ('"back_and_forth": false', '"back_and_forth": "no"',
+        'back_and_forth_invalid', 'true or false'),
+      ('"pictures": [', '"pictures": ["*", ', 'pictures_invalid',
+        'Picture 1 could not be read. Leave it out.'),
+      ('"pictures": [', '"pictures": [7, ', 'pictures_invalid',
+        'Picture 1 could not be read. Leave it out.'),
+      ('"pictures": [', '"pictures": ["", ', 'pictures_invalid',
+        'Picture 1 could not be read. Leave it out.'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Item: TJSONObject;
+    Poster: TNNetVolume;
+    Colours: array[0..3] of string;          // JPEG files: red, green, blue, white
+    TempRoot, Body, Answer, Files, Good, Jpeg, Pictures: string;
+    JobId, JobCount, RefusalPos, PollCount, PicturePos: integer;
+    IsRight: boolean;
+
+    // Pictures: a list of JPEG files in base64, each with its quotes.
+    function RequestOf(const Pictures: string; IsRepeated: boolean = true;
+      IsBackAndForth: boolean = false): string;
+    begin
+      Result := Format('{"name": "beach.jpg", "frame_ms": 250, "repeat": %s,' +
+        ' "back_and_forth": %s, "pictures": [%s]}', [BoolToStr(IsRepeated,
+        'true', 'false'), BoolToStr(IsBackAndForth, 'true', 'false'), Pictures]);
+    end;
+
+    function Quoted(const Bytes: string): string;
+    begin
+      Result := '"' + EncodeStringBase64(Bytes) + '"';
+    end;
+
+    // Pictures of Colours by their positions, '0123'.
+    function PicturesOf(const Positions: string): string;
+    var
+      Position: char;
+    begin
+      Result := '';
+      for Position in Positions do
+        Result := Result + IfThen(Result <> '', ', ', '') +
+          Quoted(Colours[Ord(Position) - Ord('0')]);
+    end;
+
+    // The frames of a GIF as "<delay><colour>" per frame, the colour r, g, b or
+    // w of the mean; what is wrong with the file otherwise.
+    function FramesOf(const GIF: string; IsRepeated: boolean): string;
+    var
+      BytePos, FrameStart, DelayCs, X, Y: integer;
+      Stream: TMemoryStream;
+      Image: TFPMemoryImage;
+      Reader: TFPReaderGif;
+      Sums: array[0..2] of int64;
+      Frame: string;
+
+      function IsHigh(Channel: integer): boolean;
+      begin
+        Result := Sums[Channel] > int64(Image.Width) * Image.Height * 128;
+      end;
+
+    begin
+      Result := '';
+      if Copy(GIF, 1, 6) <> 'GIF89a' then Exit('no GIF');
+      BytePos := csHeaderBytes + 1;
+      if (Copy(GIF, BytePos, Length(csLoopBlock)) = csLoopBlock) <> IsRepeated then
+        Exit('the wrong loop block');
+      if IsRepeated then Inc(BytePos, Length(csLoopBlock));
+      while Copy(GIF, BytePos, 1) = #$21 do
+      begin
+        if Copy(GIF, BytePos, 3) <> #$21#$F9#4 then Exit(Result + ' extension');
+        DelayCs := Ord(GIF[BytePos + 4]) + 256 * Ord(GIF[BytePos + 5]);
+        Inc(BytePos, 8);
+        FrameStart := BytePos;
+        Inc(BytePos, 11);                    // the descriptor and the code size
+        while (BytePos <= Length(GIF)) and (GIF[BytePos] <> #0) do
+          Inc(BytePos, Ord(GIF[BytePos]) + 1);
+        Inc(BytePos);
+        // The reader takes only the first frame of a file.
+        Frame := Copy(GIF, 1, csHeaderBytes) + Copy(GIF, FrameStart, BytePos -
+          FrameStart) + #$3B;
+        Stream := TMemoryStream.Create;
+        Image := TFPMemoryImage.Create(1, 1);
+        Reader := TFPReaderGif.Create;
+        try
+          Stream.WriteBuffer(Frame[1], Length(Frame));
+          Stream.Position := 0;
+          Image.LoadFromStream(Stream, Reader);
+          FillChar(Sums, SizeOf(Sums), 0);
+          for Y := 0 to Image.Height - 1 do
+            for X := 0 to Image.Width - 1 do
+              with Image.Colors[X, Y] do
+              begin
+                Inc(Sums[0], Red shr 8);
+                Inc(Sums[1], Green shr 8);
+                Inc(Sums[2], Blue shr 8);
+              end;
+          Result := Result + IntToStr(DelayCs);
+          if IsHigh(0) and IsHigh(1) and IsHigh(2) then Result := Result + 'w'
+          else if IsHigh(0) then Result := Result + 'r'
+          else if IsHigh(1) then Result := Result + 'g'
+          else if IsHigh(2) then Result := Result + 'b'
+          else Result := Result + '?';
+        finally
+          Reader.Free;
+          Image.Free;
+          Stream.Free;
+        end;
+      end;
+      if Copy(GIF, BytePos, MaxInt) <> #$3B then Result := Result + ' trailer';
+    end;
+
+    procedure CheckRefusal(const Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUIAnimatedGIFPath, Request);
+      ErrorText := Server.Call('POST', csWebUIAnimatedGIFPath, Request);
+      Check((Refused = Expected) and (Pos(StringToJSONString(Sentence), ErrorText)
+        > 0), 'animated-gif: refused with ' + Expected + ', "' + Sentence +
+        '": ' + Refused + ' ' + Copy(ErrorText, 1, 300));
+    end;
+
+    // Runs a request and checks the frames and the info.
+    procedure CheckRun(const Positions: string; IsRepeated, IsBackAndForth: boolean;
+      const Frames: string; PictureCount, FrameCount: integer; Seconds: double);
+    var
+      Found: string;
+    begin
+      JobId := Server.Submit(csWebUIAnimatedGIFPath, RequestOf(PicturesOf(
+        Positions), IsRepeated, IsBackAndForth));
+      Item := nil;
+      if (JobId > 0) and Server.WaitJob(JobId, 'done', 10000) then
+        Item := Server.OutputOfJob();
+      Check(Item <> nil, 'animated-gif: a run ends with an output: ' +
+        Copy(Server.Reply.AsJSON, 1, 300));
+      if Item = nil then exit;
+      Found := FramesOf(Server.Call('GET', Item.Get('url', ''), ''), IsRepeated);
+      Check((Server.Code = 200) and (Found = Frames) and
+        (Pos('image/gif', Server.Headers) > 0),
+        'animated-gif: the frames, their time and the repeat: ' + Found);
+      with Item.Objects['info'] do
+        Check((Get('width', 0) = 400) and (Get('height', 0) = 100) and
+          (Get('picture_count', 0) = PictureCount) and
+          (Get('frame_count', 0) = FrameCount) and
+          (Get('duration_seconds', 0.0) = Seconds), 'animated-gif: the info: ' +
+          AsJSON);
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-animated-gif-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Poster := TNNetVolume.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'animated-gif-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIAnimatedGIFFeature.Create(Server.Store));
+      Server.Start('speech');
+      Colours[0] := ColourJpeg(400, 100, FPColor($FFFF, 0, 0));
+      Colours[1] := ColourJpeg(400, 100, FPColor(0, $FFFF, 0));
+      Colours[2] := ColourJpeg(400, 100, FPColor(0, 0, $FFFF));
+      Colours[3] := ColourJpeg(400, 100, FPColor($FFFF, $FFFF, $FFFF));
+      Body := Server.Call('GET', csWebUIAnimatedGIFPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_pictures" : 2,' +
+        ' "max_pictures" : 50, "max_side" : 960, "widths" : [240, 320, 480, 640],' +
+        ' "min_frame_ms" : 100, "max_frame_ms" : 10000, "max_picture_bytes" :' +
+        ' 471040, "max_body_bytes" : 33554432 }', Body) > 0),
+        'animated-gif: GET gives the limits: ' + Body);
+      // The refusals.
+      JobCount := Server.JobSystem.Jobs.Count();
+      Good := RequestOf(PicturesOf('01'));
+      for RefusalPos := 0 to High(csRefusals) do
+        CheckRefusal(StringReplace(Good, csRefusals[RefusalPos, 0],
+          csRefusals[RefusalPos, 1], []), '400 ' + csRefusals[RefusalPos, 2],
+          csRefusals[RefusalPos, 3]);
+      CheckRefusal('{"frame_ms": 250}', '400 pictures_invalid',
+        'Choose 2 to 50 pictures.');
+      CheckRefusal(RequestOf(PicturesOf('0')), '400 pictures_invalid',
+        'Choose 2 to 50 pictures.');
+      CheckRefusal(RequestOf('1' + DupeString(',1', 50)), '400 pictures_invalid',
+        'Choose 2 to 50 pictures.');
+      CheckRefusal(RequestOf(PicturesOf('01') + ', ' + Quoted(Copy(Colours[2], 1,
+        Length(Colours[2]) - 40))), '400 pictures_invalid',
+        'Picture 3 could not be read. Leave it out.');
+      // A BMP, which the size check reads too.
+      CheckRefusal(RequestOf(PicturesOf('0') + ', ' + Quoted('BM' +
+        StringOfChar(#0, 100))), '400 pictures_invalid',
+        'Picture 2 could not be read. Leave it out.');
+      CheckRefusal(RequestOf(PicturesOf('0') + ', ' + Quoted(SampleJpeg(400, 99,
+        0))), '400 pictures_invalid', 'Picture 2 is 400 × 99 pixels, but picture' +
+        ' 1 is 400 × 100. All pictures must have the same size.');
+      CheckRefusal(RequestOf(Quoted(SampleJpeg(641, 10, 0)) + ', 1'),
+        '400 pictures_invalid', 'Picture 1 is 641 × 10 pixels.');
+      CheckRefusal(RequestOf(Quoted(SampleJpeg(10, 961, 0)) + ', 1'),
+        '400 pictures_invalid', 'up to 640 pixels wide and 960 pixels high.');
+      CheckRefusal(RequestOf(Quoted(StringOfChar('x',
+        csWebUIAnimatedGIFMaxPictureBytes + 1)) + ', 1'),
+        '400 pictures_invalid', 'Picture 1 is larger than 460 KB.');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' +
+        csWebUIAnimatedGIFPath + ' HTTP/1.1'#13#10 + Format(
+        'Host: 127.0.0.1:%d'#13#10, [Server.Handler.Options.Port]) +
+        'Content-Type: application/json'#13#10'Content-Length: 33554433' +
+        #13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('The pictures together are' +
+        ' larger than 32 MB', Answer) > 0),
+        'animated-gif: a body above 32 MB is 413: ' + Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'animated-gif: a refused request makes no job');
+      // Runs.
+      CheckRun('3102', true, false, '25w25g25r25b', 4, 4, 1);
+      if Item <> nil then
+        Check((Item.Objects['settings'].AsJSON = '{ "frame_ms" : 250, "repeat" :' +
+          ' true, "back_and_forth" : false, "source" : { "kind" : "upload",' +
+          ' "name" : "beach.jpg" } }') and (Pos('beach.jpg',
+          Server.JobObject.Get('title', '')) > 0) and
+          Server.LoadPicture(Item.Get('poster_url', ''), Poster) and
+          (Poster.SizeX = 320) and (Poster.SizeY = 80) and
+          (Poster[160, 40, 1] > 250),
+          'animated-gif: the settings, and the first picture as the poster: ' +
+          Item.AsJSON);
+      CheckRun('0123', false, true, '25r25g25b25w25b25g', 4, 6, 1.5);
+      CheckRun('01', true, true, '25r25g', 2, 2, 0.5);
+      // The most pictures of the largest size fit in a request.
+      Jpeg := Colours[0];
+      while Length(Jpeg) < csWebUIAnimatedGIFMaxPictureBytes do
+      begin
+        // Comment segments after the start marker, at most 65537 bytes each.
+        PicturePos := Min(65537, csWebUIAnimatedGIFMaxPictureBytes - Length(Jpeg));
+        if csWebUIAnimatedGIFMaxPictureBytes - Length(Jpeg) - PicturePos in [1..3] then
+          Dec(PicturePos, 4);
+        Insert(#$FF#$FE + Chr((PicturePos - 2) shr 8) + Chr((PicturePos - 2) and
+          255) + StringOfChar('x', PicturePos - 4), Jpeg, 3);
+      end;
+      Pictures := Quoted(Jpeg);
+      Pictures := Pictures + DupeString(', ' + Pictures,
+        csWebUIAnimatedGIFMaxPictures - 1);
+      Body := RequestOf(Pictures, true, true);
+      JobId := Server.Submit(csWebUIAnimatedGIFPath, Body);
+      IsRight := (JobId > 0) and Server.WaitJob(JobId, 'done', 30000);
+      Item := nil;
+      if IsRight then Item := Server.OutputOfJob();
+      Check((Item <> nil) and (Item.Objects['info'].Get('frame_count', 0) = 98),
+        Format('animated-gif: 50 pictures of %d bytes work, %d bytes',
+        [Length(Jpeg), Length(Body)]));
+      // Without its Huffman tables a picture passes the size check only.
+      Files := OutputFileNames(Server.Store, csKind);
+      Jpeg := StringReplace(Colours[1], #$FF#$C4, #$FF#$FE, [rfReplaceAll]);
+      JobId := Server.Submit(csWebUIAnimatedGIFPath, RequestOf(PicturesOf('0') +
+        ', ' + Quoted(Jpeg)));
+      IsRight := (JobId > 0) and Server.WaitJob(JobId, 'failed', 10000);
+      Check(IsRight and (Server.JobObject.Get('error', '') =
+        'Picture 2 could not be read. Leave it out.') and
+        (OutputFileNames(Server.Store, csKind) = Files),
+        'animated-gif: a picture that fails in the job is named and leaves no' +
+        ' file: ' + Server.JobObject.Get('error', ''));
+      // Stop and the limit of one job.
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csWebUIAnimatedGIFPath, RequestOf(PicturesOf(
+        '012301230123'), true, true));
+      for PollCount := 1 to 400 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Picture 3 of 12', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check(Pos('Picture 3 of 12', Answer) > 0,
+        'animated-gif: the job reports its pictures: ' + Answer);
+      CheckRefusal(Good, '429 animated_gif_jobs_busy', 'Another GIF');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'animated-gif: Stop leaves no file: ' + Answer);
+    finally
+      Server.Free;
+      Poster.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -36512,6 +36818,7 @@ begin
     if IsAsked('similar-photos') then SimilarPhotoFinderChecks();
     if (ClientDir <> '') and IsAsked('similar-photos') then SimilarPhotosChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('search-texts') then SearchTextsChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('animated-gif') then AnimatedGIFChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

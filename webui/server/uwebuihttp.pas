@@ -1015,6 +1015,7 @@ begin
     Result := 'application/json'
   else if Extension = '.svg' then Result := 'image/svg+xml'
   else if Extension = '.png' then Result := 'image/png'
+  else if Extension = '.gif' then Result := 'image/gif'
   else if (Extension = '.jpg') or (Extension = '.jpeg') then Result := 'image/jpeg'
   else if Extension = '.wav' then Result := 'audio/wav'
   else if Extension = '.mp3' then Result := 'audio/mpeg'

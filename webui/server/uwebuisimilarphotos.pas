@@ -134,7 +134,7 @@ function KeepOrderOf(const Photos: TWebUISimilarPhotoArray): TIntegerDynArray;
 implementation
 
 uses
-  Math, StrUtils, base64, neuralhftokenizer, uwebuicheckpoints,
+  Math, StrUtils, neuralhftokenizer, uwebuicheckpoints,
   uwebuisavedtables, uwebuitextlists;
 
 type
@@ -441,20 +441,6 @@ begin
 end;
 
 { The request }
-
-// Decodes Node, a base64 text; false when it is none.
-function DecodeBase64Node(Node: TJSONData; out Bytes: string): boolean;
-begin
-  Bytes := '';
-  if not (Node is TJSONString) or (Length(Node.AsString) mod 4 <> 0) then
-    Exit(false);
-  try
-    Bytes := DecodeStringBase64(Node.AsString, true);
-    Result := true;
-  except
-    on E: EBase64DecodingException do Result := false;
-  end;
-end;
 
 // Reads one item of "pictures"; '' or what is wrong with it, as the end of a
 // sentence that starts with its position.
