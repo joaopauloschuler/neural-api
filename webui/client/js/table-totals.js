@@ -13,16 +13,14 @@
   var csvTable = webui.csvTable;
   var excerpt = webui.taskScreen.excerpt;
   var outputSource = webui.taskScreen.outputSource;
+  var firstColumn = webui.tableFile.firstColumn;
+  var NO_COLUMN = webui.tableFile.NO_COLUMN;
 
   var PATH = '/api/table-totals';
   var ROWS_PER_STEP = 100;
   var MAX_SHOWN_CHARS = 200;
   // The server cuts its examples to 40 characters without a sign.
   var EXAMPLE_CHARS = 39;
-  // Enough rows to suggest the columns.
-  var SAMPLE_ROWS = 1000;
-  var MAX_CATEGORIES = 200;
-  var NO_COLUMN = -1;
   var UNITS = { value: 'group', day: 'day', month: 'month', year: 'year' };
 
   var screen = byId('screen-table-totals');
@@ -98,31 +96,10 @@
     return table.rows.map(function (row) { return row[columnPos].trim(); });
   }
 
-  // For the first columns to suggest: how the cells at the start of the file look.
-  function describeSample(table) {
-    var rows = table.rows.slice(0, SAMPLE_ROWS).map(function (row) { return row.map(function (cell) { return cell.trim(); }); });
-    var sample = { names: table.names, rows: rows };
-    var mark = csvTable.decimalOf(sample, Array.from(table.names.keys()), file.file()).mark;
-    return table.names.map(function (unused, columnPos) {
-      var column = csvTable.describeColumn(sample, columnPos, mark, MAX_CATEGORIES);
-      column.hasDates = !column.isNumber && csvTable.dateReadingsOf(cellsOf(sample, columnPos)).length > 0;
-      return column;
-    });
-  }
-
-  // The first column that fits one of tests, the first test first; else NO_COLUMN.
-  function firstColumn(columns, columnLeftOut, tests) {
-    return tests.reduce(function (found, test) {
-      return found !== NO_COLUMN ? found : columns.findIndex(function (column, columnPos) {
-        return columnPos !== columnLeftOut && test(column);
-      });
-    }, NO_COLUMN);
-  }
-
   // Runs after each change of the table or the column with the categories: sets what the user did not choose.
   function chooseColumns(isNewFile) {
     var table = file.table();
-    var columns = describeSample(table);
+    var columns = file.describeColumns();
     if (isNewFile) {
       isValueByUser = false;
       userMarks = {};

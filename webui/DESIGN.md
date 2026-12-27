@@ -58,13 +58,14 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/group-rows.js` | The Group Rows screen; see "Group Rows" |
 | `client/js/unusual-rows.js` | The Find Unusual Rows screen; see "Find Unusual Rows" |
 | `client/js/table-totals.js` | The Totals of a Table screen; see "Totals of a Table" |
+| `client/js/chart-table.js`, `client/js/table-chart.js` | The Chart from a Table screen, and its drawing; see "Chart from a Table" |
 | `client/js/photo-list.js` | The choice of many photos of Find Similar Photos and Find Photos by Words; see `docs/CLIENT.md` "Photo list" |
 | `client/js/find-photos.js` | The Find Photos by Words screen; see "Find Photos by Words" |
 | `client/js/similar-photos.js` | The Find Similar Photos screen; see "Find Similar Photos" |
 | `client/js/animated-gif.js` | The Make an Animated GIF screen; see "Make an Animated GIF" |
 | `client/js/moving-photo.js` | The Moving 3D Photo screen; see "Moving 3D Photo" |
 | `client/js/gif-view.js` | The GIF of a result and its button "Show still picture" / "Play", for Make an Animated GIF and Moving 3D Photo; see `docs/CLIENT.md` "GIF view" |
-| `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, two each for Match Two Tables and Label Texts from Examples, one for Totals of a Table; see `docs/CLIENT.md` "Table file" |
+| `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, two each for Match Two Tables and Label Texts from Examples, one each for Totals of a Table and Chart from a Table; see `docs/CLIENT.md` "Table file" |
 | `client/js/typed-table.js` | A CSV or Excel file of a form with a type per column, for Predict a Column, Group Rows and Find Unusual Rows; see `docs/CLIENT.md` "Typed table" |
 | `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
@@ -337,7 +338,7 @@ while a panel for another file is open there; Match Two Tables puts it in its
 empty table, else in the one last used, and Put Tables Together adds it to its files.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-search-texts`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-stack-tables`, `#home-tile-group-rows`, `#home-tile-unusual-rows`, `#home-tile-table-totals`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-search-texts`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-stack-tables`, `#home-tile-group-rows`, `#home-tile-unusual-rows`, `#home-tile-table-totals`, `#home-tile-chart-table`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-moving-photo`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-find-photos`, `#home-tile-similar-photos`, `#home-tile-animated-gif`, `#home-tile-sound-check`, `#home-tile-sound-noise`, `#home-tile-sound-mix`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -1732,6 +1733,24 @@ Counts the rows of a table, or adds up or averages a column, for each category, 
 | `#table-totals-found` | '1,201 of 1,204 rows in 24 months. 3 rows have no date and are left out. 5 cells of "Amount" are empty. 2 cells of "Amount" are not numbers and are not counted, for example "n/a".'; only what is true |
 | `#table-totals-rows` | The value or period, the sum or average ("–" without a number) and "Rows". Periods in time order, one without rows has no row; values with the largest result first. `#table-totals-more`: 100 more rows |
 | `#table-totals-save` | "Save CSV": the first two columns, named as the column of the file and "Sum of Amount", "Average of Amount" or "Rows", with a number behind a name that is taken. `sales-totals.csv` without a user's name |
+
+## Chart from a Table (`#screen-chart-table`)
+
+Draws one to four columns of numbers of a table. The page does all of it: nothing goes to the server, no result is kept, and there
+is no button to start; each choice draws the chart again. Home tile `#home-tile-chart-table`, always "Ready"; navigation link "Chart"
+after "Totals". The file, its sheet and its header line work as in [Totals of a Table](#totals-of-a-table-screen-table-totals), with
+up to 200 columns.
+
+| Element | Shows |
+| --- | --- |
+| `#chart-table-column` | "Labels", at first the first column whose texts all differ, else dates, other texts or years. An empty label shows as "Row 4", its row in the file. Hidden for a file with one column, whose rows get numbers |
+| `#chart-table-value-1` to `-4` | "Numbers", at first the first column of numbers, then "Second column of numbers" and so on, at first "None"; the third and fourth show when the one before is chosen. The place of a choice gives its colour, dashes and point shape, so a column keeps them when another one is taken away |
+| `#chart-table-decimal` | "Decimal mark", for all chosen columns together; a mark that the user chooses counts for these columns only |
+| `#chart-table-kind` | "Bars", "Horizontal bars", "Line", "Points". At first a line for dates or more than 60 rows, else bars |
+| `#chart-table-title` | "Title (optional)"; without one the chart has the names of the columns, "Sales, Costs by Month", which are also the placeholder |
+| `#chart-table-problem` | In place of the chart: "Bars show up to 60 rows. This table has 340. Choose Line, or add up the rows with Totals of a Table.", "Line shows up to 2,000 rows. …", '"Sales" is chosen twice. Choose another column.', 'No cell of "City" is a number. Choose another column or the other decimal mark.' |
+| `#chart-table-chart` | The chart, as wide as its column. From two columns of numbers on it has a legend. Bars start at 0; those of one column have their number at the end when all numbers fit. Labels that do not fit are tilted and shortened; with more than 60 rows, and for the dates or years of a line or points, some are left out. An empty cell or a text breaks a line. The pointer, or the arrow keys, Home and End, show the whole label and the numbers of a row as they are in the file; Escape hides them |
+| `#chart-table-left-out` | '3 cells are not numbers and are left out: row 4 ("n/a"), … 2 empty cells are left out.', with the rows of the file; only what is true. Below it, always, that the rows are the same distance apart |
 
 ## Find Photos by Words (`#screen-find-photos`)
 

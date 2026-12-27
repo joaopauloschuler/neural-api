@@ -1,7 +1,7 @@
 /*
  * table-file.js -- one CSV or Excel file of a screen (webui.tableFile): its sheet, its column names, the column that the job
  * reads and the reasons why the table cannot be sent. Used by Match Two Tables and Label Texts from
- * Examples, twice each, and Totals of a Table. See docs/CLIENT.md "Table file".
+ * Examples, twice each, Totals of a Table and Chart from a Table. See docs/CLIENT.md "Table file".
  */
 (function () {
   'use strict';
@@ -14,6 +14,19 @@
 
   var EXAMPLES = 3;
   var DEFAULT_MAX_COLUMNS = 50;   // until the limits of the server are read
+  // Enough rows to suggest the columns.
+  var SAMPLE_ROWS = 1000;
+  var MAX_CATEGORIES = 200;
+  var NO_COLUMN = -1;
+
+  // The first of columns, of describeColumns, that fits one of tests, the first test first; else NO_COLUMN.
+  function firstColumn(columns, columnLeftOut, tests) {
+    return tests.reduce(function (found, test) {
+      return found !== NO_COLUMN ? found : columns.findIndex(function (column, columnPos) {
+        return columnPos !== columnLeftOut && test(column);
+      });
+    }, NO_COLUMN);
+  }
 
   // The elements have ids that start with prefix: -file, -drop, -sheet, -header, -column and so on. options: limits(), null
   // until they are read; words {item, column, purpose} of the sentences, such as 'key', 'key column' and 'compared';
@@ -58,6 +71,18 @@
 
     function columnOptions() {
       return table.names.map(function (name, columnPos) { return new Option(excerpt(name, 60), columnPos); });
+    }
+
+    // What csvTable.describeColumn tells of the start of each column, and hasDates, to suggest columns.
+    function describeColumns() {
+      var rows = table.rows.slice(0, SAMPLE_ROWS).map(function (row) { return row.map(function (cell) { return cell.trim(); }); });
+      var sample = { names: table.names, rows: rows };
+      var mark = csvTable.decimalOf(sample, Array.from(table.names.keys()), file).mark;
+      return table.names.map(function (unused, columnPos) {
+        var column = csvTable.describeColumn(sample, columnPos, mark, MAX_CATEGORIES);
+        column.hasDates = !column.isNumber && csvTable.dateReadingsOf(rows.map(function (row) { return row[columnPos]; })).length > 0;
+        return column;
+      });
     }
 
     function render() {
@@ -189,6 +214,7 @@
       isColumnByUser: function () { return isColumnByUser; },
       // A new option per column, for another select of the screen.
       columnOptions: columnOptions,
+      describeColumns: describeColumns,
       columnPos: function () { return Number(columnSelect.value); },
       setColumnPos: function (columnPos) { columnSelect.value = columnPos; },
       cellCount: function () { return table.rows.length * table.names.length; },
@@ -210,5 +236,5 @@
     };
   }
 
-  webui.tableFile = { create: create };
+  webui.tableFile = { create: create, firstColumn: firstColumn, NO_COLUMN: NO_COLUMN };
 })();

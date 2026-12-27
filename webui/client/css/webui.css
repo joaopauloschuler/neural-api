@@ -3941,6 +3941,154 @@ h4[tabindex="-1"]:focus {
   opacity: 0.3;
 }
 
+/* ---------- Chart from a Table ---------- */
+
+/* Everything inside the svg but .table-chart-pointed belongs to the chart itself, also its title and legend. */
+.table-chart {
+  position: relative;
+  margin-bottom: 0.75rem;
+}
+
+.table-chart svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.table-chart text {
+  fill: var(--bs-secondary-color);
+  font-size: 12px;
+}
+
+.table-chart .table-chart-title {
+  fill: var(--bs-body-color);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.table-chart .table-chart-legend,
+.table-chart .table-chart-value {
+  fill: var(--bs-body-color);
+}
+
+.table-chart .table-chart-legend {
+  font-size: 13px;
+}
+
+.table-chart-grid {
+  stroke: var(--bs-border-color);
+  stroke-width: 1;
+}
+
+.table-chart-zero {
+  stroke: var(--bs-secondary-color);
+  stroke-width: 1;
+}
+
+.table-chart-mark {
+  fill: var(--series-color);
+}
+
+/* Points that overlap stay apart. */
+.table-chart-mark[data-shape="point"] {
+  stroke: var(--bs-body-bg);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+
+.table-chart-line {
+  fill: none;
+  stroke: var(--series-color);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.table-chart [data-series="1"] {
+  --series-color: var(--chart-held-out);
+}
+
+.table-chart [data-series="2"] {
+  --series-color: var(--chart-training);
+}
+
+.table-chart [data-series="3"] {
+  --series-color: var(--chart-run-3);
+}
+
+.table-chart [data-series="4"] {
+  --series-color: var(--chart-run-4);
+}
+
+/* Hundreds of points on a few pixels stay apart. */
+.table-chart-line[data-density="dense"] {
+  stroke-width: 1.25;
+}
+
+.table-chart-line[data-series="2"] {
+  stroke-dasharray: 6 4;
+}
+
+.table-chart-line[data-series="3"] {
+  stroke-dasharray: 1 5;
+}
+
+.table-chart-line[data-series="4"] {
+  stroke-dasharray: 12 5 1 5;
+}
+
+/* A line of the axis behind a number does not cross it. */
+.table-chart .table-chart-value {
+  stroke: var(--bs-body-bg);
+  stroke-width: 4;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+
+rect.table-chart-pointed {
+  fill: var(--bs-secondary-color);
+  fill-opacity: 0.12;
+}
+
+line.table-chart-pointed {
+  stroke: var(--bs-secondary-color);
+  stroke-width: 1;
+}
+
+.table-chart-tip {
+  position: absolute;
+  z-index: 1;
+  max-width: min(18rem, 100%);
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+  background: var(--bs-body-bg);
+  box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.15);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.table-chart-tip-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.375rem;
+}
+
+.table-chart-tip-row::before {
+  content: "";
+  flex: none;
+  width: 0.75rem;
+  height: 3px;
+  transform: translateY(-0.25rem);
+  background: var(--series-color);
+}
+
+.table-chart-tip-label,
+.table-chart-tip-name {
+  color: var(--bs-secondary-color);
+}
+
 /* ---------- Transcribe ---------- */
 
 .sound-player {
@@ -6502,10 +6650,12 @@ button.transcript-cue .transcript-cue-time {
 /* The accuracy chart (classifiers-train.js): the first two slots of the dataviz reference palette,
    stepped for each theme; training is also dashed, so the lines never differ by colour alone.
    A comparison's third and fourth runs use the next two slots, with dashes of their own.
-   The chart of a forecast (line-chart.js) has the first two for the history and the dashed forecast. */
+   The chart of a forecast (line-chart.js) has the first two for the history and the dashed forecast.
+   A chart of a table (table-chart.js) has all four, with the same dashes and with a point shape of its own for each column. */
 .classifiers-epochs,
 .classifiers-compare,
-.forecast-chart {
+.forecast-chart,
+.table-chart {
   --chart-held-out: #257de0;
   --chart-training: #f47230;
   --chart-run-3: #00b894;
@@ -6514,7 +6664,8 @@ button.transcript-cue .transcript-cue-time {
 
 [data-bs-theme="dark"] .classifiers-epochs,
 [data-bs-theme="dark"] .classifiers-compare,
-[data-bs-theme="dark"] .forecast-chart {
+[data-bs-theme="dark"] .forecast-chart,
+[data-bs-theme="dark"] .table-chart {
   --chart-held-out: #338ced;
   --chart-training: #e76624;
   --chart-run-3: #00a888;

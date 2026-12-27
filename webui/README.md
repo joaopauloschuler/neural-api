@@ -124,6 +124,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Totals of a Table**: counts the rows of a CSV or Excel (.xlsx) file (up to 100,000), or adds up or averages a column, for each category, day, month or year. It asks when dates such as 03/04/2025 can be read in two ways, and says which cells it did not count. Save the totals as CSV or Excel. It needs no download; the tables stay on the server, as those of Sort Texts do.
   Every tool from Sort Texts to here also takes cells that you copy in Excel or Google Sheets and paste with Ctrl+V, outside a text box, instead of a file.
   "Use in…" under a result puts its table in another of these tools, for example the rows without duplicates in Group Rows.
+- **Chart from a Table**: draws one to four columns of numbers of a CSV or Excel (.xlsx) file, or of cells that you paste, as bars, horizontal
+  bars (up to 60 rows), a line or points (up to 2,000 rows). Point at a row to read its numbers. It says which cells are not numbers.
+  It needs no download, and the file stays in the browser.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not

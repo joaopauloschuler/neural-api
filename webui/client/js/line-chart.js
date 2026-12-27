@@ -1,6 +1,7 @@
 /*
  * line-chart.js -- a chart of a number column and its forecast as inline SVG (webui.lineChart), as wide as its box. Used by
- * Forecast a Column; its colours are classes of webui.css. See docs/CLIENT.md "Forecast a Column".
+ * Forecast a Column; its colours are classes of webui.css. table-chart.js uses its axis, text widths and drawing at each
+ * width. See docs/CLIENT.md "Forecast a Column".
  */
 (function () {
   'use strict';
@@ -64,10 +65,10 @@
     };
   }
 
-  // The width of a text of the axes, in pixels.
-  function textMeasure(box) {
+  // The width of a text in pixels, for a text of the axes without fontStart, such as '600 16px'.
+  function textMeasure(box, fontStart) {
     var context = document.createElement('canvas').getContext('2d');
-    context.font = '12px ' + window.getComputedStyle(box).fontFamily;
+    context.font = (fontStart || '12px') + ' ' + window.getComputedStyle(box).fontFamily;
     return function (text) { return context.measureText(text).width; };
   }
 
@@ -149,10 +150,8 @@
     box.replaceChildren(svg);
   }
 
-  // The chart in box. draw(data) shows data and draws it again when the width of box changes, also from hidden to shown:
-  // {values (null: missing), forecast, low, high, rowLabels of values and forecast, firstRowNumber when they are row
-  // numbers, mark, label for a screen reader}.
-  function create(box) {
+  // draw(data) calls drawInto(box, width, data), and again when the width of box changes, also from hidden to shown.
+  function drawAtEachWidth(box, drawInto) {
     var data = null;
     var drawnWidth = 0;
 
@@ -160,7 +159,7 @@
       var width = Math.floor(box.clientWidth);
       if (data && width && width !== drawnWidth) {
         drawnWidth = width;
-        render(box, width, data);
+        drawInto(box, width, data);
       }
     }
 
@@ -175,5 +174,11 @@
     };
   }
 
-  webui.lineChart = { create: create };
+  // The chart in box. draw(data) shows data: {values (null: missing), forecast, low, high, rowLabels of values and forecast,
+  // firstRowNumber when they are row numbers, mark, label for a screen reader}.
+  function create(box) {
+    return drawAtEachWidth(box, render);
+  }
+
+  webui.lineChart = { create: create, drawAtEachWidth: drawAtEachWidth, valueAxis: valueAxis, roundStep: roundStep, textMeasure: textMeasure };
 })();

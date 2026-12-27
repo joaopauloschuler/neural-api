@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Photos by Words, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Reduce Background Noise, Put Music behind a Voice, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Chart from a Table, Find Photos by Words, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Reduce Background Noise, Put Music behind a Voice, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -60,6 +60,7 @@ folder.
 - [Group Rows](#group-rows)
 - [Find Unusual Rows](#find-unusual-rows)
 - [Totals of a Table](#totals-of-a-table)
+- [Chart from a Table](#chart-from-a-table)
 - [Photo list](#photo-list)
 - [Find Photos by Words](#find-photos-by-words)
 - [Find Similar Photos](#find-similar-photos)
@@ -2015,7 +2016,7 @@ names, the column that the job reads and `problem(limits)`, the submit reason. T
 - The file is read with `keepsSpaces`, so the cells that `body()` sends are those of the file.
 - A file read before the last choice is dropped. A file or sheet that is refused leaves the one before.
 - `onChange` runs after each change of the table or the column. The owner sets the columns that the user did not choose
-  (`isColumnByUser`, `setColumnPos`), then calls `render()`.
+  (`isColumnByUser`, `setColumnPos`), then calls `render()`. `describeColumns()` and `webui.tableFile.firstColumn` help to suggest them.
 - `takeFiles(files)` reads a file as if it was dropped. `clear()` forgets the file, and one that is on its way. A file dropped on a drop area inside another one goes to the inner one only
   (`webui.fileChoice.wireFileDrop`).
 
@@ -2037,6 +2038,7 @@ so that the question shows. Without labels, `newestRow` is the last row unless a
 `client/js/line-chart.js` (`webui.lineChart.create(box)`) draws the chart: `draw(data)` makes an `svg` with `webui.svgElement`, as
 wide as `box`, and a `ResizeObserver` draws it again when that width changes, also when a hidden screen is shown. `drawChart` of
 `forecast.js` chooses the rows and writes the `aria-label` with the last number and its range. Colours are classes of `webui.css`.
+[Chart from a Table](#chart-from-a-table) uses its `drawAtEachWidth`, `valueAxis`, `roundStep` and `textMeasure`.
 
 ## Find Duplicates
 
@@ -2100,10 +2102,22 @@ which it reads one after the other, and the result on the [table job](#table-job
 `client/js/table-totals.js` ([`DESIGN.md`](../DESIGN.md) "Totals of a Table", [`API.md`](API.md#totals-of-a-table)) has a
 [table file](#table-file) and the totals on the [table job](#table-job).
 
-- `chooseColumns` suggests the columns from the first 1,000 rows. Only the chosen column is read as dates in every row (`dateReadingsOf`).
+- `chooseColumns` suggests the columns from the first 1,000 rows (`describeColumns` of the table file). Only the chosen column is read as dates in every row (`dateReadingsOf`).
 - `questionOf` groups the readings that give the same periods, with the first cell that tells the groups apart, and a further cell
   when one is not enough. The answer is a set of readings, so an answer about the year does not decide the month.
 - The page trims the cells, because the server keeps non-breaking spaces, and sends periods as `2025-03`.
+
+## Chart from a Table
+
+`client/js/chart-table.js` ([`DESIGN.md`](../DESIGN.md) "Chart from a Table") has a [table file](#table-file) with constant limits, reads
+the numbers and gives them to `client/js/table-chart.js` (`webui.tableChart.create(frame)`), whose `draw(data)` is described there.
+
+- `drawChart(data, width, measures)` makes the `svg` from its arguments alone, so it can draw at any width. The title, the legend and the
+  whole chart are in the `svg`; the tip with the numbers of a row is an element beside it. Only `.table-chart-pointed`, the mark
+  of the row at the pointer, does not belong in a saved picture.
+- Colours, dashes, fonts and the edges of points are classes and `data-` attributes of `webui.css`, so the theme can change without a
+  new drawing; a saved `svg` needs their computed values.
+- All points or bars of a column are one `path`, so 2,000 rows are quick to draw.
 
 ## Photo list
 
