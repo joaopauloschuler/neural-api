@@ -34,7 +34,8 @@
   // null until read, output null when it is no longer there.
   var text = null;
   var hasReadFailed = false;
-  var leavingVideo = null;      // the chosen video of another recording, cleared once its request was answered
+  // The chosen video of another recording, cleared once its request was answered: {video, text (its text)}, or null.
+  var leaving = null;
 
   // ------------------------------------------------------------ the text
 
@@ -151,12 +152,12 @@
       : source.kind !== 'upload' ? source.id : source.name ? 'upload:' + source.name : output.id;
   }
 
-  // Whether output comes from the same recording as the text on the screen.
-  function isSameSound(output) {
+  // Whether output comes from the same recording as knownText, a text as in the variable text.
+  function isSameSound(output, knownText) {
     var recording = recordingOf(output);
-    var known = text && text.output && recordingOf(text.output);
-    return Boolean(text && text.output) && ((recording && known && recording.id === known.id) ||
-      [text].concat(text.entries).some(function (entry) {
+    var known = knownText && knownText.output && recordingOf(knownText.output);
+    return Boolean(knownText && knownText.output) && ((recording && known && recording.id === known.id) ||
+      [knownText].concat(knownText.entries).some(function (entry) {
         return entry.output && originOf(entry.output) === originOf(output);
       }));
   }
@@ -164,25 +165,25 @@
   // The video goes unless another one took its place.
   function clearLeavingVideo() {
     var hadFocus = document.activeElement === chooseOtherButton;
-    if (leavingVideo && choice.chosen() === leavingVideo) {
+    if (leaving && choice.chosen() === leaving.video) {
       choice.clear();
       if (hadFocus) {
         chooseButton.focus();
       }
     }
-    leavingVideo = null;
+    leaving = null;
   }
 
   // Opens the screen with this text of Transcribe or Translate. A video chosen for another recording goes,
-  // after the answer to the request that is sending it.
+  // after the answer to the request that is sending it; it stays when its own recording is opened again before that.
   function openText(output) {
     if (output.id !== textId || output.kind !== textKind) {
       wholeRadio.checked = true;
-      if (!isSameSound(output)) {
-        leavingVideo = choice.chosen();
-        if (!taskScreen.isSending()) {
-          clearLeavingVideo();
-        }
+      var video = choice.chosen();
+      var videoText = leaving && leaving.video === video ? leaving.text : text;
+      leaving = video && !isSameSound(output, videoText) ? { video: video, text: videoText } : null;
+      if (!taskScreen.isSending()) {
+        clearLeavingVideo();
       }
     }
     setText(output.kind, output.id);

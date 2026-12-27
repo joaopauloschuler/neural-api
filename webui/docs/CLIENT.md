@@ -2053,7 +2053,8 @@ that sends to `/api/uploads/subtitle-video`. "Add to a video…" on Transcribe a
 `webui.subtitleVideoScreen.openText(output)`; a video chosen for another recording is then cleared, but stays between a
 transcript and its translation, and between translations of a subtitle file of one name (`isSameSound`, `originOf`). While
 that video is being sent, its request keeps the text it started with, and the video is cleared after the answer
-(`leavingVideo`, `onSendingEnd`). The dialog
+(`leaving`, `onSendingEnd`), unless its own recording was opened again. A text opened while Start still reads the texts again
+ends that Start with a sentence, and nothing is sent. The dialog
 "Correct text" covers that button, so unsaved corrections are saved or discarded first.
 
 The saved form holds the text's kind (absent: `transcript`) and id and the choice "Whole recording" or "This section", so both survive a

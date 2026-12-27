@@ -14,6 +14,7 @@ const { chromium } = require('playwright');
 
 const PREFIX = '#subtitle-video-';
 const UPLOAD_ROUTE = '**/api/uploads/subtitle-video';
+const TEXTS_ROUTE = '**/api/outputs/transcript?limit=200';
 const REQUEST_ROUTE = '**/api/subtitle-video';
 const TALK = { kind: 'transcript', screen: 'transcribe', id: '20260102-030405-001', text: 'The talk',
   settings: { source: { kind: 'upload', name: 'talk.mp3' } } };
@@ -137,19 +138,46 @@ function writeText(dataDir, one) {
 
     sent = await startAndHoldSecondUpload(5);
     await openText(FILM);
+    await openText(TALK);
+    await sent.upload.continue();
+    body = (await sent.requested).postDataJSON();
+    assert.deepStrictEqual(body.transcripts, [TALK.id]);
+    await waitResults(6);
+    await waitVideo('chosen');
+    await waitReady();
+    console.log('back to the first recording during the upload: OK');
+
+    // Start reads the texts again before it sends anything.
+    let requestCount = 0;
+    const countRequest = (request) => { requestCount += request.method() === 'POST' ? 1 : 0; };
+    let held = await holdNext(TEXTS_ROUTE);
+    page.on('request', countRequest);
+    await el('submit').click();
+    let request = await held();
+    await openText(FILM);
+    await waitVideo('chosen');
+    await request.continue();
+    await waitText('error-text', 'Another text was opened meanwhile.');
+    await checkVideoGone();
+    page.off('request', countRequest);
+    assert.strictEqual(requestCount, 0);
+    console.log('another recording while the texts are read: OK');
+
+    sent = await startAndHoldSecondUpload(7);
+    await openText(FILM);
     await sent.upload.abort();
     await el('error').waitFor();
     await checkVideoGone();
     console.log('failed upload: OK');
 
     await openTalkWithVideo();
-    let held = await holdNext(REQUEST_ROUTE);
+    held = await holdNext(REQUEST_ROUTE);
     await el('submit').click();
-    let request = await held();
+    request = await held();
     await openText(FILM);
     await waitVideo('chosen');
     await request.continue();
-    await waitResults(6);
+    await waitResults(8);
     await checkVideoGone();
     console.log('another recording during the request: OK');
 
@@ -165,7 +193,7 @@ function writeText(dataDir, one) {
     await waitText('error-text', 'A text was deleted meanwhile.');
     await checkVideoGone();
     assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'subtitle-video-choose');
-    assert.strictEqual(await el('list').locator('li').count(), 6);
+    assert.strictEqual(await el('list').locator('li').count(), 8);
     console.log('refused request: OK');
 
     assert.deepStrictEqual(pageErrors, []);
