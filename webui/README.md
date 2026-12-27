@@ -82,7 +82,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   **Translate…** opens the text in Translate. A chosen
   sound can be played and a recording saved.
 - **Translate**: translates a text of up to 5,000 characters on this computer with OPUS-MT, between English and
-  German, French or Spanish; English is always one side. Each direction is a download of about 300 MB. The original
+  German, French, Spanish, Italian or Dutch; English is always one side. Each direction is a download of 300 to 350 MB. The original
   and the translation show side by side; copy the translation or save it as a text file. A text of Transcribe
   (up to 20,000 characters) keeps the times of its subtitles: save them as SRT or VTT, or add them to a video.
   So does a subtitle file (SRT or VTT) that you choose or drop, with the same limit; most films are longer, so split their files.

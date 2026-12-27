@@ -205,6 +205,7 @@ const
   csGroupSilenceMilliseconds = 2000;
   csNarrowNoBreakSpace = #$E2#$80#$AF;
   csEllipsis = '…';
+  csTypographicApostrophe = '’';
   csClosingGuillemet = '»';
   // What may stand between the end of a sentence and the space after it.
   csSentenceClosers: array[0..9] of string = ('"', '''', ')', ']', '”', '“',
@@ -213,17 +214,20 @@ const
   // at the ASCII ones.
   csWordOpeners: array[0..9] of string = ('„', '“', '”', '‚', '‘', '«',
     csClosingGuillemet, '¿', '¡', '—');
-  // English, German, French and Spanish, in lower case and without the dot.
-  csAbbreviations: array[0..66] of string = ('mr', 'mrs', 'ms', 'dr', 'prof',
+  // English, German, French, Spanish, Italian and Dutch, in lower case and
+  // without the dot. They apply to a text of any language.
+  csAbbreviations: array[0..85] of string = ('mr', 'mrs', 'ms', 'dr', 'prof',
     'st', 'vs', 'approx', 'dept', 'gen', 'col', 'sgt', 'capt', 'lt', 'rev',
     'hon', 'sr', 'fig', 'vol', 'pp', 'jan', 'feb', 'aug', 'sept', 'oct', 'nov',
     'dec', 'nr', 'hr', 'fr', 'ca', 'bzw', 'vgl', 'str', 'evtl', 'ggf', 'inkl',
     'exkl', 'zzgl', 'bspw', 'sog', 'allg', 'geb', 'abs', 'abb', 'bd', 'tel',
     'dipl', 'ing', 'mio', 'mrd', 'mme', 'mlle', 'mm', 'env', 'av', 'dra', 'sra',
-    'srta', 'ud', 'uds', 'pág', 'págs', 'núm', 'aprox', 'gral', 'lic');
+    'srta', 'ud', 'uds', 'pág', 'págs', 'núm', 'aprox', 'gral', 'lic',
+    'sig', 'sigg', 'dott', 'avv', 'geom', 'cfr', 'pag', 'pagg', 'dhr', 'mevr',
+    'mw', 'bijv', 'blz', 'drs', 'resp', 'incl', 'excl', 'mln', 'mld');
   // These also end sentences: no end before a small letter or a digit.
-  csEndingAbbreviations: array[0..11] of string = ('etc', 'usw', 'inc', 'ltd',
-    'co', 'corp', 'jr', 'no', 'nos', 'art', 'max', 'min');
+  csEndingAbbreviations: array[0..13] of string = ('etc', 'usw', 'inc', 'ltd',
+    'co', 'corp', 'jr', 'no', 'nos', 'art', 'max', 'min', 'ecc', 'enz');
 
 // The length of the end mark at BytePos, 0 when there is none.
 function EndMarkLength(const Line: string; BytePos: integer): integer;
@@ -272,7 +276,7 @@ end;
 // start of the next word.
 function IsAbbreviationDot(const Line: string; DotPos, NextPos: integer): boolean;
 var
-  WordStart, CharPos, OpenerPos: integer;
+  WordStart, CharPos, OpenerPos, ApostrophePos: integer;
   Word: string;
   IsNumber: boolean;
 begin
@@ -293,8 +297,12 @@ begin
     if not (Word[CharPos] in ['0'..'9']) then IsNumber := false;
   // "5. Mai", "1. Open the door".
   if IsNumber then Exit(Length(Word) <= 2);
-  Result := (CodePointCount(Word) = 1) or
-    IsStringInList(Word, csAbbreviations) or
+  if CodePointCount(Word) = 1 then Exit(true);
+  // "dell’avv. Rossi"; one letter after it is no initial: "I don’t. He does."
+  ApostrophePos := RPos(csTypographicApostrophe, Word);
+  if ApostrophePos > 0 then
+    Delete(Word, 1, ApostrophePos + Length(csTypographicApostrophe) - 1);
+  Result := IsStringInList(Word, csAbbreviations) or
     (IsStringInList(Word, csEndingAbbreviations) and
     (StartsWithSmallLetter(Line, NextPos) or (Line[NextPos] in ['0'..'9'])));
 end;

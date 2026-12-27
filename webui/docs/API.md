@@ -2956,7 +2956,7 @@ routes and for Erase itself.
 
 Translates a text, or a transcript or subtitle file with its times, with an OPUS-MT model on the CPU (`server/uwebuitranslate.pas`). Each
 model translates from one language into another: `defaults.source_language` and
-`defaults.target_language` of its catalogue entry (`en`, `de`, `fr`, `es`). The
+`defaults.target_language` of its catalogue entry (`en`, `de`, `fr`, `es`, `it`, `nl`). The
 translation can be wrong.
 
 ```jsonc

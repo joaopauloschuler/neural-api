@@ -342,6 +342,10 @@ each `pytorch_model.bin`:
 | `opus-mt-fr-en` | `599b819e3488f0fb888fef09511370ce4c0388b6f0f6beeb49a1f4b19043bebc` |
 | `opus-mt-en-es` | `befce0f620e8e63f83bbb7f0818eb51d541cba28057a7cc14b00466d85c4994c` |
 | `opus-mt-es-en` | `586a4e69e0804459ac7c176a5dc76852652100d9af1ee0db796de719899a5deb` |
+| `opus-mt-en-it` | `1decb91168d69a3018363d61bc7130155a2821f949e74a40b66788b5bc07d7d1` |
+| `opus-mt-it-en` | `7b16287e467858b369c477d39498427197500a6b477e3d76c2fbcc54d915d8f3` |
+| `opus-mt-en-nl` | `8b2ff97027f9b35904984dca8508ab633dfffc4e58c7fbedb7eb236d2a937a36` |
+| `opus-mt-nl-en` | `70243188530be305eaee44a120fc768a1f7f52abad2f7bb4f87b70bd4fe2a6c1` |
 
 `licence_kind` sorts the licences for a filter: `open` (Apache 2.0: every
 entry without a `licence` sentence; GPL-3.0 for RVM; MIT for BiRefNet and RetinaFace; BSD 3-Clause for BLIP; CC BY 4.0 for OPUS-MT English to German), `non-commercial` (Qwen Research, CC BY-NC
@@ -413,7 +417,8 @@ for memory. Where the numbers come from:
 | `owlvit-base-patch32` | 1300000000 | The server's peak RSS (VmHWM) while it finds objects in photos of up to 2048 × 2048, the load included: 1,214,880 KiB, 1.24 GB (AVX2, CPU). Every picture is resized to the model's 768 × 768 input |
 | `retinaface-mobilenet0.25` | 1250000000 | The server's peak RSS (VmHWM) while it finds faces in photos of up to 2048 × 2048, the load included: 1,166,108 KiB, 1.19 GB (AVX2, CPU). The 1280 × 1280 net takes most of it; a picture of at most 640 pixels a side does not need it and stays at 231,852 KiB |
 | `blip-image-captioning-base` | 2450000000 | The server's peak RSS (VmHWM) while it describes a 2048 × 2048 photo, the load included: 2,387,016 KiB, 2.44 GB (AVX2, CPU); 2,340,992 KiB for a 941 × 518 photo. Every picture is resized to the model's 384 × 384 input |
-| `opus-mt-*` | 950000000 | The server's peak RSS (VmHWM) while it translates sentences of up to 235 tokens with Spanish to English, then English to German, the loads included: 885,000 KiB, 0.91 GB (AVX2, CPU). Short sentences stay near 0.75 GB |
+| `opus-mt-*`, except the two below | 950000000 | The server's peak RSS (VmHWM) while it translates sentences of up to 235 tokens with Spanish to English, then English to German, the loads included: 885,000 KiB, 0.91 GB (AVX2, CPU). Short sentences stay near 0.75 GB |
+| `opus-mt-en-it`, `opus-mt-it-en` | 1000000000 | An estimate: the peak of Spanish to English above, plus the larger weights (about 32 MB per copy) |
 | `all-minilm-l6-v2` | 620000000 | The server's peak RSS while it searches, the load included: 574 MB (AVX2, CPU) |
 | `musicgen-small` | 19700000000 | The server's peak RSS (VmHWM) for one 8 s clip at the page defaults (conditions below) |
 | `qwen3-0.6b` | 7200000000 | 7.13 GB, at the default context of 32768 tokens (conditions below) |

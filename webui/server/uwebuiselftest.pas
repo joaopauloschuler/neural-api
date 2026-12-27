@@ -21965,11 +21965,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     CheckShares('one|two', '', '');
   end;
 
-  // SplitIntoSentences on text of the four source languages.
+  // SplitIntoSentences on text of the six source languages.
   procedure SentenceSplitChecks();
   const
     // A line and its sentences, joined with '|'.
-    csLines: array[0..25, 0..1] of string = (
+    csLines: array[0..31, 0..1] of string = (
       ('One. Two! Three? Four', 'One.|Two!|Three?|Four'),
       ('  One.   Two.  ', 'One.|Two.'),
       ('Wait... Now. Hm… Yes', 'Wait...|Now.|Hm…|Yes'),
@@ -21992,6 +21992,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ('Il dit : « Viens ! » Elle vient.', 'Il dit : « Viens ! »|Elle vient.'),
       ('M. Dupont et Mme. Dupont. Oui !', 'M. Dupont et Mme. Dupont.|Oui !'),
       ('El Sr. García. ¿Viene? ¡Sí!', 'El Sr. García.|¿Viene?|¡Sí!'),
+      ('Eso es. Vale.', 'Eso es.|Vale.'),
+      ('Il sig. Rossi e l’avv. Bianchi. Bene.',
+       'Il sig. Rossi e l’avv. Bianchi.|Bene.'),
+      ('Pane, latte ecc. Poi basta.', 'Pane, latte ecc.|Poi basta.'),
+      ('Dhr. Jansen kwam bijv. met drs. Smit. Goed.',
+       'Dhr. Jansen kwam bijv. met drs. Smit.|Goed.'),
+      ('Kaas, brood enz. en melk. Klaar.', 'Kaas, brood enz. en melk.|Klaar.'),
+      ('I don’t. He does.', 'I don’t.|He does.'),
       ('He met “Dr. Miller.” He left.', 'He met “Dr. Miller.”|He left.'),
       ('¿Sr. García? «M. Dupont.» Sí.', '¿Sr. García?|«M. Dupont.»|Sí.'),
       ('"Really?" he asked. "Yes." She left.',
@@ -22660,7 +22668,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           csWebUIMarianConfigFile + ' ' + csWebUIMarianWeightsFile + ' ' +
           csWebUIMarianSourceSpmFile + ' ' + csWebUIMarianVocabFile);
       end;
-      Check(IsRight and (PairCount = 6), Format('translate: %d pairs, each with' +
+      Check(IsRight and (PairCount = 10), Format('translate: %d pairs, each with' +
         ' its languages and the four files the loader reads, at a pinned' +
         ' revision', [PairCount]));
     finally

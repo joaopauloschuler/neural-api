@@ -85,6 +85,58 @@
         {"repo": "Helsinki-NLP/opus-mt-es-en", "revision": "c96e2c5399ebfae4fc43d9669556b9afa74bb69d", "files": ["config.json", "pytorch_model.bin", "source.spm", "vocab.json"]}
       ],
       "defaults": {"source_language": "es", "target_language": "en"}
+    },
+    {
+      "id": "opus-mt-en-it",
+      "variant": "English to Italian",
+      "name": "OPUS-MT English to Italian",
+      "description": "Translates English text into Italian. The translation can be wrong, so check it before you use it.",
+      "recommended": false,
+      "size_bytes": 346079213,
+      "ram_bytes": 1000000000,
+      "sources": [
+        {"repo": "Helsinki-NLP/opus-mt-en-it", "revision": "be5a254d936f1a8c8da080406ca582a6615e6658", "files": ["config.json", "pytorch_model.bin", "source.spm", "vocab.json"]}
+      ],
+      "defaults": {"source_language": "en", "target_language": "it"}
+    },
+    {
+      "id": "opus-mt-it-en",
+      "variant": "Italian to English",
+      "name": "OPUS-MT Italian to English",
+      "description": "Translates Italian text into English. The translation can be wrong, so check it before you use it.",
+      "recommended": false,
+      "size_bytes": 346827600,
+      "ram_bytes": 1000000000,
+      "sources": [
+        {"repo": "Helsinki-NLP/opus-mt-it-en", "revision": "42556a0848fc726f4d27399f20b19ff6f01afe11", "files": ["config.json", "pytorch_model.bin", "source.spm", "vocab.json"]}
+      ],
+      "defaults": {"source_language": "it", "target_language": "en"}
+    },
+    {
+      "id": "opus-mt-en-nl",
+      "variant": "English to Dutch",
+      "name": "OPUS-MT English to Dutch",
+      "description": "Translates English text into Dutch. The translation can be wrong, so check it before you use it.",
+      "recommended": false,
+      "size_bytes": 318697547,
+      "ram_bytes": 950000000,
+      "sources": [
+        {"repo": "Helsinki-NLP/opus-mt-en-nl", "revision": "8aad73b34ff36c090e7fc8a2eb7e2e7cca235d31", "files": ["config.json", "pytorch_model.bin", "source.spm", "vocab.json"]}
+      ],
+      "defaults": {"source_language": "en", "target_language": "nl"}
+    },
+    {
+      "id": "opus-mt-nl-en",
+      "variant": "Dutch to English",
+      "name": "OPUS-MT Dutch to English",
+      "description": "Translates Dutch text into English. The translation can be wrong, so check it before you use it.",
+      "recommended": false,
+      "size_bytes": 318721888,
+      "ram_bytes": 950000000,
+      "sources": [
+        {"repo": "Helsinki-NLP/opus-mt-nl-en", "revision": "48af999f2c59b10c05ca6e008dcedc07677a9b15", "files": ["config.json", "pytorch_model.bin", "source.spm", "vocab.json"]}
+      ],
+      "defaults": {"source_language": "nl", "target_language": "en"}
     }
   ]
 }
