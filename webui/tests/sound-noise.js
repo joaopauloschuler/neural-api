@@ -257,6 +257,17 @@ const long = wavFile('long.wav', 590, talkAt(0.3));
     await el('result-play').click();
     await waitPlaying('result-play');
     assert.strictEqual(await textOf('play-error'), '');
+    // While the chosen file plays, a result that must be read first takes over too.
+    await page.reload();
+    await waitText(PREFIX + 'result-name', 'steady.wav');
+    await choose(talk);
+    await page.route('**/' + steadyId + '.wav*', (route) => setTimeout(() => route.continue(), 500));
+    await el('play').click();
+    await waitPlaying('play');
+    await el('result-play').click();
+    await waitPlaying('result-play');
+    await waitPaused('play');
+    await page.unroute('**/' + steadyId + '.wav*');
     await open('#home');
     await open('#sound-noise');
     await waitPaused('result-play');

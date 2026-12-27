@@ -2195,7 +2195,8 @@ task screen (`task` null, output `kind` `sound_noise`, [`POST /api/sound-noise`]
   `<audio>` play the chosen file. `onSideChange` calls `replaceSound()`. The rows' Play buttons are wired in `renderItem`.
 - After is `output.url`, decoded when a new result comes on the open screen, else at the first Play.
 - Before is the decoded sound of the choice, or of the WAV as sent when it was turned down (`level_db`), so that both sides are
-  equally loud. `original` keeps it in memory for the results made from the last file, so its strengths can be compared.
+  equally loud. `original` keeps it in memory for the results made from the last file, so its strengths can be compared,
+  until the last of them is deleted.
 - "Transcribe…" and "Set the loudness…" read the WAV with `webui.fileChoice.createResultFetch` and use
   `fileTargets.transcribe` and `webui.soundLoudnessScreen.openFile`.
 - The saved form holds the strength; the file and Before are lost at a reload.

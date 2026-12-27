@@ -100,6 +100,8 @@
 
   function playWhenRead() {
     var sound = shown;
+    // Its next tick would take the wish back.
+    choice.pausePlayer();
     webui.setAlertText(playError, '');
     setPlayWanted(true);
     readAfter(sound).then(function () {
@@ -128,6 +130,7 @@
   function onSideChange() {
     var isToPlay = isResultPlaying || isPlayWanted;
     setPlayWanted(false);
+    webui.setAlertText(playError, '');
     if (!soundToPlay()) {
       resultPlayer.pause();
     }
@@ -280,6 +283,13 @@
     return item.levelDb > 0 ? soundFile.decode(item.wav, item.audio.sampleRate) : Promise.resolve(item.audio);
   }
 
+  // The last request was refused, or its job failed or was stopped: its sound is freed.
+  function dropUnusedSound() {
+    if (sentSound && !taskScreen.isBusy() && !taskScreen.isSending()) {
+      sentSound = null;
+    }
+  }
+
   taskScreen = webui.createTaskScreen({
     screen: SCREEN_NAME,
     task: null,
@@ -313,7 +323,10 @@
         radio.checked = radio.checked || radio.value === values.strength;
       });
     },
-    validate: choice.validate,
+    validate: function () {
+      dropUnusedSound();
+      return choice.validate();
+    },
     requestBody: function (values) {
       var item = choice.chosen();
       return Promise.all([choice.requestBody(), audioAsSent(item)]).then(function (sent) {
@@ -331,6 +344,19 @@
         }
         original.outputIds.push(job.result.output.id);
         sentSound = null;
+        if (shown && shown.output.id === job.result.output.id) {
+          // A list read just before the job's end showed it already, without Before.
+          setShown(null);
+        }
+      }
+    },
+    // Before is freed with the last result made from it.
+    onDelete: function (output) {
+      if (original) {
+        original.outputIds = original.outputIds.filter(function (id) {
+          return id !== output.id;
+        });
+        original = original.outputIds.length > 0 ? original : null;
       }
     },
     formFocus: choice.formFocus,
