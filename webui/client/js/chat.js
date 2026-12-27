@@ -2423,7 +2423,10 @@
 
   // The rows of a table of the answer, the heading first, as cells to save (webui.csvFile.textCell).
   function answerTableRows(message, tablePos) {
-    var rows = Array.from(answerContent(message).querySelectorAll('table')[tablePos].rows, function (row) {
+    var table = answerContent(message).querySelectorAll('table')[tablePos];
+    // Without the mark, 10<sup>3</sup> would be saved as the number 103.
+    table.querySelectorAll('sup').forEach(function (power) { power.prepend('^'); });
+    var rows = Array.from(table.rows, function (row) {
       return Array.from(row.cells, plainText);
     });
     var bodyRows = rows.slice(1);
@@ -2440,10 +2443,11 @@
 
   // Puts the buttons after each table; inside it, which scrolls sideways, the menu would be cut off.
   function addTableActions(answerField, message) {
-    answerField.querySelectorAll('table').forEach(function (table, tablePos) {
+    answerField.querySelectorAll('table').forEach(function (table, tablePos, tables) {
       var tableActions = webui.cloneTemplate('tpl-chat-table-actions');
       var errorLine = webui.field(tableActions, 'table-error');
       tableActions.setAttribute('data-table-pos', tablePos);
+      tableActions.setAttribute('aria-label', tables.length > 1 ? 'Table ' + (tablePos + 1) + ' of ' + tables.length : 'Table');
       errorLine.before(webui.fileChoice.createUseInMenu('tpl-use-table-in', 'chat-' + message.id + '-table-' + tablePos, function (targetPrefix) {
         webui.setAlertText(errorLine, '');
         var name = answerTableName(tableActions);
@@ -2451,6 +2455,10 @@
       }, function (toggle, text) {
         webui.setAlertText(errorLine, text);
       }));
+      // Bootstrap would keep a menu that was opened, and with it the whole message list, after the list is drawn again.
+      tableActions.addEventListener('hidden.bs.dropdown', function (event) {
+        window.bootstrap.Dropdown.getInstance(event.target).dispose();
+      });
       table.after(tableActions);
     });
   }

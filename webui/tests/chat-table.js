@@ -19,6 +19,9 @@ const MIXED_CELLS = [['Code', '=Note'], ['007', '2024-01-02'], ['-5', '=1+1'], [
 const MIXED_CSV = '\uFEFF"Code","\'=Note"\r\n007,"2024-01-02"\r\n-5,"\'=1+1"\r\n"$x^2$","a\nb"\r\n"x | y",""\r\n"site","bold"\r\n';
 const HEADING_ONLY = '| Name | Price |\n| --- | --- |';
 const SMALL = '| Name | Price |\n| --- | --- |\n| Ann | 3 |';
+// The tables in the thinking part and in the code block have no buttons.
+const NESTED = '<think>\n' + SMALL + '\n</think>\n```\n' + SMALL + '\n```\n\n> | Size |\n> | --- |\n> | 10<sup>3</sup> |\n\n' +
+  '- item\n\n  | A | B |\n  | --- | --- |\n  | 1 |\n  | 2 | 3 | 4 |';
 const LONG_CELL = '| Text |\n| --- |\n| ' + 'x'.repeat(32768) + ' |';
 
 (async () => {
@@ -45,13 +48,13 @@ const LONG_CELL = '| Text |\n| --- |\n| ' + 'x'.repeat(32768) + ' |';
       context_tokens: 4096, reasoning: false, reasoning_in_prompt: false, reasoning_marks: null, attachments: [],
       attachments_incomplete: false, attachment_limits: null } }));
     await page.route('**/api/chat/load', (route) => route.fulfill({ json: { now_ms: Date.now(), loaded: true } }));
-    await page.addInitScript(([mixed, headingOnly, small, longCell]) => {
+    await page.addInitScript(([mixed, headingOnly, small, longCell, nested]) => {
       const question = (id) => ({ id, role: 'user', text: 'A table?' });
       const answer = (id, text, state = 'done') => ({ id, role: 'assistant', state, text, error: state === 'failed' ? 'It failed.' : undefined });
       window.localStorage.setItem('webui.chat.conversation.v1.tables', JSON.stringify({ id: 'tables', title: 'Costs: May 1.2', createdMs: 1e12,
         updatedMs: 1e12, messages: [question('q1'), answer('a1', 'First:\n\n' + mixed + '\n\nThen:\n\n- in a list\n\n  ' + headingOnly.replace('\n', '\n  ')),
           question('q2'), answer('a2', small, 'stopped'), question('q3'), answer('a3', small, 'failed'),
-          question('q4'), answer('a4', longCell)] }));
+          question('q4'), answer('a4', longCell), question('q5'), Object.assign(answer('a5', nested), { hasReasoning: true })] }));
       window.localStorage.setItem('webui.chat.open.v1', 'tables');
       // The test sends the pieces of the reply.
       const fetchBefore = window.fetch;
@@ -63,7 +66,7 @@ const LONG_CELL = '| Text |\n| --- |\n| ' + 'x'.repeat(32768) + ' |';
         return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
       };
       window.sendReply = (payload) => window.reply.enqueue(new TextEncoder().encode('data: ' + payload + '\n\n'));
-    }, [MIXED, HEADING_ONLY, SMALL, LONG_CELL]);
+    }, [MIXED, HEADING_ONLY, SMALL, LONG_CELL, NESTED]);
     await page.goto(new URL('#chat', process.argv[2]).href);
 
     const message = (id) => page.locator(`[data-message-id="${id}"]`);
@@ -77,15 +80,17 @@ const LONG_CELL = '| Text |\n| --- |\n| ' + 'x'.repeat(32768) + ' |';
 
     // Which answers have the buttons, each after its table.
     await message('a4').waitFor();
-    for (const [id, tableCount] of [['q1', 0], ['a1', 2], ['a2', 1], ['a3', 0], ['a4', 1]]) {
+    for (const [id, tableCount] of [['q1', 0], ['a1', 2], ['a2', 1], ['a3', 0], ['a4', 1], ['a5', 2]]) {
       assert.strictEqual(await message(id).locator('.chat-table-actions').count(), tableCount, id);
       assert.strictEqual(await message(id).locator('table + .chat-table-actions').count(), tableCount, id);
     }
     assert.strictEqual(await message('a3').locator('table').count(), 1);
     assert.deepStrictEqual((await actions('a1').locator('button:visible').allTextContents()).map((text) => text.trim()), BUTTONS);
     const ids = await page.locator('.chat-table-actions [data-bs-toggle]').evaluateAll((toggles) => toggles.map((toggle) => toggle.id));
-    assert.strictEqual(new Set(ids).size, 4);
+    assert.strictEqual(new Set(ids).size, 6);
     assert.strictEqual(await page.evaluate((list) => list.filter((id) => document.querySelectorAll('#' + id).length !== 1).length, ids), 0);
+    assert.deepStrictEqual(await page.locator('.chat-table-actions').evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label'))),
+      ['Table 1 of 2', 'Table 2 of 2', 'Table', 'Table', 'Table 1 of 2', 'Table 2 of 2']);
     console.log('answers with buttons: ok');
 
     // The saved files.
@@ -114,8 +119,10 @@ const LONG_CELL = '| Text |\n| --- |\n| ' + 'x'.repeat(32768) + ' |';
     assert.strictEqual((await saved(() => button('a1', 1, 'Save CSV').click())).file.toString('utf8'), '\uFEFF"Name","Price"\r\n');
     const headingOnly = await saved(() => button('a1', 1, 'Save as Excel').click());
     assert.deepStrictEqual([headingOnly.name, await sheetRows(headingOnly.file)], ['Costs May 1.2 table 2.xlsx', [['Name', 'Price']]]);
+    assert.strictEqual((await saved(() => button('a5', 0, 'Save CSV').click())).file.toString('utf8'), '\uFEFF"Size"\r\n"10^3"\r\n');
+    assert.strictEqual((await saved(() => button('a5', 1, 'Save CSV').click())).file.toString('utf8'), '\uFEFF"A","B"\r\n1,""\r\n2,3\r\n');
     assert.strictEqual((await saved(() => button('a2', 0, 'Save CSV').click())).name, 'Costs May 1.2.csv');
-    assert.strictEqual(downloadCount, 4, 'a second press during a save is ignored');
+    assert.strictEqual(downloadCount, 6, 'a second press during a save is ignored');
     await button('a4', 0, 'Save as Excel').click();
     await waitError('a4', 0, '32,767');
     assert.strictEqual(await button('a4', 0, 'Save as Excel').getAttribute('aria-disabled'), 'false');
@@ -198,6 +205,8 @@ const LONG_CELL = '| Text |\n| --- |\n| ' + 'x'.repeat(32768) + ' |';
           await page.screenshot({ path: path.join(process.argv[3], `chat-table-${width}-${name}.png`) });
         }
         await page.keyboard.press('Escape');
+        assert(await tableActions.locator('[data-bs-toggle]').evaluate((toggle) => toggle === document.activeElement &&
+          toggle.getAttribute('aria-expanded') === 'false' && !window.bootstrap.Dropdown.getInstance(toggle)), 'the closed menu is let go');
       }
       assert(await page.locator('#chat-scroll').evaluate((box) => box.scrollWidth <= box.clientWidth), 'fits ' + width + ' px');
     }
