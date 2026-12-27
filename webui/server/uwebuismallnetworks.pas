@@ -30,8 +30,8 @@ Coded by Claude (AI).
 //   TWebUISmallNetworkJob      an output job that trains a network with it;
 //   TWebUISmallNetworkFeature  the body rule and the submit of their routes,
 //                              and of those of Find Duplicates, Match Two
-//                              Tables, Group Rows, Totals of a Table, Find
-//                              Similar Photos and Make an Animated GIF.
+//                              Tables, Put Tables Together, Group Rows, Totals of
+//                              a Table, Find Similar Photos and Make an Animated GIF.
 
 {$mode objfpc}{$H+}
 

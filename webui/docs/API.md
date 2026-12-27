@@ -35,6 +35,7 @@ them too. The request checks every route passes are in
 - [Forecast a Column](#forecast-a-column)
 - [Find Duplicates](#find-duplicates)
 - [Match Two Tables](#match-two-tables)
+- [Put Tables Together](#put-tables-together)
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Group Rows](#group-rows)
 - [Find Unusual Rows](#find-unusual-rows)
@@ -230,7 +231,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `animated_gif`, `moving_photo`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `animated_gif`, `moving_photo`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -1004,7 +1005,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `sound_noise` (`POST /api/sound-noise`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`), `moving_photo` (`POST /api/moving-photo`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `sound_noise` (`POST /api/sound-noise`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `stack_tables` (`POST /api/stack-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`), `moving_photo` (`POST /api/moving-photo`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
 `checkpoint`.
 
 ```json
@@ -3676,6 +3677,80 @@ but among many look-alike keys a similar one can be missed; for `near` only when
 `{"now_ms", "limits"}` with the names and values of [`GET /api/find-duplicates`](#get-apifind-duplicates), except
 `min_texts`, which is 1. `max_source_cells`, `max_source_chars` and `max_body_bytes` are for both tables together, the
 others for each.
+
+## Put Tables Together
+
+Writes the rows of several tables below each other, such as one file per month. It needs no model from the Models screen.
+
+### `POST /api/stack-tables`
+
+```json
+{"columns": ["Name", "Price"], "file_column": "File", "decimal": ".",
+ "tables": [
+  {"name": "jan.csv", "decimal": ",", "columns": [{"from": 0}, {"from": 1, "numbers": true}], "rows": [["Ann", "1.234,50"]]},
+  {"name": "feb.csv", "columns": [{"from": 0}, {"from": null}], "rows": [["Bob"]]}]}
+```
+
+| Field | Holds |
+| --- | --- |
+| `columns` | The names of the result's columns, 1 to 200 characters each. The spaces around them are dropped |
+| `file_column` | The name of a first column with the name of each row's table; `null` or left out: no such column |
+| `decimal` | The decimal mark of the result, `"."` (the default) or `","` |
+| `tables` | 2 to 20 tables, in the order of their rows in the result |
+| `tables[].name` | Optional; a table without one is called "Table 3", after its place |
+| `tables[].decimal` | The decimal mark of the table, as above |
+| `tables[].columns` | One entry per column of the result. `from` is the position of its cell in the rows of this table, from 0, or `null` when the table does not have the column. `numbers` is optional |
+| `tables[].rows` | Lists of texts, exactly those that a `from` names, so that no cell gets lost. May be empty |
+
+Every cell stays as it was sent, except in a column with `numbers: true` of a table with another decimal mark than the
+result. There a cell that is a number with the mark of its table loses its thousands separators and gets the mark of the
+result: "1.234,50" becomes "1234.50". Its digits do not change. These cells stay too:
+
+- a text that is not a number, such as "n/a" or "01.02.2025";
+- a number that both marks read the same, such as "12", "007" or "555 123";
+- a network address such as "192.168.100.200". A number that looks like one, such as "1.234.100.200", also stays.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `stack_tables` titled "Put together · jan.csv and feb.csv".
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field` | another field, in the request or in a table |
+| 400 | `tables_invalid` | not 2 to 20 tables, or one that is not an object |
+| 400 | `columns_invalid` | not 1 to 50 columns, with the file column; a missing or unusable name; two names that differ only in upper and lower case, with the file column; not one entry per column in a table; an unusable `from`, or the same one twice in a table |
+| 400 | `name_invalid`, `decimal_invalid` | as in [Predict a Column](#post-apipredict-column) |
+| 400 | `rows_invalid` | a row without exactly the texts that a `from` names; a cell above 1,000 characters; not 1 to 20,000 rows, more than 500,000 cells or more than 5,000,000 characters in the result, with the file column |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `stack_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other requests of this route are being sent |
+
+A message about one table starts with "Table 3 (mar.csv): ".
+
+The job reports "Row 640 of 20,000" in `detail`, `step` and `step_count`. Stop keeps nothing. A finished job has its
+[output](#outputs) in `result.output`. Its main file is `<id>.table.json`:
+
+```json
+{"version": 1, "decimal": ".", "file_column": "File", "columns": ["File", "Name", "Price"],
+ "rows": [["jan.csv", "Ann", "1234.50"], ["feb.csv", "Bob", ""]],
+ "tables": [{"name": "jan.csv", "row_count": 1, "missing": [], "converted_count": 1},
+  {"name": "feb.csv", "row_count": 1, "missing": ["Price"], "converted_count": 0}]}
+```
+
+`missing` names the columns that the table does not have; their cells are "". `converted_count` is the number of cells
+whose text the job changed.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `decimal`, `file_column` (`null` for none), `source` (`{"kind": "upload", "name"}` of the first table) |
+| `info.row_count`, `info.column_count`, `info.table_count` | The rows and the columns of the result, with the file column; the tables |
+| `info.missing_table_count` | The tables that do not have every column |
+| `info.converted_count` | The changed cells of all tables |
+| `info.preview` | The names of the tables |
+
+### `GET /api/stack-tables`
+
+`{"now_ms", "limits": {"min_tables": 2, "max_tables": 20, "max_source_columns": 50, "max_source_rows": 20000, "max_source_cells": 500000, "max_source_chars": 5000000, "max_text_chars": 1000, "max_name_chars": 200, "max_body_bytes": 16777216}}`
+
+The limits with `source` are for the result, `max_text_chars` is for a cell.
 
 ## Label Texts from Examples
 

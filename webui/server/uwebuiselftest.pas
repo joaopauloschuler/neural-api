@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuimovingphoto, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, uwebuianimatedgif, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuistacktables, uwebuilabeltexts, uwebuisimilarphotos, uwebuianimatedgif, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPReadGif, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -34786,6 +34786,288 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // The cells that Put Tables Together converts, and those that it leaves.
+  procedure StackedCellChecks();
+  const
+    // With a decimal comma, then with a decimal point.
+    csConverted: array[0..10, 0..1] of string = (('1,5', '1.5'),
+      ('1.234,5', '1234.5'), ('-1.234.567,00', '-1234567.00'),
+      ('1.234', '1234'), ('1 234,5', '1234.5'),
+      ('1'#$C2#$A0'234,5', '1234.5'), ('+0,50', '+0.50'), (',5', '.5'),
+      ('1,5E-3', '1.5E-3'), (' 1,5 ', ' 1.5 '),
+      ('0,12345678901234567890123456789', '0.12345678901234567890123456789'));
+    csLeft: array[0..18] of string = ('', ' ', '12', '-7', '007', '1e5',
+      '555 123', '1''234', '1.5', '01.02.2025', '1.2.2025', '12.05.2025',
+      '2025-01-02', '192.168.100.200', 'A1,5', '1,5 kg', '1,234,567.8', 'n/a',
+      '1,5,5');
+  var
+    CellPos: integer;
+    Found: string;
+  begin
+    for CellPos := 0 to High(csConverted) do
+    begin
+      Found := CellWithDecimalMark(csConverted[CellPos, 0], ',', '.');
+      Check(Found = csConverted[CellPos, 1], Format('stack-tables: "%s" becomes' +
+        ' "%s": "%s"', [csConverted[CellPos, 0], csConverted[CellPos, 1], Found]));
+    end;
+    for CellPos := 0 to High(csLeft) do
+    begin
+      Found := CellWithDecimalMark(csLeft[CellPos], ',', '.');
+      Check(Found = csLeft[CellPos], Format('stack-tables: "%s" stays: "%s"',
+        [csLeft[CellPos], Found]));
+    end;
+    Check((CellWithDecimalMark('1,234.5', '.', ',') = '1234,5') and
+      (CellWithDecimalMark('1.234', '.', ',') = '1,234') and
+      (CellWithDecimalMark('192.168.100.200', '.', ',') = '192.168.100.200') and
+      (CellWithDecimalMark('1.234,5', ',', ',') = '1.234,5'),
+      'stack-tables: a point becomes a comma, and an equal mark changes nothing');
+  end;
+
+  procedure StackTablesChecks(const ClientDir: string);
+  const
+    csPath = csWebUIStackTablesPath;
+    csFirst = '{"name": "my\njan.csv", "decimal": ",", "columns": [{"from": 1},' +
+      ' {"from": 0, "numbers": true}, {"from": 2}], "rows": [["1.234,5", "Ann",' +
+      ' "1,5"], ["n/a", " Bob ", "01.02.2025"]]}';
+    csSecond = '{"name": "feb.csv", "columns": [{"from": 0, "numbers": false},' +
+      ' {"from": null}, {"from": null, "numbers": true}], "rows": [["Cy"]]}';
+    csThird = '{"decimal": ".", "columns": [{"from": null}, {"from": 0,' +
+      ' "numbers": true}, {"from": null}], "rows": []}';
+    csGood = '{"columns": [" Name ", "Price", "Code"], "file_column": "File",' +
+      ' "decimal": ".", "tables": [' + csFirst + ', ' + csSecond + ', ' +
+      csThird + ']}';
+    csTitle = 'Table 1 (my jan.csv): ';
+    csRefusals: array[0..30, 0..3] of string = (
+      ('"top": 1, "file_column"', '"file_column"', '400 unknown_field', '"top"'),
+      ('"name": "x", "file_column"', '"file_column"', '400 unknown_field',
+        '"name"'),
+      ('"decimal": ";", "tables"', '"decimal": ".", "tables"',
+        '400 decimal_invalid', ''),
+      ('"columns": []', '"columns": [" Name ", "Price", "Code"]',
+        '400 columns_invalid', '1 to 49 names beside the file column'),
+      ('" "', '" Name "', '400 columns_invalid', 'Column 1 has no name'),
+      ('5', '" Name "', '400 columns_invalid', 'Column 1 has no name'),
+      ('"a\nb"', '" Name "', '400 columns_invalid', 'line break'),
+      ('"PRICE "', '" Name "', '400 columns_invalid', 'Two columns'),
+      ('"É", "é"', '" Name ", "Price"', '400 columns_invalid', 'Two columns'),
+      ('" code"', '"File"', '400 columns_invalid', 'Two columns'),
+      ('""', '"File"', '400 columns_invalid', 'The file column has no name'),
+      ('1', '"File"', '400 columns_invalid', 'The file column has no name'),
+      ('"tables": {}, "x"', '"tables"', '400 unknown_field', '"x"'),
+      ('"tables": [' + csFirst + ']}', '"tables": [' + csFirst + ', ' + csSecond +
+        ', ' + csThird + ']}', '400 tables_invalid', '2 to 20 tables'),
+      ('"tables": null}', '"tables": [' + csFirst + ', ' + csSecond + ', ' +
+        csThird + ']}', '400 tables_invalid', '2 to 20 tables'),
+      ('[]', csSecond, '400 tables_invalid', 'Table 2: '),
+      ('"kind": 1, "name": "my\njan.csv"', '"name": "my\njan.csv"',
+        '400 unknown_field', 'Table 1: '),
+      ('"name": 1', '"name": "feb.csv"', '400 name_invalid', 'Table 2: '),
+      ('"decimal": "x"', '"decimal": ","', '400 decimal_invalid', csTitle),
+      ('[{"from": 1}]', '[{"from": 1}, {"from": 0, "numbers": true},' +
+        ' {"from": 2}]', '400 columns_invalid', csTitle),
+      ('1', '{"from": 1}', '400 columns_invalid', csTitle),
+      ('{}', '{"from": 1}', '400 columns_invalid', csTitle),
+      ('{"from": 3}', '{"from": 1}', '400 columns_invalid', csTitle +
+        'Column "Name"'),
+      ('{"from": 0.5}', '{"from": 1}', '400 columns_invalid', csTitle),
+      ('{"from": 1e999}', '{"from": 1}', '400 columns_invalid', 'too large'),
+      ('{"from": 0}', '{"from": 1}', '400 columns_invalid', 'the same "from"'),
+      ('{"from": 1, "to": 1}', '{"from": 1}', '400 columns_invalid', '"to"'),
+      ('"numbers": 1', '"numbers": true', '400 columns_invalid', csTitle),
+      ('["Cy", "lost"]', '["Cy"]', '400 rows_invalid', 'Table 2 (feb.csv): Row 1' +
+        ' must be a list of 1 texts'),
+      ('["n/a", " Bob ", 5]', '["n/a", " Bob ", "01.02.2025"]',
+        '400 rows_invalid', csTitle + 'Row 2 '),
+      ('"rows": 5', '"rows": []', '400 rows_invalid', 'Table 3: '));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Item: TJSONObject;
+    TempRoot, Body, Answer, Files, Numbers: string;
+    JobId, JobCount, RefusalPos, PollCount: integer;
+    StartTick: QWord;
+    IsRight: boolean;
+
+    // A table of RowCount equal rows of ColumnCount cells Text.
+    function TableText(RowCount, ColumnCount: integer; const Text: string;
+      const Name: string = ''): string;
+    var
+      Row: string;
+      ColumnPos: integer;
+    begin
+      Row := '["' + Text + '"' + DupeString(',"' + Text + '"', ColumnCount - 1) +
+        ']';
+      Result := '{"name": "' + Name + '", "decimal": ",", "columns": [';
+      for ColumnPos := 0 to ColumnCount - 1 do
+        Result := Result + Format('%s{"from": %d, "numbers": true}', [IfThen(
+          ColumnPos > 0, ', '), ColumnPos]);
+      Result := Result + '], "rows": [';
+      if RowCount > 0 then
+        Result := Result + Row + DupeString(',' + Row, RowCount - 1);
+      Result := Result + ']}';
+    end;
+
+    function RequestOf(ColumnCount: integer; const Tables: string;
+      const FileColumn: string = 'null'): string;
+    var
+      ColumnPos: integer;
+    begin
+      Result := '{"columns": ["c0"';
+      for ColumnPos := 1 to ColumnCount - 1 do
+        Result := Result + Format(',"c%d"', [ColumnPos]);
+      Result := Result + '], "file_column": ' + FileColumn + ', "tables": [' +
+        Tables + ']}';
+    end;
+
+    procedure CheckRefusal(const Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csPath, Request);
+      ErrorText := Server.Call('POST', csPath, Request);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(StringReplace(
+        Sentence, '"', '\"', [rfReplaceAll]), ErrorText) > 0)), 'stack-tables:' +
+        ' refused with ' + Expected + ', "' + Sentence + '": ' + Refused + ' ' +
+        Copy(ErrorText, 1, 300));
+    end;
+
+    // Item is the output of a finished run and Body its table.
+    function RunStack(const Request: string; TimeoutMs: integer = 10000): boolean;
+    begin
+      Item := nil;
+      Body := '';
+      JobId := Server.Submit(csPath, Request);
+      if (JobId > 0) and Server.WaitJob(JobId, 'done', TimeoutMs) then
+        Item := Server.OutputOfJob();
+      Result := Item <> nil;
+      Check(Result, 'stack-tables: a run ends with an output: ' + Copy(
+        Server.Reply.AsJSON, 1, 300));
+      if Result then Body := Server.Call('GET', Item.Get('url', ''), '');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-stack-tables-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'stack-tables-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIStackTablesFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_tables" : 2,' +
+        ' "max_tables" : 20, "max_source_columns" : 50, "max_source_rows" :' +
+        ' 20000, "max_source_cells" : 500000, "max_source_chars" : 5000000,' +
+        ' "max_text_chars" : 1000, "max_name_chars" : 200, "max_body_bytes" :' +
+        ' 16777216 }', Body) > 0), 'stack-tables: GET gives the limits: ' + Body);
+      // The refusals.
+      JobCount := Server.JobSystem.Jobs.Count();
+      for RefusalPos := 0 to High(csRefusals) do
+        CheckRefusal(StringReplace(csGood, csRefusals[RefusalPos, 1],
+          csRefusals[RefusalPos, 0], []), csRefusals[RefusalPos, 2],
+          csRefusals[RefusalPos, 3]);
+      Numbers := TableText(1, 1, '1');
+      CheckRefusal(RequestOf(51, Numbers + ',' + Numbers), '400 columns_invalid',
+        '1 to 50 names.');
+      CheckRefusal(RequestOf(50, Numbers + ',' + Numbers, '"File"'),
+        '400 columns_invalid', '1 to 49 names');
+      CheckRefusal(StringReplace(RequestOf(1, Numbers + ',' + Numbers), 'c0',
+        StringOfChar('x', 201), []), '400 columns_invalid', '200 characters');
+      CheckRefusal(RequestOf(1, Numbers + DupeString(',' + Numbers, 20)),
+        '400 tables_invalid', '2 to 20 tables');
+      CheckRefusal(RequestOf(1, TableText(0, 1, '') + ',' + TableText(0, 1, '')),
+        '400 rows_invalid', 'they have 0.');
+      CheckRefusal(RequestOf(1, TableText(20000, 1, '1') + ',' + Numbers),
+        '400 rows_invalid', 'they have 20,001.');
+      CheckRefusal(RequestOf(49, TableText(10204, 49, '') + ',' + TableText(1, 49,
+        ''), '"File"'), '400 rows_invalid', 'The result has 510,250 cells; the' +
+        ' limit is 500,000.');
+      CheckRefusal(RequestOf(1, Numbers + ',' + TableText(1, 1, StringOfChar('x',
+        1001))), '400 rows_invalid', 'Table 2: Row 1, column "c0": the cell is' +
+        ' longer than 1,000 characters.');
+      CheckRefusal(RequestOf(1, Numbers + ',' + TableText(5001, 1, StringOfChar(
+        'x', 1000))), '400 rows_invalid', 'The result has 5,001,001 characters;' +
+        ' the limit is 5,000,000.');
+      CheckRefusal(RequestOf(1, Numbers + ',' + TableText(19999, 1, 'x',
+        StringOfChar('n', 250)), '"File"'), '400 rows_invalid',
+        ' characters; the limit is 5,000,000.');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' + csPath +
+        ' HTTP/1.1'#13#10 + Format('Host: 127.0.0.1:%d'#13#10,
+        [Server.Handler.Options.Port]) + 'Content-Type: application/json' +
+        #13#10'Content-Length: 16777217'#13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('The tables are together larger' +
+        ' than 16 MB', Answer) > 0), 'stack-tables: a body above 16 MB is 413: ' +
+        Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'stack-tables: a refused request makes no job');
+      // A run.
+      if not RunStack(csGood) then exit;
+      Check((Server.Code = 200) and (Body = '{ "version" : 1, "decimal" : ".",' +
+        ' "file_column" : "File", "columns" : ["File", "Name", "Price", "Code"],' +
+        ' "rows" : [["my jan.csv", "Ann", "1234.5", "1,5"], ["my jan.csv",' +
+        ' " Bob ", "n/a", "01.02.2025"], ["feb.csv", "Cy", "", ""]], "tables" :' +
+        ' [{ "name" : "my jan.csv", "row_count" : 2, "missing" : [],' +
+        ' "converted_count" : 1 }, { "name" : "feb.csv", "row_count" : 1,' +
+        ' "missing" : ["Price", "Code"], "converted_count" : 0 }, { "name" :' +
+        ' "Table 3", "row_count" : 0, "missing" : ["Name", "Code"],' +
+        ' "converted_count" : 0 }] }'), 'stack-tables: the saved table: ' + Body);
+      Check((Item.Objects['settings'].AsJSON = '{ "decimal" : ".",' +
+        ' "file_column" : "File", "source" : { "kind" : "upload", "name" :' +
+        ' "my jan.csv" } }') and (Item.Objects['info'].AsJSON =
+        '{ "row_count" : 3, "column_count" : 4, "table_count" : 3,' +
+        ' "missing_table_count" : 2, "converted_count" : 1, "preview" :' +
+        ' "my jan.csv, feb.csv and Table 3" }') and (Pos('Put together · my' +
+        ' jan.csv, feb.csv', Server.JobObject.Get('title', '')) > 0),
+        'stack-tables: the settings and the info: ' + Item.AsJSON);
+      // No file column; the file column has the whole name of a file.
+      if RunStack(RequestOf(1, TableText(1, 1, '1,5') + ',' + Numbers)) then
+        Check(Pos('"file_column" : null, "columns" : ["c0"], "rows" : [["1.5"],' +
+          ' ["1"]]', Body) > 0, 'stack-tables: without a file column: ' + Body);
+      if RunStack(RequestOf(1, TableText(1, 1, '1', StringOfChar('n', 250)) + ',' +
+        Numbers, '"File"')) then
+        Check(Pos('[["' + StringOfChar('n', 250) + '", "1"], ["Table 2", "1"]]',
+          Body) > 0, 'stack-tables: a long file name is not cut: ' + Body);
+      // The most rows, then the most cells.
+      StartTick := GetTickCount64();
+      IsRight := RunStack(RequestOf(1, TableText(10000, 1, '1,5') + ',' +
+        TableText(10000, 1, '2,5')), 20000);
+      Check(IsRight and (Item.Objects['info'].Get('row_count', 0) = 20000) and
+        (Item.Objects['info'].Get('converted_count', 0) = 20000) and
+        (Pos('["1.5"], ["2.5"]', Body) > 0), 'stack-tables: 20,000 rows work');
+      IsRight := RunStack(RequestOf(50, TableText(5000, 50, '1.234,5') + ',' +
+        TableText(5000, 50, '1')), 30000);
+      StartTick := GetTickCount64() - StartTick;
+      Check(IsRight and (Item.Objects['info'].Get('converted_count', 0) = 250000)
+        and (StartTick < 30000), Format('stack-tables: 500,000 cells; both runs' +
+        ' take %d ms', [StartTick]));
+      // Stop, and the limit of one job.
+      Files := OutputFileNames(Server.Store, csWebUIStackTablesKind);
+      Server.Handler.Options.TestStepDelayMs := 100;
+      Body := RequestOf(1, TableText(100, 1, '1') + ',' + TableText(6400, 1, '1'));
+      JobId := Server.Submit(csPath, Body);
+      for PollCount := 1 to 200 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Row 128 of 6,500', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check(Pos('Row 128 of 6,500', Answer) > 0,
+        'stack-tables: the job reports its rows: ' + Answer);
+      CheckRefusal(Body, '429 stack_jobs_busy', 'Other tables');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csWebUIStackTablesKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'stack-tables: Stop leaves no file: ' + Answer);
+    finally
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // Texts of three topics for Label Texts from Examples: each has some words of
   // its topic among words that every topic uses.
   type
@@ -38070,6 +38352,8 @@ begin
     if (ClientDir <> '') and IsAsked('search-texts') then SearchTextsChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('animated-gif') then AnimatedGIFChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('table-totals') then TableTotalsChecks(ClientDir);
+    if IsAsked('stack-tables') then StackedCellChecks();
+    if (ClientDir <> '') and IsAsked('stack-tables') then StackTablesChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;
