@@ -54,6 +54,7 @@ them too. The request checks every route passes are in
 - [Synth](#synth)
 - [Sound check](#sound-check)
 - [Sound loudness](#sound-loudness)
+- [Sound mix](#sound-mix)
 - [Coder](#coder)
 - [Debug](#debug)
 
@@ -227,7 +228,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `animated_gif`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `animated_gif`, `sound_check`, `sound_loudness`, `sound_mix` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -1001,7 +1002,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
 `checkpoint`.
 
 ```json
@@ -6990,6 +6991,54 @@ file.", "This sound is too short or too quiet to measure its loudness, so it
 cannot be set.", "The server ran out of memory while setting the loudness. Choose
 a shorter sound.", "The loudness could not be set (<reason>). Choose another sound
 file, or save this one again."
+
+## Sound mix
+
+`server/uwebuisoundcheck.pas` puts music quietly behind a voice and writes a WAV
+file as long as the voice. It needs no model.
+
+### `POST /api/sound-mix`
+
+```jsonc
+{"voice": {"upload": "<id>", "name": "talk.wav", "level_db": 0},  // as in POST /api/sound-check
+ "music": {"upload": "<id>", "name": "song.wav", "level_db": 0},  // the same; another upload
+ "music_below_db": 18}                                            // required: 12, 18 or 24
+```
+
+The answer is `{"now_ms", "job"}`: a compute job of kind `sound_mix`, title
+`Voice and music · <voice name>`, details `Reading the sounds`, `Measuring the
+sounds`, `Mixing the sounds` and `Writing the sound`. A refused request leaves both
+uploads waiting; both are deleted when the job ends.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `music_below_db_invalid` | `music_below_db` is missing or not 12, 18 or 24 |
+| 400 `source_invalid` | `voice` or `music` is not an object, or both name the same upload |
+| other | the refusals of `POST /api/sound-check` for either sound; the sentence starts with "Voice: " or "Music: " |
+
+The voice keeps its level. The music gets one gain, so that its integrated loudness
+is `music_below_db` under the voice's. Longer music is cut to the voice before it is
+measured. Shorter music repeats with a crossfade of 0.5 s (at most half its length).
+The music fades in over 0.5 s and out over 2 s, each at most a quarter of the
+length. When the mix would peak over -1 dBTP, the whole mix is turned down.
+
+The output is a 16-bit WAV of 48 kHz, stereo when either sound is, with `settings`
+`{"music_below_db", "level_db", "source": {"kind": "upload", "name"}, "music":
+{"level_db", "source"}}` (`level_db` and `source` at the top are the voice's) and
+`info`:
+
+| Field | Meaning |
+| --- | --- |
+| `duration_seconds`, `sample_rate`, `channels` | Of the output |
+| `voice_loudness_lufs`, `music_loudness_lufs` | Integrated loudness in the mix before `turned_down_db`; the music's after its gain |
+| `music_fit` | `repeated`, `cut` or `whole` (as long as the voice) |
+| `turned_down_db` | How far the whole mix was turned down, 0 or more |
+| `true_peak_dbtp` | Highest peak of the output |
+
+Failures: "The voice is silent. Choose another file.", "The voice is too short or too
+quiet to measure its loudness. Choose another file.", the same two for "The music",
+"The server ran out of memory while mixing the sounds. Choose shorter sounds.", "The
+sounds could not be mixed (<reason>). Choose other sound files, or save these again."
 
 ## Subtitles into a video
 

@@ -384,12 +384,13 @@ function CheckImageSourceRequest(RequestObject: TJSONObject;
   out Width, Height: int64; out Status: integer;
   out ErrorCode, ErrorText: string; IsCheckOnly: boolean = false): boolean;
 // "name" and "upload" (an upload of Kind, not wukImage) of a request
-// into Settings.source; Upload is the taken upload (see API.md, Uploads).
+// into Settings.source; Upload is the one taken. IsCheckOnly: takes and adds nothing.
 function CheckUploadSourceRequest(RequestObject: TJSONObject;
   Uploads: TWebUIUploadStore; Kind: TWebUIUploadKind; const ActionWord,
   ButtonName: string;
   Settings: TJSONObject; out Source: TWebUISourceFile; out Upload: TWebUIUpload;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+  out Status: integer; out ErrorCode, ErrorText: string;
+  IsCheckOnly: boolean = false): boolean;
 // The two sentences of an upload of Kind that is not waiting (any more).
 function UploadNotHereText(Kind: TWebUIUploadKind): string;
 // A job title's text for Settings.source of CheckImageSourceRequest: the
@@ -2554,7 +2555,7 @@ function CheckUploadSourceRequest(RequestObject: TJSONObject;
   Uploads: TWebUIUploadStore; Kind: TWebUIUploadKind; const ActionWord,
   ButtonName: string; Settings: TJSONObject; out Source: TWebUISourceFile;
   out Upload: TWebUIUpload; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+  out ErrorCode, ErrorText: string; IsCheckOnly: boolean): boolean;
 var
   UploadNode, NameNode: TJSONData;
   SourceObject: TJSONObject;
@@ -2570,7 +2571,8 @@ begin
       [csSourceNouns[Kind], ActionWord, csUploadPaths[Kind],
       csSourceNouns[Kind], ButtonName]), Status, ErrorCode, ErrorText));
   if not TakeSourceUpload(UploadNode, Uploads, Kind, Upload, Status,
-    ErrorCode, ErrorText) then Exit(false);
+    ErrorCode, ErrorText, IsCheckOnly) then Exit(false);
+  if IsCheckOnly then Exit(true);
   Source.FileName := Upload.FileName;
   Source.IsUpload := true;
   SourceObject := TJSONObject.Create(['kind', 'upload']);

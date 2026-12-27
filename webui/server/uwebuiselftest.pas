@@ -45,7 +45,7 @@ uses
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthdsp, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
@@ -17437,6 +17437,284 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' longest sound accepted fits');
     finally
       Picture.Free;
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // POST /api/sound-mix: refusals, levels, repeats, fades, peaks and Stop.
+  procedure SoundMixChecks(const ClientDir: string);
+  const
+    csPath = '/api/sound-mix';
+    csVoiceHz = 997;
+    csMusicHz = 440;
+    csMusicBelowDb: array[0..2] of integer = (12, 18, 24);
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Output, Info: TJSONObject;
+    Mix: TSynthChannels;
+    TempRoot, Texts, Phases, VoiceId, MusicId, Body, VoiceWav, MusicWav: string;
+    JobId, MixRate, BelowPos, WindowPos, SamplePos: integer;
+    StartTick: QWord;
+    IsDone: boolean;
+    MusicDb, LowestDb, HighestDb, LargestStep, NextFactor: double;
+
+    // Wav with the samples from FirstSecond to EndSecond times Factor.
+    function WithPart(const Wav: string; SamplesPerSecond: integer; FirstSecond,
+      EndSecond, Factor: double): string;
+    var
+      Samples: PSmallInt;
+      PartPos: integer;
+    begin
+      Result := Wav;
+      UniqueString(Result);
+      Samples := PSmallInt(@Result[45]);   // SampleWav's header is 44 bytes
+      for PartPos := Round(FirstSecond * SamplesPerSecond) to
+        Round(EndSecond * SamplesPerSecond) - 1 do
+        Samples[PartPos] := Round(Samples[PartPos] * Factor);
+    end;
+
+    procedure SendBoth(const Voice, Music: string);
+    begin
+      VoiceId := Server.PostUpload(Voice, csWebUIAudioUploadsPath);
+      MusicId := Server.PostUpload(Music, csWebUIAudioUploadsPath);
+    end;
+
+    function RequestText(BelowDb: integer; const VoiceFields, MusicFields: string): string;
+    begin
+      Result := Format('{"voice": {"upload": "%s"%s}, "music": {"upload":' +
+        ' "%s"%s}, "music_below_db": %d}', [VoiceId, VoiceFields, MusicId,
+        MusicFields, BelowDb]);
+    end;
+
+    // Whether neither upload is left.
+    function AreUploadsGone(): boolean;
+    begin
+      Result := (Uploads.WaitingCount() = 0) and
+        not FileExists(Uploads.UploadsDir + VoiceId + '.wav') and
+        not FileExists(Uploads.UploadsDir + MusicId + '.wav');
+    end;
+
+    // Mixes the two WAV files; Output, Info, Texts and the samples written (Mix).
+    function MixSounds(const Voice, Music: string; BelowDb: integer;
+      const VoiceFields: string = ''; const MusicFields: string = ''): boolean;
+    begin
+      SendBoth(Voice, Music);
+      Mix := nil;
+      Info := nil;
+      Result := Server.RunJob(csPath, RequestText(BelowDb, VoiceFields, MusicFields),
+        'done', JobId, Output, Phases) and AreUploadsGone();
+      Texts := Phases;
+      if not Result then exit;
+      Info := Output.Objects['info'];
+      Texts := Output.AsJSON;
+      Mix := SynthReadWav(Server.Store.KindDir('sound_mix') +
+        Output.Get('file', ''), MixRate);
+    end;
+
+    function IsNear(const Name: string; Expected, Tolerance: double): boolean;
+    begin
+      Result := (Info <> nil) and (Info.Find(Name) is TJSONNumber) and
+        (Abs(Info.Floats[Name] - Expected) <= Tolerance);
+    end;
+
+    // The level in dBFS of the tone of Hz in Mix[Channel] over whole seconds or periods.
+    function ToneDb(Channel: integer; Hz, FirstSecond, Seconds: double): double;
+    var
+      TonePos, FirstPos, ToneCount: integer;
+      SinSum, CosSum: double;
+    begin
+      SinSum := 0;
+      CosSum := 0;
+      FirstPos := Round(FirstSecond * csSynthRate);
+      ToneCount := Round(Seconds * csSynthRate);
+      for TonePos := 0 to ToneCount - 1 do
+      begin
+        SinSum := SinSum + Mix[Channel][FirstPos + TonePos] *
+          Sin(2 * Pi * Hz * TonePos / csSynthRate);
+        CosSum := CosSum + Mix[Channel][FirstPos + TonePos] *
+          Cos(2 * Pi * Hz * TonePos / csSynthRate);
+      end;
+      Result := 10 * Log10(Sqr(2 * SinSum / ToneCount) + Sqr(2 * CosSum / ToneCount) + 1e-20);
+    end;
+
+    // How far the music's tone is below the voice's in loudness, both steady from 1 s to 2 s.
+    function DistanceDb(Channel: integer): double;
+    begin
+      Result := ToneDb(Channel, csVoiceHz, 1, 1) - ToneDb(Channel, csMusicHz, 1, 1) +
+        20 * Log10(SynthKWeightingGain(csVoiceHz) / SynthKWeightingGain(csMusicHz));
+    end;
+
+    // The error of a mix that must fail; both uploads must be gone.
+    function FailureText(const Voice, Music: string): string;
+    begin
+      SendBoth(Voice, Music);
+      Result := 'not failed';
+      if Server.RunJob(csPath, RequestText(18, '', ''), 'failed', JobId, Output,
+        Phases) and AreUploadsGone() then
+        Result := Server.JobObject.Get('error', '');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-sound-mix-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/uploads');
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    try
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUISoundMixFeature.Create(Server.Store, Uploads));
+      Server.Start('sound_mix');
+      SendBoth(SampleWav(8000, 1, 1600), SampleWav(8000, 1, 1600));
+      Texts := Server.Refusal(csPath, RequestText(15, '', '')) + ', ' +
+        Server.Refusal(csPath, StringReplace(RequestText(18, '', ''), '18', '"18"', [])) +
+        ', ' + Server.Refusal(csPath, StringReplace(RequestText(18, '', ''),
+        ', "music_below_db": 18', '', [])) + ', ' +
+        Server.Refusal(csPath, '{"voice": "' + VoiceId + '", "music": {"upload": "' +
+        MusicId + '"}, "music_below_db": 18}') + ', ' +
+        Server.Refusal(csPath, '{"voice": {"upload": "' + VoiceId +
+        '"}, "music_below_db": 18}') + ', ' + Server.Refusal(csPath,
+        StringReplace(RequestText(18, '', ''), MusicId, VoiceId, []));
+      Check(Texts = '400 music_below_db_invalid, 400 music_below_db_invalid,' +
+        ' 400 music_below_db_invalid, 400 source_invalid, 400 source_invalid,' +
+        ' 400 source_invalid', 'sound mix: refuses a distance of 15, as text or' +
+        ' missing, a voice or music that is no object and one upload for both: ' +
+        Texts);
+      Texts := Server.Refusal(csPath, RequestText(18, ', "level_db": 41', '')) +
+        ', ' + Server.Refusal(csPath, RequestText(18, '', ', "level_db": -1')) +
+        ', ' + Server.Refusal(csPath, RequestText(18, '', ', "name": 5')) + ', ' +
+        Server.Refusal(csPath, StringReplace(RequestText(18, '', ''), VoiceId,
+        'gone', [])) + ', ' + Server.Refusal(csPath, StringReplace(
+        RequestText(18, '', ''), MusicId, 'gone', []));
+      Body := Server.Call('POST', csPath, StringReplace(RequestText(18, '', ''),
+        MusicId, 'gone', []));
+      Check((Texts = '400 level_db_out_of_range, 400 level_db_out_of_range,' +
+        ' 400 name_invalid, 404 upload_unknown, 404 upload_unknown') and
+        (Pos('"Music: This sound file is no longer', Body) > 0) and
+        (Uploads.WaitingCount() = 2), 'sound mix: refuses a level_db out of range,' +
+        ' a wrong name and an unknown upload of either sound, names the sound and' +
+        ' leaves both uploads waiting: ' + Texts + ' ' + Body);
+      Uploads.Discard(VoiceId);
+      Uploads.Discard(MusicId);
+
+      VoiceWav := SampleWav(24000, 1, 24000 * 5, csVoiceHz, 6000);
+      MusicWav := SampleWav(44100, 2, 44100 * 5, csMusicHz, 12000);
+      for BelowPos := 0 to High(csMusicBelowDb) do
+      begin
+        IsDone := MixSounds(VoiceWav, MusicWav, csMusicBelowDb[BelowPos],
+          ', "name": "talk.wav"', ', "name": "song.wav"');
+        Check(IsDone and (Length(Mix) = 2) and (MixRate = 48000) and
+          (Abs(Length(Mix[0]) - 240000) <= 1) and
+          (Abs(DistanceDb(0) - csMusicBelowDb[BelowPos]) < 0.5) and
+          (Abs(DistanceDb(1) - csMusicBelowDb[BelowPos]) < 0.5) and
+          (Abs(ToneDb(0, csVoiceHz, 1, 1) - 20 * Log10(6000 / 32768)) < 0.1) and
+          IsNear('turned_down_db', 0, 0) and
+          (Abs(Info.Floats['voice_loudness_lufs'] - Info.Floats['music_loudness_lufs'] -
+          csMusicBelowDb[BelowPos]) < 0.011), Format('sound mix: a mono voice of' +
+          ' 24 kHz with stereo music of 44.1 kHz %d dB below it is stereo at 48' +
+          ' kHz, as long as the voice and with the voice at its own level: %s',
+          [csMusicBelowDb[BelowPos], Texts]));
+      end;
+      Check(IsDone and (Output.Get('kind', '') = 'sound_mix') and
+        (Output.Find('checkpoint') = nil) and
+        (Output.Objects['settings'].AsJSON = '{ "music_below_db" : 24, "level_db"' +
+        ' : 0, "source" : { "kind" : "upload", "name" : "talk.wav" }, "music" : {' +
+        ' "level_db" : 0, "source" : { "kind" : "upload", "name" : "song.wav" } } }') and
+        (Pos('talk.wav', Phases) > 0) and (Info.Get('music_fit', '') = 'whole') and
+        IsNear('duration_seconds', 5, 0) and IsNear('sample_rate', 48000, 0) and
+        IsNear('channels', 2, 0), 'sound mix: the settings hold both names and no' +
+        ' file''s place: ' + Texts + Phases);
+
+      IsDone := MixSounds(SampleWav(48000, 1, 48000 * 4, csVoiceHz, 3000),
+        SampleWav(48000, 1, 48000 * 4, csMusicHz, 3000), 12, ', "level_db": 6.0206',
+        ', "level_db": 12');
+      Check(IsDone and (Length(Mix) = 1) and (Abs(DistanceDb(0) - 12) < 0.5) and
+        (Abs(ToneDb(0, csVoiceHz, 1, 1) - 20 * Log10(6000 / 32768)) < 0.1),
+        'sound mix: level_db of the voice is undone, that of the music changes' +
+        ' nothing, and two mono sounds stay mono: ' + Texts);
+
+      // The voice speaks from 3.5 s to 4.5 s; elsewhere the music is alone. A pass of 2.5 s
+      // ends a quarter period later than it starts, so a hard join would click.
+      VoiceWav := WithPart(WithPart(SampleWav(48000, 1, 480000, csVoiceHz, 10000),
+        48000, 0, 3.5, 0), 48000, 4.5, 10, 0);
+      IsDone := MixSounds(VoiceWav, SampleWav(48000, 1, 144000, 440.1, 20000), 12);
+      LowestDb := Infinity;
+      HighestDb := NegInfinity;
+      LargestStep := 0;
+      if IsDone then
+      begin
+        NextFactor := 2 * Cos(2 * Pi * 440.1 / 48000);
+        // Windows of 10 periods, but for the voice and the fades.
+        for WindowPos := 0 to 329 do
+          if (WindowPos * 1091 + 24000 + 1091 < 168000) or
+            ((WindowPos * 1091 + 24000 > 216000) and
+            (WindowPos * 1091 + 24000 + 1091 < 384000)) then
+          begin
+            MusicDb := ToneDb(0, 440.1, (WindowPos * 1091 + 24000) / 48000, 1091 / 48000);
+            LowestDb := Min(LowestDb, MusicDb);
+            HighestDb := Max(HighestDb, MusicDb);
+            for SamplePos := WindowPos * 1091 + 24000 to WindowPos * 1091 + 24000 + 1090 do
+              LargestStep := Max(LargestStep, Abs(Mix[0][SamplePos] - NextFactor *
+                Mix[0][SamplePos - 1] + Mix[0][SamplePos - 2]));
+          end;
+      end;
+      Check(IsDone and (Info.Get('music_fit', '') = 'repeated') and
+        (Length(Mix[0]) = 480000) and (HighestDb - LowestDb < 0.3) and
+        (LowestDb > -60) and (LargestStep < 6 / 32768), Format('sound mix: music' +
+        ' of 3 s repeats behind 10 s without a gap (%.2f to %.2f dB) or a click' +
+        ' (%.1f steps of 16 bits): %s', [LowestDb, HighestDb, LargestStep * 32768,
+        Texts]));
+      Check(IsDone and (Mix[0][0] = 0) and (Mix[0][479999] = 0) and
+        (Abs(ToneDb(0, 440.1, 0.25 - 545.5 / 48000, 1091 / 48000) - HighestDb + 6.02) < 0.3) and
+        (Abs(ToneDb(0, 440.1, 9 - 545.5 / 48000, 1091 / 48000) - HighestDb + 6.02) < 0.3),
+        'sound mix: the music starts and ends at zero and is at half its height' +
+        ' after 0.25 s and 1 s before the end');
+
+      // Loud only after the voice's end: that part must not count.
+      IsDone := MixSounds(SampleWav(48000, 1, 48000 * 4, csVoiceHz, 6000),
+        WithPart(SampleWav(48000, 1, 48000 * 8, csMusicHz, 1000), 48000, 4, 8, 20), 18);
+      Check(IsDone and (Info.Get('music_fit', '') = 'cut') and
+        (Length(Mix[0]) = 192000) and (Abs(DistanceDb(0) - 18) < 0.5), 'sound mix:' +
+        ' longer music is cut to the voice, and only what is heard sets its' +
+        ' level: ' + Texts);
+
+      IsDone := MixSounds(SampleWav(48000, 2, 48000 * 4, csVoiceHz, 32767),
+        SampleWav(48000, 1, 48000 * 4, csMusicHz, 5000), 12);
+      Check(IsDone and (Length(Mix) = 2) and (Info.Floats['turned_down_db'] > 1) and
+        IsNear('true_peak_dbtp', -1, 0) and
+        (Abs(20 * Log10(SynthTruePeak(Mix)) + 1) < 0.01) and
+        (Abs(DistanceDb(1) - 12) < 0.5), 'sound mix: a mix that is too loud is' +
+        ' turned down as a whole, its peak at -1 dBTP: ' + Texts);
+
+      VoiceWav := SampleWav(48000, 1, 48000, csVoiceHz);
+      Texts := FailureText(SampleWav(48000, 1, 48000, csVoiceHz, 0), VoiceWav) + '|' +
+        FailureText(VoiceWav, SampleWav(48000, 1, 48000, csVoiceHz, 0)) + '|' +
+        FailureText(SampleWav(8000, 1, 1600), VoiceWav) + '|' +
+        FailureText(VoiceWav, SampleWav(8000, 1, 1600));
+      Check(Texts = 'The voice is silent. Choose another file.|The music is silent.' +
+        ' Choose another file.|The voice is too short or too quiet to measure its' +
+        ' loudness. Choose another file.|The music is too short or too quiet to' +
+        ' measure its loudness. Choose another file.', 'sound mix: silence and 0.2' +
+        ' seconds fail with a sentence that names the sound: ' + Texts);
+
+      Server.Handler.Options.TestStepDelayMs := 200;
+      SendBoth(VoiceWav, VoiceWav);
+      JobId := Server.Submit(csPath, RequestText(18, '', ''));
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+      until (Pos('Mixing the sounds', Body) > 0) or (GetTickCount64() - StartTick > 10000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Check(Server.WaitJob(JobId, 'cancelled', 10000) and
+        (Pos('Mixing the sounds', Body) > 0) and AreUploadsGone() and
+        (Server.Store.RemoveStaleTempFiles() = 0), 'sound mix: Stop while the' +
+        ' sounds are mixed deletes both uploads and leaves no part file');
+    finally
       Server.Free;
       Uploads.Free;
       Catalogue.Free;
@@ -37051,6 +37329,7 @@ begin
     if IsAsked('subtitles') then SubtitleTextChecks();
     if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-check') then SoundCheckChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('sound-mix') then SoundMixChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
