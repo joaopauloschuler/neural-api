@@ -7352,7 +7352,7 @@ when the job ends.
 
 | `effect` | What it does | `light` | `medium` | `strong` |
 | --- | --- | --- | --- | --- |
-| `room` | Adds the reverb of a room: its length in seconds, its energy against the sound | 0.6, 0.15 | 1.2, 0.28 | 2.5, 0.45 |
+| `room` | Adds the reverb of a room: its length in seconds, its level against the sound | 0.6, 0.15 | 1.2, 0.28 | 2.5, 0.45 |
 | `echo` | Repeats the sound: seconds between repeats, level of each against the one before, number of repeats | 0.18, 0.3, 3 | 0.28, 0.4, 4 | 0.4, 0.5, 5 |
 | `telephone` | Keeps only a band of frequencies, in Hz | 200 to 5000 | 300 to 3400 | 500 to 2500 |
 
