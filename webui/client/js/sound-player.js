@@ -1,6 +1,6 @@
 /*
- * sound-player.js -- plays a sound decoded in the page with Web Audio, for Transcribe and the sound choice
- * (webui.createSoundPlayer): the page's CSP lets no media element open a chosen file.
+ * sound-player.js -- plays a sound decoded in the page with Web Audio, for Transcribe, the sound choice and the result of
+ * Reduce Background Noise (webui.createSoundPlayer): the page's CSP lets no media element open a chosen file.
  * See docs/CLIENT.md "Sound player".
  */
 (function () {
@@ -118,7 +118,7 @@
     playButton.addEventListener('click', function () {
       if (playedSource) {
         pauseAt(position());
-      } else {
+      } else if (!config.onPlayPressed || config.onPlayPressed()) {
         play(playedFromSeconds);
       }
     });
@@ -142,6 +142,13 @@
       },
       rewind: rewind,
       position: position,
+      // makeBuffer now gives another sound of the same length: the player goes on at its position, playing or paused.
+      replaceSound: function () {
+        playedBuffer = null;
+        if (playedSource) {
+          play(position());
+        }
+      },
       // The sound is gone: its buffer is freed.
       forget: function () {
         playedBuffer = null;

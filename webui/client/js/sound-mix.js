@@ -17,7 +17,7 @@
   var resultPlayer = byId('sound-mix-result-player');
   var taskScreen = null;
   var isSendingSounds = false;    // from the start of the voice's upload to the end of the music's
-  var clipRead = null;            // {id}: the clip of Speak or Music being read, the last one asked for
+  var fetchClip = webui.fileChoice.createResultFetch();
 
   // The picker of one of the two sounds; otherSide() gives the other one.
   function createSide(side, otherSide, chooseFirstText) {
@@ -96,31 +96,16 @@
   // Opens the screen with a clip of Speak or Music as its voice or music; the other sound stays. The shown clip's
   // player is paused; errorLine, beside the pressed button, tells when the clip cannot be read.
   function openClip(side, output, fileName, player, errorLine) {
-    var ownRead = { id: output.id };
-    if (clipRead && clipRead.id === ownRead.id) {
-      return;
-    }
-    clipRead = ownRead;
-    webui.setAlertText(errorLine, '');
-    // Another clip was asked for, or the user went to another screen.
-    function isDropped() {
-      return clipRead !== ownRead || errorLine.closest('.screen').hidden;
-    }
-    webui.fileChoice.fetchFile(output.url, fileName).then(function (file) {
-      if (!isDropped()) {
-        player.pause();
+    fetchClip({
+      url: output.url,
+      name: fileName,
+      player: player,
+      errorLine: errorLine,
+      failureText: 'The clip could not be read. Try again.',
+      open: function (file) {
         webui.openScreen(SCREEN_NAME, function () {
           sides[side].takeFile(file);
         });
-      }
-    }, function (error) {
-      window.console.error('Put Music behind a Voice: the clip could not be read', error);
-      if (!isDropped()) {
-        webui.setAlertText(errorLine, 'The clip could not be read. Try again.');
-      }
-    }).finally(function () {
-      if (clipRead === ownRead) {
-        clipRead = null;
       }
     });
   }

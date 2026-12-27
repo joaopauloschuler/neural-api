@@ -4039,11 +4039,16 @@ button.transcript-cue .transcript-cue-time {
   font-weight: 500;
 }
 
-/* ---------- Check a Sound, Set the loudness, Put Music behind a Voice ---------- */
+/* ---------- Check a Sound, Set the loudness, Reduce Background Noise, Put Music behind a Voice ---------- */
 
 .sound-figures {
   margin: 0.75rem 0;
   padding-inline-start: 1.25rem;
+}
+
+.sound-noise-warning {
+  margin-bottom: 0.75rem;
+  padding: 0.5rem 0.75rem;
 }
 
 /* Its small letters are readable only at full size. */

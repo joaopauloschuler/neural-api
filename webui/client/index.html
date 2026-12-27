@@ -23,6 +23,7 @@
   <symbol id="icon-synth-music" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5v8"/><path d="M12 5v8"/><path d="M16 5v8"/><path d="M3 13h18"/></symbol>
   <symbol id="icon-synth-sound" viewBox="0 0 24 24"><path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 8v8"/><path d="M20 11v2"/></symbol>
   <symbol id="icon-sound-check" viewBox="0 0 24 24"><path d="M5 18a9 9 0 1 1 14 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1"/></symbol>
+  <symbol id="icon-sound-noise" viewBox="0 0 24 24"><path d="M3 12l1.5-6 2 13 2-15 2 14 1.5-8 1.5 4 1-2H21"/></symbol>
   <symbol id="icon-sound-mix" viewBox="0 0 24 24"><path d="M3 10v4"/><path d="M7 6v12"/><path d="M11 9v6"/><path d="M16 18V6l5-1v11"/><circle cx="14.5" cy="18" r="1.5"/><circle cx="19.5" cy="16" r="1.5"/></symbol>
   <symbol id="icon-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/></symbol>
   <symbol id="icon-datasets" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></symbol>
@@ -121,6 +122,7 @@
       <a href="#unusual-rows" data-screen-link="unusual-rows"><svg class="icon" aria-hidden="true"><use href="#icon-unusual-rows"/></svg><span>Unusual</span></a>
       <a href="#table-totals" data-screen-link="table-totals"><svg class="icon" aria-hidden="true"><use href="#icon-table-totals"/></svg><span>Totals</span></a>
       <a href="#sound-check" data-screen-link="sound-check"><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg><span>Check</span></a>
+      <a href="#sound-noise" data-screen-link="sound-noise"><svg class="icon" aria-hidden="true"><use href="#icon-sound-noise"/></svg><span>Noise</span></a>
       <a href="#sound-mix" data-screen-link="sound-mix"><svg class="icon" aria-hidden="true"><use href="#icon-sound-mix"/></svg><span>Mix</span></a>
       <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
       <a href="#checkpoints" data-screen-link="checkpoints" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
@@ -204,6 +206,7 @@
               <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="detect/video" data-task="detect" hidden><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Hide faces in video<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video sound" data-file-target="transcribe" data-task="transcribe" hidden><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Transcribe<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="sound" data-file-target="sound-check" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg> Check a Sound</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="sound" data-file-target="sound-noise" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sound-noise"/></svg> Reduce Background Noise</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="document" data-file-target="chat" data-task="chat" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Chat<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="document subtitle" data-file-target="translate" data-task="translate" hidden><svg class="icon" aria-hidden="true"><use href="#icon-translate"/></svg> Translate<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="document" data-file-target="speak" data-task="speech" hidden><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak<span class="home-file-hint" hidden> · Needs a download</span></button>
@@ -559,6 +562,16 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Check a Sound</span>
               <span class="home-tile-description">See how loud a sound file is and whether it is clipped. No download needed.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-sound-noise" href="#sound-noise" data-state="ready">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-sound-noise"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Reduce Background Noise</span>
+              <span class="home-tile-description">Make a fan, hiss or hum in a recording quieter. No download needed.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
               </span>
@@ -5496,6 +5509,120 @@
       </div>
     </section>
 
+    <!-- ============================== Reduce Background Noise ============================== -->
+    <section class="screen screen-task" id="screen-sound-noise" data-screen="sound-noise" data-screen-title="Reduce Background Noise" data-screen-state="ready" aria-labelledby="sound-noise-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="sound-noise-heading" class="screen-heading">Reduce Background Noise</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="sound-noise-form">
+            <p class="form-text mt-0 mb-2" id="sound-noise-note">For steady noise such as a fan, hiss or hum. It does not remove traffic, voices or echo. No model is needed.</p>
+            <div class="file-choice-drop mb-3" id="sound-noise-drop" data-state="empty" role="group" aria-label="Sound file">
+              <input type="file" id="sound-noise-file" accept="audio/*,video/webm,.m4a,.opus,.flac,.ogg,.webm" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-sound-noise"/></svg>
+                <p class="file-choice-text">Drop a sound file here, up to 10 minutes long.</p>
+                <button type="button" class="btn btn-outline-primary" id="sound-noise-choose" aria-describedby="sound-noise-choose-reason">Choose a sound file</button>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <span class="result-caption" id="sound-noise-choice-name"></span>
+                <span class="result-detail" id="sound-noise-choice-size"></span>
+                <div class="sound-player" id="sound-noise-player" role="group" aria-label="Player" hidden>
+                  <button type="button" class="icon-button" id="sound-noise-play" aria-label="Play" title="Play"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-play"/></svg></button>
+                  <input type="range" class="form-range" id="sound-noise-seek" min="0" step="0.1" value="0" aria-label="Position">
+                  <span class="sound-player-time" id="sound-noise-play-time"></span>
+                </div>
+                <div class="file-choice-actions">
+                  <button type="button" class="text-button" id="sound-noise-choose-other" aria-describedby="sound-noise-choose-reason">Choose another sound file</button>
+                </div>
+              </div>
+              <div class="disabled-reason" id="sound-noise-choose-reason"></div>
+            </div>
+            <fieldset class="mb-3" id="sound-noise-strength">
+              <legend class="form-label">Strength</legend>
+              <div class="form-check"><input class="form-check-input" type="radio" name="sound-noise-strength" id="sound-noise-strength-light" value="light" autocomplete="off"><label class="form-check-label" for="sound-noise-strength-light">Light (noise up to 8 dB quieter)</label></div>
+              <div class="form-check"><input class="form-check-input" type="radio" name="sound-noise-strength" id="sound-noise-strength-medium" value="medium" checked autocomplete="off"><label class="form-check-label" for="sound-noise-strength-medium">Medium (up to 14 dB)</label></div>
+              <div class="form-check"><input class="form-check-input" type="radio" name="sound-noise-strength" id="sound-noise-strength-strong" value="strong" autocomplete="off"><label class="form-check-label" for="sound-noise-strength-strong">Strong (up to 22 dB; can also change the sound you keep)</label></div>
+            </fieldset>
+            <p class="file-choice-status" id="sound-noise-send-status" role="status"></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="sound-noise-submit" data-show-in="ready failed" disabled aria-describedby="sound-noise-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-sound-noise"/></svg> Reduce the noise
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="sound-noise-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="sound-noise-submit-reason"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="sound-noise-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="sound-noise-loading-name"></span></h2>
+                <ol class="phase-log" id="sound-noise-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="sound-noise-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="sound-noise-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="sound-noise-progress-text" aria-live="polite"></span><span id="sound-noise-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Progress of reducing the noise" aria-valuemin="0" aria-valuemax="100" id="sound-noise-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="sound-noise-error" role="alert" data-show-in="failed">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="sound-noise-error-title"></strong>
+                <span id="sound-noise-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="sound-noise-result" data-show-in="ready failed">
+              <p class="empty-hint" id="sound-noise-result-empty">Your sound with less noise appears here.</p>
+              <div id="sound-noise-result-body" hidden>
+                <p class="result-caption mb-0" id="sound-noise-result-name"></p>
+                <span class="result-detail" id="sound-noise-result-detail"></span>
+                <ul class="sound-figures" id="sound-noise-result-figures"></ul>
+                <p class="alert alert-warning sound-noise-warning" id="sound-noise-warning" hidden></p>
+                <div class="btn-group mb-2" id="sound-noise-sides" role="group" aria-label="Which sound to hear" hidden>
+                  <input type="radio" class="btn-check" name="sound-noise-side" id="sound-noise-side-before" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="sound-noise-side-before">Before</label>
+                  <input type="radio" class="btn-check" name="sound-noise-side" id="sound-noise-side-after" autocomplete="off" checked><label class="btn btn-sm btn-outline-secondary" for="sound-noise-side-after">After</label>
+                </div>
+                <div class="sound-player" id="sound-noise-result-player" role="group" aria-label="Player of the result" hidden>
+                  <button type="button" class="icon-button" id="sound-noise-result-play" aria-label="Play" title="Play"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-play"/></svg></button>
+                  <input type="range" class="form-range" id="sound-noise-result-seek" min="0" step="0.1" value="0" aria-label="Position">
+                  <span class="sound-player-time" id="sound-noise-result-play-time"></span>
+                </div>
+                <p class="file-choice-status" id="sound-noise-play-status" role="status"></p>
+                <div class="form-error" id="sound-noise-play-error" role="alert"></div>
+                <p class="form-text" id="sound-noise-before-note">Before cannot be played for this result, because your file is not kept. To compare, reduce the noise of the file again.</p>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="sound-noise-download" href="#" download="sound.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save WAV</a>
+                  <button type="button" class="btn btn-outline-secondary" id="sound-noise-save-mp3" aria-describedby="sound-noise-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="sound-noise-transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Transcribe…</button>
+                  <button type="button" class="btn btn-outline-secondary" id="sound-noise-set-loudness"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Set the loudness…</button>
+                  <button type="button" class="btn btn-outline-secondary" id="sound-noise-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <div class="disabled-reason mp3-reason" id="sound-noise-mp3-reason"></div>
+                <div class="form-error mp3-error" id="sound-noise-mp3-error" role="alert"></div>
+                <div class="form-error mp3-error" id="sound-noise-next-error" role="alert"></div>
+              </div>
+            </div>
+
+            <section class="recent" id="sound-noise-recent" aria-labelledby="sound-noise-recent-heading" hidden>
+              <h2 class="recent-heading" id="sound-noise-recent-heading">Recent sounds</h2>
+              <ul class="clip-list" id="sound-noise-list">
+              </ul>
+              <p class="recent-note" id="sound-noise-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="sound-noise-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================== Put Music behind a Voice ============================== -->
     <section class="screen screen-task" id="screen-sound-mix" data-screen="sound-mix" data-screen-title="Put Music behind a Voice" data-screen-state="ready" aria-labelledby="sound-mix-heading" hidden>
       <div class="screen-wide">
@@ -8452,6 +8579,7 @@ end.</code></pre>
 <script src="js/sound-choice.js"></script>
 <script src="js/sound-check.js"></script>
 <script src="js/sound-loudness.js"></script>
+<script src="js/sound-noise.js"></script>
 <script src="js/sound-mix.js"></script>
 <script src="js/classifiers.js"></script>
 <script src="js/classifiers-hub.js"></script>

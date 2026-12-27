@@ -26,19 +26,19 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/math-text.js` | The formulas in the answers of Chat and the Coder (`webui.mathText`); see `docs/CLIENT.md` "Chat" |
 | `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js`, `client/js/sound-loudness.js`, `client/js/sound-mix.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video, Check a Sound, Set the loudness and Put Music behind a Voice share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js`, `client/js/sound-loudness.js`, `client/js/sound-noise.js`, `client/js/sound-mix.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video, Check a Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Moving 3D Photo and Classify, one picture in and one picture (or a sentence, a GIF, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat, Classify and Use in… actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/file-several.js` | The list of 2 to 20 files chosen at once and the entries of its run, for any kind of file (`webui.createFileSeveral`); see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/subtitle-cues.js` | The lines and times of a subtitle file, the server's or the user's, and the links that save it, shared by Speak, Transcribe and Translate; see `docs/CLIENT.md` "Subtitle cues" |
-| `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat, Check a Sound, Set the loudness and Put Music behind a Voice; see `docs/CLIENT.md` "Sound file" |
+| `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat, Check a Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
-| `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe, Check a Sound, Set the loudness and Put Music behind a Voice; see `docs/CLIENT.md` "Sound player" |
-| `client/js/sound-choice.js` | The sound file of Check a Sound and Set the loudness, and both of Put Music behind a Voice: the file choice with its player, the limits and their sentences; see `docs/CLIENT.md` "Sound choice" |
+| `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe, Check a Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice; see `docs/CLIENT.md` "Sound player" |
+| `client/js/sound-choice.js` | The sound file of Check a Sound, Set the loudness and Reduce Background Noise, and both of Put Music behind a Voice: the file choice with its player, the limits and their sentences; see `docs/CLIENT.md` "Sound choice" |
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-picture-change.js`, `client/js/dataset-add.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures, adding, moving or removing pictures, and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-file.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
-| `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe, Check a Sound, Set the loudness and Put Music behind a Voice; see `docs/CLIENT.md` "File choice" |
+| `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe, Check a Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures and Image edit); see `docs/CLIENT.md` "Picture choice" |
 | `client/js/image-styles.js` | The Style box and the dialog "Add a style" (`#add-style-dialog`) of the Image screen; see `docs/CLIENT.md` "Image" |
@@ -91,7 +91,7 @@ all of them are stripped now. Two cases:
   `#speak-submit-reason`, ...): keep the element, replace its content.
 
 Keep the fixed `.home-tile` elements. The Coder, Train, Models and Datasets tiles
-have no status line. The Synth Music, Synth Sound, Check a Sound and Put Music behind a Voice tiles always show “Ready”.
+have no status line. The Synth Music, Synth Sound, Check a Sound, Reduce Background Noise and Put Music behind a Voice tiles always show “Ready”.
 Sizes, speeds, file names and voice names in the examples are invented.
 
 ### State attributes
@@ -101,7 +101,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-moving-photo`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-animated-gif`, `#screen-sound-check`, `#screen-sound-loudness`, `#screen-sound-mix` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-moving-photo`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-animated-gif`, `#screen-sound-check`, `#screen-sound-loudness`, `#screen-sound-noise`, `#screen-sound-mix` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -132,7 +132,7 @@ The item id goes in the attribute named in the table.
 | `tpl-chat-attachment` | `#chat-attachments` (a card to send), a user message's `data-field="attachments"` | `data-attachment-pos` in a message |
 | `tpl-chat-table-actions` | after each `<table>` of a `done` or `stopped` answer in `#chat-messages` | `data-table-pos` (from 0) |
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
-| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list`, `#sound-loudness-list`, `#sound-mix-list` | `data-clip-id`, `data-output-id` |
+| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list`, `#sound-loudness-list`, `#sound-noise-list`, `#sound-mix-list` | `data-clip-id`, `data-output-id` |
 | `tpl-clip-comparison` | Start of `#music-result-clip` and `#synth-sound-result-clip` | none |
 | `tpl-recent-search` | Beside the heading of each recent list of a task screen | none |
 | `tpl-recent-selection`, `tpl-row-select` | The bar above each recent list and the conversation list, and the checkbox of their rows, see "Select several results" and "Several conversations" | none |
@@ -169,7 +169,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#moving-photo-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#search-texts-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#unusual-rows-submit-reason`, `#table-totals-submit-reason`, `#similar-photos-submit-reason`, `#animated-gif-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`, `#sound-mix-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#moving-photo-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#search-texts-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#unusual-rows-submit-reason`, `#table-totals-submit-reason`, `#similar-photos-submit-reason`, `#animated-gif-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`, `#sound-noise-submit-reason`, `#sound-mix-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -180,8 +180,8 @@ A disabled submit button always has a sentence in its reason element
 `#cutout-edit-reason`, `#colorize-edit-reason`, `#blur-edit-reason`, `#detect-edit-reason` and `#erase-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
 and `#classifiers-train-start-reason`, each image import dialog’s own reasons
 and each dataset row’s `data-field="delete-reason"`, "Save as MP3" of Speak,
-Music, Synth Sound, Set the loudness and Put Music behind a Voice `#speak-mp3-reason`, `#music-mp3-reason`,
-`#synth-sound-mp3-reason`, `#sound-loudness-mp3-reason` and `#sound-mix-mp3-reason`, which the rows' MP3 buttons name too).
+Music, Synth Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice `#speak-mp3-reason`, `#music-mp3-reason`,
+`#synth-sound-mp3-reason`, `#sound-loudness-mp3-reason`, `#sound-noise-mp3-reason` and `#sound-mix-mp3-reason`, which the rows' MP3 buttons name too).
 "Making the MP3…" and "Making the JPEG…" disable without a sentence: the label says it. Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
@@ -320,7 +320,7 @@ name, the tools that take it and `#home-file-cancel` "Cancel":
 | Image | "Enlarge", "Cut Out", "Colorize", "Blur Background", "Moving 3D Photo", "Find Objects", "Erase", "Describe Pictures" and, while a model on the server edits images, "Edit in Image" |
 | Several images | "Animated GIF"; the status line names the screens that take several images |
 | MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Hide faces in video", "Transcribe" |
-| Sound or WebM | "Transcribe", "Check a Sound" |
+| Sound or WebM | "Transcribe", "Check a Sound", "Reduce Background Noise" |
 | DOCX, DOCM, TXT or MD | "Chat" (a new chat with the text in the message box), "Translate", "Speak" |
 | SRT or VTT | "Translate" |
 | CSV, TSV, XLSX or XLSM | "Sort Texts", "Label Texts", "Make a Table", "Search by Meaning", "Predict a Column", "Forecast", "Find Duplicates", "Match Tables", "Group Rows", "Find Unusual Rows", "Totals of a Table" |
@@ -335,7 +335,7 @@ empty table, else in the one last used.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
 `#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-search-texts`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-group-rows`, `#home-tile-unusual-rows`, `#home-tile-table-totals`,
-`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-moving-photo`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-similar-photos`, `#home-tile-animated-gif`, `#home-tile-sound-check`, `#home-tile-sound-mix`, `#home-tile-classifiers`,
+`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-moving-photo`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-similar-photos`, `#home-tile-animated-gif`, `#home-tile-sound-check`, `#home-tile-sound-noise`, `#home-tile-sound-mix`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
 the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
@@ -376,7 +376,7 @@ uses `data-state="bundled"` for trained classifiers and folder imports.
 
 `#home-results` ("Recent results"), below the tiles, lists the 6 newest results
 of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
-Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table, Make an Animated GIF, Check a Sound, Set the loudness and Put Music behind a Voice, newest first. It is hidden while there are none. Each item is one
+Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table, Make an Animated GIF, Check a Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
 
 | Part | Shows |
@@ -431,7 +431,7 @@ the tools, with these differences:
 ## Search in the recent lists
 
 Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
-Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Moving 3D Photo, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Set the loudness, Put Music behind a Voice, Classify) has a search
+Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Moving 3D Photo, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Set the loudness, Reduce Background Noise, Put Music behind a Voice, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
 `tpl-recent-search`. The box shows when the server keeps more than 8 results, or
 while it holds text or the focus; "Kept only" does not depend on that number.
@@ -1796,7 +1796,7 @@ list are those of the other task screens.
 ## Set the loudness (`#screen-sound-loudness`)
 
 Writes one sound file again at a chosen loudness, without a model. The server part is `POST /api/sound-loudness`
-([`docs/API.md`](docs/API.md#sound-loudness)). It is opened with "Set the loudness…" on Check a Sound, from
+([`docs/API.md`](docs/API.md#sound-loudness)). It is opened with "Set the loudness…" on Check a Sound and Reduce Background Noise, from
 Activity and Results, has no navigation link or Home tile, and "Check" stays the current link. Progress, error,
 Rename, Keep and the list are those of the other task screens.
 
@@ -1814,10 +1814,35 @@ Rename, Keep and the list are those of the other task screens.
 | `#sound-loudness-download`, `-save-mp3`, `-delete` | "Save WAV" ("talk-14LUFS.wav"; takes the focus after a result), "Save as MP3" as in Speak, "Delete" |
 | `#sound-loudness-list` | "Recent sounds": Play, name, "−23.1 → −16.0 LUFS", length |
 
+## Reduce Background Noise (`#screen-sound-noise`)
+
+Makes the steady noise of one sound file quieter, without a model. The server part is `POST /api/sound-noise`
+([`docs/API.md`](docs/API.md#sound-noise)). Navigation link "Noise" after "Check"; Home tile `#home-tile-sound-noise` ("Make a
+fan, hiss or hum in a recording quieter. No download needed."). Progress, error, Rename, Keep and the list are those of the
+other task screens.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#sound-noise-note` | "For steady noise such as a fan, hiss or hum. It does not remove traffic, voices or echo. No model is needed." |
+| `#sound-noise-drop` | The file choice of Check a Sound, with its player |
+| `#sound-noise-strength` | "Strength": "Light (noise up to 8 dB quieter)", "Medium (up to 14 dB)" (default), "Strong (up to 22 dB; can also change the sound you keep)"; the choice is remembered |
+| `#sound-noise-submit`, `-submit-reason` | "Reduce the noise"; the reasons of Check a Sound |
+| `#sound-noise-progress-text` | "Listening for the noise", "Removing the noise" |
+| `#sound-noise-error` | "The noise was not reduced." and the server's sentence, for a silent file "This sound is silent, so there is no noise to remove. Choose another file." |
+| `#sound-noise-result-detail` | "Medium · 0:12 · stereo" |
+| `#sound-noise-result-figures` | "Background noise: −41.3 → −54.8 dBFS."; "silence" in place of a level that is null; without a quiet pause it starts with "Quietest moments:" |
+| `#sound-noise-warning` | A warning box above the player when the sound has no quiet pause: "This recording has no quiet pause, so parts of it may be removed too. Listen before you use it."; also spoken when the result comes |
+| `#sound-noise-sides` | "Before", "After" (default): the player goes on with the other sound at the same position, playing or paused |
+| `#sound-noise-before-note` | In place of the switch, after a reload and for the results of another file: "Before cannot be played for this result, because your file is not kept. To compare, reduce the noise of the file again." |
+| `#sound-noise-result-player` | Play or Pause and the position; a new result does not play by itself. It and the player of the chosen file pause each other. `-play-status` "Reading the sound…"; `-play-error` "The sound could not be read. Press Play to try again." |
+| `#sound-noise-download`, `-save-mp3`, `-delete` | "Save WAV" ("talk-less-noise.wav"; takes the focus after a result), "Save as MP3" as in Speak, "Delete" |
+| `#sound-noise-transcribe`, `-set-loudness`, `-next-error` | "Transcribe…" and "Set the loudness…" open that screen with the result as its file; "Transcribe is busy. …" with its reason, or "The sound could not be read. Try again." |
+| `#sound-noise-list` | "Recent sounds": Play, name, "Medium · −41.3 → −54.8 dBFS" or "Medium · no quiet pause", length |
+
 ## Put Music behind a Voice (`#screen-sound-mix`)
 
 Lays quiet music under a spoken recording, without a model. The server part is `POST /api/sound-mix`
-([`docs/API.md`](docs/API.md#sound-mix)). Navigation link "Mix" after "Check"; Home tile `#home-tile-sound-mix` ("Lay quiet
+([`docs/API.md`](docs/API.md#sound-mix)). Navigation link "Mix" after "Noise"; Home tile `#home-tile-sound-mix` ("Lay quiet
 music under a spoken recording. No download needed."). "Add music…" on Speak and "Put behind a voice…" on Music open it with
 their clip. Progress, error, Rename, Keep and the list are those of the other task screens.
 

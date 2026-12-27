@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Put Music behind a Voice, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Reduce Background Noise, Put Music behind a Voice, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -66,6 +66,7 @@ folder.
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
 - [Set the loudness](#set-the-loudness)
+- [Reduce Background Noise](#reduce-background-noise)
 - [Put Music behind a Voice](#put-music-behind-a-voice)
 - [Datasets](#datasets)
 - [Train and Classify](#classifiers)
@@ -235,7 +236,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#moving-photo/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#table-totals/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>`, `#sound-loudness/<id>` and `#sound-mix/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#moving-photo/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#table-totals/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>`, `#sound-loudness/<id>`, `#sound-noise/<id>` and `#sound-mix/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -451,7 +452,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Make an Animated GIF, Check a Sound, Set the loudness and Put Music behind a Voice screens. Element ids follow
+Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Make an Animated GIF, Check a Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -472,7 +473,7 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D
 | `fileName(output)` | The name of a saved file (`speech-<id>.wav`), its base through `webui.taskScreen.savedBase` |
 | Optional: `saveFile(output)` | Saves a result chosen in [Results](#results) in place of the output's own file (Describe Pictures: the text) |
 | Optional: `nameLineId` | The line that shows the user's name above the text or description (Speak, Music, Image, Translate); the component fills or hides it |
-| Optional: `hasMp3` | Save as MP3 (Speak, Music, Synth Sound and Set the loudness): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
+| Optional: `hasMp3` | Save as MP3 (Speak, Music, Synth Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
 | `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptNoun` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the plural of the results in the note under the list ("clips": "The server holds up to 200 clips and deletes the oldest automatically. Clips marked Keep stay (3 of at most 100)."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | Returns the values for Reuse settings. Music and Image use the checkpoint and resolved seed alongside the form values; Speak selects the checkpoint and returns the text and speed (see [Speak](#speak)). Without this function, the component uses `output.settings`. |
@@ -2184,6 +2185,21 @@ Edit or Ask in Chat, and Home and Results show the tool's icon.
 is the chosen one already; while another sound is being sent, it takes the file after that. The saved form holds the target; the file is lost at a reload.
 The result player and the player of the chosen file pause each other, and leaving the screen pauses both.
 
+## Reduce Background Noise
+
+`client/js/sound-noise.js` ([`DESIGN.md`](../DESIGN.md) "Reduce Background Noise") is the screen `#sound-noise`, on the shared
+task screen (`task` null, output `kind` `sound_noise`, [`POST /api/sound-noise`](API.md#post-apisound-noise), `hasMp3`, no
+`playerId`) with a [sound choice](#sound-choice-clientjssound-choicejs). `fileTargets['sound-noise']` takes a file from Home.
+
+- One [sound player](#sound-player-clientjssound-playerjs), `sound-noise-result`, plays both sides, because the CSP lets no
+  `<audio>` play the chosen file. `onSideChange` calls `replaceSound()`. The rows' Play buttons are wired in `renderItem`.
+- After is `output.url`, decoded when a new result comes on the open screen, else at the first Play.
+- Before is the decoded sound of the choice, or of the WAV as sent when it was turned down (`level_db`), so that both sides are
+  equally loud. `original` keeps it in memory for the results made from the last file, so its strengths can be compared.
+- "Transcribe…" and "Set the loudness…" read the WAV with `webui.fileChoice.createResultFetch` and use
+  `fileTargets.transcribe` and `webui.soundLoudnessScreen.openFile`.
+- The saved form holds the strength; the file and Before are lost at a reload.
+
 ## Put Music behind a Voice
 
 `client/js/sound-mix.js` ([`DESIGN.md`](../DESIGN.md) "Put Music behind a Voice") is the screen `#sound-mix`, on the shared
@@ -2192,7 +2208,7 @@ task screen (`task` null, output `kind` `sound_mix`, [`POST /api/sound-mix`](API
 
 - `sendSounds` uploads the voice, then the music, because the server receives one sound at a time. Both choices are locked until
   both are sent. When the music's upload fails, the voice's is deleted.
-- `webui.soundMixScreen.openClip(side, output, fileName, player, errorLine)` reads a clip of Speak (`side` `voice`) or Music
+- `webui.soundMixScreen.openClip(side, output, fileName, player, errorLine)` reads (`webui.fileChoice.createResultFetch`) a clip of Speak (`side` `voice`) or Music
   (`music`), pauses its player and opens the screen with it; the other sound stays. The clip is dropped when the user went to
   another screen or asked for another clip meanwhile.
 - The saved form holds the level of the music; the files are lost at a reload.
@@ -2505,7 +2521,7 @@ kept from the browser); the file choice's CSS classes for the drop area; `webui.
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
-the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe, Check a Sound, Set the loudness and Put Music behind a Voice. The
+the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe, Check a Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice. The
 kind of file comes in through `config`.
 
 `webui.createFileChoice(config)` runs a drop area with the ids
@@ -2550,7 +2566,10 @@ focus. `sourceBody()` resolves `{output: {kind, id}}` (a `secondUpload` is still
 waiting with `words.waitSent`, a new choice ignored meanwhile) and resolves
 `{upload, name}` (`name` only when the file name is one the server takes for
 display). The shared CSS classes are `file-choice-drop`, `-empty`, `-icon`,
-`-text`, `-chosen`, `-actions` and `-status`. `webui.fileChoice.fetchFile(url, name)`
+`-text`, `-chosen`, `-actions` and `-status`. `webui.fileChoice.createResultFetch()` gives
+`fetchFor({url, name, player, errorLine, failureText, open(file), target})` for buttons that open another screen with a result: a
+second press reads nothing, and the file is dropped when the user has left the screen or asked for another one.
+`webui.fileChoice.fetchFile(url, name)`
 resolves a file of the server as a `File` for `choose(file, serial)`. `webui.fileChoice.wireFileDrop(screen, dropArea, isAccepting, onDrop, onRefusedDrop)` is the
 drag highlight (`data-drop-over`) and drop handler for file choices and the
 image import dialogs on Datasets.
@@ -2811,18 +2830,20 @@ Loaded after `sound-file.js`, before `transcribe.js`.
 
 ## Sound player (`client/js/sound-player.js`)
 
-Loaded after `sound-file.js`, before `transcribe.js` and `sound-choice.js`.
-`webui.createSoundPlayer({prefix, seconds(), makeBuffer(audioContext), onRender(isPlaying)})` runs the
+Loaded after `sound-file.js`, before `transcribe.js`, `sound-choice.js` and `sound-noise.js`.
+`webui.createSoundPlayer({prefix, seconds(), makeBuffer(audioContext), onRender(isPlaying), onPlayPressed()})` runs the
 elements `<prefix>-player`, `-play`, `-seek` and `-play-time` of a sound decoded in the page. It plays with
 Web Audio, because the CSP allows no `blob:` media. `seconds()` is 0 while there is no sound, which hides the
-player; `makeBuffer` gives the `AudioBuffer` at the first Play; `onRender` is optional. The `AudioContext` is
+player; `makeBuffer` gives the `AudioBuffer` at the first Play; `onRender` is optional, and so is
+`onPlayPressed`, which returns false when the screen starts the player itself later (the sound is still being read). The `AudioContext` is
 made at the first Play and suspended while nothing plays.
-It returns `render()`, `play(seconds, onRefused)`, `pause()`, `rewind()`, `position()` and `forget()` (the
-sound is gone: frees the buffer).
+It returns `render()`, `play(seconds, onRefused)`, `pause()`, `rewind()`, `position()`,
+`replaceSound()` (`makeBuffer` now gives another sound of the same length: the player goes on at its position) and `forget()`
+(the sound is gone: frees the buffer).
 
 ## Sound choice (`client/js/sound-choice.js`)
 
-Loaded after `file-choice.js` and `sound-player.js`, before `sound-check.js`, `sound-loudness.js` and `sound-mix.js`.
+Loaded after `file-choice.js` and `sound-player.js`, before `sound-check.js`, `sound-loudness.js`, `sound-noise.js` and `sound-mix.js`.
 `webui.createSoundChoice({screen, onChange(), onPlayerRender(isPlaying)})` is a [file choice](#file-choice-clientjsfile-choicejs)
 (prefix `screen`, `uploadPath` `/api/uploads/audio`, no paste) with the [sound player](#sound-player-clientjssound-playerjs) of
 the chosen file; `onPlayerRender` is optional. It returns the functions of the file choice and `validate()` (the
