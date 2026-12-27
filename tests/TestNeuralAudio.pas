@@ -107,6 +107,10 @@ type
     procedure TestNoiseReducerSpeechLikeSound;
     // A fade at both ends does not hide the noise.
     procedure TestNoiseReducerFades;
+    // The dips between even syllables are not taken for the noise, nor for a pause.
+    procedure TestNoiseReducerDipsAreNoPause;
+    // The level after is measured also when it falls under that of digital silence.
+    procedure TestNoiseReducerVeryQuietNoise;
     // Digital silence is not noise; a sound without a pause says so.
     procedure TestNoiseReducerSilenceAndNoPause;
   end;
@@ -392,6 +396,58 @@ begin
     // A pause from 9.3 s to 9.9 s.
     AssertTrue('noise in a pause falls', PowerDb(Test.Output[0], nil,
       Round(9.4 * csRate), Round(9.8 * csRate)) < -52);
+  finally
+    Test.Free;
+  end;
+end;
+
+procedure TTestNeuralAudio.TestNoiseReducerDipsAreNoPause;
+const
+  csRate = 16000;
+  csSamples = 20 * csRate;
+var
+  Test: TTestNoisySound;
+  SamplePos: integer;
+  HasPauses: boolean;
+  Time: double;
+begin
+  for HasPauses := false to true do
+  begin
+    Test := TTestNoisySound.Create(csRate, 1, csSamples);
+    try
+      // Four syllables a second with dips of 12 dB; a pause of 0.5 s every 5 s.
+      for SamplePos := 0 to csSamples - 1 do
+      begin
+        Time := SamplePos / csRate;
+        if not HasPauses or (Frac(Time / 5) >= 0.1) then
+          Test.Sound[0].FData[SamplePos] := 0.3 * Sin(2 * Pi * 440 * Time) *
+            (0.25 + 0.75 * Sqr(Sin(4 * Pi * Time)));
+      end;
+      AddWhiteNoise(Test.Sound[0], 0.01, 9);
+      Test.Reducer.Listen(csSamples);
+      AssertEquals('a clear pause', HasPauses, Test.Reducer.HasQuietPart);
+      if HasPauses then
+        AssertEquals('the noise of the pauses', -40, Test.Reducer.NoiseBeforeDb, 0.5);
+    finally
+      Test.Free;
+    end;
+  end;
+end;
+
+procedure TTestNeuralAudio.TestNoiseReducerVeryQuietNoise;
+const
+  csRate = 16000;
+var
+  Test: TTestNoisySound;
+begin
+  Test := TTestNoisySound.Create(csRate, 1, 4 * csRate);
+  try
+    AddWhiteNoise(Test.Sound[0], 0.0001, 10);
+    Test.Reducer.Listen(4 * csRate);
+    Test.Reducer.Reduce(nrsStrong);
+    AssertEquals('noise before', -80, Test.Reducer.NoiseBeforeDb, 0.5);
+    AssertEquals('noise after', PowerDb(Test.Output[0], nil, 0, 4 * csRate),
+      Test.Reducer.NoiseAfterDb, 1);
   finally
     Test.Free;
   end;

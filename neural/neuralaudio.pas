@@ -352,7 +352,9 @@ type
     procedure ReadBlock(FirstSample, SampleCount: integer);
     // FBlock's whole segments, the first of them FirstSegment of the sound.
     procedure AddSegmentSums(var Sums: TSegmentSums; FirstSegment: integer);
-    // Power, without its mean, of the 8 segments around STFT frame FramePos; 0: digital silence in it.
+    // Whether one of the 8 segments around STFT frame FramePos is digital silence.
+    function HasSilenceAround(const Sums: TSegmentSums; FramePos: integer): boolean;
+    // Power, without its mean, of these 8 segments.
     function LevelAround(const Sums: TSegmentSums; FramePos: integer): double;
     function NoiseDb(const Sums: TSegmentSums): double;
     procedure FindNoiseFrames(const Sums: TSegmentSums);
@@ -2345,15 +2347,15 @@ begin
     end;
 end;
 
-function TNNetSteadyNoiseReducer.LevelAround(const Sums: TSegmentSums;
-  FramePos: integer): double;
+function TNNetSteadyNoiseReducer.HasSilenceAround(const Sums: TSegmentSums;
+  FramePos: integer): boolean;
 const
   csDigitalSilencePower = 1e-9;   // -90 dBFS
 var
   ChannelPos, SegmentPos: integer;
-  TotalSum, TotalSumSqr, SegmentPower: double;
+  SegmentPower: double;
 begin
-  Result := 0;
+  Result := false;
   for SegmentPos := FramePos - csNoiseLevelSegments div 2 to
     FramePos + csNoiseLevelSegments div 2 - 1 do
   begin
@@ -2361,8 +2363,17 @@ begin
     for ChannelPos := 0 to FChannelCount - 1 do
       with Sums[ChannelPos][SegmentPos] do
         SegmentPower := SegmentPower + SumSqr / FHopLength - Sqr(Sum / FHopLength);
-    if SegmentPower < csDigitalSilencePower * FChannelCount then Exit(0);
+    if SegmentPower < csDigitalSilencePower * FChannelCount then Exit(true);
   end;
+end;
+
+function TNNetSteadyNoiseReducer.LevelAround(const Sums: TSegmentSums;
+  FramePos: integer): double;
+var
+  ChannelPos, SegmentPos: integer;
+  TotalSum, TotalSumSqr: double;
+begin
+  Result := 0;
   for ChannelPos := 0 to FChannelCount - 1 do
   begin
     TotalSum := 0;
@@ -2381,22 +2392,38 @@ end;
 
 procedure TNNetSteadyNoiseReducer.FindNoiseFrames(const Sums: TSegmentSums);
 const
-  // The noise lies within 1 dB of the quiet level: the level most common among the quietest
-  // 15% (a fade is quieter), or, when none is common, the one 2% of the moments stay under.
-  // Without pauses more than 2% would take quiet speech for noise.
+  // The noise lies within 1 dB of the quietest level that 4% of the moments hold steadily (fades
+  // and dips between syllables do not), or, without one in the quietest 15%, of the 2% level.
   csQuietFraction = 0.02;
-  csCommonLevelFraction = 0.15;
-  csCommonFraction = 0.08;
+  csSteadyFraction = 0.04;
+  csSearchedFraction = 0.15;
   csNoiseRange = 1.2589;
-  // A clear pause: at least 4% of the moments are noise and 5% are 6 dB louder.
-  csPauseFraction = 0.04;
+  // A clear pause: a steady quiet level, and 5% of the moments are 6 dB louder.
   csLoudFraction = 0.95;
   csClearlyLouder = 4;
+  // A steady moment has the same level this many segments before and after.
+  csSteadyReach = csNoiseLevelSegments div 2;
 var
   Levels: TNeuralFloatDynArr;
-  Frames, Order: array of integer;
-  FramePos, LevelPos, LevelCount, NoiseCount, QuietPos, RangeEnd, CommonCount: integer;
+  // SteadyBefore[N]: the steady ones of the N quietest moments.
+  Frames, Order, SteadyBefore: array of integer;
+  FramePos, LevelPos, LevelCount, NoiseCount, RangeEnd,
+    SteadyCount, BestSteadyCount: integer;
   Level, QuietLevel: double;
+  HasSteadyLevel: boolean;
+
+  function IsSteady(MomentPos: integer): boolean;
+  begin
+    Result := (MomentPos >= csSteadyReach) and
+      (MomentPos + csSteadyReach < LevelCount) and
+      (Frames[MomentPos + csSteadyReach] - Frames[MomentPos - csSteadyReach] =
+      2 * csSteadyReach) and
+      (Max(Levels[MomentPos - csSteadyReach], Levels[MomentPos + csSteadyReach]) <=
+      Levels[MomentPos] * csNoiseRange) and
+      (Min(Levels[MomentPos - csSteadyReach], Levels[MomentPos + csSteadyReach]) >=
+      Levels[MomentPos] / csNoiseRange);
+  end;
+
 begin
   SetLength(Levels, FSegmentCount);
   SetLength(Frames, FSegmentCount);
@@ -2404,9 +2431,8 @@ begin
   for FramePos := csNoiseLevelSegments div 2 to
     FSegmentCount - csNoiseLevelSegments div 2 do
   begin
-    Level := LevelAround(Sums, FramePos);
-    if Level <= 0 then continue;
-    Levels[LevelCount] := Level;
+    if HasSilenceAround(Sums, FramePos) then continue;
+    Levels[LevelCount] := LevelAround(Sums, FramePos);
     Frames[LevelCount] := FramePos;
     Inc(LevelCount);
   end;
@@ -2416,20 +2442,29 @@ begin
   SetLength(Order, LevelCount);
   for LevelPos := 0 to LevelCount - 1 do Order[LevelPos] := LevelPos;
   QuickSortOrderByDist(Order, Levels, 0, LevelCount - 1);
-  QuietPos := Trunc(csQuietFraction * LevelCount);
-  CommonCount := Ceil(csCommonFraction * LevelCount) - 1;
+  SetLength(SteadyBefore, LevelCount + 1);
+  SteadyBefore[0] := 0;
+  for LevelPos := 0 to LevelCount - 1 do
+    SteadyBefore[LevelPos + 1] := SteadyBefore[LevelPos] +
+      Ord(IsSteady(Order[LevelPos]));
+  QuietLevel := Levels[Order[Trunc(csQuietFraction * LevelCount)]];
+  HasSteadyLevel := false;
+  BestSteadyCount := Ceil(csSteadyFraction * LevelCount) - 1;
   RangeEnd := 0;
-  for LevelPos := QuietPos to Trunc(csCommonLevelFraction * LevelCount) do
+  for LevelPos := 0 to Trunc(csSearchedFraction * LevelCount) do
   begin
-    while (RangeEnd < LevelCount) and (Levels[Order[RangeEnd]] <=
-      Levels[Order[LevelPos]] * csNoiseRange) do Inc(RangeEnd);
-    if RangeEnd - LevelPos > CommonCount then
+    Level := Levels[Order[LevelPos]];
+    if HasSteadyLevel and (Level > QuietLevel * csNoiseRange) then break;
+    while (RangeEnd < LevelCount) and
+      (Levels[Order[RangeEnd]] <= Level * csNoiseRange) do Inc(RangeEnd);
+    SteadyCount := SteadyBefore[RangeEnd] - SteadyBefore[LevelPos];
+    if SteadyCount > BestSteadyCount then
     begin
-      CommonCount := RangeEnd - LevelPos;
-      QuietPos := LevelPos;
+      BestSteadyCount := SteadyCount;
+      QuietLevel := Level;
+      HasSteadyLevel := true;
     end;
   end;
-  QuietLevel := Levels[Order[QuietPos]];
   SetLength(FNoiseFrames, LevelCount);
   NoiseCount := 0;
   for LevelPos := 0 to LevelCount - 1 do
@@ -2440,7 +2475,7 @@ begin
       Inc(NoiseCount);
     end;
   SetLength(FNoiseFrames, NoiseCount);
-  FHasQuietPart := (NoiseCount >= csPauseFraction * LevelCount) and
+  FHasQuietPart := HasSteadyLevel and
     (Levels[Order[Trunc(csLoudFraction * LevelCount)]] >=
     csClearlyLouder * QuietLevel);
 end;
