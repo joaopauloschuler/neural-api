@@ -1957,9 +1957,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
-- [ ] Hugging Face dataset download (`webui/server/uwebuihubdatasets.pas`): one picture that is missing or above 4 MB, or an
-      outage of about 30 s, ends the job, and `Execute` then deletes every picture saved so far. Skip and count such
-      pictures (`SaveRow`), wait longer (`TWebUIHubDatasetClient.Get`), and offer to keep the saved ones. Read in the code.
+- [ ] Hugging Face dataset download (`webui/server/uwebuihubdatasets.pas`): when a job fails or the user stops it, `Execute`
+      deletes every picture saved so far. Offer to keep the saved ones.
 - [ ] Table screens: a column in which every cell looks like 192.168.100.200 is suggested as Number when the decimal mark is
       the comma (`describeColumn`, `webui/client/js/csv-table.js`); the user can choose Category.
 - [ ] Word files (`webui/client/js/docx-file.js`): symbols stored as `w:sym`, such as the arrow Word makes from `-->`, are left
@@ -2241,6 +2240,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Transcribe and other screens with several files: when the server refuses the first file of a run, its upload seems
       to stay on the server and the next press sends it again (`webui/client/js/file-several.js`). Read in the code.
 - [ ] Transcribe: the disabled Play button looks almost like the enabled one during a recording.
+- [ ] Put Tables Together (`webui/client/js/stack-tables.js`): a file that writes its own dates in two orders, or has a cell such as
+      "about 2020" among them, gives no warning about dates; the columns of the result cannot be moved.
 - [ ] Totals of a Table: `Mar-25` is always read as March 2025, without a question; it can mean 25 March
       (`dateReadingsOf`, `webui/client/js/csv-table.js`).
 - [ ] Put Music behind a Voice: music whose silent start is longer than the voice is refused as "silent"
@@ -2249,6 +2250,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       before the slide-in ends, and its count of hidden links is already true before the page rearranges.
 - [ ] `webui/tests/match-tables.js` fails, and `label-texts.js` now and then, at the check of the marked link in the
       header: right after the screen opens, the visible link is still "Home".
+- [ ] `--selftest=sound-mix` fails now and then: `SoundMixChecks` (`webui/server/uwebuiselftest.pas`) puts the text `"18"`
+      in place of the first 18 of the request, which can be inside the random id of an upload.
 
 ### Features to add in `webui/`
 

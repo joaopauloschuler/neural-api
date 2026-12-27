@@ -1,5 +1,5 @@
 /*
- * sound-choice.js -- the sound file of Check a Sound and Set the loudness, and both of Put Music behind a Voice: a file
+ * sound-choice.js -- the sound file of Check a Sound, Set the loudness and Reduce Background Noise, and both of Put Music behind a Voice: a file
  * choice (file-choice.js) with a player (sound-player.js). The file is decoded at its own rate and written as a 16-bit WAV when it is chosen (sound-file.js),
  * and sent with POST /api/uploads/audio.
  * See docs/CLIENT.md "Sound choice".

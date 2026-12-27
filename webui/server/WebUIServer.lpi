@@ -118,7 +118,7 @@
         <PackageName Value="multithreadprocslaz"/>
       </Item1>
     </RequiredPackages>
-    <Units Count="38">
+    <Units Count="41">
       <Unit0>
         <Filename Value="WebUIServer.lpr"/>
         <IsPartOfProject Value="True"/>
@@ -279,6 +279,10 @@
         <Filename Value="uwebuimovingphoto.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit39>
+      <Unit40>
+        <Filename Value="uwebuistacktables.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit40>
     </Units>
   </ProjectOptions>
   <CompilerOptions>

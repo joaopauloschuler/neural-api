@@ -3,7 +3,7 @@
  * decimal mark of the whole file, what each column looks like, and its dates. Used by Predict a Column, Forecast a
  * Column, typed-table.js and table-file.js; Sort Texts and Make a Table from Texts use its fileCellMaker and uniqueName, Find Duplicates
  * its fileCellMaker and its parts of a row, Label Texts from Examples its cells, uniqueName and addCell, Group Rows and Find
- * Unusual Rows its addCell, Totals of a Table its dates and cells. See docs/CLIENT.md "CSV tables".
+ * Unusual Rows its addCell, Totals of a Table its dates and cells, Put Tables Together all but its typed columns. See docs/CLIENT.md "CSV tables".
  */
 (function () {
   'use strict';
@@ -586,8 +586,9 @@
     return ordered.some(function (dates) { return dates.order !== ordered[0].order; }) ? null : ordered[0] || read[0];
   }
 
-  // Every way to read all filled cells as dates, for a column that the user calls dates: [{hasMonth, hasDay, keyAt(rowPos, by)}],
-  // the day (2025-03-04), month (2025-03) or year (2025) as written, whatever its time zone; '' for an empty cell.
+  // Every way to read all filled cells as dates, for a column that the user calls dates: [{order, such as 'day-month-year' or
+  // 'monthName-year', hasMonth, hasDay, keyAt(rowPos, by)}], the day (2025-03-04), month (2025-03) or year (2025) as written,
+  // whatever its time zone; '' for an empty cell.
   function dateReadingsOf(cells) {
     return DATE_FORMATS.map(function (format) {
       var read = readDates(cells, format);
@@ -597,6 +598,7 @@
       }
       var days = new Map(read.known.map(function (row) { return [row.rowPos, row.day]; }));
       return {
+        order: format.parts.join('-'),
         hasMonth: format.parts.length > 1,
         hasDay: format.hasDay,
         keyAt: function (rowPos, by) { return (days.get(rowPos) || '').slice(0, { day: 10, month: 7, year: 4 }[by]); }
@@ -715,8 +717,8 @@
   }
 
   webui.csvTable = { create: create, isNumber: isNumber, numberOf: numberOf, csvField: csvField, fileCell: fileCell,
-    fileCellMaker: fileCellMaker, uniqueName: uniqueName,
-    decimalOf: decimalOf, describeColumn: describeColumn, datesOf: datesOf, dateReadingsOf: dateReadingsOf,
+    fileCellMaker: fileCellMaker, uniqueName: uniqueName, repairedNames: repairedNames,
+    decimalOf: decimalOf, decimalNote: decimalNote, describeColumn: describeColumn, datesOf: datesOf, dateReadingsOf: dateReadingsOf,
     readCsv: readCsv, wireFileInput: wireFileInput, fileNote: fileNote, renderDecimal: renderDecimal, amountText: amountText, addCell: addCell,
     newElement: newElement, alikePercent: alikePercent, alikeText: alikeText, otherCellsText: otherCellsText,
     createTick: createTick };

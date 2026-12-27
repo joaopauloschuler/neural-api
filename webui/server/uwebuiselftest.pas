@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuimovingphoto, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, uwebuianimatedgif, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuistacktables, uwebuilabeltexts, uwebuisimilarphotos, uwebuianimatedgif, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPReadGif, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -688,7 +688,9 @@ begin
   Result := 0;
   if Dataset = 'hubdata/sorted' then Result := 150
   else if Split = 'test' then Result := 1
-  else if Dataset = 'hubdata/slow' then Result := 10
+  else if (Split = 'train') and IsStringInList(Dataset, ['hubdata/slow',
+    'hubdata/broken', 'hubdata/outage', 'hubdata/outage-alone',
+    'hubdata/outage-broken', 'hubdata/down', 'hubdata/gone']) then Result := 10
   else if (Dataset = 'hubdata/replacements') and (Category = 0) then Result := 4
   else if Split = 'train' then Result := 3 - Category;
 end;
@@ -826,6 +828,17 @@ begin
       ((Pos('/train/c0-2/', Route) > 0) or
       ((Pos('/train/c1-1/', Route) > 0) and (Query.Values['Signature'] = 'x'))) then
       Code := 403
+    else if Pos('/hubdata/unreadable/', Route) > 0 then Result := 'invalid picture'
+    else if (Pos('/hubdata/broken/', Route) > 0) and
+      (Pos('/train/c0-0/', Route) > 0) then Code := 404
+    else if (Pos('/hubdata/broken/', Route) > 0) and (Pos('/train/c1-1/', Route) > 0) then
+      Code := 410
+    else if (Pos('/hubdata/broken/', Route) > 0) and (Pos('/c0-2/', Route) > 0) then
+      Result := StringOfChar('x', 4 * 1024 * 1024 + 1)
+    else if ((Pos('/hubdata/broken/', Route) > 0) and (Pos('/c1-3/', Route) > 0)) or
+      ((Pos('/hubdata/outage-broken/', Route) > 0) and (Pos('/c0-2/', Route) > 0)) or
+      (Pos('/hubdata/down/', Route) > 0) then Code := 500
+    else if Pos('/hubdata/gone/', Route) > 0 then Code := 404
     else if (Pos('/hubdata/wide/', Route) > 0) and (Pos('/train/', Route) > 0) then
       Result := SampleJpeg(1301, 11, Ord(Pos('/c1-', Route) > 0))
     // The two red pictures differ in shape so the test can check their order.
@@ -1096,6 +1109,7 @@ procedure TFakeHubThread.ServerRequest(Sender: TObject;
 var
   Body, Path, Revision, ErrorCode, Location: string;
   Code, BatchSize, AnswerPos: integer;
+  IsPatientTest: boolean;
 begin
   Path := ARequest.URI;
   if Pos('?', Path) > 0 then Path := Copy(Path, 1, Pos('?', Path) - 1);
@@ -1154,6 +1168,20 @@ begin
       Body := StringReplace(Body, 'Signature=x', 'Signature=fresh', [rfReplaceAll]);
     if (Pos('/hubdata/colours/', Path) > 0) and (Pos('/train/c0-0/', Path) > 0)
       and (SlowGate.WaitFor(5000) <> wrSignaled) then Code := 408;
+    // Rows 1 to 5 fail the 5 requests of the first try and 4 more; a page and a
+    // picture of hubdata/patient fail 8.
+    if (Pos('/hubdata/outage', Path) > 0) and (Pos('/train/', Path) > 0) and
+      ((Pos('/c1-1/', Path) > 0) or (Pos('/c0-2/', Path) > 0) or
+      (Pos('/c1-3/', Path) > 0) or (Pos('/c0-4/', Path) > 0) or
+      (Pos('/c1-5/', Path) > 0)) and (ServedCount(ARequest.URI) <= 9) then Code := 500;
+    IsPatientTest := (ServedCount(ARequest.URI) <= 8) and
+      ((Pos('/hubdata/patient/', Path) > 0) and (Pos('/train/c0-0/', Path) > 0) or
+      (Path = csFakeViewerPrefix + 'rows') and
+      (ARequest.QueryFields.Values['dataset'] = 'hubdata/patient') and
+      (ARequest.QueryFields.Values['split'] = 'train') and
+      (ARequest.QueryFields.Values['length'] = '100'));
+    if IsPatientTest then
+      if Path = csFakeViewerPrefix + 'rows' then Code := 500 else Code := 429;
     BatchSize := 0;
     if Pos('/hubdata/busy/', Path) > 0 then BatchSize := 4
     else if Pos('/hubdata/wide/', Path) > 0 then BatchSize := 5;
@@ -1170,6 +1198,8 @@ begin
       end;
       InterlockedDecrement(FWaitingPictures);
     end
+    else if (Code >= 500) or IsPatientTest then
+      AResponse.SetCustomHeader('Retry-After', '0')
     else if Code = 429 then AResponse.SetCustomHeader('Retry-After', '30');
     AResponse.Code := Code;
     if Revision <> '' then AResponse.SetCustomHeader('x-revision', Revision);
@@ -17722,6 +17752,170 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // POST /api/sound-noise: refusals, figures, the WAV written, silence and Stop.
+  procedure SoundNoiseChecks(const ClientDir: string);
+  const
+    csPath = '/api/sound-noise';
+    csRate = 24000;
+    csSamples = 6 * csRate + 123;
+    csToneHz = 997;
+    csStrengthFallDb: array[TNNetNoiseReductionStrength] of double = (8, 14, 22);
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Output, Info: TJSONObject;
+    Reduced: TSynthChannels;
+    TempRoot, Texts, Phases, UploadId, Body, NoisyWav: string;
+    JobId, ReducedRate: integer;
+    StartTick: QWord;
+    IsDone: boolean;
+    Strength: TNNetNoiseReductionStrength;
+
+    // Stereo: a tone in every even second (left only), noise of -40 dBFS in both channels.
+    function NoisyTone(): string;
+    var
+      Samples: PSmallInt;
+      SamplePos: integer;
+    begin
+      Result := SampleWav(csRate, 2, csSamples, csToneHz, 8000);
+      UniqueString(Result);
+      Samples := PSmallInt(@Result[45]);   // SampleWav's header is 44 bytes
+      RandSeed := 7;
+      for SamplePos := 0 to csSamples - 1 do
+      begin
+        if Odd(SamplePos div csRate) then Samples[2 * SamplePos] := 0;
+        Samples[2 * SamplePos] := Samples[2 * SamplePos] + Round(RandG(0, 327.68));
+        Samples[2 * SamplePos + 1] := Round(RandG(0, 327.68));
+      end;
+    end;
+
+    function RunSound(const Wav, Fields, State: string): boolean;
+    begin
+      UploadId := Server.PostUpload(Wav, csWebUIAudioUploadsPath);
+      Result := Server.RunJob(csPath, '{"upload": "' + UploadId + '"' + Fields +
+        '}', State, JobId, Output, Phases) and (Uploads.WaitingCount() = 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav');
+      Texts := Phases;
+      Info := nil;
+      Reduced := nil;
+      if not Result or (Output = nil) then exit;
+      Texts := Output.AsJSON;
+      Info := Output.Objects['info'];
+      Reduced := SynthReadWav(Server.Store.KindDir('sound_noise') +
+        Output.Get('file', ''), ReducedRate);
+    end;
+
+    // The level in dBFS of Reduced[Channel] in the middle half of the second from Second on.
+    function LevelDb(Channel, Second: integer): double;
+    var
+      SamplePos: integer;
+      Sum: double;
+    begin
+      Sum := 1e-20;
+      for SamplePos := Second * csRate + csRate div 4 to
+        Second * csRate + csRate * 3 div 4 - 1 do
+        Sum := Sum + Sqr(Reduced[Channel][SamplePos]);
+      Result := 10 * Log10(Sum / (csRate div 2));
+    end;
+
+    function FailureText(const Wav: string): string;
+    begin
+      Result := 'not failed';
+      if RunSound(Wav, ', "strength": "medium"', 'failed') then
+        Result := Server.JobObject.Get('error', '');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-sound-noise-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/uploads');
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    try
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUISoundNoiseFeature.Create(Server.Store, Uploads));
+      Server.Start('sound_noise');
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 8000), csWebUIAudioUploadsPath);
+      Body := '{"upload": "' + UploadId + '"';
+      Texts := Server.Refusal(csPath, Body + '}') + ', ' +
+        Server.Refusal(csPath, Body + ', "strength": "Medium"}') + ', ' +
+        Server.Refusal(csPath, Body + ', "strength": 2}') + ', ' +
+        Server.Refusal(csPath, Body + ', "strength": "light", "level_db": 41}') + ', ' +
+        Server.Refusal(csPath, '{"strength": "light"}') + ', ' +
+        Server.Refusal(csPath, '{"strength": "light", "upload": "gone"}');
+      Check((Texts = '400 strength_invalid, 400 strength_invalid, 400' +
+        ' strength_invalid, 400 level_db_out_of_range, 400 source_missing, 404' +
+        ' upload_unknown') and (Uploads.WaitingCount() = 1), 'sound noise: refuses' +
+        ' a missing or wrong strength, a level_db out of range and a missing or' +
+        ' unknown upload, and leaves the upload waiting: ' + Texts);
+      Uploads.Discard(UploadId);
+
+      NoisyWav := NoisyTone();
+      for Strength := Low(TNNetNoiseReductionStrength) to High(TNNetNoiseReductionStrength) do
+      begin
+        IsDone := RunSound(NoisyWav, ', "name": "talk.wav", "level_db": 6,' +
+          ' "strength": "' + csWebUISoundNoiseStrengthNames[Strength] + '"', 'done');
+        Check(IsDone and (Length(Reduced) = 2) and (ReducedRate = csRate) and
+          (Length(Reduced[0]) = csSamples) and
+          (Abs(LevelDb(0, 3) + 40 + csStrengthFallDb[Strength]) < 1.5) and
+          (Abs(LevelDb(1, 3) + 40 + csStrengthFallDb[Strength]) < 1.5) and
+          (Abs(LevelDb(0, 2) - 20 * Log10(8000 / 32768 / Sqrt(2))) < 0.2) and
+          (Abs(Info.Floats['noise_before_db'] + 40) < 0.5) and
+          (Abs(Info.Floats['noise_after_db'] + 40 + csStrengthFallDb[Strength]) < 1.5) and
+          Info.Get('has_quiet_part', false), Format('sound noise: "%s" lowers the' +
+          ' noise in the pauses of a stereo sound by %.0f dB (%s) and neither its' +
+          ' tone nor its rate, channels and length: %s',
+          [csWebUISoundNoiseStrengthNames[Strength], csStrengthFallDb[Strength],
+          IfThen(IsDone, FloatToStr(Info.Get('noise_after_db', 0.0)), 'none'), Texts]));
+      end;
+      Check(IsDone and (Output.Get('kind', '') = 'sound_noise') and
+        (Output.Find('checkpoint') = nil) and
+        (Output.Objects['settings'].Count = 3) and
+        (Output.Objects['settings'].Get('strength', '') = 'strong') and
+        (Output.Objects['settings'].Get('level_db', 0.0) = 6) and
+        (Output.Objects['settings'].Objects['source'].AsJSON =
+        '{ "kind" : "upload", "name" : "talk.wav" }') and
+        (Pos('talk.wav', Phases) > 0) and
+        (Abs(Info.Get('duration_seconds', 0.0) - 6.005) < 1e-6) and
+        (Info.Get('sample_rate', 0) = csRate) and (Info.Get('channels', 0) = 2),
+        'sound noise: the settings and the facts of the sound: ' + Texts + Phases);
+
+      IsDone := RunSound(SampleWav(8000, 1, 16000), ', "strength": "light"', 'done');
+      Check(IsDone and (Length(Reduced) = 1) and
+        not Info.Get('has_quiet_part', true), 'sound noise: a steady tone has no' +
+        ' quiet part: ' + Texts);
+
+      Texts := FailureText(SampleWav(48000, 1, 48000, csToneHz, 0)) + '|' +
+        FailureText(SampleWav(48000, 1, 47999));
+      Check(Texts = 'This sound is silent, so there is no noise to remove. Choose' +
+        ' another file.|This sound is shorter than one second, too short to find' +
+        ' its noise. Choose a longer one.', 'sound noise: silence and less than a' +
+        ' second fail with a sentence: ' + Texts);
+
+      Server.Handler.Options.TestStepDelayMs := 300;
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 8000 * 60), csWebUIAudioUploadsPath);
+      JobId := Server.Submit(csPath, '{"upload": "' + UploadId +
+        '", "strength": "light"}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+      until (Pos('Removing the noise', Body) > 0) or (GetTickCount64() - StartTick > 15000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Check(Server.WaitJob(JobId, 'cancelled', 10000) and
+        (Pos('Removing the noise', Body) > 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav') and
+        (Server.Store.RemoveStaleTempFiles() = 0), 'sound noise: Stop while the' +
+        ' noise is removed deletes the upload and leaves no part file');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure TranscribeChecks(const ClientDir: string);
   var
     Catalogue: TWebUICheckpointCatalogue;
@@ -29874,6 +30068,37 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Result := Server.JobObject.Objects['result'].Objects['dataset'].Get('id', '');
     end;
 
+    // The GETs of the picture Name ("c0-0") of hubdata/<Dataset>'s train split.
+    function ServedPictures(const DatasetName, Name: string): integer;
+    begin
+      Result := FakeHub.ServedCount(csFakeViewerPrefix + 'cached-assets/hubdata/' +
+        DatasetName + '/--/' + csFakeRevision + '/--/default/train/' + Name +
+        '/image/image.jpg?Expires=1&Signature=x');
+    end;
+
+    // Downloads 4 training pictures per class of hubdata/<DatasetName>, then
+    // checks "<state> <saved> <skipped> <retries>".
+    procedure CheckFailingPictures(const DatasetName, ExpectedCounts, What: string);
+    var
+      Counts, DatasetId: string;
+      StoredBefore: integer;
+    begin
+      StoredBefore := Store.Count();
+      Counts := DownloadState('{"dataset":"hubdata/' + DatasetName +
+        '","training_per_category":4}');
+      DatasetId := JobDatasetId();
+      if DatasetId <> '' then
+        Counts := Format('%s %d %d %d', [Counts,
+          Server.JobObject.FindPath('result.pictures_saved').AsInteger,
+          Server.JobObject.FindPath('result.pictures_skipped').AsInteger,
+          Server.JobObject.FindPath('result.retries').AsInteger]);
+      Check((Counts = ExpectedCounts) and ((Pos('failed', Counts) <> 1) or
+        ((Store.Count() = StoredBefore) and
+        not DirectoryExists(Store.DatasetsDir + DatasetId))),
+        'hub datasets: ' + What + ': ' + Counts + ' ' + JSONText(Server.JobObject));
+      if Pos('done', Counts) = 1 then Store.Delete(DatasetId);
+    end;
+
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-hub-datasets-%d', [GetProcessID()]);
@@ -30109,7 +30334,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 6) and
         (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 7) and
         (Server.JobObject.FindPath('result.pictures_skipped').AsInteger = 1) and
-        (Pos('skipped 1 row without', Server.JobObject.FindPath('result.summary').AsString) > 0) and
+        (Pos('skipped 1 picture that was missing,', Server.JobObject.FindPath('result.summary').AsString) > 0) and
         (Server.JobObject.FindPath('result.filter_pages').AsInteger = 0),
         'hub datasets: the job ignores a duplicate with a different signature' +
         ' in the first batch and revisits the last red row when the decoder' +
@@ -30178,6 +30403,36 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'hub datasets: four concurrent 429 replies share a one-second wait' +
         ' and each counts as a retry: ' + JSONText(Server.JobObject));
       Store.Delete(Id);
+
+      CheckFailingPictures('broken', 'done 10 4 4', 'a picture answered 404,' +
+        ' 410, 500 or over 4 MB is skipped and a later row replaces it');
+      Check(Pos('skipped 4 pictures that were missing,',
+        Server.JobObject.FindPath('result.summary').AsString) > 0,
+        'hub datasets: the summary counts the skipped pictures');
+      CheckFailingPictures('outage', 'done 10 0 40', 'five pictures answered 500' +
+        ' are asked again with more retries, and none is skipped');
+      CheckFailingPictures('outage-broken', 'done 10 1 48', 'after an outage only' +
+        ' the picture that still fails is skipped');
+      HubFeature.TestPictureWorkers := 1;
+      CheckFailingPictures('outage-alone', 'done 10 0 40', 'one worker also asks' +
+        ' for the five pictures again');
+      CheckFailingPictures('down', 'failed 0 0 32', 'pictures that all answer 500' +
+        ' end the job and remove the dataset');
+      Check((Pos('Hugging Face answered 500', Answer) = 1) and
+        (ServedPictures('down', 'c0-0') = 18), 'hub datasets: the job asks 5 and' +
+        ' then 13 times for the first picture of an outage: ' + Answer);
+      HubFeature.TestPictureWorkers := 4;
+      CheckFailingPictures('gone', 'failed 0 4 0', 'the fifth 404 in a row ends' +
+        ' the job');
+      Check(Pos('Hugging Face answered 404', Answer) = 1,
+        'hub datasets: the error names the 404: ' + Answer);
+      CheckFailingPictures('patient', 'done 7 0 16', 'a page answered 500 and a' +
+        ' picture answered 429 eight times still arrive');
+      CheckFailingPictures('unreadable', 'failed 0 7 0', 'a download without a' +
+        ' readable picture fails');
+      Check((Pos('This program found no picture in hubdata/unreadable', Answer) = 1)
+        and (Server.JobObject.FindPath('result.error_code').AsString = 'no_pictures'),
+        'hub datasets: the error says that no picture could be saved: ' + Answer);
 
       // A split ordered by class: the /rows page holds only red, /filter
       // tops up blue with a short page.
@@ -34531,6 +34786,288 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // The cells that Put Tables Together converts, and those that it leaves.
+  procedure StackedCellChecks();
+  const
+    // With a decimal comma, then with a decimal point.
+    csConverted: array[0..10, 0..1] of string = (('1,5', '1.5'),
+      ('1.234,5', '1234.5'), ('-1.234.567,00', '-1234567.00'),
+      ('1.234', '1234'), ('1 234,5', '1234.5'),
+      ('1'#$C2#$A0'234,5', '1234.5'), ('+0,50', '+0.50'), (',5', '.5'),
+      ('1,5E-3', '1.5E-3'), (' 1,5 ', ' 1.5 '),
+      ('0,12345678901234567890123456789', '0.12345678901234567890123456789'));
+    csLeft: array[0..18] of string = ('', ' ', '12', '-7', '007', '1e5',
+      '555 123', '1''234', '1.5', '01.02.2025', '1.2.2025', '12.05.2025',
+      '2025-01-02', '192.168.100.200', 'A1,5', '1,5 kg', '1,234,567.8', 'n/a',
+      '1,5,5');
+  var
+    CellPos: integer;
+    Found: string;
+  begin
+    for CellPos := 0 to High(csConverted) do
+    begin
+      Found := CellWithDecimalMark(csConverted[CellPos, 0], ',', '.');
+      Check(Found = csConverted[CellPos, 1], Format('stack-tables: "%s" becomes' +
+        ' "%s": "%s"', [csConverted[CellPos, 0], csConverted[CellPos, 1], Found]));
+    end;
+    for CellPos := 0 to High(csLeft) do
+    begin
+      Found := CellWithDecimalMark(csLeft[CellPos], ',', '.');
+      Check(Found = csLeft[CellPos], Format('stack-tables: "%s" stays: "%s"',
+        [csLeft[CellPos], Found]));
+    end;
+    Check((CellWithDecimalMark('1,234.5', '.', ',') = '1234,5') and
+      (CellWithDecimalMark('1.234', '.', ',') = '1,234') and
+      (CellWithDecimalMark('192.168.100.200', '.', ',') = '192.168.100.200') and
+      (CellWithDecimalMark('1.234,5', ',', ',') = '1.234,5'),
+      'stack-tables: a point becomes a comma, and an equal mark changes nothing');
+  end;
+
+  procedure StackTablesChecks(const ClientDir: string);
+  const
+    csPath = csWebUIStackTablesPath;
+    csFirst = '{"name": "my\njan.csv", "decimal": ",", "columns": [{"from": 1},' +
+      ' {"from": 0, "numbers": true}, {"from": 2}], "rows": [["1.234,5", "Ann",' +
+      ' "1,5"], ["n/a", " Bob ", "01.02.2025"]]}';
+    csSecond = '{"name": "feb.csv", "columns": [{"from": 0, "numbers": false},' +
+      ' {"from": null}, {"from": null, "numbers": true}], "rows": [["Cy"]]}';
+    csThird = '{"decimal": ".", "columns": [{"from": null}, {"from": 0,' +
+      ' "numbers": true}, {"from": null}], "rows": []}';
+    csGood = '{"columns": [" Name ", "Price", "Code"], "file_column": "File",' +
+      ' "decimal": ".", "tables": [' + csFirst + ', ' + csSecond + ', ' +
+      csThird + ']}';
+    csTitle = 'Table 1 (my jan.csv): ';
+    csRefusals: array[0..30, 0..3] of string = (
+      ('"top": 1, "file_column"', '"file_column"', '400 unknown_field', '"top"'),
+      ('"name": "x", "file_column"', '"file_column"', '400 unknown_field',
+        '"name"'),
+      ('"decimal": ";", "tables"', '"decimal": ".", "tables"',
+        '400 decimal_invalid', ''),
+      ('"columns": []', '"columns": [" Name ", "Price", "Code"]',
+        '400 columns_invalid', '1 to 49 names beside the file column'),
+      ('" "', '" Name "', '400 columns_invalid', 'Column 1 has no name'),
+      ('5', '" Name "', '400 columns_invalid', 'Column 1 has no name'),
+      ('"a\nb"', '" Name "', '400 columns_invalid', 'line break'),
+      ('"PRICE "', '" Name "', '400 columns_invalid', 'Two columns'),
+      ('"É", "é"', '" Name ", "Price"', '400 columns_invalid', 'Two columns'),
+      ('" code"', '"File"', '400 columns_invalid', 'Two columns'),
+      ('""', '"File"', '400 columns_invalid', 'The file column has no name'),
+      ('1', '"File"', '400 columns_invalid', 'The file column has no name'),
+      ('"tables": {}, "x"', '"tables"', '400 unknown_field', '"x"'),
+      ('"tables": [' + csFirst + ']}', '"tables": [' + csFirst + ', ' + csSecond +
+        ', ' + csThird + ']}', '400 tables_invalid', '2 to 20 tables'),
+      ('"tables": null}', '"tables": [' + csFirst + ', ' + csSecond + ', ' +
+        csThird + ']}', '400 tables_invalid', '2 to 20 tables'),
+      ('[]', csSecond, '400 tables_invalid', 'Table 2: '),
+      ('"kind": 1, "name": "my\njan.csv"', '"name": "my\njan.csv"',
+        '400 unknown_field', 'Table 1: '),
+      ('"name": 1', '"name": "feb.csv"', '400 name_invalid', 'Table 2: '),
+      ('"decimal": "x"', '"decimal": ","', '400 decimal_invalid', csTitle),
+      ('[{"from": 1}]', '[{"from": 1}, {"from": 0, "numbers": true},' +
+        ' {"from": 2}]', '400 columns_invalid', csTitle),
+      ('1', '{"from": 1}', '400 columns_invalid', csTitle),
+      ('{}', '{"from": 1}', '400 columns_invalid', csTitle),
+      ('{"from": 3}', '{"from": 1}', '400 columns_invalid', csTitle +
+        'Column "Name"'),
+      ('{"from": 0.5}', '{"from": 1}', '400 columns_invalid', csTitle),
+      ('{"from": 1e999}', '{"from": 1}', '400 columns_invalid', 'too large'),
+      ('{"from": 0}', '{"from": 1}', '400 columns_invalid', 'the same "from"'),
+      ('{"from": 1, "to": 1}', '{"from": 1}', '400 columns_invalid', '"to"'),
+      ('"numbers": 1', '"numbers": true', '400 columns_invalid', csTitle),
+      ('["Cy", "lost"]', '["Cy"]', '400 rows_invalid', 'Table 2 (feb.csv): Row 1' +
+        ' must be a list of 1 texts'),
+      ('["n/a", " Bob ", 5]', '["n/a", " Bob ", "01.02.2025"]',
+        '400 rows_invalid', csTitle + 'Row 2 '),
+      ('"rows": 5', '"rows": []', '400 rows_invalid', 'Table 3: '));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Item: TJSONObject;
+    TempRoot, Body, Answer, Files, Numbers: string;
+    JobId, JobCount, RefusalPos, PollCount: integer;
+    StartTick: QWord;
+    IsRight: boolean;
+
+    // A table of RowCount equal rows of ColumnCount cells Text.
+    function TableText(RowCount, ColumnCount: integer; const Text: string;
+      const Name: string = ''): string;
+    var
+      Row: string;
+      ColumnPos: integer;
+    begin
+      Row := '["' + Text + '"' + DupeString(',"' + Text + '"', ColumnCount - 1) +
+        ']';
+      Result := '{"name": "' + Name + '", "decimal": ",", "columns": [';
+      for ColumnPos := 0 to ColumnCount - 1 do
+        Result := Result + Format('%s{"from": %d, "numbers": true}', [IfThen(
+          ColumnPos > 0, ', '), ColumnPos]);
+      Result := Result + '], "rows": [';
+      if RowCount > 0 then
+        Result := Result + Row + DupeString(',' + Row, RowCount - 1);
+      Result := Result + ']}';
+    end;
+
+    function RequestOf(ColumnCount: integer; const Tables: string;
+      const FileColumn: string = 'null'): string;
+    var
+      ColumnPos: integer;
+    begin
+      Result := '{"columns": ["c0"';
+      for ColumnPos := 1 to ColumnCount - 1 do
+        Result := Result + Format(',"c%d"', [ColumnPos]);
+      Result := Result + '], "file_column": ' + FileColumn + ', "tables": [' +
+        Tables + ']}';
+    end;
+
+    procedure CheckRefusal(const Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csPath, Request);
+      ErrorText := Server.Call('POST', csPath, Request);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(StringReplace(
+        Sentence, '"', '\"', [rfReplaceAll]), ErrorText) > 0)), 'stack-tables:' +
+        ' refused with ' + Expected + ', "' + Sentence + '": ' + Refused + ' ' +
+        Copy(ErrorText, 1, 300));
+    end;
+
+    // Item is the output of a finished run and Body its table.
+    function RunStack(const Request: string; TimeoutMs: integer = 10000): boolean;
+    begin
+      Item := nil;
+      Body := '';
+      JobId := Server.Submit(csPath, Request);
+      if (JobId > 0) and Server.WaitJob(JobId, 'done', TimeoutMs) then
+        Item := Server.OutputOfJob();
+      Result := Item <> nil;
+      Check(Result, 'stack-tables: a run ends with an output: ' + Copy(
+        Server.Reply.AsJSON, 1, 300));
+      if Result then Body := Server.Call('GET', Item.Get('url', ''), '');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-stack-tables-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'stack-tables-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIStackTablesFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_tables" : 2,' +
+        ' "max_tables" : 20, "max_source_columns" : 50, "max_source_rows" :' +
+        ' 20000, "max_source_cells" : 500000, "max_source_chars" : 5000000,' +
+        ' "max_text_chars" : 1000, "max_name_chars" : 200, "max_body_bytes" :' +
+        ' 16777216 }', Body) > 0), 'stack-tables: GET gives the limits: ' + Body);
+      // The refusals.
+      JobCount := Server.JobSystem.Jobs.Count();
+      for RefusalPos := 0 to High(csRefusals) do
+        CheckRefusal(StringReplace(csGood, csRefusals[RefusalPos, 1],
+          csRefusals[RefusalPos, 0], []), csRefusals[RefusalPos, 2],
+          csRefusals[RefusalPos, 3]);
+      Numbers := TableText(1, 1, '1');
+      CheckRefusal(RequestOf(51, Numbers + ',' + Numbers), '400 columns_invalid',
+        '1 to 50 names.');
+      CheckRefusal(RequestOf(50, Numbers + ',' + Numbers, '"File"'),
+        '400 columns_invalid', '1 to 49 names');
+      CheckRefusal(StringReplace(RequestOf(1, Numbers + ',' + Numbers), 'c0',
+        StringOfChar('x', 201), []), '400 columns_invalid', '200 characters');
+      CheckRefusal(RequestOf(1, Numbers + DupeString(',' + Numbers, 20)),
+        '400 tables_invalid', '2 to 20 tables');
+      CheckRefusal(RequestOf(1, TableText(0, 1, '') + ',' + TableText(0, 1, '')),
+        '400 rows_invalid', 'they have 0.');
+      CheckRefusal(RequestOf(1, TableText(20000, 1, '1') + ',' + Numbers),
+        '400 rows_invalid', 'they have 20,001.');
+      CheckRefusal(RequestOf(49, TableText(10204, 49, '') + ',' + TableText(1, 49,
+        ''), '"File"'), '400 rows_invalid', 'The result has 510,250 cells; the' +
+        ' limit is 500,000.');
+      CheckRefusal(RequestOf(1, Numbers + ',' + TableText(1, 1, StringOfChar('x',
+        1001))), '400 rows_invalid', 'Table 2: Row 1, column "c0": the cell is' +
+        ' longer than 1,000 characters.');
+      CheckRefusal(RequestOf(1, Numbers + ',' + TableText(5001, 1, StringOfChar(
+        'x', 1000))), '400 rows_invalid', 'The result has 5,001,001 characters;' +
+        ' the limit is 5,000,000.');
+      CheckRefusal(RequestOf(1, Numbers + ',' + TableText(19999, 1, 'x',
+        StringOfChar('n', 250)), '"File"'), '400 rows_invalid',
+        ' characters; the limit is 5,000,000.');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' + csPath +
+        ' HTTP/1.1'#13#10 + Format('Host: 127.0.0.1:%d'#13#10,
+        [Server.Handler.Options.Port]) + 'Content-Type: application/json' +
+        #13#10'Content-Length: 16777217'#13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('The tables are together larger' +
+        ' than 16 MB', Answer) > 0), 'stack-tables: a body above 16 MB is 413: ' +
+        Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'stack-tables: a refused request makes no job');
+      // A run.
+      if not RunStack(csGood) then exit;
+      Check((Server.Code = 200) and (Body = '{ "version" : 1, "decimal" : ".",' +
+        ' "file_column" : "File", "columns" : ["File", "Name", "Price", "Code"],' +
+        ' "rows" : [["my jan.csv", "Ann", "1234.5", "1,5"], ["my jan.csv",' +
+        ' " Bob ", "n/a", "01.02.2025"], ["feb.csv", "Cy", "", ""]], "tables" :' +
+        ' [{ "name" : "my jan.csv", "row_count" : 2, "missing" : [],' +
+        ' "converted_count" : 1 }, { "name" : "feb.csv", "row_count" : 1,' +
+        ' "missing" : ["Price", "Code"], "converted_count" : 0 }, { "name" :' +
+        ' "Table 3", "row_count" : 0, "missing" : ["Name", "Code"],' +
+        ' "converted_count" : 0 }] }'), 'stack-tables: the saved table: ' + Body);
+      Check((Item.Objects['settings'].AsJSON = '{ "decimal" : ".",' +
+        ' "file_column" : "File", "source" : { "kind" : "upload", "name" :' +
+        ' "my jan.csv" } }') and (Item.Objects['info'].AsJSON =
+        '{ "row_count" : 3, "column_count" : 4, "table_count" : 3,' +
+        ' "missing_table_count" : 2, "converted_count" : 1, "preview" :' +
+        ' "my jan.csv, feb.csv and Table 3" }') and (Pos('Put together · my' +
+        ' jan.csv, feb.csv', Server.JobObject.Get('title', '')) > 0),
+        'stack-tables: the settings and the info: ' + Item.AsJSON);
+      // No file column; the file column has the whole name of a file.
+      if RunStack(RequestOf(1, TableText(1, 1, '1,5') + ',' + Numbers)) then
+        Check(Pos('"file_column" : null, "columns" : ["c0"], "rows" : [["1.5"],' +
+          ' ["1"]]', Body) > 0, 'stack-tables: without a file column: ' + Body);
+      if RunStack(RequestOf(1, TableText(1, 1, '1', StringOfChar('n', 250)) + ',' +
+        Numbers, '"File"')) then
+        Check(Pos('[["' + StringOfChar('n', 250) + '", "1"], ["Table 2", "1"]]',
+          Body) > 0, 'stack-tables: a long file name is not cut: ' + Body);
+      // The most rows, then the most cells.
+      StartTick := GetTickCount64();
+      IsRight := RunStack(RequestOf(1, TableText(10000, 1, '1,5') + ',' +
+        TableText(10000, 1, '2,5')), 20000);
+      Check(IsRight and (Item.Objects['info'].Get('row_count', 0) = 20000) and
+        (Item.Objects['info'].Get('converted_count', 0) = 20000) and
+        (Pos('["1.5"], ["2.5"]', Body) > 0), 'stack-tables: 20,000 rows work');
+      IsRight := RunStack(RequestOf(50, TableText(5000, 50, '1.234,5') + ',' +
+        TableText(5000, 50, '1')), 30000);
+      StartTick := GetTickCount64() - StartTick;
+      Check(IsRight and (Item.Objects['info'].Get('converted_count', 0) = 250000)
+        and (StartTick < 30000), Format('stack-tables: 500,000 cells; both runs' +
+        ' take %d ms', [StartTick]));
+      // Stop, and the limit of one job.
+      Files := OutputFileNames(Server.Store, csWebUIStackTablesKind);
+      Server.Handler.Options.TestStepDelayMs := 100;
+      Body := RequestOf(1, TableText(100, 1, '1') + ',' + TableText(6400, 1, '1'));
+      JobId := Server.Submit(csPath, Body);
+      for PollCount := 1 to 200 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Row 128 of 6,500', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check(Pos('Row 128 of 6,500', Answer) > 0,
+        'stack-tables: the job reports its rows: ' + Answer);
+      CheckRefusal(Body, '429 stack_jobs_busy', 'Other tables');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csWebUIStackTablesKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'stack-tables: Stop leaves no file: ' + Answer);
+    finally
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // Texts of three topics for Label Texts from Examples: each has some words of
   // its topic among words that every topic uses.
   type
@@ -37777,6 +38314,7 @@ begin
     if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-check') then SoundCheckChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-mix') then SoundMixChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('sound-noise') then SoundNoiseChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('moving-photo') then MovingPhotoChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
@@ -37814,6 +38352,8 @@ begin
     if (ClientDir <> '') and IsAsked('search-texts') then SearchTextsChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('animated-gif') then AnimatedGIFChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('table-totals') then TableTotalsChecks(ClientDir);
+    if IsAsked('stack-tables') then StackedCellChecks();
+    if (ClientDir <> '') and IsAsked('stack-tables') then StackTablesChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

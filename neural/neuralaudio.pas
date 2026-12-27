@@ -305,6 +305,89 @@ type
     property HopLength: integer read FHopLength;
   end;
 
+  // How much TNNetSteadyNoiseReducer takes away (csNoiseReduction...).
+  TNNetNoiseReductionStrength = (nrsLight, nrsMedium, nrsStrong);
+  // Samples FirstSample..FirstSample+SampleCount-1 of a sound, from FData[0] of one volume per channel.
+  TNNetSoundBlockEvent = procedure(FirstSample, SampleCount: integer;
+    const Channels: array of TNNetVolume) of object;
+  // Fraction: 0 to 1 of Listen (IsListening) or of Reduce. An exception raised here ends it.
+  TNNetNoiseReductionStepEvent = procedure(IsListening: boolean;
+    Fraction: double) of object;
+
+const
+  // The gain, in dB, of a frequency that holds only noise.
+  csNoiseReductionFloorDb: array[TNNetNoiseReductionStrength] of double =
+    (-8, -14, -22);
+  // How many times the measured noise power is taken off.
+  csNoiseReductionNoiseWeight: array[TNNetNoiseReductionStrength] of double =
+    (1.5, 2, 2.5);
+
+type
+  // Lowers steady noise (fan, hiss, hum) by spectral subtraction: Listen measures the noise
+  // in the quietest moments, Reduce lowers each frequency where little more than noise is.
+  // Both read the sound in blocks through OnRead (floats, -1 to 1). Coded by Claude (AI).
+  TNNetSteadyNoiseReducer = class(TObject)
+  private
+    type
+      // Per channel and segment (HopLength samples): sum and sum of squares.
+      TSegmentSums = array of array of record Sum, SumSqr: double; end;
+    var
+    FNFFT, FHopLength, FChannelCount, FBlockSegmentCount: integer;
+    FSampleCount, FSegmentCount: integer;
+    FForwardSTFT: TNNetForwardSTFT;
+    FInverseSTFT: TNNetInverseSTFT;
+    // One per channel.
+    FBlock, FRe, FIm: array of TNNetVolume;
+    FPower, FGain, FWave: TNNetVolume;
+    // The STFT frames in the quietest moments, ascending.
+    FNoiseFrames: array of integer;
+    // Mean power per channel and frequency in FNoiseFrames, smoothed as the sound's is.
+    FNoisePower: array of TNeuralFloatDynArr;
+    FIsSilent, FHasQuietPart: boolean;
+    FNoiseBeforeDb, FNoiseAfterDb: double;
+    FOnRead, FOnWrite: TNNetSoundBlockEvent;
+    FOnStep: TNNetNoiseReductionStepEvent;
+    procedure DoStep(IsListening: boolean; Fraction: double);
+    // Fills FBlock through OnRead.
+    procedure ReadBlock(FirstSample, SampleCount: integer);
+    // FBlock's whole segments, the first of them FirstSegment of the sound.
+    procedure AddSegmentSums(var Sums: TSegmentSums; FirstSegment: integer);
+    // Whether one of the 8 segments around STFT frame FramePos is digital silence.
+    function HasSilenceAround(const Sums: TSegmentSums; FramePos: integer): boolean;
+    // Power, without its mean, of these 8 segments.
+    function LevelAround(const Sums: TSegmentSums; FramePos: integer): double;
+    function NoiseDb(const Sums: TSegmentSums): double;
+    procedure FindNoiseFrames(const Sums: TSegmentSums);
+    procedure MeasureNoise();
+    // FPower := |FRe + i FIm|^2 of Channel.
+    procedure ComputePower(Channel: integer);
+    // FGain := the largest gain of any channel, from FRe and FIm.
+    procedure ComputeGain(FloorGain, NoiseWeight: TNeuralFloat);
+  public
+    constructor Create(SampleRate, ChannelCount: integer);
+    destructor Destroy(); override;
+    // Reads the whole sound; sets IsSilent, HasQuietPart and NoiseBeforeDb.
+    procedure Listen(SampleCount: integer);
+    // Reads the sound again and gives the result to OnWrite in order; after Listen, not IsSilent.
+    procedure Reduce(FloorDb, NoiseWeight: double); overload;
+    procedure Reduce(Strength: TNNetNoiseReductionStrength); overload;
+    // Listen refuses a shorter sound.
+    function MinSampleCount(): integer;
+    property OnRead: TNNetSoundBlockEvent read FOnRead write FOnRead;
+    property OnWrite: TNNetSoundBlockEvent read FOnWrite write FOnWrite;
+    property OnStep: TNNetNoiseReductionStepEvent read FOnStep write FOnStep;
+    // Nowhere more than digital silence (-90 dBFS).
+    property IsSilent: boolean read FIsSilent;
+    // false: no clear pause, so what Listen measured may be part of the sound.
+    property HasQuietPart: boolean read FHasQuietPart;
+    // RMS level of the quietest moments in dBFS, in the sound and in the result.
+    property NoiseBeforeDb: double read FNoiseBeforeDb;
+    property NoiseAfterDb: double read FNoiseAfterDb;
+    property NFFT: integer read FNFFT;
+    // Segments Reduce writes at a time; the result does not depend on it.
+    property BlockSegmentCount: integer read FBlockSegmentCount write FBlockSegmentCount;
+  end;
+
   // hn-NSF source (SourceModuleHnNSF + SineGen of iSTFTNet / StyleTTS2 / Kokoro,
   // no pulse mode): F0 per frame -> merged excitation per sample, torch's float32
   // steps reproduced. Zero noise by default; RandomNoise (seeded Gaussian noise
@@ -2158,6 +2241,454 @@ begin
     end;
     Inc(FramePos, PairFrameCount);
   end;
+end;
+
+{ TNNetSteadyNoiseReducer }
+
+const
+  // A level is measured over this many segments (about 80 ms) around a frame.
+  csNoiseLevelSegments = 8;
+  // Context on each side of a block, in segments: 2 * NFFT.
+  csNoiseContextSegments = 8;
+  // Power is averaged over 2 * reach + 1 frames and frequencies: less makes the noise warble.
+  csNoiseFrameReach = 2;
+  csNoiseBinReach = 1;
+
+constructor TNNetSteadyNoiseReducer.Create(SampleRate, ChannelCount: integer);
+const
+  csWindowSeconds = 0.04;
+  csBlockSeconds = 10;
+var
+  ChannelPos: integer;
+begin
+  inherited Create();
+  if (SampleRate < 1000) or (ChannelCount < 1) then
+    raise Exception.Create('TNNetSteadyNoiseReducer: SampleRate must be >= 1000' +
+      ' and ChannelCount >= 1.');
+  FNFFT := 32;
+  while FNFFT < csWindowSeconds * SampleRate do FNFFT := FNFFT * 2;
+  FHopLength := FNFFT div 4;
+  FBlockSegmentCount := Ceil(csBlockSeconds * SampleRate / FHopLength);
+  FChannelCount := ChannelCount;
+  FForwardSTFT := TNNetForwardSTFT.Create(FNFFT, FHopLength);
+  FInverseSTFT := TNNetInverseSTFT.Create(FNFFT, FHopLength);
+  FPower := TNNetVolume.Create();
+  FGain := TNNetVolume.Create();
+  FWave := TNNetVolume.Create();
+  SetLength(FBlock, ChannelCount);
+  SetLength(FRe, ChannelCount);
+  SetLength(FIm, ChannelCount);
+  SetLength(FNoisePower, ChannelCount);
+  for ChannelPos := 0 to ChannelCount - 1 do
+  begin
+    FBlock[ChannelPos] := TNNetVolume.Create();
+    FRe[ChannelPos] := TNNetVolume.Create();
+    FIm[ChannelPos] := TNNetVolume.Create();
+  end;
+end;
+
+destructor TNNetSteadyNoiseReducer.Destroy();
+var
+  ChannelPos: integer;
+begin
+  for ChannelPos := 0 to High(FBlock) do
+  begin
+    FBlock[ChannelPos].Free;
+    FRe[ChannelPos].Free;
+    FIm[ChannelPos].Free;
+  end;
+  FWave.Free;
+  FGain.Free;
+  FPower.Free;
+  FInverseSTFT.Free;
+  FForwardSTFT.Free;
+  inherited Destroy();
+end;
+
+function TNNetSteadyNoiseReducer.MinSampleCount(): integer;
+begin
+  Result := csNoiseLevelSegments * FHopLength;
+end;
+
+procedure TNNetSteadyNoiseReducer.DoStep(IsListening: boolean; Fraction: double);
+begin
+  if Assigned(FOnStep) then FOnStep(IsListening, Fraction);
+end;
+
+procedure TNNetSteadyNoiseReducer.ReadBlock(FirstSample, SampleCount: integer);
+var
+  ChannelPos: integer;
+begin
+  for ChannelPos := 0 to FChannelCount - 1 do
+    FBlock[ChannelPos].ReSize(SampleCount, 1, 1);
+  FOnRead(FirstSample, SampleCount, FBlock);
+end;
+
+procedure TNNetSteadyNoiseReducer.AddSegmentSums(var Sums: TSegmentSums;
+  FirstSegment: integer);
+var
+  ChannelPos, SegmentPos, SamplePos, FirstSample: integer;
+  Sample, Sum, SumSqr: double;
+begin
+  for ChannelPos := 0 to FChannelCount - 1 do
+    for SegmentPos := 0 to FBlock[ChannelPos].Size div FHopLength - 1 do
+    begin
+      Sum := 0;
+      SumSqr := 0;
+      FirstSample := SegmentPos * FHopLength;
+      for SamplePos := FirstSample to FirstSample + FHopLength - 1 do
+      begin
+        Sample := FBlock[ChannelPos].FData[SamplePos];
+        Sum := Sum + Sample;
+        SumSqr := SumSqr + Sample * Sample;
+      end;
+      Sums[ChannelPos][FirstSegment + SegmentPos].Sum := Sum;
+      Sums[ChannelPos][FirstSegment + SegmentPos].SumSqr := SumSqr;
+    end;
+end;
+
+function TNNetSteadyNoiseReducer.HasSilenceAround(const Sums: TSegmentSums;
+  FramePos: integer): boolean;
+const
+  csDigitalSilencePower = 1e-9;   // -90 dBFS
+var
+  ChannelPos, SegmentPos: integer;
+  SegmentPower: double;
+begin
+  Result := false;
+  for SegmentPos := FramePos - csNoiseLevelSegments div 2 to
+    FramePos + csNoiseLevelSegments div 2 - 1 do
+  begin
+    SegmentPower := 0;
+    for ChannelPos := 0 to FChannelCount - 1 do
+      with Sums[ChannelPos][SegmentPos] do
+        SegmentPower := SegmentPower + SumSqr / FHopLength - Sqr(Sum / FHopLength);
+    if SegmentPower < csDigitalSilencePower * FChannelCount then Exit(true);
+  end;
+end;
+
+function TNNetSteadyNoiseReducer.LevelAround(const Sums: TSegmentSums;
+  FramePos: integer): double;
+var
+  ChannelPos, SegmentPos: integer;
+  TotalSum, TotalSumSqr: double;
+begin
+  Result := 0;
+  for ChannelPos := 0 to FChannelCount - 1 do
+  begin
+    TotalSum := 0;
+    TotalSumSqr := 0;
+    for SegmentPos := FramePos - csNoiseLevelSegments div 2 to
+      FramePos + csNoiseLevelSegments div 2 - 1 do
+    begin
+      TotalSum := TotalSum + Sums[ChannelPos][SegmentPos].Sum;
+      TotalSumSqr := TotalSumSqr + Sums[ChannelPos][SegmentPos].SumSqr;
+    end;
+    Result := Result + TotalSumSqr / MinSampleCount() -
+      Sqr(TotalSum / MinSampleCount());
+  end;
+  Result := Result / FChannelCount;
+end;
+
+procedure TNNetSteadyNoiseReducer.FindNoiseFrames(const Sums: TSegmentSums);
+const
+  // The noise lies within 1 dB of the quietest level that 4% of the moments hold steadily (fades
+  // and dips between syllables do not), or, without one in the quietest 15%, of the 2% level.
+  csQuietFraction = 0.02;
+  csSteadyFraction = 0.04;
+  csSearchedFraction = 0.15;
+  csNoiseRange = 1.2589;
+  // A clear pause: a steady quiet level, and 5% of the moments are 6 dB louder.
+  csLoudFraction = 0.95;
+  csClearlyLouder = 4;
+  // A steady moment has the same level this many segments before and after.
+  csSteadyReach = csNoiseLevelSegments div 2;
+var
+  Levels: TNeuralFloatDynArr;
+  // SteadyBefore[N]: the steady ones of the N quietest moments.
+  Frames, Order, SteadyBefore: array of integer;
+  FramePos, LevelPos, LevelCount, NoiseCount, RangeEnd,
+    SteadyCount, BestSteadyCount: integer;
+  Level, QuietLevel: double;
+  HasSteadyLevel: boolean;
+
+  function IsSteady(MomentPos: integer): boolean;
+  begin
+    Result := (MomentPos >= csSteadyReach) and
+      (MomentPos + csSteadyReach < LevelCount) and
+      (Frames[MomentPos + csSteadyReach] - Frames[MomentPos - csSteadyReach] =
+      2 * csSteadyReach) and
+      (Max(Levels[MomentPos - csSteadyReach], Levels[MomentPos + csSteadyReach]) <=
+      Levels[MomentPos] * csNoiseRange) and
+      (Min(Levels[MomentPos - csSteadyReach], Levels[MomentPos + csSteadyReach]) >=
+      Levels[MomentPos] / csNoiseRange);
+  end;
+
+begin
+  SetLength(Levels, FSegmentCount);
+  SetLength(Frames, FSegmentCount);
+  LevelCount := 0;
+  for FramePos := csNoiseLevelSegments div 2 to
+    FSegmentCount - csNoiseLevelSegments div 2 do
+  begin
+    if HasSilenceAround(Sums, FramePos) then continue;
+    Levels[LevelCount] := LevelAround(Sums, FramePos);
+    Frames[LevelCount] := FramePos;
+    Inc(LevelCount);
+  end;
+  FNoiseFrames := nil;
+  FHasQuietPart := false;
+  if LevelCount = 0 then exit;
+  SetLength(Order, LevelCount);
+  for LevelPos := 0 to LevelCount - 1 do Order[LevelPos] := LevelPos;
+  QuickSortOrderByDist(Order, Levels, 0, LevelCount - 1);
+  SetLength(SteadyBefore, LevelCount + 1);
+  SteadyBefore[0] := 0;
+  for LevelPos := 0 to LevelCount - 1 do
+    SteadyBefore[LevelPos + 1] := SteadyBefore[LevelPos] +
+      Ord(IsSteady(Order[LevelPos]));
+  QuietLevel := Levels[Order[Trunc(csQuietFraction * LevelCount)]];
+  HasSteadyLevel := false;
+  BestSteadyCount := Ceil(csSteadyFraction * LevelCount) - 1;
+  RangeEnd := 0;
+  for LevelPos := 0 to Trunc(csSearchedFraction * LevelCount) do
+  begin
+    Level := Levels[Order[LevelPos]];
+    if HasSteadyLevel and (Level > QuietLevel * csNoiseRange) then break;
+    while (RangeEnd < LevelCount) and
+      (Levels[Order[RangeEnd]] <= Level * csNoiseRange) do Inc(RangeEnd);
+    SteadyCount := SteadyBefore[RangeEnd] - SteadyBefore[LevelPos];
+    if SteadyCount > BestSteadyCount then
+    begin
+      BestSteadyCount := SteadyCount;
+      QuietLevel := Level;
+      HasSteadyLevel := true;
+    end;
+  end;
+  SetLength(FNoiseFrames, LevelCount);
+  NoiseCount := 0;
+  for LevelPos := 0 to LevelCount - 1 do
+    if (Levels[LevelPos] <= QuietLevel * csNoiseRange) and
+      (Levels[LevelPos] >= QuietLevel / csNoiseRange) then
+    begin
+      FNoiseFrames[NoiseCount] := Frames[LevelPos];
+      Inc(NoiseCount);
+    end;
+  SetLength(FNoiseFrames, NoiseCount);
+  FHasQuietPart := HasSteadyLevel and
+    (Levels[Order[Trunc(csLoudFraction * LevelCount)]] >=
+    csClearlyLouder * QuietLevel);
+end;
+
+function TNNetSteadyNoiseReducer.NoiseDb(const Sums: TSegmentSums): double;
+var
+  NoisePos: integer;
+  PowerSum: double;
+begin
+  PowerSum := 0;
+  for NoisePos := 0 to High(FNoiseFrames) do
+    PowerSum := PowerSum + LevelAround(Sums, FNoiseFrames[NoisePos]);
+  if PowerSum <= 0 then Exit(NegInfinity);
+  Result := 10 * Log10(PowerSum / Length(FNoiseFrames));
+end;
+
+procedure TNNetSteadyNoiseReducer.ComputePower(Channel: integer);
+var
+  ElementPos: integer;
+begin
+  FPower.ReSize(FRe[Channel]);
+  for ElementPos := 0 to FPower.Size - 1 do
+    FPower.FData[ElementPos] := Sqr(FRe[Channel].FData[ElementPos]) +
+      Sqr(FIm[Channel].FData[ElementPos]);
+end;
+
+// Values summed over the csNoiseBinReach neighbours on each side, times Scale / their count.
+procedure SmoothOverBins(Values, Smoothed: TNeuralFloatArrPtr; BinCount: integer;
+  Scale: TNeuralFloat);
+var
+  BinPos, NeighbourPos, FirstNeighbour, LastNeighbour: integer;
+  Sum: TNeuralFloat;
+begin
+  for BinPos := 0 to BinCount - 1 do
+  begin
+    FirstNeighbour := Max(0, BinPos - csNoiseBinReach);
+    LastNeighbour := Min(BinCount - 1, BinPos + csNoiseBinReach);
+    Sum := 0;
+    for NeighbourPos := FirstNeighbour to LastNeighbour do
+      Sum := Sum + Values^[NeighbourPos];
+    Smoothed^[BinPos] := Sum * Scale / (LastNeighbour - FirstNeighbour + 1);
+  end;
+end;
+
+procedure TNNetSteadyNoiseReducer.MeasureNoise();
+const
+  csPadFrames = 2;   // NFFT / 2: frames this far from an edge need no reflected samples
+var
+  PowerSums: array of TNNetVolume;
+  ChannelPos, RunStart, RunLength, FramePos, SegmentsSinceStep: integer;
+begin
+  SetLength(PowerSums, FChannelCount);
+  try
+    for ChannelPos := 0 to FChannelCount - 1 do
+    begin
+      PowerSums[ChannelPos] := TNNetVolume.Create(1, 1, FForwardSTFT.BinCount);
+      PowerSums[ChannelPos].Fill(0);
+    end;
+    RunStart := 0;
+    SegmentsSinceStep := 0;
+    while RunStart < Length(FNoiseFrames) do
+    begin
+      RunLength := 1;
+      while (RunStart + RunLength < Length(FNoiseFrames)) and
+        (RunLength < FBlockSegmentCount) and
+        (FNoiseFrames[RunStart + RunLength] = FNoiseFrames[RunStart] + RunLength) do
+        Inc(RunLength);
+      ReadBlock((FNoiseFrames[RunStart] - csPadFrames) * FHopLength,
+        (RunLength - 1 + 2 * csPadFrames) * FHopLength);
+      for ChannelPos := 0 to FChannelCount - 1 do
+      begin
+        FForwardSTFT.Transform(FBlock[ChannelPos], FRe[ChannelPos], FIm[ChannelPos]);
+        ComputePower(ChannelPos);
+        for FramePos := csPadFrames to csPadFrames + RunLength - 1 do
+          PowerSums[ChannelPos].Add(PowerSums[ChannelPos].DataPtr,
+            FPower.GetRawPtr(FramePos, 0, 0), FForwardSTFT.BinCount);
+      end;
+      Inc(RunStart, RunLength);
+      Inc(SegmentsSinceStep, RunLength + 2 * csPadFrames);
+      if SegmentsSinceStep >= FBlockSegmentCount then
+      begin
+        SegmentsSinceStep := 0;
+        DoStep(true, 0.5 + 0.5 * RunStart / Length(FNoiseFrames));
+      end;
+    end;
+    for ChannelPos := 0 to FChannelCount - 1 do
+    begin
+      SetLength(FNoisePower[ChannelPos], FForwardSTFT.BinCount);
+      SmoothOverBins(PowerSums[ChannelPos].DataPtr,
+        TNeuralFloatArrPtr(@FNoisePower[ChannelPos][0]), FForwardSTFT.BinCount,
+        1 / Length(FNoiseFrames));
+    end;
+  finally
+    for ChannelPos := 0 to High(PowerSums) do PowerSums[ChannelPos].Free;
+  end;
+end;
+
+procedure TNNetSteadyNoiseReducer.Listen(SampleCount: integer);
+var
+  Sums: TSegmentSums;
+  FirstSegment: integer;
+begin
+  if SampleCount < MinSampleCount() then
+    raise Exception.Create('TNNetSteadyNoiseReducer: ' + IntToStr(SampleCount) +
+      ' samples; at least ' + IntToStr(MinSampleCount()) + ' are needed.');
+  FSampleCount := SampleCount;
+  FSegmentCount := SampleCount div FHopLength;
+  FNoiseBeforeDb := NegInfinity;
+  FNoiseAfterDb := NegInfinity;
+  SetLength(Sums, FChannelCount, FSegmentCount);
+  FirstSegment := 0;
+  while FirstSegment < FSegmentCount do
+  begin
+    DoStep(true, 0.5 * FirstSegment / FSegmentCount);
+    ReadBlock(FirstSegment * FHopLength, Min(FBlockSegmentCount,
+      FSegmentCount - FirstSegment) * FHopLength);
+    AddSegmentSums(Sums, FirstSegment);
+    Inc(FirstSegment, FBlockSegmentCount);
+  end;
+  FindNoiseFrames(Sums);
+  FIsSilent := Length(FNoiseFrames) = 0;
+  if FIsSilent then exit;
+  FNoiseBeforeDb := NoiseDb(Sums);
+  MeasureNoise();
+end;
+
+procedure TNNetSteadyNoiseReducer.ComputeGain(FloorGain,
+  NoiseWeight: TNeuralFloat);
+var
+  ChannelPos, FramePos, MaxFramePos, BinPos, BinCount, FirstNeighbour,
+    LastNeighbour, NeighbourPos: integer;
+  FrameSum, Smoothed: TNNetVolume;
+  GainRow: TNeuralFloatArrPtr;
+  NoisePart: TNeuralFloat;
+begin
+  FGain.ReSize(FRe[0]);
+  FGain.Fill(FloorGain);
+  BinCount := FForwardSTFT.BinCount;
+  MaxFramePos := FGain.SizeX - 1;
+  FrameSum := TNNetVolume.Create(1, 1, BinCount);
+  Smoothed := TNNetVolume.Create(1, 1, BinCount);
+  try
+    for ChannelPos := 0 to FChannelCount - 1 do
+    begin
+      ComputePower(ChannelPos);
+      for FramePos := 0 to MaxFramePos do
+      begin
+        FirstNeighbour := Max(0, FramePos - csNoiseFrameReach);
+        LastNeighbour := Min(MaxFramePos, FramePos + csNoiseFrameReach);
+        FrameSum.Fill(0);
+        for NeighbourPos := FirstNeighbour to LastNeighbour do
+          FrameSum.Add(FrameSum.DataPtr, FPower.GetRawPtr(NeighbourPos, 0, 0), BinCount);
+        SmoothOverBins(FrameSum.DataPtr, Smoothed.DataPtr, BinCount,
+          1 / (LastNeighbour - FirstNeighbour + 1));
+        GainRow := FGain.GetRawPtr(FramePos, 0, 0);
+        for BinPos := 0 to BinCount - 1 do
+        begin
+          NoisePart := NoiseWeight * FNoisePower[ChannelPos][BinPos];
+          // Compared before the division: near digital silence the quotient would overflow.
+          if NoisePart < (1 - GainRow^[BinPos]) * Smoothed.FData[BinPos] then
+            GainRow^[BinPos] := 1 - NoisePart / Smoothed.FData[BinPos];
+        end;
+      end;
+    end;
+  finally
+    Smoothed.Free;
+    FrameSum.Free;
+  end;
+end;
+
+procedure TNNetSteadyNoiseReducer.Reduce(FloorDb, NoiseWeight: double);
+var
+  Sums: TSegmentSums;
+  FirstSegment, FirstSample, EndSample, FirstRead, EndRead, ChannelPos: integer;
+begin
+  if FIsSilent or (Length(FNoiseFrames) = 0) then
+    raise Exception.Create('TNNetSteadyNoiseReducer: Reduce needs a Listen that' +
+      ' found a sound.');
+  SetLength(Sums, FChannelCount, FSegmentCount);
+  FirstSegment := 0;
+  while FirstSegment * FHopLength < FSampleCount do
+  begin
+    DoStep(false, FirstSegment / (FSegmentCount + 1));
+    FirstSample := FirstSegment * FHopLength;
+    EndSample := Min(FSampleCount, FirstSample + FBlockSegmentCount * FHopLength);
+    FirstRead := Max(0, FirstSample - csNoiseContextSegments * FHopLength);
+    EndRead := Min(FSampleCount, EndSample + csNoiseContextSegments * FHopLength);
+    ReadBlock(FirstRead, EndRead - FirstRead);
+    for ChannelPos := 0 to FChannelCount - 1 do
+      FForwardSTFT.Transform(FBlock[ChannelPos], FRe[ChannelPos], FIm[ChannelPos]);
+    ComputeGain(Power(10, FloorDb / 20), NoiseWeight);
+    for ChannelPos := 0 to FChannelCount - 1 do
+    begin
+      FRe[ChannelPos].Mul(FGain);
+      FIm[ChannelPos].Mul(FGain);
+      // The inverse takes the negated imaginary part.
+      FIm[ChannelPos].Mul(-1);
+      FInverseSTFT.TransformReIm(FRe[ChannelPos], FIm[ChannelPos], FWave);
+      FBlock[ChannelPos].ReSize(EndSample - FirstSample, 1, 1);
+      // The wave starts NFFT div 2 samples early.
+      Move(FWave.FData[FNFFT div 2 + FirstSample - FirstRead],
+        FBlock[ChannelPos].FData[0], (EndSample - FirstSample) * csNeuralFloatSize);
+    end;
+    AddSegmentSums(Sums, FirstSegment);
+    FOnWrite(FirstSample, EndSample - FirstSample, FBlock);
+    Inc(FirstSegment, FBlockSegmentCount);
+  end;
+  FNoiseAfterDb := NoiseDb(Sums);
+end;
+
+procedure TNNetSteadyNoiseReducer.Reduce(Strength: TNNetNoiseReductionStrength);
+begin
+  Reduce(csNoiseReductionFloorDb[Strength], csNoiseReductionNoiseWeight[Strength]);
 end;
 
 { TNNetHarmonicSource }

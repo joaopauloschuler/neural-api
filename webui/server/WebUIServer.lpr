@@ -49,7 +49,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisavedtables, uwebuisorttexts, uwebuitexttables, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, uwebuisearchtexts, uwebuianimatedgif, uwebuimovingphoto,
+  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisavedtables, uwebuisorttexts, uwebuitexttables, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuistacktables, uwebuilabeltexts, uwebuisimilarphotos, uwebuisearchtexts, uwebuianimatedgif, uwebuimovingphoto,
   uwebuinetworks, uwebuidependencies, uwebuicoder,
   {$IFDEF UNIX}nccommand,{$ENDIF} uwebuiselftest;
 
@@ -258,6 +258,7 @@ begin
   Handler.AddFeature(TWebUISoundCheckFeature.Create(OutputStore, UploadStore));
   Handler.AddFeature(TWebUISoundLoudnessFeature.Create(OutputStore, UploadStore));
   Handler.AddFeature(TWebUISoundMixFeature.Create(OutputStore, UploadStore));
+  Handler.AddFeature(TWebUISoundNoiseFeature.Create(OutputStore, UploadStore));
   Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIColorizeFeature.Create(Catalogue, OutputStore,
@@ -302,6 +303,7 @@ begin
   Handler.AddFeature(TWebUIForecastFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIFindDuplicatesFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIMatchTablesFeature.Create(OutputStore));
+  Handler.AddFeature(TWebUIStackTablesFeature.Create(OutputStore));
   Handler.AddFeature(TWebUILabelTextsFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIGroupRowsFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIUnusualRowsFeature.Create(OutputStore));

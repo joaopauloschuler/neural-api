@@ -40,6 +40,38 @@
     });
   }
 
+  // For the buttons of one screen that open another screen with a result. Gives fetchFor({url, name, player, errorLine,
+  // failureText, open(file), target (optional: tells two buttons apart)}); a file is dropped when the user has gone on.
+  function createResultFetch() {
+    var pendingRead = null;       // the last one asked for
+    return function (config) {
+      var ownRead = { url: config.url, target: config.target };
+      if (pendingRead && pendingRead.url === ownRead.url && pendingRead.target === ownRead.target) {
+        return;
+      }
+      pendingRead = ownRead;
+      webui.setAlertText(config.errorLine, '');
+      function isDropped() {
+        return pendingRead !== ownRead || config.errorLine.closest('.screen').hidden;
+      }
+      fetchFile(config.url, config.name).then(function (file) {
+        if (!isDropped()) {
+          config.player.pause();
+          config.open(file);
+        }
+      }, function (error) {
+        window.console.error('File choice: the result could not be read', error);
+        if (!isDropped()) {
+          webui.setAlertText(config.errorLine, config.failureText);
+        }
+      }).finally(function () {
+        if (pendingRead === ownRead) {
+          pendingRead = null;
+        }
+      });
+    };
+  }
+
   // POST of blob to uploadPath, tried again while the program is busy with another upload (retriesLeft: optional).
   function uploadBlob(uploadPath, blob, retriesLeft) {
     var retries = retriesLeft === undefined ? BUSY_RETRIES : retriesLeft;
@@ -503,7 +535,8 @@
   }
 
   webui.createFileChoice = createFileChoice;
-  webui.fileChoice = { displayName: displayName, fetchFile: fetchFile, isFileDrag: isFileDrag, wireFileDrop: wireFileDrop,
+  webui.fileChoice = { displayName: displayName, fetchFile: fetchFile, createResultFetch: createResultFetch,
+    isFileDrag: isFileDrag, wireFileDrop: wireFileDrop,
     wireFilePaste: wireFilePaste, wireTablePaste: wireTablePaste, createUseInMenu: createUseInMenu,
     openTableIn: openTableIn, uploadBlob: uploadBlob };
   // The screens that take a file chosen on Home (home-file.js) or a table of another screen (openTableIn), by address without "#":

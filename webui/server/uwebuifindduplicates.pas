@@ -133,7 +133,7 @@ type
     MinRows, MaxTextChars, MaxTotalChars: integer;
   end;
 
-  // A job that gives FRowCount rows to a finder and reports the row at work.
+  // A job that works through FRowCount rows and reports the row at work.
   // Coded by Claude (AI).
   TWebUIDuplicateRowsJob = class(TWebUIOutputJob)
   protected

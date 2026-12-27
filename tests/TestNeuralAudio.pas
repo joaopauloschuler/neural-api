@@ -22,6 +22,24 @@ uses
   neuralvolume, neuralaudio;
 
 type
+  // A sound in memory, one volume per channel, for TNNetSteadyNoiseReducer.
+  // Coded by Claude (AI).
+  TTestNoisySound = class(TObject)
+  private
+    procedure ReadBlock(FirstSample, SampleCount: integer;
+      const Channels: array of TNNetVolume);
+    procedure WriteBlock(FirstSample, SampleCount: integer;
+      const Channels: array of TNNetVolume);
+  public
+    Reducer: TNNetSteadyNoiseReducer;
+    Sound, Output: array of TNNetVolume;
+    // Blocks of BlockSegments segments; 0: the default of about 10 s.
+    constructor Create(SampleRate, ChannelCount, SampleCount: integer;
+      BlockSegments: integer = 0);
+    destructor Destroy(); override;
+    procedure ListenAndReduce(FloorDb, NoiseWeight: double);
+  end;
+
   TTestNeuralAudio = class(TTestCase)
   private
     FTmpWav: string;
@@ -78,12 +96,396 @@ type
     // BuildChromaFilterBank rows are the column-L2-normalized Gaussians rolled
     // by 3*(NumChroma div 12): assert the roll and the (weighted) column norms.
     procedure TestChromaFilterBankRollAndNorm;
+    // Medium lowers white noise in the pauses of a tone by 10 dB or more, not the tone.
+    procedure TestNoiseReducerLowersNoiseAndKeepsTone;
+    // With a floor of 0 dB the result is the input, up to the last sample.
+    procedure TestNoiseReducerFloorZeroIsIdentity;
+    // Neither the block length nor the number of blocks changes the result.
+    procedure TestNoiseReducerBlocksDoNotShow;
+    // Harmonics of changing pitch with pauses: the signal-to-noise ratio rises
+    // with white noise and with hum, and without noise nearly nothing changes.
+    procedure TestNoiseReducerSpeechLikeSound;
+    // A fade at both ends does not hide the noise.
+    procedure TestNoiseReducerFades;
+    // The dips between even syllables are not taken for the noise, nor for a pause.
+    procedure TestNoiseReducerDipsAreNoPause;
+    // The level after is measured also when it falls under that of digital silence.
+    procedure TestNoiseReducerVeryQuietNoise;
+    // Digital silence is not noise; a sound without a pause says so.
+    procedure TestNoiseReducerSilenceAndNoPause;
   end;
 
 implementation
 
 const
   csLSB = 1.0 / 32767.0;
+
+{ TTestNoisySound }
+
+constructor TTestNoisySound.Create(SampleRate, ChannelCount, SampleCount,
+  BlockSegments: integer);
+var
+  ChannelPos: integer;
+begin
+  inherited Create();
+  Reducer := TNNetSteadyNoiseReducer.Create(SampleRate, ChannelCount);
+  Reducer.OnRead := @ReadBlock;
+  Reducer.OnWrite := @WriteBlock;
+  if BlockSegments > 0 then Reducer.BlockSegmentCount := BlockSegments;
+  SetLength(Sound, ChannelCount);
+  SetLength(Output, ChannelCount);
+  for ChannelPos := 0 to ChannelCount - 1 do
+  begin
+    Sound[ChannelPos] := TNNetVolume.Create(SampleCount, 1, 1);
+    Sound[ChannelPos].Fill(0);
+    Output[ChannelPos] := TNNetVolume.Create(SampleCount, 1, 1);
+    Output[ChannelPos].Fill(9);
+  end;
+end;
+
+destructor TTestNoisySound.Destroy();
+var
+  ChannelPos: integer;
+begin
+  for ChannelPos := 0 to High(Sound) do
+  begin
+    Sound[ChannelPos].Free;
+    Output[ChannelPos].Free;
+  end;
+  Reducer.Free;
+  inherited Destroy();
+end;
+
+procedure TTestNoisySound.ReadBlock(FirstSample, SampleCount: integer;
+  const Channels: array of TNNetVolume);
+var
+  ChannelPos: integer;
+begin
+  for ChannelPos := 0 to High(Channels) do
+    Move(Sound[ChannelPos].FData[FirstSample], Channels[ChannelPos].FData[0],
+      SampleCount * SizeOf(TNeuralFloat));
+end;
+
+procedure TTestNoisySound.WriteBlock(FirstSample, SampleCount: integer;
+  const Channels: array of TNNetVolume);
+var
+  ChannelPos: integer;
+begin
+  for ChannelPos := 0 to High(Channels) do
+    Move(Channels[ChannelPos].FData[0], Output[ChannelPos].FData[FirstSample],
+      SampleCount * SizeOf(TNeuralFloat));
+end;
+
+procedure TTestNoisySound.ListenAndReduce(FloorDb, NoiseWeight: double);
+begin
+  Reducer.Listen(Sound[0].Size);
+  Reducer.Reduce(FloorDb, NoiseWeight);
+end;
+
+// The power in dB of A - B (B nil: of A) from FirstSample up to EndSample.
+function PowerDb(A, B: TNNetVolume; FirstSample, EndSample: integer): double;
+var
+  SamplePos: integer;
+  Sum, Value: double;
+begin
+  Sum := 0;
+  for SamplePos := FirstSample to EndSample - 1 do
+  begin
+    Value := A.FData[SamplePos];
+    if B <> nil then Value := Value - B.FData[SamplePos];
+    Sum := Sum + Value * Value;
+  end;
+  Result := 10 * Log10(Sum / (EndSample - FirstSample) + 1e-20);
+end;
+
+// Adds seeded white noise of Level (its root mean square) to Wave.
+procedure AddWhiteNoise(Wave: TNNetVolume; Level: double; Seed: integer);
+var
+  SamplePos: integer;
+begin
+  RandSeed := Seed;
+  for SamplePos := 0 to Wave.Size - 1 do
+    Wave.FData[SamplePos] := Wave.FData[SamplePos] + RandG(0, Level);
+end;
+
+// Syllables of 0.25 s with 30 harmonics, gliding pitch and two resonances; a pause of 0.6 s
+// after every fourth, all exact zeros.
+procedure FillSpeechLike(Wave: TNNetVolume; SampleRate: integer);
+const
+  csHarmonics = 30;
+var
+  SamplePos, HarmonicPos, Syllable: integer;
+  Time, SyllableTime, Pitch, Cycles, Envelope, Sample, Resonance1,
+    Resonance2: double;
+begin
+  Cycles := 0;
+  for SamplePos := 0 to Wave.Size - 1 do
+  begin
+    Time := SamplePos / SampleRate;
+    Syllable := 4 * Trunc(Time / 1.6);
+    SyllableTime := Time - 1.6 * Trunc(Time / 1.6) - 0.3;
+    Wave.FData[SamplePos] := 0;
+    if (SyllableTime < 0) or (SyllableTime >= 1) then continue;
+    Syllable := Syllable + Trunc(SyllableTime * 4);
+    Pitch := 140 + 40 * Sin(2 * Pi * 0.9 * Time);
+    Cycles := Frac(Cycles + Pitch / SampleRate);
+    Envelope := Sqr(Sin(Pi * Frac(SyllableTime * 4))) * (0.4 + 0.2 * (Syllable mod 4));
+    Resonance1 := 400 + 150 * (Syllable mod 3);
+    Resonance2 := 1200 + 300 * (Syllable mod 5);
+    Sample := 0;
+    for HarmonicPos := 1 to csHarmonics do
+      Sample := Sample + Sin(2 * Pi * HarmonicPos * Cycles) * (0.01 +
+        1 / (1 + Sqr((HarmonicPos * Pitch - Resonance1) / 100)) +
+        0.4 / (1 + Sqr((HarmonicPos * Pitch - Resonance2) / 150)));
+    Wave.FData[SamplePos] := 0.15 * Envelope * Sample;
+  end;
+end;
+
+{ TTestNeuralAudio }
+
+procedure TTestNeuralAudio.TestNoiseReducerLowersNoiseAndKeepsTone;
+const
+  csRate = 16000;
+var
+  Test: TTestNoisySound;
+  SamplePos: integer;
+begin
+  // A tone in every even second.
+  Test := TTestNoisySound.Create(csRate, 1, 8 * csRate);
+  try
+    for SamplePos := 0 to Test.Sound[0].Size - 1 do
+      if not Odd(SamplePos div csRate) then
+        Test.Sound[0].FData[SamplePos] := 0.3 * Sin(2 * Pi * 440 * SamplePos / csRate);
+    AddWhiteNoise(Test.Sound[0], 0.01, 1);
+    Test.Reducer.Listen(Test.Sound[0].Size);
+    Test.Reducer.Reduce(nrsMedium);
+    AssertTrue('noise in a pause falls by 10 dB or more: ' + FloatToStr(
+      PowerDb(Test.Output[0], nil, 3 * csRate + 2000, 4 * csRate - 2000)),
+      PowerDb(Test.Output[0], nil, 3 * csRate + 2000, 4 * csRate - 2000) < -50);
+    AssertEquals('the tone keeps its level', PowerDb(Test.Sound[0], nil,
+      2 * csRate + 2000, 3 * csRate - 2000), PowerDb(Test.Output[0], nil,
+      2 * csRate + 2000, 3 * csRate - 2000), 0.1);
+    AssertTrue('a clear pause', Test.Reducer.HasQuietPart);
+    AssertEquals('noise before', -40, Test.Reducer.NoiseBeforeDb, 0.5);
+    AssertEquals('noise after', -54, Test.Reducer.NoiseAfterDb, 1);
+  finally
+    Test.Free;
+  end;
+end;
+
+procedure TTestNeuralAudio.TestNoiseReducerFloorZeroIsIdentity;
+var
+  Test: TTestNoisySound;
+  SamplePos: integer;
+begin
+  Test := TTestNoisySound.Create(8000, 1, 30011, 50);
+  try
+    AddWhiteNoise(Test.Sound[0], 0.1, 2);
+    Test.ListenAndReduce(0, 2);
+    for SamplePos := 0 to Test.Sound[0].Size - 1 do
+      AssertEquals('sample ' + IntToStr(SamplePos), Test.Sound[0].FData[SamplePos],
+        Test.Output[0].FData[SamplePos], 1e-5);
+  finally
+    Test.Free;
+  end;
+end;
+
+procedure TTestNeuralAudio.TestNoiseReducerBlocksDoNotShow;
+const
+  csRate = 8000;
+  csSamples = 5 * csRate + 77;
+  csBlockSegments: array[0..2] of integer = (1000, 37, 8);
+var
+  Tests: array[0..2] of TTestNoisySound;
+  TestPos, ChannelPos, SamplePos: integer;
+begin
+  FillChar(Tests, SizeOf(Tests), 0);
+  try
+    for TestPos := 0 to High(Tests) do
+    begin
+      Tests[TestPos] := TTestNoisySound.Create(csRate, 2, csSamples,
+        csBlockSegments[TestPos]);
+      FillSpeechLike(Tests[TestPos].Sound[0], csRate);
+      for ChannelPos := 0 to 1 do
+        AddWhiteNoise(Tests[TestPos].Sound[ChannelPos], 0.01, 3 + ChannelPos);
+      Tests[TestPos].ListenAndReduce(-14, 2);
+      for ChannelPos := 0 to 1 do
+        for SamplePos := 0 to csSamples - 1 do
+          AssertEquals(Format('blocks of %d, channel %d, sample %d',
+            [csBlockSegments[TestPos], ChannelPos, SamplePos]),
+            Tests[0].Output[ChannelPos].FData[SamplePos],
+            Tests[TestPos].Output[ChannelPos].FData[SamplePos], 1e-5);
+    end;
+  finally
+    for TestPos := 0 to High(Tests) do Tests[TestPos].Free;
+  end;
+end;
+
+procedure TTestNeuralAudio.TestNoiseReducerSpeechLikeSound;
+const
+  csRate = 48000;
+  csSamples = 8 * csRate;
+type
+  TNoiseKind = (nkNone, nkWhite, nkHum);
+var
+  Clean: TNNetVolume;
+  Test: TTestNoisySound;
+  Kind: TNoiseKind;
+  Strength: TNNetNoiseReductionStrength;
+  SamplePos: integer;
+  SpeechDb, RatioBefore, RatioAfter: double;
+  Seen: string;
+begin
+  Clean := TNNetVolume.Create(csSamples, 1, 1);
+  try
+    FillSpeechLike(Clean, csRate);
+    SpeechDb := PowerDb(Clean, nil, 0, csSamples);
+    for Kind := Low(TNoiseKind) to High(TNoiseKind) do
+      for Strength := Low(TNNetNoiseReductionStrength) to High(TNNetNoiseReductionStrength) do
+      begin
+        Test := TTestNoisySound.Create(csRate, 1, csSamples);
+        try
+          Test.Sound[0].Copy(Clean);
+          if Kind = nkWhite then AddWhiteNoise(Test.Sound[0], 0.01, 5);
+          if Kind = nkHum then
+            for SamplePos := 0 to csSamples - 1 do
+              Test.Sound[0].FData[SamplePos] := Test.Sound[0].FData[SamplePos] +
+                0.014 * Sin(2 * Pi * 50 * SamplePos / csRate) +
+                0.005 * Sin(2 * Pi * 150 * SamplePos / csRate);
+          Test.Reducer.Listen(csSamples);
+          Test.Reducer.Reduce(Strength);
+          RatioBefore := SpeechDb - PowerDb(Test.Sound[0], Clean, 0, csSamples);
+          RatioAfter := SpeechDb - PowerDb(Test.Output[0], Clean, 0, csSamples);
+          Seen := Format('noise %d, strength %d: %.1f to %.1f dB', [Ord(Kind),
+            Ord(Strength), RatioBefore, RatioAfter]);
+          if GetEnvironmentVariable('SHOW_RATIOS') <> '' then WriteLn(Seen);
+          if Kind = nkNone then AssertTrue(Seen, RatioAfter > 35)
+          else AssertTrue(Seen, RatioAfter > RatioBefore + 4);
+        finally
+          Test.Free;
+        end;
+      end;
+  finally
+    Clean.Free;
+  end;
+end;
+
+procedure TTestNeuralAudio.TestNoiseReducerFades;
+const
+  csRate = 16000;
+  csSamples = 20 * csRate;
+  csFadeSamples = csRate;
+var
+  Test: TTestNoisySound;
+  SamplePos: integer;
+begin
+  Test := TTestNoisySound.Create(csRate, 1, csSamples);
+  try
+    FillSpeechLike(Test.Sound[0], csRate);
+    AddWhiteNoise(Test.Sound[0], 0.01, 8);
+    for SamplePos := 0 to csFadeSamples - 1 do
+    begin
+      Test.Sound[0].FData[SamplePos] := Test.Sound[0].FData[SamplePos] *
+        SamplePos / csFadeSamples;
+      Test.Sound[0].FData[csSamples - 1 - SamplePos] :=
+        Test.Sound[0].FData[csSamples - 1 - SamplePos] * SamplePos / csFadeSamples;
+    end;
+    Test.Reducer.Listen(csSamples);
+    Test.Reducer.Reduce(nrsMedium);
+    AssertEquals('noise before', -40, Test.Reducer.NoiseBeforeDb, 0.5);
+    // A pause from 9.3 s to 9.9 s.
+    AssertTrue('noise in a pause falls', PowerDb(Test.Output[0], nil,
+      Round(9.4 * csRate), Round(9.8 * csRate)) < -52);
+  finally
+    Test.Free;
+  end;
+end;
+
+procedure TTestNeuralAudio.TestNoiseReducerDipsAreNoPause;
+const
+  csRate = 16000;
+  csSamples = 20 * csRate;
+var
+  Test: TTestNoisySound;
+  SamplePos: integer;
+  HasPauses: boolean;
+  Time: double;
+begin
+  for HasPauses := false to true do
+  begin
+    Test := TTestNoisySound.Create(csRate, 1, csSamples);
+    try
+      // Four syllables a second with dips of 12 dB; a pause of 0.5 s every 5 s.
+      for SamplePos := 0 to csSamples - 1 do
+      begin
+        Time := SamplePos / csRate;
+        if not HasPauses or (Frac(Time / 5) >= 0.1) then
+          Test.Sound[0].FData[SamplePos] := 0.3 * Sin(2 * Pi * 440 * Time) *
+            (0.25 + 0.75 * Sqr(Sin(4 * Pi * Time)));
+      end;
+      AddWhiteNoise(Test.Sound[0], 0.01, 9);
+      Test.Reducer.Listen(csSamples);
+      AssertEquals('a clear pause', HasPauses, Test.Reducer.HasQuietPart);
+      if HasPauses then
+        AssertEquals('the noise of the pauses', -40, Test.Reducer.NoiseBeforeDb, 0.5);
+    finally
+      Test.Free;
+    end;
+  end;
+end;
+
+procedure TTestNeuralAudio.TestNoiseReducerVeryQuietNoise;
+const
+  csRate = 16000;
+var
+  Test: TTestNoisySound;
+begin
+  Test := TTestNoisySound.Create(csRate, 1, 4 * csRate);
+  try
+    AddWhiteNoise(Test.Sound[0], 0.0001, 10);
+    Test.Reducer.Listen(4 * csRate);
+    Test.Reducer.Reduce(nrsStrong);
+    AssertEquals('noise before', -80, Test.Reducer.NoiseBeforeDb, 0.5);
+    AssertEquals('noise after', PowerDb(Test.Output[0], nil, 0, 4 * csRate),
+      Test.Reducer.NoiseAfterDb, 1);
+  finally
+    Test.Free;
+  end;
+end;
+
+procedure TTestNeuralAudio.TestNoiseReducerSilenceAndNoPause;
+const
+  csRate = 16000;
+var
+  Test: TTestNoisySound;
+  SamplePos: integer;
+  WasRefused: boolean;
+begin
+  Test := TTestNoisySound.Create(csRate, 2, 4 * csRate);
+  try
+    Test.Reducer.Listen(4 * csRate);
+    AssertTrue('zeros are silent', Test.Reducer.IsSilent);
+    WasRefused := false;
+    try
+      Test.Reducer.Reduce(nrsLight);
+    except
+      on E: Exception do WasRefused := true;
+    end;
+    AssertTrue('nothing to reduce in silence', WasRefused);
+    // Noise from 2 s on in one channel: the zeros before it do not count as noise.
+    AddWhiteNoise(Test.Sound[1], 0.01, 6);
+    for SamplePos := 0 to 2 * csRate - 1 do Test.Sound[1].FData[SamplePos] := 0;
+    Test.Reducer.Listen(4 * csRate);
+    AssertTrue('noise after silence is a sound', not Test.Reducer.IsSilent);
+    AssertEquals('its level, over both channels', -43, Test.Reducer.NoiseBeforeDb, 0.5);
+    AssertTrue('without anything louder it is no pause', not Test.Reducer.HasQuietPart);
+    Test.Reducer.Reduce(nrsMedium);
+    AssertTrue('and it falls', Test.Reducer.NoiseAfterDb < -53);
+    AssertEquals('the silent channel stays silent', 0, Test.Output[0].GetMaxAbs(), 1e-9);
+  finally
+    Test.Free;
+  end;
+end;
 
 procedure TTestNeuralAudio.TearDown;
 begin

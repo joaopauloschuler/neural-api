@@ -26,19 +26,19 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/math-text.js` | The formulas in the answers of Chat and the Coder (`webui.mathText`); see `docs/CLIENT.md` "Chat" |
 | `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js`, `client/js/sound-loudness.js`, `client/js/sound-mix.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video, Check a Sound, Set the loudness and Put Music behind a Voice share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js`, `client/js/sound-loudness.js`, `client/js/sound-noise.js`, `client/js/sound-mix.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video, Check a Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Moving 3D Photo and Classify, one picture in and one picture (or a sentence, a GIF, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat, Classify and Use in… actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/file-several.js` | The list of 2 to 20 files chosen at once and the entries of its run, for any kind of file (`webui.createFileSeveral`); see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/subtitle-cues.js` | The lines and times of a subtitle file, the server's or the user's, and the links that save it, shared by Speak, Transcribe and Translate; see `docs/CLIENT.md` "Subtitle cues" |
-| `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat, Check a Sound, Set the loudness and Put Music behind a Voice; see `docs/CLIENT.md` "Sound file" |
+| `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat, Check a Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
-| `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe, Check a Sound, Set the loudness and Put Music behind a Voice; see `docs/CLIENT.md` "Sound player" |
-| `client/js/sound-choice.js` | The sound file of Check a Sound and Set the loudness, and both of Put Music behind a Voice: the file choice with its player, the limits and their sentences; see `docs/CLIENT.md` "Sound choice" |
+| `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe, Check a Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice; see `docs/CLIENT.md` "Sound player" |
+| `client/js/sound-choice.js` | The sound file of Check a Sound, Set the loudness and Reduce Background Noise, and both of Put Music behind a Voice: the file choice with its player, the limits and their sentences; see `docs/CLIENT.md` "Sound choice" |
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-picture-change.js`, `client/js/dataset-add.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures, adding, moving or removing pictures, and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-file.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
-| `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe, Check a Sound, Set the loudness and Put Music behind a Voice; see `docs/CLIENT.md` "File choice" |
+| `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe, Check a Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures and Image edit); see `docs/CLIENT.md` "Picture choice" |
 | `client/js/image-styles.js` | The Style box and the dialog "Add a style" (`#add-style-dialog`) of the Image screen; see `docs/CLIENT.md` "Image" |
@@ -54,6 +54,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/search-texts.js` | The Search by Meaning screen; see "Search by Meaning" |
 | `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
 | `client/js/match-tables.js` | The Match Two Tables screen; see "Match Two Tables" |
+| `client/js/stack-tables.js` | The Put Tables Together screen; see "Put Tables Together" |
 | `client/js/group-rows.js` | The Group Rows screen; see "Group Rows" |
 | `client/js/unusual-rows.js` | The Find Unusual Rows screen; see "Find Unusual Rows" |
 | `client/js/table-totals.js` | The Totals of a Table screen; see "Totals of a Table" |
@@ -65,15 +66,15 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/typed-table.js` | A CSV or Excel file of a form with a type per column, for Predict a Column, Group Rows and Find Unusual Rows; see `docs/CLIENT.md` "Typed table" |
 | `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
-| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning; see `docs/CLIENT.md` "Table job" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates and Search by Meaning, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Save as Excel, Use in…, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/zip-xml.js` | The ZIP file and XML of Excel and Word files; see `docs/CLIENT.md` "ZIP and XML" |
 | `client/js/docx-file.js` | Word files read in the page, for Chat, Translate and Speak; see `docs/CLIENT.md` "Word files" |
-| `client/js/xlsx-file.js` | Excel files read in the page, for the eleven screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
+| `client/js/xlsx-file.js` | Excel files read in the page, for the twelve screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
 | `client/js/xlsx-write.js` | The Excel file of "Save as Excel" on these screens, Find Similar Photos and the tables in Chat; see `docs/CLIENT.md` "Excel files written" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning, and read in the page, for all of these but Describe Pictures, Classify and Find Similar Photos; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning, and read in the page, for all of these but Describe Pictures, Classify and Find Similar Photos; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), KaTeX, and `VENDORED.md` (versions, sources, sha256) |
@@ -91,7 +92,7 @@ all of them are stripped now. Two cases:
   `#speak-submit-reason`, ...): keep the element, replace its content.
 
 Keep the fixed `.home-tile` elements. The Coder, Train, Models and Datasets tiles
-have no status line. The Synth Music, Synth Sound, Check a Sound and Put Music behind a Voice tiles always show “Ready”.
+have no status line. The Synth Music, Synth Sound, Check a Sound, Reduce Background Noise and Put Music behind a Voice tiles always show “Ready”.
 Sizes, speeds, file names and voice names in the examples are invented.
 
 ### State attributes
@@ -101,7 +102,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-moving-photo`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-animated-gif`, `#screen-sound-check`, `#screen-sound-loudness`, `#screen-sound-mix` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-moving-photo`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-animated-gif`, `#screen-sound-check`, `#screen-sound-loudness`, `#screen-sound-noise`, `#screen-sound-mix` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -132,7 +133,7 @@ The item id goes in the attribute named in the table.
 | `tpl-chat-attachment` | `#chat-attachments` (a card to send), a user message's `data-field="attachments"` | `data-attachment-pos` in a message |
 | `tpl-chat-table-actions` | after each `<table>` of a `done` or `stopped` answer in `#chat-messages` | `data-table-pos` (from 0) |
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
-| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list`, `#sound-loudness-list`, `#sound-mix-list` | `data-clip-id`, `data-output-id` |
+| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list`, `#sound-loudness-list`, `#sound-noise-list`, `#sound-mix-list` | `data-clip-id`, `data-output-id` |
 | `tpl-clip-comparison` | Start of `#music-result-clip` and `#synth-sound-result-clip` | none |
 | `tpl-recent-search` | Beside the heading of each recent list of a task screen | none |
 | `tpl-recent-selection`, `tpl-row-select` | The bar above each recent list and the conversation list, and the checkbox of their rows, see "Select several results" and "Several conversations" | none |
@@ -169,7 +170,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#moving-photo-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#search-texts-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#unusual-rows-submit-reason`, `#table-totals-submit-reason`, `#similar-photos-submit-reason`, `#animated-gif-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`, `#sound-mix-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#moving-photo-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#search-texts-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#stack-tables-submit-reason`, `#group-rows-submit-reason`, `#unusual-rows-submit-reason`, `#table-totals-submit-reason`, `#similar-photos-submit-reason`, `#animated-gif-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`, `#sound-noise-submit-reason`, `#sound-mix-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -180,8 +181,8 @@ A disabled submit button always has a sentence in its reason element
 `#cutout-edit-reason`, `#colorize-edit-reason`, `#blur-edit-reason`, `#detect-edit-reason` and `#erase-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
 and `#classifiers-train-start-reason`, each image import dialog’s own reasons
 and each dataset row’s `data-field="delete-reason"`, "Save as MP3" of Speak,
-Music, Synth Sound, Set the loudness and Put Music behind a Voice `#speak-mp3-reason`, `#music-mp3-reason`,
-`#synth-sound-mp3-reason`, `#sound-loudness-mp3-reason` and `#sound-mix-mp3-reason`, which the rows' MP3 buttons name too).
+Music, Synth Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice `#speak-mp3-reason`, `#music-mp3-reason`,
+`#synth-sound-mp3-reason`, `#sound-loudness-mp3-reason`, `#sound-noise-mp3-reason` and `#sound-mix-mp3-reason`, which the rows' MP3 buttons name too).
 "Making the MP3…" and "Making the JPEG…" disable without a sentence: the label says it. Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
@@ -320,10 +321,10 @@ name, the tools that take it and `#home-file-cancel` "Cancel":
 | Image | "Enlarge", "Cut Out", "Colorize", "Blur Background", "Moving 3D Photo", "Find Objects", "Erase", "Describe Pictures" and, while a model on the server edits images, "Edit in Image" |
 | Several images | "Animated GIF"; the status line names the screens that take several images |
 | MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Hide faces in video", "Transcribe" |
-| Sound or WebM | "Transcribe", "Check a Sound" |
+| Sound or WebM | "Transcribe", "Check a Sound", "Reduce Background Noise" |
 | DOCX, DOCM, TXT or MD | "Chat" (a new chat with the text in the message box), "Translate", "Speak" |
 | SRT or VTT | "Translate" |
-| CSV, TSV, XLSX or XLSM | "Sort Texts", "Label Texts", "Make a Table", "Search by Meaning", "Predict a Column", "Forecast", "Find Duplicates", "Match Tables", "Group Rows", "Find Unusual Rows", "Totals of a Table" |
+| CSV, TSV, XLSX or XLSM | "Sort Texts", "Label Texts", "Make a Table", "Search by Meaning", "Predict a Column", "Forecast", "Find Duplicates", "Match Tables", "Put Tables Together", "Group Rows", "Find Unusual Rows", "Totals of a Table" |
 
 A tool whose model is missing adds "· Needs a download". The first tool takes
 the focus after a choice; "Choose a file" takes it after Cancel. A tool opens its
@@ -331,11 +332,11 @@ screen with the file; no job starts. `#home-file-status` (`role="status"`) says
 why a file is refused (a DOC, PDF, ODT or RTF file with the sentences of Chat, "Text files"), or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file. The table goes to the form of its screen, also
 while a panel for another file is open there; Match Two Tables puts it in its
-empty table, else in the one last used.
+empty table, else in the one last used, and Put Tables Together adds it to its files.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-search-texts`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-group-rows`, `#home-tile-unusual-rows`, `#home-tile-table-totals`,
-`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-moving-photo`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-similar-photos`, `#home-tile-animated-gif`, `#home-tile-sound-check`, `#home-tile-sound-mix`, `#home-tile-classifiers`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-search-texts`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-stack-tables`, `#home-tile-group-rows`, `#home-tile-unusual-rows`, `#home-tile-table-totals`,
+`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-moving-photo`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-similar-photos`, `#home-tile-animated-gif`, `#home-tile-sound-check`, `#home-tile-sound-noise`, `#home-tile-sound-mix`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
 the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
@@ -376,7 +377,7 @@ uses `data-state="bundled"` for trained classifiers and folder imports.
 
 `#home-results` ("Recent results"), below the tiles, lists the 6 newest results
 of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
-Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table, Make an Animated GIF, Check a Sound, Set the loudness and Put Music behind a Voice, newest first. It is hidden while there are none. Each item is one
+Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table, Make an Animated GIF, Check a Sound, Set the loudness, Reduce Background Noise and Put Music behind a Voice, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
 
 | Part | Shows |
@@ -431,7 +432,7 @@ the tools, with these differences:
 ## Search in the recent lists
 
 Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
-Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Moving 3D Photo, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Set the loudness, Put Music behind a Voice, Classify) has a search
+Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Moving 3D Photo, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Set the loudness, Reduce Background Noise, Put Music behind a Voice, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
 `tpl-recent-search`. The box shows when the server keeps more than 8 results, or
 while it holds text or the focus; "Kept only" does not depend on that number.
@@ -938,7 +939,7 @@ reply cut by a reload; shows "Stopped" and Regenerate), `failed`.
 | `data-field="reasoning"` | Reasoning text, plain |
 | `data-field="wait"` | "Waiting for Image · cat to finish" while the reply's job waits behind another task; else `hidden` |
 | `data-field="text"` (`.markdown-body`) | Rendered Markdown, LaTeX formulas as mathematics (`.chat-math`; a wide one scrolls inside itself). A formula that cannot be drawn, or is over 5,000 characters, shows its LaTeX with the delimiters, without an error sentence. CSS draws the blinking cursor while `streaming` |
-| `.chat-table-actions` | Under each table while `done` or `stopped`: "Save as Excel" (`data-action="save-table-excel"`), "Save CSV" (`save-table-csv`) and "Use in…" with the eleven table screens. The file is named after the conversation, with " table 2" when the answer has several tables; formulas are saved as their LaTeX. The buttons are a group named "Table" or "Table 2 of 3". A refusal or error shows below the buttons (`data-field="table-error"`, an alert) |
+| `.chat-table-actions` | Under each table while `done` or `stopped`: "Save as Excel" (`data-action="save-table-excel"`), "Save CSV" (`save-table-csv`) and "Use in…" with the twelve table screens. The file is named after the conversation, with " table 2" when the answer has several tables; formulas are saved as their LaTeX. The buttons are a group named "Table" or "Table 2 of 3". A refusal or error shows below the buttons (`data-field="table-error"`, an alert) |
 | `data-field="error"` | Failure sentence, visible while `failed`; the partial text stays. Not a live region: the page announces a new failure once through `#job-announcer` |
 | `data-field="stats"` | "12 tokens · 8.3 tokens per second" ("1 token"; without the rate when it is unknown; empty when no token came), visible while `done` or `stopped` |
 | `data-action="copy"` | Copies the Markdown source |
@@ -1462,8 +1463,8 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | `#sort-texts-unsure` | "Show only unsure rows (below 50%)" with "23 of 340"; too long rows count as unsure, corrected ones do not. A row corrected under this filter stays until the filter changes |
 | `#sort-texts-saved` | "Saved tables": the user's name or "340 texts" ("40 of 340 texts" after Stop), and the date, newest first. A finished run shows its table; `#sort-texts/<id>` opens one, and `#sort-texts-link-notice` says "This table is no longer on the server." or "Wait until the running task ends, then open this table again." |
 | `#sort-texts-save` | "Save CSV": always every row, with the columns Text, Category, Confidence (%), Unsure and Corrected (Yes or No); a corrected row has the user's category and no confidence; the file has the user's name, else `sorted-texts.csv`. With the other columns kept: the columns and rows of the file, then the new columns without Text; a name the file already has becomes "Category (2)" |
-| `#<prefix>-save-excel` | On all eleven table screens, after "Save CSV": "Save as Excel" saves the same rows as `.xlsx`, with a bold first row that stays in view; announces "Excel file saved." A cell becomes a number when it loses nothing but zeros after the decimal mark ("1.10" becomes 1.1): "007", "+5", "12E3", a number of more than 15 digits and "1,234" with an unclear decimal mark stay texts. In the error line of the table: "Row 12, column "Notes" has more than 32,767 characters, the most an Excel cell can hold. Save CSV instead." or "This table has more rows than an Excel sheet can hold (1,048,576). Save CSV instead." |
-| `#<prefix>-use-in` | On the eleven table screens, after "Save as Excel": "Use in…" ("Put this table in another screen"), a menu with Sort Texts, Label Texts, Make a Table, Search by Meaning, Predict a Column, Forecast, Find Duplicates, Match Tables, Group Rows, Find Unusual Rows and Totals of a Table, without the screen's own. An item opens its screen with the rows that "Save CSV" saves, as a file named after the table; no job starts. Cells arrive as they are in the table: "1.10" and "3,50" stay so, and no text gets the apostrophe of the CSV file. An open correction must be saved or cancelled first. In the error line of the table: "This table has no rows to use." or "Wait until the job on that screen has ended, or stop it there."; the focus then returns to "Use in…". Find Similar Photos has no such menu |
+| `#<prefix>-save-excel` | On all twelve table screens, after "Save CSV": "Save as Excel" saves the same rows as `.xlsx`, with a bold first row that stays in view; announces "Excel file saved." A cell becomes a number when it loses nothing but zeros after the decimal mark ("1.10" becomes 1.1): "007", "+5", "12E3", a number of more than 15 digits and "1,234" with an unclear decimal mark stay texts. In the error line of the table: "Row 12, column "Notes" has more than 32,767 characters, the most an Excel cell can hold. Save CSV instead." or "This table has more rows than an Excel sheet can hold (1,048,576). Save CSV instead." |
+| `#<prefix>-use-in` | On the twelve table screens, after "Save as Excel": "Use in…" ("Put this table in another screen"), a menu with Sort Texts, Label Texts, Make a Table, Search by Meaning, Predict a Column, Forecast, Find Duplicates, Match Tables, Put Tables Together, Group Rows, Find Unusual Rows and Totals of a Table, without the screen's own. An item opens its screen with the rows that "Save CSV" saves, as a file named after the table; no job starts. Cells arrive as they are in the table: "1.10" and "3,50" stay so, and no text gets the apostrophe of the CSV file. An open correction must be saved or cancelled first. In the error line of the table: "This table has no rows to use." or "Wait until the job on that screen has ended, or stop it there."; the focus then returns to "Use in…". Find Similar Photos has no such menu |
 | `#sort-texts-source-note` | Only with the other columns kept: "The saved file also has the 4 other columns of your file. Rows without a text, or after a Stop, have empty cells in the new columns." |
 | `#sort-texts-reuse` | "Use these categories": puts the categories, their descriptions and "More careful" of the table into the form; the texts and the model stay. When the form has other categories: "Replace the categories in the form?" |
 | `#sort-texts-rename`, `#sort-texts-keep`, `#sort-texts-delete` | As on the task screens. "Delete this table?" "The table and its texts are deleted from the server.", or "The table, its texts and the other columns of the file are deleted from the server." A failure shows in `#sort-texts-action-error` |
@@ -1647,6 +1648,29 @@ The two files have the prefixes `match-tables-first` and `match-tables-second`:
 | `#match-tables-save` | "Save CSV": every row and column of the first table in its order, then all columns of the second one, a name that the first one has too as "Name (2)", then "Match" (`Exact`, `Similar`, `Rejected`, `Not found`, `No key`) and "Similarity (%)" (100 for `Exact`, the number on the screen for `Similar` and `Rejected`, else empty), with a number behind a name that is taken. The cells of the second table are empty for a row that is rejected, was not found or has no key. `orders-matched.csv` without a user's name. A save from Results has every match, a reload loses the ticks, and the screen says both |
 | `#match-tables-save-unused` | "Save the rows not used": every column of these rows of the second table, `customers-not-used.csv`; disabled without such a row |
 
+## Put Tables Together (`#screen-stack-tables`)
+
+Writes the rows of 2 to 20 tables below each other ([`docs/API.md`](docs/API.md#put-tables-together)). It needs no model from Models. Home
+tile `#home-tile-stack-tables`, always "Ready"; navigation link "Together" after "Match". Stop, the error and the saved tables work as in
+[Sort Texts](#sort-texts-screen-sort-texts), with the prefix `stack-tables`; Stop keeps nothing. When all columns match, the user only
+chooses the files and presses "Put together".
+
+| Element | Shows / sends |
+| --- | --- |
+| `#stack-tables-drop`, `-file-error` | "Choose CSV or Excel files", several at once; then "Add more files". Files dropped anywhere on the screen, pasted cells and a table of another screen are added too. "x.pdf: This is not a CSV or Excel file. …", "Up to 20 files can be put together. Not added: n20.csv." |
+| `#stack-tables-files` | The files in the order of their rows: name ("sales.csv (2)" for the second one with a name), rows, columns, the sheet, buttons to move it up or down (from two files on) and to remove it, and "Options" with the sheet, "The first line has the column names" and "Decimal mark of this file" (not for Excel). The options are open when a number such as 1,234 is unclear |
+| `#stack-tables-together` | Everything below, from the second file on |
+| `#stack-tables-match` | "All 3 columns match.", or '"Price" is missing in b.csv.' |
+| `#stack-tables-columns` | "Columns of the result", closed while all columns match: a row per column of the result with its name, a button to leave it out, and per file the column that goes there or "(missing)", with up to 3 example cells. Names match without upper and lower case and outer spaces. A column of a file goes to one place only. Choices stay when a file is added or moved; another sheet or header line takes back those of that file |
+| `#stack-tables-unused` | "Columns without a place": each name with its files, "Add as new column" and "Leave out", which count for every file with that name; "Add all" and "Leave out all" for two or more. The button stays off until each has an answer |
+| `#stack-tables-marks` | "Decimal marks", for a file with another mark than the result (that of the first file whose numbers show one): 'comma.csv: The decimal comma becomes a point in "Price". 1 cell of "Price" with a comma stays as it is: "1,5 €".' A box per column, such as 'Change "Price", for example 1.234,50 to 1234.50': on when at least 80% of its filled cells are numbers and one has a decimal mark or would be read as another number (1.234 for 1234), off for others with at least half numbers, such as codes like 12.345.678. `#stack-tables-mixed` warns about marks that stay different, such as in "1,5 €": '"Price" gets both decimal marks: a comma from eu.csv, for example "1,5 €", and a point from us.csv, for example "1.50". To have one mark, correct the files or the mark in their options.' |
+| `#stack-tables-dates` | "Check the dates": '"Date": day/month/year in jan.csv, month/day/year in feb.csv. The dates are not changed.', or that the page cannot tell whether a file has the same order, with an example |
+| `#stack-tables-file-column`, `-name` | "Add a first column with the file name", on at first; its name, "File" or, when a column has that name, "File (2)" |
+| `#stack-tables-submit`, `-submit-reason` | "Put together"; "Choose at least one more file.", 'Choose what to do with "Cost" of b.csv.', 'Two columns of the result have the name "Price". Give one of them another name.' and the limits of the server |
+| `#stack-tables-found`, `-tables` | "5 rows and 4 columns from 3 files.", then a line per file: 'feb.csv: 400 rows. No "Price". 12 numbers got the decimal mark of the result.' Until a reload also the sentence of `#stack-tables-marks` |
+| `#stack-tables-rows`, `-more` | 50 rows, then 50 more |
+| `#stack-tables-save` | "Save CSV": every row; `jan-together.csv` after the first file, without a user's name |
+
 ## Group Rows (`#screen-group-rows`)
 
 Puts the rows of a table into groups of similar rows and describes each group in words
@@ -1796,7 +1820,7 @@ list are those of the other task screens.
 ## Set the loudness (`#screen-sound-loudness`)
 
 Writes one sound file again at a chosen loudness, without a model. The server part is `POST /api/sound-loudness`
-([`docs/API.md`](docs/API.md#sound-loudness)). It is opened with "Set the loudness…" on Check a Sound, from
+([`docs/API.md`](docs/API.md#sound-loudness)). It is opened with "Set the loudness…" on Check a Sound and Reduce Background Noise, from
 Activity and Results, has no navigation link or Home tile, and "Check" stays the current link. Progress, error,
 Rename, Keep and the list are those of the other task screens.
 
@@ -1814,10 +1838,35 @@ Rename, Keep and the list are those of the other task screens.
 | `#sound-loudness-download`, `-save-mp3`, `-delete` | "Save WAV" ("talk-14LUFS.wav"; takes the focus after a result), "Save as MP3" as in Speak, "Delete" |
 | `#sound-loudness-list` | "Recent sounds": Play, name, "−23.1 → −16.0 LUFS", length |
 
+## Reduce Background Noise (`#screen-sound-noise`)
+
+Makes the steady noise of one sound file quieter, without a model. The server part is `POST /api/sound-noise`
+([`docs/API.md`](docs/API.md#sound-noise)). Navigation link "Noise" after "Check"; Home tile `#home-tile-sound-noise` ("Make a
+fan, hiss or hum in a recording quieter. No download needed."). Progress, error, Rename, Keep and the list are those of the
+other task screens.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#sound-noise-note` | "For steady noise such as a fan, hiss or hum. It does not remove traffic, voices or echo. No model is needed." |
+| `#sound-noise-drop` | The file choice of Check a Sound, with its player |
+| `#sound-noise-strength` | "Strength": "Light (noise up to 8 dB quieter)", "Medium (up to 14 dB)" (default), "Strong (up to 22 dB; can also change the sound you keep)"; the choice is remembered |
+| `#sound-noise-submit`, `-submit-reason` | "Reduce the noise"; the reasons of Check a Sound |
+| `#sound-noise-progress-text` | "Listening for the noise", "Removing the noise" |
+| `#sound-noise-error` | "The noise was not reduced." and the server's sentence, for a silent file "This sound is silent, so there is no noise to remove. Choose another file." |
+| `#sound-noise-result-detail` | "Medium · 0:12 · stereo" |
+| `#sound-noise-result-figures` | "Background noise: −41.3 → −54.8 dBFS."; "silence" in place of a level that is null; without a quiet pause it starts with "Quietest moments:" |
+| `#sound-noise-warning` | A warning box above the player when the sound has no quiet pause: "This recording has no quiet pause, so parts of it may be removed too. Listen before you use it."; also spoken when the result comes |
+| `#sound-noise-sides` | "Before", "After" (default): the player goes on with the other sound at the same position, playing or paused |
+| `#sound-noise-before-note` | In place of the switch, after a reload and for the results of another file: "Before cannot be played for this result, because your file is not kept. To compare, reduce the noise of the file again." |
+| `#sound-noise-result-player` | Play or Pause and the position; a new result does not play by itself. It and the player of the chosen file pause each other. `-play-status` "Reading the sound…"; `-play-error` "The sound could not be read. Press Play to try again." |
+| `#sound-noise-download`, `-save-mp3`, `-delete` | "Save WAV" ("talk-less-noise.wav"; takes the focus after a result), "Save as MP3" as in Speak, "Delete" |
+| `#sound-noise-transcribe`, `-set-loudness`, `-next-error` | "Transcribe…" and "Set the loudness…" open that screen with the result as its file; "Transcribe is busy. …" with its reason, or "The sound could not be read. Try again." |
+| `#sound-noise-list` | "Recent sounds": Play, name, "Medium · −41.3 → −54.8 dBFS" or "Medium · no quiet pause", length |
+
 ## Put Music behind a Voice (`#screen-sound-mix`)
 
 Lays quiet music under a spoken recording, without a model. The server part is `POST /api/sound-mix`
-([`docs/API.md`](docs/API.md#sound-mix)). Navigation link "Mix" after "Check"; Home tile `#home-tile-sound-mix` ("Lay quiet
+([`docs/API.md`](docs/API.md#sound-mix)). Navigation link "Mix" after "Noise"; Home tile `#home-tile-sound-mix` ("Lay quiet
 music under a spoken recording. No download needed."). "Add music…" on Speak and "Put behind a voice…" on Music open it with
 their clip. Progress, error, Rename, Keep and the list are those of the other task screens.
 

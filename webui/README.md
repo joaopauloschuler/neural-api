@@ -118,6 +118,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   repetition. Save the history and the forecast as CSV or Excel. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Find Duplicates**: shows the rows of a list, or of a CSV or Excel (.xlsx) file (up to 20,000), whose texts are the same, nearly the same or differ by a typing error; tick the ones to remove and save the rest as CSV or Excel. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Match Two Tables**: adds the columns of one CSV or Excel (.xlsx) file to the rows of another (up to 20,000 each), by a key column such as a name or a code. The keys can be the same, nearly the same or differ by a typing error; look at the similar ones, reject the wrong ones and save the result as CSV or Excel, with how each row matched. The rows of the second file that no row used can be saved too, as CSV. It needs no download; the tables stay on the server, as those of Sort Texts do.
+- **Put Tables Together**: writes the rows of 2 to 20 CSV or Excel (.xlsx) files below each other (up to 20,000 rows together), such as one file per month. Change the order of the files as you like. Columns with the same name go together; you choose what happens to the others. A column of numbers with another decimal mark than the first file gets its mark; the page warns when amounts such as "1,5 €" keep another mark, and when the files write dates in different ways. Save the table as CSV or Excel. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Group Rows**: puts the rows of a CSV or Excel (.xlsx) file (up to 20,000), such as customers or products, into 2 to 12 groups of similar ones, by the columns you choose. Each group has a card that tells what its rows have in common, compared with the whole table; give the groups names and save the file as CSV or Excel with the group of each row. It always makes groups, so look whether they make sense. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Find Unusual Rows**: lists the rows of a CSV or Excel (.xlsx) file (20 to 20,000 rows) that fit the others least, such as an order whose total does not match its price and quantity. It marks the cells that stand out and shows what it expected there. Unusual does not mean wrong, and the list always has a first row, so look at the rows and decide yourself; with fewer than 100 rows it can miss some. Save the file as CSV or Excel with the rank of each row. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Totals of a Table**: counts the rows of a CSV or Excel (.xlsx) file (up to 100,000), or adds up or averages a column, for each category, day, month or year. It asks when dates such as 03/04/2025 can be read in two ways, and says which cells it did not count. Save the totals as CSV or Excel. It needs no download; the tables stay on the server, as those of Sort Texts do.
@@ -128,6 +129,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not
   change the sound. **Set the loudness…** writes the sound again as a WAV file at the loudness for streaming, podcasts
   or broadcast (−14, −16 or −23 LUFS), or as near as its highest peak allows; it can be saved as MP3 too.
+- **Reduce Background Noise**: makes steady noise in a recording of up to 10 minutes quieter, such as a fan, hiss or hum, in
+  three strengths. It does not remove traffic, voices or echo. Right after it you can switch between before and after while the
+  sound plays. Without a quiet pause parts of the recording itself may be removed too; the page warns of that. The result is
+  saved as WAV or MP3, or goes on to Transcribe or Set the loudness. It needs no model.
 - **Put Music behind a Voice**: lays quiet music under a spoken recording, 12, 18 or 24 dB below it. Shorter music is
   repeated, longer music is cut, and the result is saved as WAV or MP3. **Add music…** on Speak and **Put behind a voice…**
   on Music open it with their clip. Each sound can be up to 10 minutes long; it needs no model.
@@ -271,7 +276,7 @@ Ctrl+C ends it at once.
    pictures, videos, sounds, Word (.docx) and TXT files, SRT and VTT subtitles, and CSV and Excel (.xlsx) tables. Enlarge
    video, Cut Out video and Hide faces in video send the video to the server when they open.
 3. If the task needs a model, press Download once. Synth Music, Synth Sound,
-   Check a Sound, Put Music behind a Voice and Image Enlarge need no model download.
+   Check a Sound, Reduce Background Noise, Put Music behind a Voice and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the
    task's screen. Home links to the 6 newest under **Recent results**.
    **Results** lists those of all tools by day, with a search, a tool choice

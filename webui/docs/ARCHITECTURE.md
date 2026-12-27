@@ -37,7 +37,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast, find_duplicates, match_tables, text_labels, group_rows, unusual_rows, table_totals, similar_photos, text_search, animated_gif, moving_photo, sound_check, sound_loudness, sound_mix) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast, find_duplicates, match_tables, stack_tables, text_labels, group_rows, unusual_rows, table_totals, similar_photos, text_search, animated_gif, moving_photo, sound_check, sound_loudness, sound_mix, sound_noise) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves, `ChangePicture`'s record writes and rename, and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing, finishing or changing, first).
@@ -420,8 +420,9 @@ CancelRequested`, so Stop ends the render. The templates are the files of
 the tests read.
 
 **Sound check (`server/uwebuisoundcheck.pas`)**: `TWebUISoundCheckFeature` serves
-`POST /api/sound-check`, `TWebUISoundLoudnessFeature` `POST /api/sound-loudness` and
-`TWebUISoundMixFeature` `POST /api/sound-mix`;
+`POST /api/sound-check`, `TWebUISoundLoudnessFeature` `POST /api/sound-loudness`,
+`TWebUISoundMixFeature` `POST /api/sound-mix` and `TWebUISoundNoiseFeature`
+`POST /api/sound-noise`;
 `AcceptRequest` of their parent `TWebUISoundFileFeature` (a `TWebUIOutputFeature`)
 takes the upload with `CheckUploadSourceRequest`. Their jobs share
 `TWebUISoundFileJob` (a `TWebUIOutputJob`, no model), which reads the WAV with
@@ -438,6 +439,10 @@ uploaded 16-bit file a block at a time, so it never holds two copies.
 `SynthMeasureRecordingLevels`, which leaves both at 48 kHz, and `AddMusic` adds the
 music into the voice's samples in place: a repeat is computed from the position, never
 built as a longer sound. `SynthTruePeak` then says whether the mix must be turned down.
+`TWebUISoundNoiseJob` gives `TNNetSteadyNoiseReducer` (`neural/neuralaudio.pas`) the upload in
+blocks of about 10 s, so a long sound takes little memory. `Listen` finds the quietest moments and
+their mean power per frequency; `Reduce` lowers each frequency of each STFT frame by how little it
+stands out from that noise. Each block is read with context on both sides, so no block edge is heard.
 
 **Subtitles into a video (`server/uwebuisubtitlevideo.pas`)**: `TWebUISubtitleVideoFeature`
 serves `POST /api/subtitle-video`; `AcceptRequest` reads the transcripts or the translation, puts their lines on the
@@ -1147,6 +1152,11 @@ drops them when it ends or is stopped while it waits, because the job list keeps
 also when similar keys are there, and `FindRow` looks up each key of the first table without adding it. The dictionary
 finds equal keys, so the limit of 100 rows per band value (`csMaxBucketRows`) can hide only a similar key.
 
+**Put Tables Together (`server/uwebuistacktables.pas`)**: the [route](API.md#put-tables-together) submits a
+`TWebUIStackTablesJob`, also a `TWebUIDuplicateRowsJob`. The client decides which columns belong together and which have
+numbers. `CellWithDecimalMark` edits the text of a number instead of writing its value again, so a long number keeps all
+its digits.
+
 **Label Texts from Examples (`server/uwebuilabeltexts.pas`)**: the [routes](API.md#label-texts-from-examples) submit a
 `TWebUITextLabelsTrainingJob` or a `TWebUITextLabelsFillJob`. `TextInputsOf` hashes the words, the pairs of neighbouring
 words and the trigrams of a text, compared as in Find Duplicates, to 4,096 inputs. A position holds 1 + ln(count), and
@@ -1285,7 +1295,10 @@ a batch, including after a 403 or Stop. It owns the per-class counts and duplica
 and reuses the first reader for pages between batches. A pending picture
 can fill a class only if the decoder accepts it. The download lane revisits
 the next row for that class after the batch when the cap depends on that
-outcome. `TWebUIHubDatasetClient` checks page revisions and shares the
+outcome. `SkipFailedPicture` decides which failed pictures the job skips. If
+the fifth failure in a row is a 5xx, `RewindFailureRun` returns to the first failed row of the
+page, and `FetchPicture` asks with `csMaxOutageRetries` until a picture
+arrives. `TWebUIHubDatasetClient` checks page revisions and shares the
 request and byte limits and the retry deadline across readers.
 
 The job waits for the workers before deleting a receiving dataset on Stop
@@ -1301,7 +1314,8 @@ choices, hostile names, a download (folders, counts, original dimensions,
 the record's source, the pages it read), a split ordered by class (the
 `/filter` top-up and its length), a long name cut to 80, out-of-order
 picture responses, duplicate links with different signatures, a replacement
-for an unreadable picture, batches with one, four and five workers,
+for an unreadable picture, missing, too large and failing pictures, an outage
+that ends and one that does not, a dataset without a readable picture, batches with one, four and five workers,
 expired and refused links, overlapping retries,
 Stop during a retry pause, a revision change and a foreign picture link.
 

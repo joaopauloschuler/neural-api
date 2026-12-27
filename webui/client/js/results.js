@@ -41,6 +41,7 @@
     forecast: { name: 'Forecast a Column', icon: 'forecast' },
     find_duplicates: { name: 'Find Duplicates', icon: 'find-duplicates' },
     match_tables: { name: 'Match Two Tables', icon: 'match-tables' },
+    stack_tables: { name: 'Put Tables Together', icon: 'stack-tables' },
     group_rows: { name: 'Group Rows', icon: 'group-rows' },
     unusual_rows: { name: 'Find Unusual Rows', icon: 'unusual-rows' },
     table_totals: { name: 'Totals of a Table', icon: 'table-totals' },
@@ -48,6 +49,7 @@
     animated_gif: { name: 'Animated GIF', icon: 'animated-gif' },
     sound_check: { name: 'Check a Sound', icon: 'sound-check' },
     sound_loudness: { name: 'Set the loudness', icon: 'speak' },
+    sound_noise: { name: 'Reduce Background Noise', icon: 'sound-noise' },
     sound_mix: { name: 'Put Music behind a Voice', icon: 'sound-mix' }
   };
 

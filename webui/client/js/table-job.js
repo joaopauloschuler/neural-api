@@ -1,7 +1,7 @@
 /*
  * table-job.js -- a screen that starts one job of a kind, follows it and shows the saved table it makes (webui.tableJob).
  * Used by text-job.js (Sort Texts, Make a Table from Texts), Label Texts from Examples, Predict a Column, Forecast a Column, Find
- * Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning. See docs/CLIENT.md
+ * Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning. See docs/CLIENT.md
  * "Table job".
  */
 (function () {
@@ -18,7 +18,7 @@
   // request(), which promises {path, body} to post, null when the user declined; hasRows(job), it made a table or rows;
   // stoppedText(job); doneText(job); keptTable, the options of webui.keptTable that this script does not set;
   // isOutputOfRun(output, job) and isWhole(output), for a run that a restart ended. Optional:
-  // idleState(), the screen state without a running job, 'ready' when left out; onLimits(limits); onSent(); loadingText(job), '' once the job works on the table;
+  // idleState(), the screen state without a running job, 'ready' when left out; onLimits(limits); onSent(job); loadingText(job), '' once the job works on the table;
   // onRender(job, isRunning, isWaiting for the job's table), which returns whether it hides the saved tables;
   // onLostRun(isSaved), which returns whether it kept rows of the run that a restart ended.
   function create(prefix, options) {
@@ -99,7 +99,7 @@
         return webui.api.post(asked.path, asked.body, asked.requestOptions).then(function (reply) {
           isTaken = true;
           if (options.onSent) {
-            options.onSent();
+            options.onSent(reply.job);
           }
           shownJob = reply.job || shownJob;
           // A list of jobs read meanwhile may already have its end.

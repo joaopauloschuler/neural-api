@@ -142,10 +142,13 @@ const
   // this much for the pages; then it stops with a sentence.
   csDownloadExtraRequests = 2000;
   csDownloadExtraBytes = int64(256) * 1024 * 1024;
-  // Retries of a request answered 429, 500, 502-504 or not at all, and the
-  // longest pause; a Retry-After above it waits this long.
+  // Retries of a picture answered 500 or 502-504, those of a page or an answer
+  // 429 or none (about 8 minutes), and the longest pause, also of a Retry-After.
   csMaxRetries = 4;
+  csMaxOutageRetries = 12;
   csMaxRetryWaitSeconds = 60;
+  // Pictures failing one after another that point to an outage or a broken dataset.
+  csMaxFailedInARow = 5;
   // The viewer signs a picture link for 1 hour (C0); an older page is asked again.
   csPictureLinkLifeMs = 50 * 60 * 1000;
   // Configs and splits read at most from /splits.
@@ -190,9 +193,9 @@ type
       AMaxRequests: integer; AMaxBytes: int64; AReaderCount: integer = 1);
     destructor Destroy; override;
     // The status of a GET of URL (at most MaxBytes); raises when URL is not
-    // allowed or a bound is passed; retries for a job.
+    // allowed or a bound is passed; retries for a job (429, no answer: longer).
     function Get(const URL: string; MaxBytes: int64; out Body: string;
-      ReaderPos: integer = 0): integer;
+      ReaderPos: integer = 0; MaxRetries: integer = csMaxRetries): integer;
     // The JSON object of GET <viewer>/<Route>, its revision checked when
     // IsPinned; raises EWebUIDatasetRefused with a sentence about What.
     function ViewerJSON(const Route, What: string;
@@ -219,7 +222,9 @@ type
     FColumn: TWebUIHubCategoryColumn;
     FCaps: array[TWebUIDatasetPart] of integer;   // -1 = all
     FName, FTestEndpoint, FDatasetId: string;
-    FPlannedCount, FSavedCount, FSkippedCount: integer;
+    FPlannedCount, FSavedCount, FSkippedCount, FFailedInARow: integer;
+    // Set from the fifth 5xx in a row to the next picture that arrives.
+    FIsOutageSuspected: boolean;
     // What the requests cost, for the result and the page's time estimate.
     FRowsPageCount, FFilterPageCount, FPictureFetchCount: integer;
     FRowsPageMs, FFilterPageMs, FPictureMs: QWord;
@@ -420,10 +425,10 @@ begin
 end;
 
 function TWebUIHubDatasetClient.Get(const URL: string; MaxBytes: int64;
-  out Body: string; ReaderPos: integer): integer;
+  out Body: string; ReaderPos, MaxRetries: integer): integer;
 var
   SentURL, Endpoint, Code, ErrorText: string;
-  Attempt, WaitSeconds: integer;
+  Attempt, WaitSeconds, RetryLimit: integer;
   Reader: TWebUIHubReader;
   ReservedBytes, ReceivedBytes: int64;
 begin
@@ -465,7 +470,10 @@ begin
         ErrorText := HubAnswerRefusalText(Reader, Result, Endpoint, 'dataset', FShown, Code);
         Refuse(502, Code, ErrorText);
       end;
-      if (FJob = nil) or (Attempt >= csMaxRetries) or not ((Result =
+      RetryLimit := MaxRetries;
+      if (Result = HubStatusConnection) or (Result = 429) then
+        RetryLimit := csMaxOutageRetries;
+      if (FJob = nil) or (Attempt >= RetryLimit) or not ((Result =
         HubStatusConnection) or (Result = 429) or (Result = 500) or
         ((Result >= 502) and (Result <= 504))) then exit;
       WaitSeconds := StrToIntDef(Reader.ResponseHeader('Retry-After'), -1);
@@ -551,7 +559,7 @@ var
   Status: integer;
 begin
   Status := Get(csWebUIHubViewerEndpoint + '/' + Route, csMaxViewerJSONBytes,
-    Body);
+    Body, 0, csMaxOutageRetries);
   if Status <> 200 then RefuseViewerAnswer(Status, Body, What);
   AnswerRevision := FReaders[0].ResponseHeader('x-revision');
   if not IsPinned then AnswerRevision := Revision
@@ -1227,6 +1235,7 @@ end;
 procedure TWebUIHubDatasetDownloadJob.FetchPicture(Index, WorkerCount: integer);
 var
   Slot: ^TWebUIHubPictureSlot;
+  MaxRetries: integer;
 
   function TryReservePixels(PixelCount: integer): boolean;
   var
@@ -1247,7 +1256,10 @@ begin
   if Index >= FBatchCount then exit;
   Slot := @FBatch[Index];
   if Slot^.Action <> hraFetch then exit;
-  Slot^.Status := FClient.Get(Slot^.URL, csMaxPictureBytes, Slot^.Bytes, Index);
+  MaxRetries := csMaxRetries;
+  if FIsOutageSuspected then MaxRetries := csMaxOutageRetries;
+  Slot^.Status := FClient.Get(Slot^.URL, csMaxPictureBytes, Slot^.Bytes, Index,
+    MaxRetries);
   Slot^.IsFetched := true;
   if Slot^.Status <> 200 then exit;
   CheckCancelled();
@@ -1380,6 +1392,30 @@ var
     Slot.Action := hraFetch;
   end;
 
+  // Skips a picture that is missing, too large or answered 5xx; any other
+  // status, the fifth failure in a row and a 5xx in an outage end the job.
+  procedure SkipFailedPicture(const Slot: TWebUIHubPictureSlot; SlotPos: integer);
+  var
+    IsServerError: boolean;
+  begin
+    Inc(FFailedInARow);
+    IsServerError := (Slot.Status >= 500) and (Slot.Status <= 599);
+    if (FFailedInARow >= csMaxFailedInARow) or
+      (IsServerError and FIsOutageSuspected) or not (IsServerError or
+      (Slot.Status = csWebUIHubReplyTooLarge) or (Slot.Status = 404) or
+      (Slot.Status = 410)) then
+    begin
+      if Slot.Status = csWebUIHubReplyTooLarge then
+        Refuse(502, 'hub_error', Format('A picture of %s is larger than the' +
+          ' %d MB this program reads. Choose fewer pictures, or another' +
+          ' dataset.', [FFacts.RepoId, csMaxPictureBytes div (1024 * 1024)]));
+      Refuse(502, 'hub_error', HubAnswerRefusalText(FClient.FReaders[SlotPos],
+        Slot.Status, csWebUIHubViewerEndpoint, 'picture', FFacts.RepoId, Code));
+    end;
+    Taken.Add(Slot.Link);
+    Skip();
+  end;
+
   procedure SaveRow(var Slot: TWebUIHubPictureSlot; SlotPos: integer;
     IsFilter: boolean);
   var
@@ -1396,13 +1432,11 @@ var
     end;
     if Slot.Status <> 200 then
     begin
-      if Slot.Status = csWebUIHubReplyTooLarge then
-        Refuse(502, 'hub_error', Format('A picture of %s is larger than the' +
-          ' %d MB this program reads. Choose fewer pictures, or another' +
-          ' dataset.', [FFacts.RepoId, csMaxPictureBytes div (1024 * 1024)]));
-      Refuse(502, 'hub_error', HubAnswerRefusalText(FClient.FReaders[SlotPos],
-        Slot.Status, csWebUIHubViewerEndpoint, 'picture', FFacts.RepoId, Code));
+      SkipFailedPicture(Slot, SlotPos);
+      exit;
     end;
+    FFailedInARow := 0;
+    FIsOutageSuspected := false;
     Taken.Add(Slot.Link);
     if Slot.Bytes <> '' then
     begin
@@ -1426,11 +1460,38 @@ var
   function SavePage(IsFilter: boolean; FilterCategory: integer): integer;
   var
     RowPos, MaxRefreshedRowPos, SlotPos, MaxSlotPos, SavedBefore,
-      BatchLimit: integer;
-    HasPictures: boolean;
+      BatchLimit, RunRowPos, RunSkippedCount: integer;
+    HasPictures, IsPatientBatch: boolean;
+    RunSeen: TIntegerDynArray;
+    RunLinks: TStringArray;
+
+    // Remembers the state before the first of the failures in a row.
+    procedure StartFailureRun();
+    begin
+      RunRowPos := RowPos;
+      RunSkippedCount := FSkippedCount;
+      RunSeen := Copy(Seen);
+      RunLinks := nil;
+    end;
+
+    // Back to the first failed row of this page, to ask for these pictures again.
+    procedure RewindFailureRun();
+    var
+      Link: string;
+    begin
+      for Link in RunLinks do Taken.Delete(Taken.IndexOf(Link));
+      Seen := Copy(RunSeen);
+      FSkippedCount := RunSkippedCount;
+      SetResultValue('pictures_skipped', TJSONIntegerNumber.Create(FSkippedCount));
+      RowPos := RunRowPos;
+      FFailedInARow := 0;
+      FIsOutageSuspected := true;
+    end;
+
   begin
     SavedBefore := FSavedCount;
     RowPos := 0;
+    StartFailureRun();
     MaxRefreshedRowPos := -1;
     while RowPos < Rows.Count do
     begin
@@ -1453,7 +1514,12 @@ var
       end;
       MaxSlotPos := FBatchCount - 1;
       try
+        IsPatientBatch := FIsOutageSuspected;
         if HasPictures then FetchBatch();
+        // One picture that arrived ends the outage for the whole batch.
+        for SlotPos := 0 to MaxSlotPos do
+          if (FBatch[SlotPos].Action = hraFetch) and
+            (FBatch[SlotPos].Status = 200) then FIsOutageSuspected := false;
         for SlotPos := 0 to MaxSlotPos do
         begin
           CheckCancelled();
@@ -1465,6 +1531,18 @@ var
             FetchPage(IsFilter);
             MaxRefreshedRowPos := RowPos + MaxSlotPos - SlotPos;
             break;
+          end;
+          if (FBatch[SlotPos].Action = hraFetch) and
+            (FBatch[SlotPos].Status <> 200) then
+          begin
+            if FFailedInARow = 0 then StartFailureRun();
+            if (FFailedInARow = csMaxFailedInARow - 1) and not IsPatientBatch and
+              (FBatch[SlotPos].Status >= 500) and (FBatch[SlotPos].Status <= 599) then
+            begin
+              RewindFailureRun();
+              break;
+            end;
+            Insert(FBatch[SlotPos].Link, RunLinks, Length(RunLinks));
           end;
           SaveRow(FBatch[SlotPos], SlotPos, IsFilter);
           Inc(RowPos);
@@ -1630,6 +1708,10 @@ begin
         Dataset.Name]));
       FetchPictures();
       CheckCancelled();
+      if FSavedCount = 0 then
+        Refuse(422, 'no_pictures', Format('This program found no picture in %s' +
+          ' that it could save. Choose another config or dataset.',
+          [FFacts.RepoId]));
       EndCancel();
       ReportProgress(1, FSavedCount, FPlannedCount, 'Finishing the dataset');
       CreateGUID(Guid);
@@ -1643,10 +1725,12 @@ begin
       Summary := Format('Saved %s pictures in %d classes from %s.',
         [GroupedNumber(FSavedCount), Length(Dataset.Categories), FFacts.RepoId]);
       if FSkippedCount = 1 then
-        Summary := Summary + ' This program skipped 1 row without a readable picture or class.'
+        Summary := Summary + ' This program skipped 1 picture that was' +
+          ' missing, too large or unreadable, or had no class.'
       else if FSkippedCount > 1 then
-        Summary := Summary + Format(' This program skipped %s rows without a' +
-          ' readable picture or class.', [GroupedNumber(FSkippedCount)]);
+        Summary := Summary + Format(' This program skipped %s pictures that' +
+          ' were missing, too large or unreadable, or had no class.',
+          [GroupedNumber(FSkippedCount)]);
       if Length(Dataset.LeftOut) > 0 then
         Summary := Summary + Format(' %d classes had too few pictures and were' +
           ' left out.', [Length(Dataset.LeftOut)]);

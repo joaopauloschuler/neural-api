@@ -357,8 +357,8 @@ window.webui.createClassifierHub = function (form, dialog) {
   }
 
   function skippedText(skippedCount) {
-    return parts().count(skippedCount, 'picture') + (skippedCount === 1 ? ' was' : ' were') + ' skipped: Hugging' +
-      ' Face gave no picture or class for ' + (skippedCount === 1 ? 'it' : 'them') + ' that this program could read.';
+    return 'This program skipped ' + parts().count(skippedCount, 'picture') + ' that ' +
+      (skippedCount === 1 ? 'was' : 'were') + ' missing, too large or unreadable, or had no class.';
   }
 
   function finishDownload(current, job) {

@@ -21,18 +21,20 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 Coded by Claude (AI).
 *)
 
-// uwebuisoundcheck -- Check a Sound, Set the Loudness and Put Music behind a Voice
-// of WebUIServer (no model):
+// uwebuisoundcheck -- Check a Sound, Set the Loudness, Put Music behind a Voice and
+// Reduce Background Noise of WebUIServer (no model):
 //   POST /api/sound-check     {"upload": "<id>", "name"?, "level_db"?} -> the job
 //   POST /api/sound-loudness  the same and "target_lufs" -> the job
 //   POST /api/sound-mix       "voice" and "music", each the first object, and
 //                             "music_below_db" -> the job
+//   POST /api/sound-noise     as sound-check and "strength" -> the job
 // The HTTP thread checks the request and takes the upload. A
 // TWebUISoundCheckJob (output kind "sound_check") measures it with
 // SynthCheckRecording and writes the picture (PNG); a TWebUISoundLoudnessJob
 // ("sound_loudness") writes the sound at another level (WAV); a
 // TWebUISoundMixJob ("sound_mix") writes the voice with the music behind it
-// (WAV). The figures are the item's "info". The uploads are deleted when the
+// (WAV); a TWebUISoundNoiseJob ("sound_noise") writes the sound with less steady
+// noise (WAV). The figures are the item's "info". The uploads are deleted when the
 // job ends.
 
 {$mode objfpc}{$H+}
@@ -40,8 +42,8 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, fpjson, neuralsynthdsp, neuralsynthrender, uwebuioutputs,
-  uwebuiuploads;
+  Classes, SysUtils, fpjson, neuralvolume, neuralaudio, neuralsynthdsp,
+  neuralsynthrender, uwebuioutputs, uwebuiuploads;
 
 const
   csWebUISoundCheckPath = '/api/sound-check';
@@ -58,6 +60,11 @@ const
   csWebUISoundMixKind = 'sound_mix';
   // "music_below_db": how far the music's loudness lies under the voice's.
   csWebUISoundMixBelowDb: array[0..2] of integer = (12, 18, 24);
+  csWebUISoundNoisePath = '/api/sound-noise';
+  csWebUISoundNoiseKind = 'sound_noise';
+  // "strength".
+  csWebUISoundNoiseStrengthNames: array[TNNetNoiseReductionStrength] of string =
+    ('light', 'medium', 'strong');
 
 type
   // A job that reads one uploaded WAV. Settings: source, level_db.
@@ -140,6 +147,27 @@ type
     destructor Destroy; override;
   end;
 
+  // Writes the sound with its steady noise lowered by Settings.strength.
+  // Coded by Claude (AI).
+  TWebUISoundNoiseJob = class(TWebUISoundFileJob)
+  private
+    FSourceStream, FOutputStream: TFileStream;
+    FFirstSampleOffset: int64;   // in FSourceStream
+    FSamples: array of smallint;
+    // The events of TNNetSteadyNoiseReducer.
+    procedure ReadSoundBlock(FirstSample, SampleCount: integer;
+      const Channels: array of TNNetVolume);
+    procedure WriteSoundBlock(FirstSample, SampleCount: integer;
+      const Channels: array of TNNetVolume);
+    procedure ReducingStep(IsListening: boolean; Fraction: double);
+  protected
+    procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
+    function GenerateFailureText(const Reason: string): string; override;
+  public
+    constructor Create(AStore: TWebUIOutputStore; ASettings: TJSONObject;
+      const ASound: TWebUIWavInfo; AStepDelayMs: integer); override;
+  end;
+
   // The POST route of a TWebUISoundFileJob. The stores are not owned.
   // Coded by Claude (AI).
   TWebUISoundFileFeature = class(TWebUIOutputFeature)
@@ -184,10 +212,20 @@ type
     constructor Create(AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
   end;
 
+  // POST /api/sound-noise.
+  // Coded by Claude (AI).
+  TWebUISoundNoiseFeature = class(TWebUISoundFileFeature)
+  protected
+    function CheckOwnFields(RequestObject, Settings: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean; override;
+  public
+    constructor Create(AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
+  end;
+
 implementation
 
 uses
-  Math, neuralvolume, neuraldatasets, neuralaudio, neuralsynthcheck,
+  Math, StrUtils, neuraldatasets, neuralsynthcheck,
   neuralsynthpicture, neuralsynthcatalogue, uwebuijobs, uwebuicheckpoints;
 
 { TWebUISoundFileJob }
@@ -589,6 +627,110 @@ begin
     ' sound files, or save these again.';
 end;
 
+{ TWebUISoundNoiseJob }
+
+constructor TWebUISoundNoiseJob.Create(AStore: TWebUIOutputStore;
+  ASettings: TJSONObject; const ASound: TWebUIWavInfo; AStepDelayMs: integer);
+begin
+  CreateForSound(csWebUISoundNoiseKind, 'Noise reduction', 'wav', AStore,
+    ASettings, ASound, AStepDelayMs);
+  FDoingText := 'removing the noise';
+end;
+
+procedure TWebUISoundNoiseJob.ReadSoundBlock(FirstSample, SampleCount: integer;
+  const Channels: array of TNNetVolume);
+var
+  ChannelPos, SamplePos, ReadPos: integer;
+begin
+  SetLength(FSamples, SampleCount * Length(Channels));
+  FSourceStream.Position := FFirstSampleOffset +
+    int64(FirstSample) * Length(Channels) * SizeOf(smallint);
+  FSourceStream.ReadBuffer(FSamples[0], Length(FSamples) * SizeOf(smallint));
+  ReadPos := 0;
+  for SamplePos := 0 to SampleCount - 1 do
+    for ChannelPos := 0 to High(Channels) do
+    begin
+      Channels[ChannelPos].FData[SamplePos] := FSamples[ReadPos] / 32768;
+      Inc(ReadPos);
+    end;
+end;
+
+procedure TWebUISoundNoiseJob.WriteSoundBlock(FirstSample, SampleCount: integer;
+  const Channels: array of TNNetVolume);
+var
+  ChannelPos, SamplePos, WritePos: integer;
+begin
+  SetLength(FSamples, SampleCount * Length(Channels));
+  WritePos := 0;
+  for SamplePos := 0 to SampleCount - 1 do
+    for ChannelPos := 0 to High(Channels) do
+    begin
+      FSamples[WritePos] := Round(EnsureRange(Channels[ChannelPos].FData[SamplePos] *
+        32768, Low(smallint), High(smallint)));
+      Inc(WritePos);
+    end;
+  FOutputStream.WriteBuffer(FSamples[0], Length(FSamples) * SizeOf(smallint));
+end;
+
+procedure TWebUISoundNoiseJob.ReducingStep(IsListening: boolean; Fraction: double);
+const
+  csListeningShare = 0.2;   // of the job's time
+begin
+  if IsListening then
+    ReportStep(csListeningShare * Fraction, 0, 0, 'Listening for the noise')
+  else
+    ReportStep(csListeningShare + (1 - csListeningShare) * Fraction, 0, 0,
+      'Removing the noise');
+end;
+
+procedure TWebUISoundNoiseJob.WriteOutput(const FileName: string;
+  Info: TJSONObject);
+var
+  Reducer: TNNetSteadyNoiseReducer;
+  ChannelCount: word;
+  SampleRate, FrameCount: longword;
+begin
+  if not FileExists(FSource.FileName) then
+    raise EWebUIOutputError.Create(UploadNotHereText(wukAudio));
+  if FSound.FrameCount < FSound.SampleRate then
+    raise EWebUIOutputError.Create('This sound is shorter than one second, too' +
+      ' short to find its noise. Choose a longer one.');
+  FOutputStream := nil;
+  Reducer := nil;
+  FSourceStream := TFileStream.Create(FSource.FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    ReadWav16Header(FSourceStream, 'the sound', ChannelCount, SampleRate, FrameCount);
+    FFirstSampleOffset := FSourceStream.Position;
+    Reducer := TNNetSteadyNoiseReducer.Create(SampleRate, ChannelCount);
+    Reducer.OnRead := @ReadSoundBlock;
+    Reducer.OnWrite := @WriteSoundBlock;
+    Reducer.OnStep := @ReducingStep;
+    Reducer.Listen(FrameCount);
+    if Reducer.IsSilent then
+      raise EWebUIOutputError.Create('This sound is silent, so there is no noise' +
+        ' to remove. Choose another file.');
+    FOutputStream := TFileStream.Create(FileName, fmCreate);
+    WriteWav16Header(FOutputStream, ChannelCount, SampleRate, FrameCount);
+    Reducer.Reduce(TNNetNoiseReductionStrength(IndexStr(
+      Settings.Get('strength', ''), csWebUISoundNoiseStrengthNames)));
+    Info.Add('noise_before_db', SynthRoundedJSON(Reducer.NoiseBeforeDb, 1));
+    Info.Add('noise_after_db', SynthRoundedJSON(Reducer.NoiseAfterDb, 1));
+    Info.Add('has_quiet_part', Reducer.HasQuietPart);
+  finally
+    Reducer.Free;
+    FreeAndNil(FOutputStream);
+    FreeAndNil(FSourceStream);
+    FSamples := nil;
+  end;
+  AddSoundFacts(Info);
+end;
+
+function TWebUISoundNoiseJob.GenerateFailureText(const Reason: string): string;
+begin
+  Result := 'The noise could not be removed (' + Reason + '). Choose another' +
+    ' sound file, or save this one again.';
+end;
+
 { TWebUISoundFileFeature }
 
 function TWebUISoundFileFeature.CheckOwnFields(RequestObject,
@@ -765,6 +907,35 @@ begin
     Job := FJobClass.Create(FStore, Settings, VoiceUpload.Audio,
       Handler.Options.TestStepDelayMs)
   else Settings.Free;
+end;
+
+{ TWebUISoundNoiseFeature }
+
+constructor TWebUISoundNoiseFeature.Create(AStore: TWebUIOutputStore;
+  AUploads: TWebUIUploadStore);
+begin
+  inherited Create(AStore, csWebUISoundNoisePath);
+  FUploads := AUploads;
+  FJobClass := TWebUISoundNoiseJob;
+  FActionWord := 'reduce the noise of';
+  FButtonName := 'Reduce the noise';
+end;
+
+function TWebUISoundNoiseFeature.CheckOwnFields(RequestObject,
+  Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  StrengthNode: TJSONData;
+begin
+  StrengthNode := FindRequestValue(RequestObject, 'strength');
+  if not (StrengthNode is TJSONString) or
+    (IndexStr(StrengthNode.AsString, csWebUISoundNoiseStrengthNames) < 0) then
+    Exit(WebUIRefuse(400, 'strength_invalid', '"strength" must be "light",' +
+      ' "medium" or "strong": how much of the noise to remove.', Status,
+      ErrorCode, ErrorText));
+  Settings.Add('strength', StrengthNode.AsString);
+  Result := inherited CheckOwnFields(RequestObject, Settings, Status, ErrorCode,
+    ErrorText);
 end;
 
 end.
