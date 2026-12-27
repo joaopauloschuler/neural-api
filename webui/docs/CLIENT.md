@@ -1238,7 +1238,7 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js`, `moving-photo.js`, 
 | Optional: `formProblem()` | What the screen's own fields still need, or `''` (Cut Out: "Type what to cut out."). The submit button waits with it, and a result sent from another screen waits in the drop area |
 | Optional: `onChoice(item)` | The chosen item of the picture choice, at each of its changes (null: none) |
 | Optional: `readForm()`, `writeForm(values)` | Passed to the task screen: the values kept in the browser |
-| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | Passed to the picture choice (Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Classify; not Image Enlarge) |
+| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | Passed to the picture choice (Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Classify; not Image Enlarge) |
 | Optional: `canCrop`, `onPictureChanged()`, `waitingButtons`, `secondUpload(item)`, `onRestored(item, restoredItem)` | Passed to the picture choice (the last three: Erase) |
 | Optional: `isSinglePicture` | True leaves out the list of several pictures and its elements (Erase) |
 | Optional: `takesSeveral`, `isFileTarget` | True gives a screen without a picture action of its own the list of several pictures (Describe Pictures), and `webui.fileTargets[prefix]` for a file from Home and for "Use in…" (Describe Pictures, Moving 3D Photo); the other screens but Classify have both |
@@ -2505,7 +2505,7 @@ kept from the browser); the file choice's CSS classes for the drop area; `webui.
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
-the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe, Check a Sound, Set the loudness and Put Music behind a Voice. The
+the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe, Check a Sound, Set the loudness and Put Music behind a Voice. The
 kind of file comes in through `config`.
 
 `webui.createFileChoice(config)` runs a drop area with the ids
@@ -2583,7 +2583,7 @@ screen is left) and `onStarted` and `onRefused` for the task screen. It also tur
 ## Picture choice (`client/js/image-choice.js`)
 
 Loaded before `chat.js`, `image.js` and `picture-screen.js`; one implementation for Image
-Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit, on the file choice above, whose picture functions Chat
+Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures and Image edit, on the file choice above, whose picture functions Chat
 uses too.
 
 `webui.createImageChoice(config)` runs the file choice for an image, with
@@ -2594,8 +2594,8 @@ the preview `<prefix>-choice-image` and the line `<prefix>-choice-notice` beside
 | `prefix`, `screen` | The id prefix; the screen element that takes drops and pastes |
 | `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Cut Out", "Qwen-Image 2.1") |
 | `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to"), or a function that gives them |
-| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Classify, Image edit); called before the smaller `File` replaces the chosen one |
-| Optional: `canCrop`, `onPictureChanged()` | True offers `#<prefix>-choice-crop`, `#<prefix>-choice-uncrop` and the turn buttons (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit); called when the user crops, undoes a crop, turns or mirrors |
+| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Classify, Image edit); called before the smaller `File` replaces the chosen one |
+| Optional: `canCrop`, `onPictureChanged()` | True offers `#<prefix>-choice-crop`, `#<prefix>-choice-uncrop` and the turn buttons (Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Image edit); called when the user crops, undoes a crop, turns or mirrors |
 | Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons`, `secondUpload(item)`, `onRestored(item, restoredItem)` | One more refusal ('' when none); the others are passed on to the file choice |
 | `onChange()`, `focusAfterChoice()` | Passed on to the file choice |
 
