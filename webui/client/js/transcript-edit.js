@@ -195,8 +195,7 @@
         config.onKeepLimit(reply.output);
         return;
       }
-      // Only the first correction marks a transcript Keep.
-      var isNowKept = reply && body.revision === 0 && !wasKept && reply.output.kept_by_user;
+      var isNowKept = reply && !wasKept && reply.output.kept_by_user;
       if (isNowKept) {
         doneText += webui.taskScreen.recordingOf(reply.output) ? ' All sections of this recording are now marked Keep.'
           : ' This transcript is now marked Keep.';

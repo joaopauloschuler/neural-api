@@ -244,17 +244,17 @@ var
   RequestObject, Item: TJSONObject;
   Id, ErrorCode, ErrorText: string;
   Status: integer;
-  IsSaved: boolean;
+  IsSaved, IsKeepLimitReached: boolean;
 begin
   if not ParseOutputPartPath(ARequest, AResponse, PathRest, 'description', Id) or
     not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
   try
     IsSaved := FStore.SetDescriptionByUser(Id, RequestObject.Find('description'),
-      Item, Status, ErrorCode, ErrorText);
+      Item, IsKeepLimitReached, Status, ErrorCode, ErrorText);
   finally
     RequestObject.Free;
   end;
-  if IsSaved then SendJSONWithTime(AResponse, 200, 'output', Item)
+  if IsSaved then SendChangedOutput(AResponse, Item, IsKeepLimitReached)
   else SendError(AResponse, Status, ErrorText, ErrorCode);
 end;
 

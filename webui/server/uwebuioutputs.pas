@@ -140,17 +140,20 @@ type
     // The ids of all sections of Id's recording, else only Id; none when Id is not listed. IsKept: whether
     // these are marked Keep; KeptTotal: the marked items of Kind. Caller holds FLock.
     function SectionIdsOf(const Kind, Id: string; out IsKept: boolean; out KeptTotal: integer): TStringArray;
-    // Sets field Name to a copy of Value, or removes it (nil), in the sidecar of every id; when one cannot
-    // be written, puts the others back and returns false. Caller holds FLock.
-    function WriteFieldToItems(const Kind: string; const Ids: TStringArray; const Name: string;
-      Value: TJSONData): boolean;
-    // WriteFieldToItems of the Keep mark. Caller holds FLock.
+    // Whether the user turned Keep off for one of Ids: its sidecar stores false. Caller holds FLock.
+    function IsKeepTurnedOff(const Kind: string; const Ids: TStringArray): boolean;
+    // SectionIdsOf for an edit by the user. IsToMark: the edit marks them Keep, which it does unless they are kept,
+    // the user turned Keep off, or IsKeepLimitReached. Caller holds FLock.
+    function SectionIdsForEdit(const Kind, Id: string; out IsToMark, IsKeepLimitReached: boolean): TStringArray;
+    // Copies each of Fields to the sidecar of every id (null: removes it), in one write per sidecar; when one
+    // cannot be written, puts the others back and returns false. Caller holds FLock.
+    function WriteFieldsToItems(const Kind: string; const Ids: TStringArray; Fields: TJSONObject): boolean;
+    // WriteFieldsToItems of the Keep mark; false is stored too, for IsKeepTurnedOff. Caller holds FLock.
     function WriteKeepMark(const Kind: string; const Ids: TStringArray; IsKept: boolean): boolean;
-    // WriteFieldToItems of Value (nil: removes the field), then Item := Kind/Id; false with ErrorCode and
-    // "<What> could not be saved in <folder>." or the refusal of an unknown output. Caller holds FLock.
-    function SaveFieldByUser(const Kind, Id: string; const Ids: TStringArray; const Name: string;
-      Value: TJSONData; const NotSavedCode, What: string; out Item: TJSONObject; out Status: integer;
-      out ErrorCode, ErrorText: string): boolean;
+    // Gives the item and all sections of its recording the text Value ('': removes it), a new one also the Keep
+    // mark (SectionIdsForEdit); false with NotSavedCode or the refusal of an unknown output. Caller holds FLock.
+    function SaveTextByUser(const Kind, Id, Name, Value, NotSavedCode, What: string; out Item: TJSONObject;
+      out IsKeepLimitReached: boolean; out Status: integer; out ErrorCode, ErrorText: string): boolean;
     // Deletes the oldest items and recordings beyond the cap, each recording whole, never that of
     // PublishedId nor one the user marked Keep. Caller holds FLock.
     procedure DeleteBeyondCap(const Kind, PublishedId: string);
@@ -192,13 +195,13 @@ type
       out Item: TJSONObject; out Status: integer;
       out ErrorCode, ErrorText: string): boolean;
     // Names the item, with all sections of its recording, Name (trimmed), or removes the name when that is
-    // empty; true with the item JSON (caller frees), else false with the refusal.
+    // empty; true with the item JSON (caller frees), else false with the refusal. A new name also marks Keep.
     function SetNameByUser(const Kind, Id, Name: string; out Item: TJSONObject;
-      out Status: integer; out ErrorCode, ErrorText: string): boolean;
+      out IsKeepLimitReached: boolean; out Status: integer; out ErrorCode, ErrorText: string): boolean;
     // Puts the text Value (trimmed) beside the model's own text of the "describe" item Id; JSON null or the
-    // model's own text removes it. True with the item JSON (caller frees), else false with the refusal.
+    // model's own text removes it. A new text also marks Keep. Otherwise as SetNameByUser.
     function SetDescriptionByUser(const Id: string; Value: TJSONData; out Item: TJSONObject;
-      out Status: integer; out ErrorCode, ErrorText: string): boolean;
+      out IsKeepLimitReached: boolean; out Status: integer; out ErrorCode, ErrorText: string): boolean;
     // The item with the texts of the main file and of its companion CompanionName ('' when it has none), all
     // of one revision. Its Keep mark and name are only those in its own sidecar.
     function ItemWithTexts(const Kind, Id, CompanionName: string;
@@ -207,7 +210,7 @@ type
     // Returns how many got none: over MaxBytes, or not readable.
     function AddMainTexts(const Kind: string; Outputs: TJSONArray; MaxBytes: int64): integer;
     // Makes Files (all of the item) and Preview the item's, its original ones when Files is empty; wcrDone with Item
-    // (caller frees). The first correction marks it Keep as SetKeptByUser does, unless IsKeepLimitReached.
+    // (caller frees). A correction also marks it Keep, see SectionIdsForEdit.
     function ReplaceItemFiles(const Kind, Id: string; Revision: integer;
       const Files: TWebUICorrectedFiles; const Preview: string;
       out Item: TJSONObject; out IsKeepLimitReached: boolean): TWebUICorrectionResult;
@@ -493,6 +496,10 @@ procedure SendNoSuchOutputPost(ARequest: TFPHTTPConnectionRequest;
 // The refusal 404 unknown_output of an output that does not exist (WebUIRefuse).
 function RefuseUnknownOutput(out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
+// Answers an edit of an output with {"now_ms", "output"}, "row" (when given) and "keep_limit_reached" (only
+// when true); frees Item and Row.
+procedure SendChangedOutput(AResponse: TFPHTTPConnectionResponse; Item: TJSONObject;
+  IsKeepLimitReached: boolean; Row: TJSONObject = nil);
 // The Id of a path rest "<Id>/<LastPart>"; false after it sent 404.
 function ParseOutputPartPath(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest, LastPart: string;
@@ -704,6 +711,17 @@ begin
   Result := WebUIRefuse(404, 'unknown_output', 'There is no such output; it' +
     ' may be deleted already. Reload the page to see the current list.',
     Status, ErrorCode, ErrorText);
+end;
+
+procedure SendChangedOutput(AResponse: TFPHTTPConnectionResponse; Item: TJSONObject;
+  IsKeepLimitReached: boolean; Row: TJSONObject);
+var
+  Reply: TJSONObject;
+begin
+  Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'output', Item]);
+  if Row <> nil then Reply.Add('row', Row);
+  if IsKeepLimitReached then Reply.Add('keep_limit_reached', true);
+  SendJSON(AResponse, 200, Reply);
 end;
 
 function RefuseInvalidName(out Status: integer;
@@ -1369,14 +1387,41 @@ begin
   FreeSidecars(Sidecars);
 end;
 
-function TWebUIOutputStore.WriteFieldToItems(const Kind: string; const Ids: TStringArray;
-  const Name: string; Value: TJSONData): boolean;
+function TWebUIOutputStore.IsKeepTurnedOff(const Kind: string; const Ids: TStringArray): boolean;
+var
+  Sidecar: TJSONObject;
+  Id: string;
+begin
+  Result := false;
+  for Id in Ids do
+  begin
+    Sidecar := ReadStoredSidecar(Kind, Id);
+    if Sidecar = nil then continue;
+    Result := (Sidecar.Find(csKeptByUserField) is TJSONBoolean) and not IsKeptByUser(Sidecar);
+    Sidecar.Free;
+    if Result then exit;
+  end;
+end;
+
+function TWebUIOutputStore.SectionIdsForEdit(const Kind, Id: string; out IsToMark,
+  IsKeepLimitReached: boolean): TStringArray;
+var
+  IsKept, IsKeepWanted: boolean;
+  KeptTotal: integer;
+begin
+  Result := SectionIdsOf(Kind, Id, IsKept, KeptTotal);
+  IsKeepWanted := not IsKept and not IsKeepTurnedOff(Kind, Result);
+  IsKeepLimitReached := IsKeepWanted and (KeptTotal + Length(Result) > MaxKeptByUser());
+  IsToMark := IsKeepWanted and not IsKeepLimitReached;
+end;
+
+function TWebUIOutputStore.WriteFieldsToItems(const Kind: string; const Ids: TStringArray;
+  Fields: TJSONObject): boolean;
 var
   OldTexts: TStringArray;   // of the sidecars written; '' for one left alone
   Sidecar: TJSONObject;
-  OldValue: TJSONData;
   OldText: string;
-  IdPos: integer;
+  IdPos, FieldPos: integer;
 
   function Write(const Id, Text: string): boolean;
   begin
@@ -1392,13 +1437,13 @@ begin
     Sidecar := ReadStoredSidecar(Kind, Ids[IdPos]);
     if Sidecar = nil then continue;
     try
-      OldValue := Sidecar.Find(Name);
-      if (OldValue = nil) and (Value = nil) then continue;
-      if (OldValue <> nil) and (Value <> nil) and (OldValue.AsJSON = Value.AsJSON) then
-        continue;
       OldText := Sidecar.FormatJSON();
-      Sidecar.Delete(Name);
-      if Value <> nil then Sidecar.Add(Name, Value.Clone);
+      for FieldPos := 0 to Fields.Count - 1 do
+        if Fields.Items[FieldPos] is TJSONNull then Sidecar.Delete(Fields.Names[FieldPos])
+        else if (Sidecar.Find(Fields.Names[FieldPos]) = nil) or
+          (Sidecar.Find(Fields.Names[FieldPos]).AsJSON <> Fields.Items[FieldPos].AsJSON) then
+          CopyField(Fields, Sidecar, Fields.Names[FieldPos]);
+      if Sidecar.FormatJSON() = OldText then continue;
       Result := Write(Ids[IdPos], Sidecar.FormatJSON());
     finally
       Sidecar.Free;
@@ -1411,18 +1456,40 @@ begin
     if OldTexts[IdPos] <> '' then Write(Ids[IdPos], OldTexts[IdPos]);
 end;
 
-function TWebUIOutputStore.SaveFieldByUser(const Kind, Id: string; const Ids: TStringArray;
-  const Name: string; Value: TJSONData; const NotSavedCode, What: string;
-  out Item: TJSONObject; out Status: integer; out ErrorCode, ErrorText: string): boolean;
+function TWebUIOutputStore.SaveTextByUser(const Kind, Id, Name, Value, NotSavedCode,
+  What: string; out Item: TJSONObject; out IsKeepLimitReached: boolean; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  SectionIds: TStringArray;
+  Fields: TJSONObject;
+  IsToMark, IsWithoutKeep: boolean;
 begin
-  Item := nil;
+  IsKeepLimitReached := false;
   Status := 200;
   ErrorCode := '';
   ErrorText := '';
-  if not WriteFieldToItems(Kind, Ids, Name, Value) then
-    Exit(WebUIRefuse(500, NotSavedCode, Format('%s could not be saved in' +
-      ' %s. Free some disk space or check the folder''s rights, then try again.',
-      [What, ExcludeTrailingPathDelimiter(KindDir(Kind))]), Status, ErrorCode, ErrorText));
+  Item := ItemJSON(Kind, Id);
+  if Item = nil then Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+  // The same text again is no edit.
+  if Item.Get(Name, '') = Value then Exit(true);
+  FreeAndNil(Item);
+  SectionIds := SectionIdsForEdit(Kind, Id, IsToMark, IsWithoutKeep);
+  Fields := TJSONObject.Create;
+  try
+    if Value = '' then Fields.Add(Name, TJSONNull.Create)
+    else
+    begin
+      Fields.Add(Name, Value);
+      if IsToMark then Fields.Add(csKeptByUserField, true);
+    end;
+    if not WriteFieldsToItems(Kind, SectionIds, Fields) then
+      Exit(WebUIRefuse(500, NotSavedCode, Format('%s could not be saved in' +
+        ' %s. Free some disk space or check the folder''s rights, then try again.',
+        [What, ExcludeTrailingPathDelimiter(KindDir(Kind))]), Status, ErrorCode, ErrorText));
+  finally
+    Fields.Free;
+  end;
+  IsKeepLimitReached := IsWithoutKeep and (Value <> '');
   Item := ItemJSON(Kind, Id);
   Result := Item <> nil;
   if not Result then RefuseUnknownOutput(Status, ErrorCode, ErrorText);
@@ -1431,14 +1498,13 @@ end;
 function TWebUIOutputStore.WriteKeepMark(const Kind: string; const Ids: TStringArray;
   IsKept: boolean): boolean;
 var
-  Mark: TJSONData;
+  Fields: TJSONObject;
 begin
-  Mark := nil;
-  if IsKept then Mark := TJSONBoolean.Create(true);
+  Fields := TJSONObject.Create([csKeptByUserField, IsKept]);
   try
-    Result := WriteFieldToItems(Kind, Ids, csKeptByUserField, Mark);
+    Result := WriteFieldsToItems(Kind, Ids, Fields);
   finally
-    Mark.Free;
+    Fields.Free;
   end;
 end;
 
@@ -1803,8 +1869,8 @@ var
   Sidecar, Original, ItemInfo, Correction, Companions: TJSONObject;
   OldNames, NewNames: TStringList;
   SectionIds: TStringArray;
-  FilePos, KeptTotal: integer;
-  IsCorrected, IsKept, IsWithoutKeep: boolean;
+  FilePos: integer;
+  IsCorrected, IsToMark, IsWithoutKeep: boolean;
 
   procedure DeleteNamed(Names: TStringList);
   var
@@ -1822,6 +1888,7 @@ begin
     Exit(wcrUnknownOutput);
   Original := nil;
   SectionIds := nil;
+  IsToMark := false;
   IsWithoutKeep := false;
   OldNames := TStringList.Create;
   NewNames := TStringList.Create;
@@ -1887,14 +1954,12 @@ begin
               end;
             end;
             ItemInfo.Strings['preview'] := Preview;
-            // Only the first one, so that a Keep turned off later stays off.
-            if (Revision = 0) and not IsKeptByUser(Sidecar) then
+            if not IsKeptByUser(Sidecar) then
+              SectionIds := SectionIdsForEdit(Kind, Id, IsToMark, IsWithoutKeep);
+            if IsToMark then
             begin
-              SectionIds := SectionIdsOf(Kind, Id, IsKept, KeptTotal);
-              IsWithoutKeep := not IsKept and
-                (KeptTotal + Length(SectionIds) > MaxKeptByUser());
               Sidecar.Delete(csKeptByUserField);
-              if not IsWithoutKeep then Sidecar.Add(csKeptByUserField, true);
+              Sidecar.Add(csKeptByUserField, true);
             end;
           end;
           // The sidecar decides which files are the item's.
@@ -1911,7 +1976,7 @@ begin
         end;
         IsKeepLimitReached := IsWithoutKeep;
         // A failure here changes nothing: the mark of one section counts for all.
-        if (Length(SectionIds) > 1) and not IsWithoutKeep then
+        if IsToMark and (Length(SectionIds) > 1) then
           WriteKeepMark(Kind, SectionIds, true);
         DeleteNamed(OldNames);
       end;
@@ -1961,7 +2026,7 @@ begin
         ' kept results of this kind, and %d are taken. Turn off Keep on others, then' +
         ' try again.', [Length(SectionIds), MaxKeptByUser(), KeptTotal]), Status,
         ErrorCode, ErrorText));
-    if not WriteKeepMark(Kind, SectionIds, IsKept) then
+    if (IsKept or WasKept) and not WriteKeepMark(Kind, SectionIds, IsKept) then
       Exit(WebUIRefuse(500, 'keep_not_saved', Format('The change of Keep' +
         ' could not be saved in %s. Free some disk space or check the' +
         ' folder''s rights, then try again.', [ExcludeTrailingPathDelimiter(
@@ -1975,15 +2040,11 @@ begin
 end;
 
 function TWebUIOutputStore.SetNameByUser(const Kind, Id, Name: string;
-  out Item: TJSONObject; out Status: integer;
+  out Item: TJSONObject; out IsKeepLimitReached: boolean; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
-var
-  SectionIds: TStringArray;
-  IsKept: boolean;
-  KeptTotal: integer;
-  NewName: TJSONData;
 begin
   Item := nil;
+  IsKeepLimitReached := false;
   Status := 200;
   ErrorCode := '';
   ErrorText := '';
@@ -1995,29 +2056,24 @@ begin
     Exit(RefuseInvalidName(Status, ErrorCode, ErrorText));
   if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) then
     Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
-  NewName := nil;
-  if Trim(Name) <> '' then NewName := TJSONString.Create(Trim(Name));
   FLock.Enter;
   try
-    SectionIds := SectionIdsOf(Kind, Id, IsKept, KeptTotal);
-    if SectionIds = nil then
-      Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
-    Result := SaveFieldByUser(Kind, Id, SectionIds, csWebUINameByUserField, NewName,
-      'name_not_saved', 'The name', Item, Status, ErrorCode, ErrorText);
+    Result := SaveTextByUser(Kind, Id, csWebUINameByUserField, Trim(Name), 'name_not_saved',
+      'The name', Item, IsKeepLimitReached, Status, ErrorCode, ErrorText);
   finally
     FLock.Leave;
-    NewName.Free;
   end;
 end;
 
 function TWebUIOutputStore.SetDescriptionByUser(const Id: string; Value: TJSONData;
-  out Item: TJSONObject; out Status: integer; out ErrorCode, ErrorText: string): boolean;
+  out Item: TJSONObject; out IsKeepLimitReached: boolean; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
 var
   Info: TJSONObject;
   Text: string;
-  NewText: TJSONData;
 begin
   Item := nil;
+  IsKeepLimitReached := false;
   Status := 200;
   ErrorCode := '';
   ErrorText := '';
@@ -2030,21 +2086,18 @@ begin
       ' marks.', [csWebUIMaxDescriptionChars]), Status, ErrorCode, ErrorText));
   if not IsWebUIOutputId(Id) then
     Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
-  NewText := nil;
   FLock.Enter;
   try
     Item := ItemJSON(csWebUIDescribeTask, Id);
     if Item = nil then Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
     Info := Item.Get('info', TJSONObject(nil));
-    if (Text <> '') and ((Info = nil) or (Info.Get('description', '') <> Text)) then
-      NewText := TJSONString.Create(Text);
+    if (Info <> nil) and (Info.Get('description', '') = Text) then Text := '';
     FreeAndNil(Item);
-    Result := SaveFieldByUser(csWebUIDescribeTask, Id, [Id], csDescriptionByUserField,
-      NewText, 'description_not_saved', 'The description', Item, Status, ErrorCode,
+    Result := SaveTextByUser(csWebUIDescribeTask, Id, csDescriptionByUserField, Text,
+      'description_not_saved', 'The description', Item, IsKeepLimitReached, Status, ErrorCode,
       ErrorText);
   finally
     FLock.Leave;
-    NewText.Free;
   end;
 end;
 
@@ -2066,13 +2119,16 @@ var
   // Gives every section the name that the item shows; false when that cannot be saved.
   function CopyNameToSections(): boolean;
   var
-    Item: TJSONObject;
+    Item, Fields: TJSONObject;
   begin
     Item := ItemJSON(Kind, Id);
+    if Item = nil then Exit(true);
+    Fields := TJSONObject.Create([csWebUINameByUserField, nil]);
     try
-      Result := (Item = nil) or WriteFieldToItems(Kind, SectionIds, csWebUINameByUserField,
-        Item.Find(csWebUINameByUserField));
+      if IsNamedByUser(Item) then CopyField(Item, Fields, csWebUINameByUserField);
+      Result := WriteFieldsToItems(Kind, SectionIds, Fields);
     finally
+      Fields.Free;
       Item.Free;
     end;
   end;
@@ -2089,11 +2145,13 @@ begin
     if (FPendingIds.IndexOf(Kind + '/' + Id) >= 0) or
       not FileExists(KindDir(Kind) + Id + csSidecarExtension) then
       Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
-    // Its sidecar may hold the only mark or name of the recording: the others get a copy first.
+    // Its sidecar may hold the only mark (or false, IsKeepTurnedOff) or name of the recording: the others
+    // get a copy first.
     if Kind = 'transcript' then
     begin
       SectionIds := SectionIdsOf(Kind, Id, IsKept, KeptTotal);
-      if IsKept and (Length(SectionIds) > 1) and not WriteKeepMark(Kind, SectionIds, true) then
+      if (Length(SectionIds) > 1) and (IsKept or IsKeepTurnedOff(Kind, SectionIds)) and
+        not WriteKeepMark(Kind, SectionIds, IsKept) then
         Exit(WebUIRefuse(500, 'keep_not_saved', Format('Keep of the other sections of this recording' +
           ' could not be saved in %s. Free some disk space or check the folder''s rights, then delete' +
           ' the result again.', [ExcludeTrailingPathDelimiter(KindDir(Kind))]), Status, ErrorCode,
@@ -2341,16 +2399,17 @@ var
   Value: TJSONData;
   Status: integer;
   ErrorCode, ErrorText: string;
-  IsSet: boolean;
+  IsSet, IsKeepLimitReached: boolean;
 begin
   if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  IsKeepLimitReached := false;
   try
     Value := RequestObject.Find(FieldName);
     if FieldName = 'name' then
     begin
       if Value is TJSONString then
-        IsSet := FStore.SetNameByUser(Kind, Id, Value.AsString, Item, Status,
-          ErrorCode, ErrorText)
+        IsSet := FStore.SetNameByUser(Kind, Id, Value.AsString, Item,
+          IsKeepLimitReached, Status, ErrorCode, ErrorText)
       else IsSet := RefuseInvalidName(Status, ErrorCode, ErrorText);
     end
     else if Value is TJSONBoolean then
@@ -2362,7 +2421,7 @@ begin
   finally
     RequestObject.Free;
   end;
-  if IsSet then SendJSONWithTime(AResponse, 200, 'output', Item)
+  if IsSet then SendChangedOutput(AResponse, Item, IsKeepLimitReached)
   else SendError(AResponse, Status, ErrorText, ErrorCode);
 end;
 

@@ -633,7 +633,9 @@ option, and how a choice on the page and a flag combine, is in
   previews share a configurable limit of 250 MiB by default.
   For other results in `outputs/`, the program holds up to 200 of each
   kind and deletes the oldest. It never deletes a result marked **Keep**
-  automatically; at most 100 of each kind can be marked. **Select** above a
+  automatically; at most 100 of each kind can be marked. A name, a changed
+  description or a correction also marks a result Keep, unless you turned Keep
+  off for it. **Select** above a
   recent list saves or deletes several results at once; on **Results** it does
   so across the tools, and also marks them Keep. **Actual size** on a
   picture steps through the listed ones with Previous and Next.

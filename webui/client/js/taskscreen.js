@@ -81,12 +81,22 @@
     });
   }
 
-  // As requestKeepOf; a name that looks blank brings the automatic one back.
+  // The promise gives {output, keep_limit_reached}; a name that looks blank brings the automatic one back.
   function requestNameOf(kind, outputId, name) {
-    return webui.api.post(outputPath(kind, outputId) + '/name', { name: VISIBLE_CHAR.test(name) ? name : '' })
-      .then(function (reply) {
-        return reply.output;
-      });
+    return webui.api.post(outputPath(kind, outputId) + '/name', { name: VISIBLE_CHAR.test(name) ? name : '' });
+  }
+
+  // What follows the sentence about a saved name or description when the server marked the output Keep with it.
+  function newlyKeptText(before, output) {
+    return !before || before.kept_by_user || !output.kept_by_user ? ''
+      : recordingOf(output) ? ' All sections of this recording are now marked Keep.'
+        : ' It is now marked Keep, so it is not deleted automatically.';
+  }
+
+  // Shown until Keep is pressed; subject: "The name", "The description".
+  function keepLimitText(subject, maxKept) {
+    return subject + ' was saved, but this result is not protected: too few of the ' + maxKept +
+      ' places for kept results are free. Turn off Keep on others, then press Keep here.';
   }
 
   // An output the server no longer has counts as deleted.
@@ -2074,6 +2084,19 @@
       refreshRecent();
     }
 
+    // Puts in the output of the reply to a saved name or description (subject: "The name"), shows keepLimitText
+    // when no place for the Keep mark was left, and returns newlyKeptText.
+    function takeEditReply(reply, subject) {
+      var output = reply.output;
+      var keptText = newlyKeptText(findOutput(output.id), output);
+      clearKeepErrors();
+      replaceOutputs([output]);
+      if (reply.keep_limit_reached) {
+        showKeepError(output.id === currentId ? resultKeepError : recentKeepError, keepLimitText(subject, maxKeptByUser));
+      }
+      return keptText;
+    }
+
     // Turns the Keep mark of an output over; the reason of a failure goes to errorLine.
     function setKept(outputId, errorLine) {
       var output = findOutput(outputId);
@@ -2122,12 +2145,13 @@
     // The promise gives the sentence to announce, or fails with a sentence for the form.
     function saveName(outputId, name) {
       clearKeepErrors();
-      return requestNameOf(config.kind, outputId, name).then(function (output) {
-        replaceOutputs([output]);
+      return requestNameOf(config.kind, outputId, name).then(function (reply) {
+        var output = reply.output;
+        var keptText = takeEditReply(reply, 'The name');
         showChangedResult();
         // The other sections of a recording, and in place of a list request sent before the change.
         refreshRecent();
-        return renamedText(output) + (recordingOf(output) ? ' This applies to all sections of this recording.' : '');
+        return renamedText(output) + (recordingOf(output) ? ' This applies to all sections of this recording.' : '') + keptText;
       }, function (error) {
         // The result is gone, or only some sections of a recording took the name.
         return Promise.resolve(error.status >= 404 ? refreshRecent() : null).then(function () {
@@ -2383,6 +2407,11 @@
       deleteOutput: deleteOutput,
       refreshRecent: refreshRecent,
       replaceOutputs: takeChangedOutputs,
+      takeEditReply: function (reply, subject) {
+        var keptText = takeEditReply(reply, subject);
+        refreshRecent();
+        return keptText;
+      },
       currentOutput: function () {
         return findOutput(currentId);
       },
@@ -2705,6 +2734,8 @@
     requestDeletion: requestDeletionOf,
     deletionQuestion: deletionQuestionOf,
     renamedText: renamedText,
+    newlyKeptText: newlyKeptText,
+    keepLimitText: keepLimitText,
     renderKeepButton: renderKeepButton,
     alertLine: alertLine,
     createNameForm: createNameForm,

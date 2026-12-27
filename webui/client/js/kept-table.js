@@ -585,9 +585,14 @@
 
     function saveName(outputId, name) {
       webui.setAlertText(actionError, '');
-      return taskScreen.requestName(options.kind, outputId, name).then(function (output) {
-        replaceOutputs([output]);
-        return taskScreen.renamedText(output);
+      return taskScreen.requestName(options.kind, outputId, name).then(function (reply) {
+        var item = findItem(outputId);
+        var keptText = taskScreen.newlyKeptText(item && item.output, reply.output);
+        replaceOutputs([reply.output]);
+        if (reply.keep_limit_reached) {
+          showActionError(outputId, taskScreen.keepLimitText('The name', maxKeptByUser));
+        }
+        return taskScreen.renamedText(reply.output) + keptText;
       }, function (error) {
         if (error.status === 404) {
           refresh();

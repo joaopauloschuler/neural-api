@@ -500,7 +500,7 @@ end;
 procedure TWebUISavedTablesFeature.HandleCell(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
-  RequestObject, Item, Row, Reply: TJSONObject;
+  RequestObject, Item, Row: TJSONObject;
   Kind, Id, ErrorCode, ErrorText: string;
   Status, SlashPos: integer;
   IsSaved, IsKeepLimitReached: boolean;
@@ -519,15 +519,8 @@ begin
   finally
     RequestObject.Free;
   end;
-  if not IsSaved then
-  begin
-    SendError(AResponse, Status, ErrorText, ErrorCode);
-    exit;
-  end;
-  Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'output', Item, 'row',
-    Row]);
-  if IsKeepLimitReached then Reply.Add('keep_limit_reached', true);
-  SendJSON(AResponse, 200, Reply);
+  if IsSaved then SendChangedOutput(AResponse, Item, IsKeepLimitReached, Row)
+  else SendError(AResponse, Status, ErrorText, ErrorCode);
 end;
 
 end.

@@ -8829,7 +8829,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Store.MaxKeptByUser() = 1) and
         (Keep('image', NewId, true) = '409 keep_limit') and
         (Keep('image', OldId, true) = '200 ') and
-        (Keep('image', NewId, false) = '200 '),
+        (Keep('image', NewId, false) = '200 ') and
+        (Pos('kept_by_user', FileBytes(ImageDir + NewId + '.json')) = 0),
         'keep: one more than the limit is refused; repeating a value is not');
       Check((Keep('image', '20990101-000000-000', true) = '404 unknown_output')
         and (Keep('image', '../image', true) = '404 unknown_output') and
@@ -8859,10 +8860,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         and Item.Get('kept_by_user', false),
         'keep: a failed write leaves the old sidecar');
       FreeAndNil(Item);
-      Check((Keep('image', OldId, false) = '200 ') and
-        (FileBytes(SidecarName) = Before + LineEnding) and
+      IsBlocked := Keep('image', OldId, false) = '200 ';
+      Item := Store.ItemJSON('image', OldId);
+      Check(IsBlocked and (Pos('"kept_by_user" : false', FileBytes(SidecarName)) > 0) and
+        (Item <> nil) and (Item.Find('kept_by_user') = nil) and
         (Keep('image', NewId, true) = '200 '),
-        'keep: turned off, the field is gone and the place is free');
+        'keep: turned off, only the sidecar has the field and the place is free');
+      FreeAndNil(Item);
       WriteTextFile(SidecarName, StringReplace(Before, '{',
         '{"kept_by_user": "yes",', []));
       Item := Store.ItemJSON('image', OldId);
@@ -8906,7 +8910,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Store, SecondStore: TWebUIOutputStore;
     Item: TJSONObject;
     Status: integer;
-    IsBlocked, IsDone: boolean;
+    IsBlocked, IsDone, IsLimitReached: boolean;
 
     // A transcript; a section of recording "r" when Part > 0.
     function Publish(Part: integer): string;
@@ -8933,7 +8937,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     // "<status> <error.code> <name in the answer>" of SetNameByUser; '-': no such field.
     function SetName(const Kind, Id, Name: string): string;
     begin
-      Store.SetNameByUser(Kind, Id, Name, Item, Status, ErrorCode, ErrorText);
+      Store.SetNameByUser(Kind, Id, Name, Item, IsLimitReached, Status, ErrorCode, ErrorText);
       Result := IntToStr(Status) + ' ' + ErrorCode;
       if Item <> nil then Result := Result + ' ' + Item.Get('name_by_user', '-');
       FreeAndNil(Item);
@@ -8995,6 +8999,69 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     procedure CheckFacts(const Expected, What: string);
     begin
       Check(Facts = Expected, 'name: ' + What + ': ' + Facts);
+    end;
+
+    // The Keep mark that a name gives; the store has 10 places for it.
+    procedure KeepChecks();
+    var
+      SectionIds: array[1..11] of string;
+      SectionPos: integer;
+
+      // "kept" or "free" after Name, with " limit" when it met the limit of Keep.
+      function KeepAfter(const Id, Name: string): string;
+      begin
+        SetName('transcript', Id, Name);
+        Item := Store.ItemJSON('transcript', Id);
+        Result := BoolToStr(Item.Get('kept_by_user', false), 'kept', 'free') +
+          BoolToStr(IsLimitReached, ' limit', '');
+        FreeAndNil(Item);
+      end;
+
+      procedure SetKept(const Id: string; IsKept: boolean);
+      begin
+        Store.SetKeptByUser('transcript', Id, IsKept, Item, Status, ErrorCode, ErrorText);
+        FreeAndNil(Item);
+      end;
+
+    begin
+      PlainId := Publish(0);
+      WriteName(PlainId, '"old"');
+      Before := FileBytes(Sidecar(PlainId));
+      Facts := KeepAfter(PlainId, 'old');
+      Check((Facts = 'free') and (FileBytes(Sidecar(PlainId)) = Before),
+        'name: the same name again writes nothing: ' + Facts);
+      IsBlocked := CreateDir(Sidecar(PlainId) + '.tmp');
+      Facts := KeepAfter(PlainId, 'new');
+      RemoveDir(Sidecar(PlainId) + '.tmp');
+      Check(IsBlocked and (Facts = 'free') and (FileBytes(Sidecar(PlainId)) = Before),
+        'name: a failed write marks nothing: ' + Facts);
+      Facts := KeepAfter(PlainId, '') + '|' + KeepAfter(PlainId, 'new') + '|' +
+        KeepAfter(PlainId, '');
+      CheckFacts('free|kept|kept', 'a name marks Keep, no name leaves it as it is');
+      SetKept(PlainId, false);
+      Facts := KeepAfter(PlainId, 'a') + '|' + KeepAfter(PlainId, 'b') + '|' +
+        KeepAfter(PlainId, '') + '|' + KeepAfter(PlainId, 'c') + '|';
+      Facts := Facts + BoolToStr(Correct(PlainId, 0, false), 'corrected ', '') +
+        KeepAfter(PlainId, 'd');
+      CheckFacts('free|free|free|free|corrected free', 'Keep turned off stays off');
+      SetKept(PlainId, true);
+      Facts := KeepAfter(PlainId, 'e');
+      CheckFacts('kept', 'Keep turned on again stays on');
+      Store.Delete('transcript', PlainId);
+
+      for SectionPos := 1 to 11 do SectionIds[SectionPos] := Publish(SectionPos);
+      Facts := KeepAfter(SectionIds[2], '') + '|' + KeepAfter(SectionIds[2], 'whole');
+      Store.Delete('transcript', SectionIds[11]);
+      Facts := Facts + '|' + KeepAfter(SectionIds[2], 'whole') + '|' +
+        KeepAfter(SectionIds[2], 'part') + '|' + KeepAfter(SectionIds[9], 'part');
+      CheckFacts('free|free limit|free|kept|kept', 'a recording above the limit is named' +
+        ' without the mark; the next name marks all its sections');
+      SetKept(SectionIds[1], false);
+      SectionIds[11] := Publish(11);
+      for SectionPos := 1 to 10 do Store.Delete('transcript', SectionIds[SectionPos]);
+      Facts := KeepAfter(SectionIds[11], 'last');
+      CheckFacts('free', 'Keep turned off stays off for a section published later');
+      Store.Delete('transcript', SectionIds[11]);
     end;
 
   begin
@@ -9084,6 +9151,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Store.Delete('transcript', SecondId);
       Facts := ListedNames();
       CheckFacts('new|new|', 'deleting the section with the name leaves it on the others');
+      Store.Delete('transcript', FirstId);
+      Store.Delete('transcript', ThirdId);
+      KeepChecks();
     finally
       Item.Free;
       Store.Free;
@@ -9091,7 +9161,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // The store and the sections of a recording: the cap (8 here), Keep (4 of 8) and the first correction.
+  // The store and the sections of a recording: the cap (8 here), Keep (4 of 8) and a correction.
   procedure RecordingKeepChecks();
   var
     TempRoot, Dir, Facts, ErrorText: string;
@@ -9161,8 +9231,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := 0;
       for NamePos := 0 to IdOfName.Count - 1 do
         if FileExists(Dir + IdOfName.ValueFromIndex[NamePos] + '.json') and
-          (Pos('"kept_by_user"', FileBytes(Dir + IdOfName.ValueFromIndex[NamePos] +
-          '.json')) > 0) then Inc(Result);
+          (Pos('"kept_by_user":true', StringReplace(FileBytes(Dir +
+          IdOfName.ValueFromIndex[NamePos] + '.json'), ' ', '', [rfReplaceAll])) > 0) then
+          Inc(Result);
     end;
 
     // "<error.code> <StoredNames> in <MarkCount>" after Keep of Name.
@@ -9255,7 +9326,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' results of this kind, and 3 are taken. Turn off Keep on others, then try again.',
         'the limit counts sections');
       Facts := Correct('B2');
-      CheckFacts('limit B2 B1 x A3* A2* A1* 3 in 3', 'a first correction counts the sections too');
+      CheckFacts('limit B2 B1 x A3* A2* A1* 3 in 3', 'a correction counts the sections too');
       Keep('x', true);
       Publish('A4', false);
       Facts := StoredNames();
@@ -9282,7 +9353,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
       Publish('A1 A2 A3');
       Facts := Correct('A2');
-      CheckFacts('A3* A2* A1* 3 in 3', 'the first correction of a section marks all');
+      CheckFacts('A3* A2* A1* 3 in 3', 'the correction of a section marks all');
 
       Publish('A1 A2 A3');
       MarkOne('A2');
@@ -9574,7 +9645,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     // The store holds 4 items, of which 2 can be marked Keep.
     procedure KeepChecks();
     var
-      FirstId, KeepSteps: string;
+      FirstId, ThirdId, KeepSteps: string;
       ItemPos: integer;
     begin
       PublishTranscript('first');
@@ -9594,8 +9665,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       KeepSteps := KeepSteps + ',' + KeepFacts();
       Replace(3, '');
       KeepSteps := KeepSteps + ',' + KeepFacts();
-      Check(KeepSteps = 'free,kept,kept,free,free', 'outputs: only the first' +
-        ' correction marks Keep, and a restore leaves the mark: ' + KeepSteps);
+      Check(KeepSteps = 'free,kept,kept,free,free', 'outputs: a correction marks' +
+        ' Keep unless the user turned it off, and a restore leaves it: ' + KeepSteps);
       Store.Delete('transcript', Id);
 
       PublishTranscript('first');
@@ -9608,14 +9679,20 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       PublishTranscript('second');
       SetKept(true);
       PublishTranscript('third');
+      ThirdId := Id;
       Check((Replace(0, 'fixed') = wcrDone) and (KeepFacts() = 'free limit') and
         (Pos('1 corrected fixed/', ItemFacts()) = 1), 'outputs: at the limit of' +
         ' Keep a correction is saved without the mark');
-      Check((Replace(1, 'again') = wcrDone) and (KeepFacts() = 'free'),
-        'outputs: a second correction does not ask for Keep');
+      Check((Replace(1, 'again') = wcrDone) and (KeepFacts() = 'free limit') and
+        (Replace(2, '') = wcrDone) and (KeepFacts() = 'free'),
+        'outputs: a second correction tries Keep again, a restore does not');
       Id := FirstId;
       Check((Replace(1, 'again') = wcrDone) and (KeepFacts() = 'kept'),
         'outputs: a kept output stays kept at the limit');
+      SetKept(false);
+      Id := ThirdId;
+      Check((Replace(3, 'more') = wcrDone) and (KeepFacts() = 'kept'),
+        'outputs: a correction marks Keep once a place is free');
     end;
 
     // Four transcripts of 10, 30, 10 and 10 bytes, listed newest first.
@@ -17491,7 +17568,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           'transcribe: a correction is saved: ' + Answer);
         Check((Edited <> nil) and Edited.Get('kept_by_user', false) and
           (Pos('keep_limit_reached', Answer) = 0),
-          'transcribe: a first correction marks the transcript Keep: ' + Answer);
+          'transcribe: a correction marks the transcript Keep: ' + Answer);
         Answer := '';
         if Edited <> nil then
         begin
@@ -17542,6 +17619,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Check(Save('{"revision": 0, "lines": ["Hello.", "Good", "bye."]}') and
           IsLimitTold and (Edited.Find('kept_by_user') = nil),
           'transcribe: at the limit of Keep the answer of a correction says so: ' + Answer);
+        Answer := Server.Call('POST', '/api/outputs/transcript/' + Id + '/name', '{"name": "a"}');
+        Check((Server.Code = 200) and (Pos('"keep_limit_reached" : true', Answer) > 0) and
+          (Pos('kept_by_user', Answer) = 0),
+          'name: at the limit of Keep the answer says so: ' + Answer);
       finally
         while KeptIds.Count > 0 do
         begin
@@ -21524,10 +21605,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Separators: TStringArray;
       Status: integer;
       Vtt: string;
+      IsLimitReached: boolean;
     begin
       EnglishId := PublishTranscript(csText, csVtt, 'en', csSettings);
       Server.Store.SetNameByUser('transcript', EnglishId, 'My talk', Item,
-        Status, ErrorText, Body);
+        IsLimitReached, Status, ErrorText, Body);
       Item.Free;
       // The expected files, by the library's calls on the two sentences.
       Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
@@ -22145,7 +22227,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Sidecar := DescribeDir + FirstId + '.json';
       Before := FileBytes(Sidecar);
       PictureBytes := FileBytes(DescribeDir + FirstId + '.png');
+      Facts := SetDescription(FirstId, '"' + FirstText + '"');
+      Check((FileBytes(Sidecar) = Before) and (Pos('kept_by_user', Before) = 0),
+        'describe: the model''s own text does not mark Keep: ' + Facts);
       Facts := SetDescription(FirstId, '"  ' + csOwnText + ' "');
+      Check(Pos('"kept_by_user" : true', Body) > 0,
+        'describe: the user''s text marks Keep: ' + Body);
       Check((Facts = '200 ' + FirstText + '|' + csOwnTextRead) and
         (Pos('"now_ms"', Body) > 0) and (Pos(csOwnText, Server.Call('GET',
         '/api/outputs/describe', '')) > 0) and

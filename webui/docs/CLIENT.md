@@ -626,9 +626,12 @@ the other sections of a recording show it too.
 `errorLine`, not to `showError`, which would set the screen to `failed` during
 a job; a 404 also reads the list again, and the focus goes to the next row. `addOutput` prefers the item already
 listed, since a job's `result.output` has no mark.
+A saved name or description can turn Keep on. `takeEditReply(reply, subject)` puts in the item of the reply and returns the sentence
+to announce then (`webui.taskScreen.newlyKeptText`); with `keep_limit_reached` it shows `webui.taskScreen.keepLimitText` in
+`#<screen>-keep-error`, or above the list when another result shows, until Keep is pressed.
 
 **Rename.** `webui.taskScreen.createNameForm` clones `tpl-result-rename` and `tpl-result-rename-form` and
-runs them with `webui.wireNameBox`. It and the requests `.requestKeep(kind, id, isKept)`, `.requestName(kind, id, name)` and
+runs them with `webui.wireNameBox`. It and the requests `.requestKeep(kind, id, isKept)`, `.requestName(kind, id, name)` (it promises the whole reply) and
 `.requestDeletion(kind, output)` also serve the [kept tables](#kept-tables). `saveName(outputId, name)` posts
 `/api/outputs/<kind>/<id>/name` for the id the form was opened with, then does as
 `setKept` does, so the other sections of a recording follow. The server checks the

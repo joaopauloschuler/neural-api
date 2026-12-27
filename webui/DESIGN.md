@@ -441,7 +441,11 @@ automatically".
 | --- | --- |
 | `#<screen>-keep` | Text button "Keep" of the result shown |
 | `data-action="keep"` | Icon button "Keep" of a row |
-| `#<screen>-keep-error`, `#<screen>-recent-keep-error` | `role="alert"`, under the result buttons and above the list: "Keep was not changed." and the server's sentence, or "This result is no longer on the server." after a delete elsewhere; after a failed Delete "The image was not deleted." (the screen's own words) and the server's sentence. The screen state does not change; a failure from a row scrolls the head of the list into view |
+| `#<screen>-keep-error`, `#<screen>-recent-keep-error` | `role="alert"`, under the result buttons and above the list: "Keep was not changed." and the server's sentence, or "This result is no longer on the server." after a delete elsewhere; after a failed Delete "The image was not deleted." (the screen's own words) and the server's sentence. The screen state does not change; a failure from a row scrolls the head of the list into view. Until Keep is pressed: "The name was saved, but this result is not protected: too few of the 100 places for kept results are free. Turn off Keep on others, then press Keep here." (Describe: "The description was saved, …") |
+
+A name or a changed description also turns Keep on, unless the user turned it off for that result. Announced after
+the sentence about the change: "It is now marked Keep, so it is not deleted automatically." or "All sections of this
+recording are now marked Keep."
 
 Announced: "Kept.", "No longer kept."; for a section of a recording, whose sections are kept together,
 "Kept, with all sections of this recording.", "All sections of this recording are no longer kept." When "Kept only" hides the row just
@@ -1357,7 +1361,7 @@ FLAC, WAV, whatever the browser plays), so the server receives a 16 kHz mono
 are corrected together; the times stay. A line left empty is removed." One row per line: "Play from
 0:12" / "Pause" (only while "Show times" would offer it), the time and the text, at most 500 characters.
 Enter adds no line break. Save waits with "Change a line first."; "The corrections were saved." is
-announced, the dialog closes and the screen shows the new text. The first correction also turns Keep on:
+announced, the dialog closes and the screen shows the new text. A correction also turns Keep on, unless the user turned it off:
 "The corrections were saved. This transcript is now marked Keep.", or "All sections of this recording are now marked Keep." "Restore original", only for a
 corrected text, asks "Restore the original text?" (Restore / Cancel). Cancel, Escape and a change of the
 screen ask "Discard your corrections?" (Discard / Keep editing) when a line was changed; closing or
@@ -1415,7 +1419,7 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | `#sort-texts-submit`, `#sort-texts-submit-reason` | "Sort texts"; reasons: the model ("Download a chat model first."), then the texts ("Up to 500 texts can be sorted at once. This list has 812."), then the categories ("Two categories have the name …"). Nothing is cut to fit |
 | `#sort-texts-progress-text`, `#sort-texts-stop` | "Loading <name>", "Text 12 of 340"; Stop keeps the finished rows: "Stopped after 40 of 340 texts." |
 | `#sort-texts-rows` | Text, Category, Confidence in whole percent, rounded down. Below 50% the number is bold in the warning colour. A text the model could not read: "Too long for this model" and "–". A press on a category opens a list of the categories in its place, with "Save", "Cancel" and, once corrected, "The model's answer: Complaint" and "Restore the model's answer". Enter saves, Escape cancels, and the focus goes back to the cell; Tab reaches one cell, the arrow keys the others. A corrected category has the word "Corrected" below it and "–" as its confidence |
-| `#sort-texts-action-error` | Also: "This table was changed somewhere else. It was read again; make your correction once more.", and when the first correction could not mark the table Keep |
+| `#sort-texts-action-error` | Also: "This table was changed somewhere else. It was read again; make your correction once more.", and when a correction or a name could not mark the table Keep |
 | `#sort-texts-guess-note` | "These are guesses by the model. Check them before you use them. Confidence shows how clearly the model preferred one category, not how likely it is to be right." |
 | `#sort-texts-unsure` | "Show only unsure rows (below 50%)" with "23 of 340"; too long rows count as unsure, corrected ones do not. A row corrected under this filter stays until the filter changes |
 | `#sort-texts-saved` | "Saved tables": the user's name or "340 texts" ("40 of 340 texts" after Stop), and the date, newest first. A finished run shows its table; `#sort-texts/<id>` opens one, and `#sort-texts-link-notice` says "This table is no longer on the server." or "Wait until the running task ends, then open this table again." |

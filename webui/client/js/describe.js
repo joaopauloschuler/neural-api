@@ -106,14 +106,15 @@
       return webui.api.post('/api/describe/' + encodeURIComponent(output.id) + '/description',
         { description: text || null });
     }).then(function (reply) {
-      onSaved(sent, reply.output);
+      onSaved(sent, reply);
     }, function (error) {
       onNotSaved(sent, output, error);
     });
   }
 
   // A later text of the same result has its own answer.
-  function onSaved(sent, output) {
+  function onSaved(sent, reply) {
+    var output = reply.output;
     if (unsaved[output.id] === sent) {
       delete unsaved[output.id];
       // Not while the box already holds a newer text.
@@ -121,7 +122,12 @@
         webui.setTextIfChanged(saveStatus, 'Saved.');
       }
     }
-    pictureScreen.taskScreen.replaceOutputs([output]);
+    var isShown = output.id === shownId;
+    var keptText = pictureScreen.taskScreen.takeEditReply(reply,
+      isShown ? 'The description' : 'The description of "' + pictureName(output) + '"');
+    if (keptText) {
+      webui.announce('The description was saved.' + keptText);
+    }
   }
 
   // The typed text stays in the box; when another result shows meanwhile, the reason stands above the list.

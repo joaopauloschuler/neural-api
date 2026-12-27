@@ -1072,11 +1072,17 @@ cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 ### `POST /api/outputs/<kind>/<id>/keep`
 
 Body `{"keep": true}` marks the output Keep: the cap never deletes it.
-`{"keep": false}` removes the mark. For a section of a recording both act on all its
-stored sections. The answer is `{"now_ms", "output"}` with
+`{"keep": false}` removes the mark; the sidecar then stores `false`,
+which no answer shows. For a section of a recording both act on all its stored sections. The answer is `{"now_ms", "output"}` with
 the item as `GET .../<id>` gives it. Repeating the same value succeeds, also at
 the limit. `DELETE` deletes a marked output too. The `result.output` of the job
 that made the output does not follow the mark; read the item or the list.
+
+**An edit marks Keep too.** A new name, a new description and a correction also mark the output Keep, with all
+sections of its recording. They do not when it is kept already, when the user turned
+Keep off for it, or for the same name or description again; removing a name, a description or a correction leaves
+Keep as it is. When the mark would pass `kept_by_user_max`, the edit is saved without it and the answer also has
+`"keep_limit_reached": true`, absent otherwise; the next edit tries again.
 
 | Status, `error.code` | When |
 | --- | --- |
@@ -1093,8 +1099,9 @@ Body `{"name": "Interview Ana"}` gives the output a name, `{"name": ""}` removes
 The server trims the name and stores it as `name_by_user`; no file is renamed, and
 the name may contain characters that a file name cannot. For a section of a recording
 the name goes to all its stored sections. Keep, a correction and its undo leave the
-name as it is. The answer is `{"now_ms", "output"}` with the item as `GET .../<id>`
-gives it. The `result.output` of the job that made the output does not follow.
+name as it is. A new name [marks the output Keep](#post-apioutputskindidkeep). The answer is
+`{"now_ms", "output"}`, with `keep_limit_reached` as there, and the item as `GET .../<id>` gives it. The
+`result.output` of the job that made the output does not follow.
 
 | Status, `error.code` | When |
 | --- | --- |
@@ -2399,11 +2406,8 @@ gives only the lines left, and a restore brings all back. The times do not
 change, and a long line may take more than two subtitle lines. Restoring a
 transcript that is not corrected changes nothing and succeeds.
 
-The first correction of a transcript (`revision` 0) also marks it Keep, with all
-sections of its recording (`output.kept_by_user`), so newer transcripts do not push it out.
-When this would pass `kept_by_user_max`, the correction is saved without
-the mark and the answer also has `"keep_limit_reached": true`, absent otherwise.
-Later corrections and a restore leave Keep as it is.
+A correction also [marks the transcript Keep](#post-apioutputskindidkeep), so newer transcripts do not push it
+out; the answer can have `keep_limit_reached`.
 
 A correction writes `<id>.r<revision>.txt`, `.srt` and `.vtt`, and the item's
 `file`, `companions`, `bytes`, `info.preview`, `url`, `srt_url` and `vtt_url`
@@ -3064,7 +3068,8 @@ another image and try again." Any other failure: "The image could not be describ
 Body `{"description": "Our picnic in the park"}` puts the user's text beside the
 model's: the server trims it and stores it as `description_by_user` of the item.
 `info.description` never changes. `{"description": null}`, or the model's own text,
-removes the field. The answer is `{"now_ms", "output"}` with the item as
+removes the field. A new text [marks the output Keep](#post-apioutputskindidkeep). The answer is
+`{"now_ms", "output"}`, with `keep_limit_reached` as there, and the item as
 `GET /api/outputs/describe/<id>` gives it.
 
 | Status, `error.code` | When |
@@ -3212,8 +3217,8 @@ Answer: `{"now_ms", "output", "row"}`, the item and the row as they now are. The
 for each corrected column. Without a correction it has no `corrected`. A row with a `problem` can be corrected too.
 
 As for a [transcript](#get-apitranscribeidlines-post-apitranscribeidlines), each change adds 1 to the revision and writes `<id>.r<revision>.table.json`, which
-the item's `url` then names; the first one also marks the table Keep, and `keep_limit_reached` is `true` when no place for that
-is free. When the last correction is removed the item has its original file again.
+the item's `url` then names; a correction also
+[marks the table Keep](#post-apioutputskindidkeep), and the answer can have `keep_limit_reached`. When the last correction is removed the item has its original file again.
 
 | Status | `code` | When |
 | --- | --- | --- |
@@ -3802,9 +3807,9 @@ larger table:
 
 Names the groups of output `<id>`. `revision` is the item's `correction.revision`, 0 without one. `names` has one text
 per group, in the order of `groups`; the spaces around it are dropped, and an empty one stands for "Group 2" after its
-place. The table is stored as the next revision, which the item's `url` then names. The first change marks the output
-Keep. Without any name the original file is back. Answer: `{"now_ms", "output"}`, with `"keep_limit_reached": true` when
-no place for the Keep mark was left.
+place. The table is stored as the next revision, which the item's `url` then names. Names also
+[mark the output Keep](#post-apioutputskindidkeep). Without any name the original file is back. Answer:
+`{"now_ms", "output"}`, with `keep_limit_reached` as there.
 
 | Status | `code` | When |
 | --- | --- | --- |
