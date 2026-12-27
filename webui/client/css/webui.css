@@ -6573,7 +6573,16 @@ button.transcript-cue .transcript-cue-time {
 /* A contrast theme of the system replaces the colours of Bootstrap, which leaves these controls invisible: they
    take system colours here. This block stays at the end, to win over the rules above. */
 @media (forced-colors: active) {
-  .form-range:focus-visible {
+  /* Bootstrap and Studio draw the focus ring as a shadow, which a contrast theme removes. */
+  .btn:focus-visible,
+  .btn-check:focus-visible + .btn,
+  .btn-close:focus-visible,
+  .nav-link:focus-visible,
+  .form-control:focus-visible,
+  .form-select:focus-visible,
+  .form-check-input:focus-visible,
+  .form-range:focus-visible,
+  :root .studio :is(.field, .code-input):focus-visible {
     outline: 2px solid Highlight;
   }
 
@@ -6591,7 +6600,10 @@ button.transcript-cue .transcript-cue-time {
     background: Highlight;
   }
 
-  .form-range::-moz-range-thumb,
+  .form-range::-moz-range-thumb {
+    background: Highlight;
+  }
+
   .form-range::-moz-range-thumb:active {
     background: Highlight;
   }
@@ -6617,7 +6629,8 @@ button.transcript-cue .transcript-cue-time {
   }
 
   .progress-bar,
-  .classify-class:not(:first-child) .progress-bar {
+  .classify-class:not(:first-child) .progress-bar,
+  .job-indicator-bar > span {
     background-color: Highlight;
     forced-color-adjust: none;
   }

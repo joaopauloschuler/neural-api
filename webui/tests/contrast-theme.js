@@ -1,7 +1,7 @@
 /*
  * contrast-theme.js -- checks in a browser, by the pixels of screenshots, that a contrast theme of the system (forced
- * colours), light and dark, shows sliders, progress bars, the line of the compare view and checked marks, and that the
- * normal themes keep their colours. Run:
+ * colours), light and dark, shows sliders, progress bars, the line of the compare view, checked marks and the keyboard
+ * focus, and that the normal themes keep their colours. Run:
  * node webui/tests/contrast-theme.js http://127.0.0.1:PORT/ [FOLDER]  (FOLDER gets screenshots)
  */
 'use strict';
@@ -34,7 +34,17 @@ const SAMPLES = `<div id="samples" style="width: 420px; padding: 20px">
     box(type + '-disabled-off', type, 'disabled') + box(type + '-disabled-on', type, 'checked disabled')).join('')}
     ${box('checkbox-some', 'checkbox', '')}
     <span class="form-check form-switch d-inline-block">${box('switch-on', 'checkbox', 'checked')}</span></div>
+  <div class="position-relative" id="indicator" style="height: 10px"><span class="job-indicator-bar"><span style="width: 40%"></span></span></div>
+  <div class="d-flex gap-3 mt-3"><button class="btn btn-primary" id="button">Run</button>
+    <input type="radio" class="btn-check" id="toggle"><label class="btn btn-outline-secondary" for="toggle" id="toggle-label">All</label>
+    <input class="form-control" id="field"><select class="form-select" id="list"></select>
+    <span class="studio border-0"><input class="field" id="studio-field" size="4"></span></div>
 </div>`;
+
+// The controls that take the keyboard focus, and the element that shows it.
+const FOCUS_RINGS = { range: 'range', button: 'button', toggle: 'toggle-label', field: 'field', list: 'list',
+  'studio-field': 'studio-field', 'checkbox-off': 'checkbox-off', 'checkbox-on': 'checkbox-on', 'radio-on': 'radio-on',
+  'switch-on': 'switch-on' };
 
 function luminance(colour) {
   const [red, green, blue] = colour.map((part) => part / 255)
@@ -52,7 +62,7 @@ function contrast(colour, other) {
   try {
     // The samples in a page with the client's own style sheets.
     async function openSamples(theme, options) {
-      const page = await browser.newPage({ viewport: { width: 460, height: 560 }, ...options });
+      const page = await browser.newPage({ viewport: { width: 460, height: 640 }, ...options });
       await page.goto(process.argv[2]);
       await page.evaluate(([html, wantedTheme]) => {
         document.documentElement.dataset.bsTheme = wantedTheme;
@@ -110,10 +120,15 @@ function contrast(colour, other) {
       }
       const enabledThumb = middle(await pixelsOf(page, 'range'));
       assert.notDeepStrictEqual(middle(await pixelsOf(page, 'range-disabled')), enabledThumb);
-      const unfocusedCount = visibleCount(await pixelsOf(page, 'range', 4), ground);
       await page.keyboard.press('Tab');
       assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'range');
-      assert(visibleCount(await pixelsOf(page, 'range', 4), ground) > unfocusedCount + 700, 'focus ring');
+      for (const [id, ringId] of Object.entries(FOCUS_RINGS)) {
+        await page.locator('#' + id).focus();
+        const focused = await pixelsOf(page, ringId, 4);
+        await page.locator('#' + id).blur();
+        const ringCount = visibleCount(focused, ground) - visibleCount(await pixelsOf(page, ringId, 4), ground);
+        assert(ringCount > focused.width + focused.height, `${id} focus ring: ${ringCount} pixels`);
+      }
       await page.locator('#range').hover();
       await page.mouse.down();
       assertVisible(middle(await pixelsOf(page, 'range')), ground, 'pressed thumb');
@@ -133,6 +148,9 @@ function contrast(colour, other) {
           }
         }
       }
+      const indicator = await pixelsOf(page, 'indicator');
+      assertVisible(indicator.at(20, 8), ground, 'indicator bar');
+      assert.deepStrictEqual(indicator.at(indicator.width - 20, 8), ground);
       // A bar without a known fraction has a light part that moves, so it does not look like a full one.
       assert.notStrictEqual(await page.locator('#bar-unknown > div').evaluate((bar) =>
         getComputedStyle(bar).backgroundImage), 'none');
@@ -189,8 +207,11 @@ function contrast(colour, other) {
       assert.strictEqual(await styleOf('#checkbox-on', 'appearance'), 'none');
       assert.strictEqual(await styleOf('#checkbox-on', 'backgroundColor'), `rgb(${BLUE.join(', ')})`);
       assert.strictEqual(await styleOf('#checkbox-disabled-on', 'opacity'), '0.5');
-      await page.locator('#range').focus();
-      assert.strictEqual(await styleOf('#range', 'outlineStyle'), 'none');
+      await page.keyboard.press('Tab');
+      for (const [id, ringId] of Object.entries(FOCUS_RINGS)) {
+        await page.locator('#' + id).focus();
+        assert.strictEqual(await styleOf('#' + ringId, 'outlineStyle'), 'none', id);
+      }
       if (process.argv[3]) {
         await page.screenshot({ path: path.join(process.argv[3], 'normal-' + theme + '.png'), animations: 'disabled' });
       }

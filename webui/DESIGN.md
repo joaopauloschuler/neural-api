@@ -246,7 +246,8 @@ In a contrast theme of the system (forced colours) the browser replaces these
 colours. The `@media (forced-colors: active)` block at the end of `webui.css`
 gives sliders and progress bars system colours (`Highlight`, `ButtonText`,
 `CanvasText`, `GrayText`), leaves checkboxes and radio buttons to the browser,
-and makes the line of the compare view white with a black edge.
+makes the line of the compare view white with a black edge, and draws the
+keyboard focus as an outline, because the theme removes Bootstrap's shadow.
 `tests/contrast-theme.js` checks the pixels.
 
 ### Activity panel (`#jobs-panel`)

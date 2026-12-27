@@ -2084,9 +2084,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] "Free up space…" at a disk warning also shows when the only other model
       is downloading; the dialog then has nothing to tick (`hasModels`,
       `webui/client/js/checkpoints-space.js`).
-- [ ] In a system contrast theme (forced colours) a button, text field, list,
-      checkbox or radio button with the keyboard focus shows no focus ring:
-      Bootstrap draws it as a shadow, which such a theme removes.
+- [ ] In a system contrast theme (forced colours) the chosen button of a
+      filter or mode row (`btn-check`: Models, Datasets, Label Texts) looks
+      like the others: the theme replaces the fill that marks it.
 - [ ] `WebUIServer --selftest` built without `-dOpenCL` fails the check
       "settings: a flag wins over the file at start": it expects the graphics
       card state `off`, and such a build reports `not_built`
