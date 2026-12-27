@@ -147,7 +147,8 @@ function examplesFile() {
     await chooseOnHome(fileOf('clip.mp4', 'x', 'video/mp4'));
     assert((await toolNames()).includes('Enlarge video'));
     await chooseOnHome(fileOf('sound.wav', 'x', 'audio/wav'));
-    assert.deepStrictEqual(await toolNames(), ['Transcribe', 'Check a Sound', 'Cut a Sound', 'Reduce Background Noise']);
+    assert.deepStrictEqual(await toolNames(), ['Transcribe', 'Check a Sound', 'Cut a Sound', 'Reduce Background Noise',
+      'Add Echo or Room Sound']);
     console.log('kinds: ok');
 
     const picture = fileOf('photo.png', await page.screenshot(), 'image/png');
