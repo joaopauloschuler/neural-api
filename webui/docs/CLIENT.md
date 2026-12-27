@@ -560,7 +560,7 @@ job, the user's Delete) or a submit puts the screen's own address back with
 leaves the shown result alone.
 
 What it does: remembers the form in `localStorage` (`webui.taskscreen.<screen>.form.v1`)
-and restores it; validates on every input through
+and restores it, but for a text of more than 50,000 characters, which would take the room of Chat's conversations; validates on every input through
 `webui.setDisabledReason(submit, 'form', ...)` (no sentence of its own while
 the checkpoint panel shows one); Ctrl+Enter submits; posts, then follows the
 job with `webui.watchJob` (`GET /api/jobs/<id>` every 300 ms, paused while the

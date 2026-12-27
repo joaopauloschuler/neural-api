@@ -242,7 +242,16 @@ const letter = (name, ...texts) => fileOf(name, word(lines(...texts.map((text) =
     await page.setInputFiles('#speak-file', letter('three.docx', ...Array(3).fill('Word '.repeat(300) + 'end.')));
     await waitText('speak-clip-count', 'This text is read in 3 clips.');
     assert(await page.locator('#speak-submit').isEnabled());
-    await page.locator('#speak-text').fill('');
+    // A long text is not remembered, and the one before it does not come back.
+    await page.locator('#speak-text').fill('An earlier text');
+    await page.setInputFiles('#speak-file', fileOf('long.txt', 'Long. '.repeat(10000)));
+    await answer('accept');
+    await page.waitForFunction(() => document.getElementById('speak-text').value.length === 60000);
+    const remembered = await page.evaluate(() => JSON.parse(window.localStorage.getItem('webui.taskscreen.speak.form.v1')));
+    assert(!('text' in remembered) && remembered.voice, 'the other fields are remembered');
+    await page.reload();
+    await page.waitForFunction(() => document.getElementById('screen-speak').dataset.screenState === 'ready' && document.getElementById('speak-voice').value);
+    assert.strictEqual(await valueOf('speak-text'), '');
     const book = Array(1300).fill('The quick brown fox jumps over the lazy dog. '.repeat(35).trim());
     const largest = fileOf('book.txt', book.join('\n'));
     assert(largest.buffer.length > 2000000 && largest.buffer.length < 2 * 1024 * 1024);
