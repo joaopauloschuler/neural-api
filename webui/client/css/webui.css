@@ -3450,6 +3450,98 @@ h4[tabindex="-1"]:focus {
   margin: 0 0 0.5rem;
 }
 
+/* ---------- Put Tables Together ---------- */
+
+/* One line per refused file. */
+.stack-tables-error {
+  white-space: pre-line;
+}
+
+/* The options of a file need more room than a line. */
+.stack-tables-files {
+  max-height: 26rem;
+}
+
+.stack-tables-file-head,
+.stack-tables-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.stack-tables-file-head .icon-button {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.stack-tables-files summary {
+  width: fit-content;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.stack-tables-match[data-state="matching"] .icon {
+  color: var(--bs-success-text-emphasis);
+}
+
+.stack-tables-match[data-state="different"] .icon {
+  display: none;
+}
+
+/* The grid of a wide choice scrolls inside its box. */
+.stack-tables-grid-box {
+  max-height: 60vh;
+  margin-bottom: 0.75rem;
+  overflow: auto;
+}
+
+.stack-tables-grid {
+  margin-bottom: 0;
+}
+
+.stack-tables-grid th,
+.stack-tables-grid td {
+  min-width: 9rem;
+  max-width: 14rem;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.stack-tables-grid tbody th {
+  min-width: 10rem;
+}
+
+.stack-tables-grid .is-missing {
+  border-color: var(--bs-warning-text-emphasis);
+}
+
+.stack-tables-examples {
+  color: var(--bs-secondary-color);
+  font-size: 0.8125rem;
+}
+
+.stack-tables-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.stack-tables-marks,
+.stack-tables-dates {
+  overflow-wrap: anywhere;
+}
+
+.stack-tables-marks + .stack-tables-marks {
+  margin-top: 0.5rem;
+}
+
+.stack-tables-tables {
+  max-height: 12rem;
+  padding-inline-start: 1.25rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- Search by Meaning ---------- */
 
 .search-texts-rank {

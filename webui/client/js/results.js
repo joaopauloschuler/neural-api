@@ -41,6 +41,7 @@
     forecast: { name: 'Forecast a Column', icon: 'forecast' },
     find_duplicates: { name: 'Find Duplicates', icon: 'find-duplicates' },
     match_tables: { name: 'Match Two Tables', icon: 'match-tables' },
+    stack_tables: { name: 'Put Tables Together', icon: 'stack-tables' },
     group_rows: { name: 'Group Rows', icon: 'group-rows' },
     unusual_rows: { name: 'Find Unusual Rows', icon: 'unusual-rows' },
     table_totals: { name: 'Totals of a Table', icon: 'table-totals' },

@@ -1,7 +1,7 @@
 /*
  * paste-table.js -- checks in a browser that cells copied in a spreadsheet and pasted outside a text box become the table of
- * Predict a Column, Forecast a Column, Group Rows, Find Unusual Rows, Totals of a Table, Label Texts, Match Two Tables, Find Duplicates, Sort Texts
- * and Make a Table from Texts, and when a paste is left alone. Run: node webui/tests/paste-table.js http://127.0.0.1:PORT/  (a server of its own
+ * Predict a Column, Forecast a Column, Group Rows, Find Unusual Rows, Totals of a Table, Label Texts, Match Two Tables, Put Tables Together,
+ * Find Duplicates, Sort Texts and Make a Table from Texts, and when a paste is left alone. Run: node webui/tests/paste-table.js http://127.0.0.1:PORT/  (a server of its own
  * with a throwaway --data-dir)
  */
 'use strict';
@@ -128,6 +128,18 @@ const CELLS = 'Name\tPrice\r\n"two\nlines"\t1,5\r\nMary, Ann\t2,25\r\n';
     await paste(table(5));
     await waitText('match-tables-second-file-size', '5 rows');
     assert.strictEqual(await textOf('match-tables-first-file-size'), '');
+
+    // Put Tables Together: every paste is one more file, with a name of its own.
+    await open('stack-tables');
+    await paste(CELLS, 'body', 'generating');
+    await waitText('stack-tables-file-error', 'Wait until the job has ended, then paste the cells again.');
+    assert.strictEqual(await textOf('stack-tables-files'), '');
+    assert(await paste(CELLS));
+    await waitText('stack-tables-files', '2 rows, 2 columns');
+    assert(await paste('price\tname\n2,5\tEve\n'));
+    await waitText('stack-tables-match-text', 'All 2 columns match.');
+    assert.deepStrictEqual(await page.locator('#stack-tables-files [data-field="name"]').allTextContents(), ['Pasted table', 'Pasted table (2)']);
+    assert.strictEqual(await textOf('stack-tables-file-error'), '');
 
     // Quotes that a spreadsheet copied as they are, empty rows around the cells, and a long column with empty cells below.
     const tsvOf = (text) => page.evaluate((copied) => window.webui.csvFile.tsvOfCopied(copied), text);

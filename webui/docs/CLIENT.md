@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Reduce Background Noise, Put Music behind a Voice, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Reduce Background Noise, Put Music behind a Voice, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -56,6 +56,7 @@ folder.
 - [Forecast a Column](#forecast-a-column)
 - [Find Duplicates](#find-duplicates)
 - [Match Two Tables](#match-two-tables)
+- [Put Tables Together](#put-tables-together)
 - [Group Rows](#group-rows)
 - [Find Unusual Rows](#find-unusual-rows)
 - [Totals of a Table](#totals-of-a-table)
@@ -236,7 +237,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#moving-photo/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#table-totals/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>`, `#sound-loudness/<id>`, `#sound-noise/<id>` and `#sound-mix/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#moving-photo/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#stack-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#table-totals/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>`, `#sound-loudness/<id>`, `#sound-noise/<id>` and `#sound-mix/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1628,7 +1629,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Search by Meaning and Chat use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Search by Meaning and Chat use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1976,7 +1977,8 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
   step without an empty cell, `Mar-25` an equal step below 12 months. Two-digit years are 1970 to 2069; month names are English. All
   times count as UTC, so the time zone of the computer changes nothing. A clock set back by an hour, at most once a year, keeps the order.
 - `dateReadingsOf(cells)`: for a column that the user calls dates, every format that reads all filled cells, without the proof, the order
-  or the two different dates that `datesOf` needs. `keyAt(rowPos, by)` gives the day, month or year as written, whatever its time zone.
+  or the two different dates that `datesOf` needs. `keyAt(rowPos, by)` gives the day, month or year as written, whatever its time zone;
+  `order` names the parts, such as `day-month-year`.
 - `readCsv`, `wireFileInput`, `fileNote`, `renderDecimal`, `amountText` and `addCell` are parts that the screens share.
 
 In the CSV file `csvField(cell, mark)` writes a cell that is a number without the apostrophe of `webui.csvFile.quotedText`. A number with
@@ -2056,6 +2058,20 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
   adds the names of the columns Match and Similarity (%), which `matchCells` fills.
 - `shown.positions.unused` holds rows of the second table, the other kinds rows of the first one. `renderUnused` finds them
   from `matches` and the rejected rows, again after each tick; `saveUnused` saves them.
+
+## Put Tables Together
+
+`client/js/stack-tables.js` ([`DESIGN.md`](../DESIGN.md) "Put Tables Together", [`API.md`](API.md#put-tables-together)) has a list of files,
+which it reads one after the other, and the result on the [table job](#table-job).
+
+- `columns` are the columns of the result. `picks` of a file maps their ids to the positions in its table; a missing one has no entry.
+  `matchColumns` fills only what is free, so it never changes a choice of the user. `leftOutKeys` holds names, for all files.
+- `drawPart` draws a part of the form only when what it shows changed, and gives the focus back by id. So a click right after a typed
+  name still meets its button. `renderGrid` sets the selects in place.
+- `changedCell` follows `CellWithDecimalMark` of the server, so that the page can count the cells that stay. `markStats`, `datesOf` and
+  `columnSize` look at one column of a file once (`cached`).
+- `changesByJob` keeps the sentences about the decimal marks for the result, by the job that `onSent(job)` gives. The server saves only
+  the number of changed cells, so a reload loses them.
 
 ## Group Rows
 

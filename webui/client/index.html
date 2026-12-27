@@ -75,6 +75,7 @@
   <symbol id="icon-forecast" viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="M7 14.5l3-4 3 2.5"/><path d="M15 10.8l.7-.9"/><path d="M17.3 7.8l.7-.9"/><path d="M19.6 4.8l.4-.5"/></symbol>
   <symbol id="icon-find-duplicates" viewBox="0 0 24 24"><rect x="3" y="4" width="12" height="6" rx="1.5"/><rect x="3" y="14" width="12" height="6" rx="1.5"/><path d="M18 7h1.5A1.5 1.5 0 0 1 21 8.5v7a1.5 1.5 0 0 1-1.5 1.5H18"/></symbol>
   <symbol id="icon-match-tables" viewBox="0 0 24 24"><rect x="2.5" y="4" width="7" height="16" rx="1.5"/><rect x="14.5" y="4" width="7" height="16" rx="1.5"/><path d="M9.5 9h5"/><path d="M9.5 15h5"/></symbol>
+  <symbol id="icon-stack-tables" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/><path d="M10 3v7"/><path d="M10 14v7"/><path d="M4 12h1M9 12h1M14 12h1M19 12h1"/></symbol>
   <symbol id="icon-group-rows" viewBox="0 0 24 24"><circle cx="5" cy="6.5" r="2"/><circle cx="11" cy="4.5" r="2"/><circle cx="9.5" cy="10.5" r="2"/><circle cx="19" cy="13" r="2"/><circle cx="14" cy="18.5" r="2"/><circle cx="20" cy="19.5" r="2"/></symbol>
   <symbol id="icon-unusual-rows" viewBox="0 0 24 24"><path d="M4 5h16M4 19h16"/><rect x="2.5" y="8.5" width="19" height="7" rx="1.5"/><path d="M6 12h4M14 12h4"/></symbol>
   <symbol id="icon-table-totals" viewBox="0 0 24 24"><path d="M4 5h9M4 10h9M4 15h16M4 20h7"/><path d="M15 20h5"/><path d="M16.5 5h4M18.5 3v4"/></symbol>
@@ -118,6 +119,7 @@
       <a href="#forecast" data-screen-link="forecast"><svg class="icon" aria-hidden="true"><use href="#icon-forecast"/></svg><span>Forecast</span></a>
       <a href="#find-duplicates" data-screen-link="find-duplicates"><svg class="icon" aria-hidden="true"><use href="#icon-find-duplicates"/></svg><span>Duplicates</span></a>
       <a href="#match-tables" data-screen-link="match-tables"><svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg><span>Match</span></a>
+      <a href="#stack-tables" data-screen-link="stack-tables"><svg class="icon" aria-hidden="true"><use href="#icon-stack-tables"/></svg><span>Together</span></a>
       <a href="#group-rows" data-screen-link="group-rows"><svg class="icon" aria-hidden="true"><use href="#icon-group-rows"/></svg><span>Group</span></a>
       <a href="#unusual-rows" data-screen-link="unusual-rows"><svg class="icon" aria-hidden="true"><use href="#icon-unusual-rows"/></svg><span>Unusual</span></a>
       <a href="#table-totals" data-screen-link="table-totals"><svg class="icon" aria-hidden="true"><use href="#icon-table-totals"/></svg><span>Totals</span></a>
@@ -218,6 +220,7 @@
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="forecast" hidden><svg class="icon" aria-hidden="true"><use href="#icon-forecast"/></svg> Forecast</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="find-duplicates" hidden><svg class="icon" aria-hidden="true"><use href="#icon-find-duplicates"/></svg> Find Duplicates</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="match-tables" hidden><svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg> Match Tables</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="stack-tables" hidden><svg class="icon" aria-hidden="true"><use href="#icon-stack-tables"/></svg> Put Tables Together</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="group-rows" hidden><svg class="icon" aria-hidden="true"><use href="#icon-group-rows"/></svg> Group Rows</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="unusual-rows" hidden><svg class="icon" aria-hidden="true"><use href="#icon-unusual-rows"/></svg> Find Unusual Rows</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="table-totals" hidden><svg class="icon" aria-hidden="true"><use href="#icon-table-totals"/></svg> Totals of a Table</button>
@@ -394,6 +397,16 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Match Two Tables</span>
               <span class="home-tile-description">Add the columns of one CSV or Excel file to the rows of another, also when names are spelled a little differently. No download needed.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-stack-tables" href="#stack-tables" data-state="ready">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-stack-tables"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Put Tables Together</span>
+              <span class="home-tile-description">Make one table from several CSV or Excel files, such as one file per month. No download needed.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
               </span>
@@ -4859,6 +4872,126 @@
       </div>
     </section>
 
+    <!-- ============================== Put Tables Together ============================== -->
+    <section class="screen screen-task" id="screen-stack-tables" data-screen="stack-tables" data-screen-title="Put Tables Together" data-screen-state="ready" aria-labelledby="stack-tables-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="stack-tables-heading" class="screen-heading">Put Tables Together</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="stack-tables-form" novalidate>
+            <p class="form-text mt-0 mb-2">Writes the rows of several tables below each other, such as one file per month. Columns with the same name go together. No model is needed.</p>
+            <div class="file-choice-drop mb-3" id="stack-tables-drop" data-state="empty" role="group" aria-label="CSV or Excel files">
+              <input type="file" id="stack-tables-file" accept=".csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-stack-tables"/></svg>
+                <p class="file-choice-text">Drop two or more CSV or Excel files here.</p>
+                <button type="button" class="btn btn-outline-primary" id="stack-tables-choose">Choose CSV or Excel files</button>
+                <p class="form-text mt-2 mb-0">Or copy cells in your spreadsheet and press <span data-paste-keys>Ctrl+V</span> here.</p>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <button type="button" class="btn btn-outline-primary" id="stack-tables-choose-other"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add more files</button>
+              </div>
+              <div class="form-error stack-tables-error" id="stack-tables-file-error" role="alert"></div>
+            </div>
+            <ul class="picture-several-list stack-tables-files mb-3" id="stack-tables-files" aria-label="Files, in the order of their rows" hidden></ul>
+
+            <div id="stack-tables-together" hidden>
+              <p class="stack-tables-match mb-2" id="stack-tables-match" role="status"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> <span id="stack-tables-match-text"></span></p>
+              <details class="advanced mb-3" id="stack-tables-columns">
+                <summary>Columns of the result</summary>
+                <p class="form-text mt-0">Each row is a column of the result. Choose which column of each file goes there.</p>
+                <div class="stack-tables-grid-box" tabindex="0" role="region" aria-label="Columns of the result">
+                  <table class="table table-sm stack-tables-grid" id="stack-tables-grid">
+                    <thead id="stack-tables-grid-head"></thead>
+                    <tbody id="stack-tables-grid-rows"></tbody>
+                  </table>
+                </div>
+              </details>
+              <div class="mb-3" id="stack-tables-unused-box" role="group" aria-labelledby="stack-tables-unused-heading" hidden>
+                <h2 class="picture-several-heading" id="stack-tables-unused-heading">Columns without a place</h2>
+                <p class="form-text mt-0 mb-1" id="stack-tables-unused-hint">If one is a column of the result under another name, choose it in the table above.</p>
+                <ul class="picture-several-list" id="stack-tables-unused"></ul>
+                <div class="stack-tables-buttons mt-2" id="stack-tables-unused-all">
+                  <button type="button" class="btn btn-sm btn-outline-secondary" id="stack-tables-add-all">Add all</button>
+                  <button type="button" class="btn btn-sm btn-outline-secondary" id="stack-tables-leave-all">Leave out all</button>
+                </div>
+              </div>
+              <div class="mb-3" id="stack-tables-marks-box" role="group" aria-labelledby="stack-tables-marks-heading" hidden>
+                <h2 class="picture-several-heading" id="stack-tables-marks-heading">Decimal marks</h2>
+                <div id="stack-tables-marks"></div>
+              </div>
+              <div class="mb-3" id="stack-tables-dates-box" role="group" aria-labelledby="stack-tables-dates-heading" hidden>
+                <h2 class="picture-several-heading" id="stack-tables-dates-heading">Check the dates</h2>
+                <div class="stack-tables-dates" id="stack-tables-dates"></div>
+              </div>
+              <div class="mb-3">
+                <div class="form-check">
+                  <input class="form-check-input" type="checkbox" id="stack-tables-file-column" checked autocomplete="off">
+                  <label class="form-check-label" for="stack-tables-file-column">Add a first column with the file name</label>
+                </div>
+                <div class="mt-1" id="stack-tables-file-column-name-box">
+                  <label class="form-label" for="stack-tables-file-column-name">Name of this column</label>
+                  <input type="text" class="form-control" id="stack-tables-file-column-name" maxlength="200" autocomplete="off">
+                </div>
+              </div>
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="stack-tables-submit" data-show-in="ready" disabled aria-describedby="stack-tables-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-stack-tables"/></svg> Put together
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="stack-tables-stop" data-show-in="generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="stack-tables-submit-reason" data-show-in="ready"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="stack-tables-progress" data-show-in="generating">
+              <div class="progress-caption"><span id="stack-tables-progress-text"></span><span id="stack-tables-progress-eta"></span></div>
+              <div class="progress" role="progressbar" aria-label="Progress of the table" aria-valuemin="0" aria-valuemax="100" id="stack-tables-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="stack-tables-error" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <span id="stack-tables-error-text" role="alert"></span>
+            </div>
+
+            <div class="result-panel" id="stack-tables-result" data-show-in="ready">
+              <p class="empty-hint" id="stack-tables-empty">The table with the rows of all files appears here.</p>
+              <p id="stack-tables-stopped" hidden></p>
+              <div class="mb-3" id="stack-tables-saved-box" hidden>
+                <label class="form-label" for="stack-tables-saved">Saved tables</label>
+                <select class="form-select" id="stack-tables-saved" autocomplete="off"></select>
+              </div>
+              <div id="stack-tables-result-body" hidden>
+                <h2 class="picture-several-heading mb-1" id="stack-tables-result-heading">One table</h2>
+                <p class="result-detail" id="stack-tables-result-detail"></p>
+                <p class="mb-1" id="stack-tables-found"></p>
+                <ul class="stack-tables-tables" id="stack-tables-tables" aria-label="Rows of each file"></ul>
+                <div class="classifiers-table-box text-job-table-box group-rows-box" id="stack-tables-box" tabindex="0" role="region" aria-labelledby="stack-tables-result-heading">
+                  <table class="table table-sm classifiers-table text-job-table forecast-table" aria-labelledby="stack-tables-result-heading">
+                    <thead id="stack-tables-head"></thead>
+                    <tbody id="stack-tables-rows"></tbody>
+                  </table>
+                  <div class="find-duplicates-foot">
+                    <span class="result-detail" id="stack-tables-more-note"></span>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="stack-tables-more">Show more</button>
+                  </div>
+                </div>
+                <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="stack-tables-save" aria-describedby="stack-tables-save-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="stack-tables-save-excel" aria-describedby="stack-tables-save-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as Excel</button>
+                  <button type="button" class="btn btn-outline-secondary" id="stack-tables-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <p class="result-note" id="stack-tables-save-note">The saved file has every row. In the CSV file, a text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula.</p>
+                <p class="result-note" id="stack-tables-keep-note"></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================== Group Rows ============================== -->
     <section class="screen screen-task" id="screen-group-rows" data-screen="group-rows" data-screen-title="Group Rows" data-screen-state="ready" aria-labelledby="group-rows-heading" hidden>
       <div class="screen-wide">
@@ -7663,6 +7796,56 @@ end.</code></pre>
   </div>
 </template>
 
+<template id="tpl-stack-tables-file">
+  <li class="picture-several-row">
+    <div class="stack-tables-file-head">
+      <span class="result-caption" data-field="name"></span>
+      <button type="button" class="icon-button" data-id="remove" data-field="remove" title="Remove"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+    </div>
+    <span class="picture-several-detail" data-field="size"></span>
+    <span class="picture-several-detail" data-field="note"></span>
+    <details data-field="options">
+      <summary data-id="options">Options<span class="visually-hidden" data-field="options-of"></span></summary>
+      <div class="mb-2" data-id="sheet-box" hidden>
+        <label class="form-label" data-for="sheet">Sheet</label>
+        <select class="form-select form-select-sm" data-id="sheet" data-field="sheet" autocomplete="off"></select>
+      </div>
+      <div class="form-check mb-1">
+        <input class="form-check-input" type="checkbox" data-id="header" data-field="header" autocomplete="off">
+        <label class="form-check-label" data-for="header">The first line has the column names</label>
+      </div>
+      <div class="mb-1" data-id="decimal-box" hidden>
+        <label class="form-label" data-for="decimal">Decimal mark of this file</label>
+        <select class="form-select form-select-sm" data-id="decimal" data-field="decimal" autocomplete="off">
+          <option value=".">Point (3.5)</option>
+          <option value=",">Comma (3,5)</option>
+        </select>
+        <p class="form-text mb-0 predict-column-decimal-note" data-id="decimal-note"></p>
+      </div>
+    </details>
+  </li>
+</template>
+
+<template id="tpl-stack-tables-column">
+  <th scope="row">
+    <div class="stack-tables-name">
+      <input type="text" class="form-control form-control-sm" data-field="name" maxlength="200" autocomplete="off">
+      <button type="button" class="icon-button" data-field="leave-out" title="Leave out"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+    </div>
+  </th>
+</template>
+
+<template id="tpl-stack-tables-unused">
+  <li class="picture-several-row">
+    <span data-field="name"></span>
+    <span class="picture-several-detail" data-field="examples"></span>
+    <div class="stack-tables-buttons mt-1">
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-field="add">Add as new column</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-field="leave-out">Leave out</button>
+    </div>
+  </li>
+</template>
+
 <template id="tpl-use-table-in">
   <div class="dropdown">
     <button type="button" class="btn btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false" title="Put this table in another screen"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg> Use in…</button>
@@ -7675,6 +7858,7 @@ end.</code></pre>
       <li><button type="button" class="dropdown-item" data-use-in="forecast"><svg class="icon" aria-hidden="true"><use href="#icon-forecast"/></svg> Forecast</button></li>
       <li><button type="button" class="dropdown-item" data-use-in="find-duplicates"><svg class="icon" aria-hidden="true"><use href="#icon-find-duplicates"/></svg> Find Duplicates</button></li>
       <li><button type="button" class="dropdown-item" data-use-in="match-tables"><svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg> Match Tables</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="stack-tables"><svg class="icon" aria-hidden="true"><use href="#icon-stack-tables"/></svg> Put Tables Together</button></li>
       <li><button type="button" class="dropdown-item" data-use-in="group-rows"><svg class="icon" aria-hidden="true"><use href="#icon-group-rows"/></svg> Group Rows</button></li>
       <li><button type="button" class="dropdown-item" data-use-in="unusual-rows"><svg class="icon" aria-hidden="true"><use href="#icon-unusual-rows"/></svg> Find Unusual Rows</button></li>
       <li><button type="button" class="dropdown-item" data-use-in="table-totals"><svg class="icon" aria-hidden="true"><use href="#icon-table-totals"/></svg> Totals of a Table</button></li>
@@ -8569,6 +8753,7 @@ end.</code></pre>
 <script src="js/find-duplicates.js"></script>
 <script src="js/search-texts.js"></script>
 <script src="js/match-tables.js"></script>
+<script src="js/stack-tables.js"></script>
 <script src="js/group-rows.js"></script>
 <script src="js/unusual-rows.js"></script>
 <script src="js/table-totals.js"></script>
