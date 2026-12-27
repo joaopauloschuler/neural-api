@@ -37023,7 +37023,6 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // Make an Animated GIF end to end.
   // The frames of a GIF as "<delay><colour>" per frame, the colour r, g, b or
   // w of the mean; what is wrong with the file otherwise.
   function GIFFramesOf(const GIF: string; IsRepeated: boolean): string;
@@ -37094,6 +37093,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     if Copy(GIF, BytePos, MaxInt) <> #$3B then Result := Result + ' trailer';
   end;
 
+  // Make an Animated GIF end to end.
   procedure AnimatedGIFChecks(const ClientDir: string);
   const
     csKind = csWebUIAnimatedGIFKind;
