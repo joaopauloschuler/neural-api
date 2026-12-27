@@ -956,6 +956,10 @@
     webui.setTextIfChanged(sendStatus, 'Sending the sound…');
     try {
       var body = await entries[0].makeBody();
+      // The next press uploads it again.
+      entries[0].onUnsent = function () {
+        webui.api.del('/api/uploads/' + encodeURIComponent(body.upload)).catch(function () {});
+      };
       sentItem = run.item;
       sentEntries = entries;
       return body;

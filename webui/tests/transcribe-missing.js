@@ -1,6 +1,6 @@
 /*
  * transcribe-missing.js -- checks in a browser that Transcribe sends the missing sections of a recording again: a failed and a stopped
- * section, a double press, a retry that fails or is stopped, the saved files, another model, another page, another sound
+ * section, a double press, a retry that fails, is refused or is stopped, the saved files, another model, another page, another sound
  * and a reload. No model is needed: the test answers for the models, the uploads, the jobs and the texts. Run:
  * node webui/tests/transcribe-missing.js http://127.0.0.1:PORT/ [FOLDER]
  * (a server of its own with a throwaway --data-dir; FOLDER gets screenshots)
@@ -54,6 +54,8 @@ function wavFile(name, seconds) {
     let uploadCount = 0;
     let uploadGate = Promise.resolve();
     let isListRefused = false;
+    let isSendRefused = false;
+    const deletedUploads = [];
     const refreshJobs = () => page.evaluate(() => window.webui.jobs.refresh());
     const refreshList = () => page.evaluate(() => window.webui.jobs.refresh().then(() =>
       window.webui.taskScreen.resultLists.find((list) => list.kind === 'transcript').forgetOutputs([])));
@@ -120,6 +122,10 @@ function wavFile(name, seconds) {
       uploadCount += 1;
       return { upload: { id: 'upload-' + uploadCount } };
     });
+    await answer((name) => /^\/api\/uploads\/upload-\d+$/.test(name), (route) => {
+      deletedUploads.push(new URL(route.request().url()).pathname.split('/').pop());
+      return { deleted: true };
+    });
     await answer((name) => name === '/api/transcribe', (route) => {
       requests.push(route.request().postDataJSON());
       jobs.unshift({ id: 1000 + requests.length - 1, kind: 'transcript', lane: 'compute', title: 'Transcribe', state: 'running', fraction: null,
@@ -127,6 +133,8 @@ function wavFile(name, seconds) {
         bytes_done: null, bytes_total: null, created_ms: Date.now(), started_ms: Date.now(), finished_ms: null, result: {} });
       return { job: jobs[0] };
     });
+    await page.route((url) => url.pathname === '/api/transcribe', (route) => isSendRefused
+      ? route.fulfill({ status: 429, json: { error: { code: 'transcribe_jobs_busy', message: 'Too many wait.' } } }) : route.fallback());
     await answer((name) => /^\/api\/jobs\/\d+\/cancel$/.test(name), (route) => {
       const job = jobOfPath(route);
       Object.assign(job, { state: 'cancelled', cancel_requested: true, finished_ms: Date.now() });
@@ -216,6 +224,12 @@ function wavFile(name, seconds) {
     await waitState('failed');
     await waitText('error-text', 'There is not enough memory.');
     assert(await el('missing-send').isEnabled());
+    isSendRefused = true;
+    await el('missing-send').click();
+    await waitText('error-text', 'Too many wait.');
+    isSendRefused = false;
+    await page.waitForFunction(() => !document.getElementById('transcribe-missing-send').disabled);
+    assert.deepStrictEqual(deletedUploads, ['upload-' + uploadCount]);
     await el('missing-send').click();
     await waitRequests(8);
     await el('stop').click();
