@@ -1959,6 +1959,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 - [ ] Synth Music: refused text typed in a section that was renamed later moves to another new section with the old name,
       when the renamed one is removed (`followSection` in `webui/client/studio/timeline.js` matches by name; read in the code).
+- [ ] `--selftest=group-rows` fails on a slower computer: "20,000 rows of 20 columns" does not end within the 30 s of
+      `CheckTime`, and the five checks after it fail because that job still runs. Stop the job when the time is over.
 - [ ] Translate: `mm` and `mw` always count as abbreviations, so "5 mm. Next" stays one sentence
       (`csAbbreviations` in `webui/server/uwebuitranslate.pas`).
 - [ ] Chat: Speak reads `10<sup>3</sup>` in an answer as "103" (`plainAnswerText` in `webui/client/js/chat.js`).
