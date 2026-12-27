@@ -42,6 +42,7 @@
     match_tables: { name: 'Match Two Tables', icon: 'match-tables' },
     group_rows: { name: 'Group Rows', icon: 'group-rows' },
     unusual_rows: { name: 'Find Unusual Rows', icon: 'unusual-rows' },
+    table_totals: { name: 'Totals of a Table', icon: 'table-totals' },
     similar_photos: { name: 'Find Similar Photos', icon: 'similar-photos' },
     animated_gif: { name: 'Animated GIF', icon: 'animated-gif' },
     sound_check: { name: 'Check a Sound', icon: 'sound-check' },

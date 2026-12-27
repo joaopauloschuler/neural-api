@@ -3,7 +3,7 @@
  * decimal mark of the whole file, what each column looks like, and its dates. Used by Predict a Column, Forecast a
  * Column, typed-table.js and table-file.js; Sort Texts and Make a Table from Texts use its fileCellMaker and uniqueName, Find Duplicates
  * its fileCellMaker and its parts of a row, Label Texts from Examples its cells, uniqueName and addCell, Group Rows and Find
- * Unusual Rows its addCell. See docs/CLIENT.md "CSV tables".
+ * Unusual Rows its addCell, Totals of a Table its dates and cells. See docs/CLIENT.md "CSV tables".
  */
 (function () {
   'use strict';
@@ -369,7 +369,8 @@
     return name === name.toUpperCase() ? 'upper' : name === name.toLowerCase() ? 'lower' : 'title';
   }
 
-  // {time, zone, style, short and padded, the parts such as 3 and 03, or Mar and March} of cell; null when it is no date of format.
+  // {time, day as written, 2025-03-04, zone, fraction, style, short and padded, the parts such as 3 and 03, or Mar and March} of
+  // cell; null when it is no date of format.
   // Times have no time zone of this computer: a zone in the cell moves them, otherwise they count as UTC.
   function readDate(cell, format) {
     var match = format.pattern.exec(cell);
@@ -377,7 +378,7 @@
       return null;
     }
     var found = match.groups;
-    var date = { zone: found.zone || '', short: [], padded: [] };
+    var date = { zone: found.zone || '', fraction: found.fraction || '', short: [], padded: [] };
     ['day', 'month', 'hour'].forEach(function (part) {
       if (found[part] && found[part].length === 1) {
         date.short.push(part);
@@ -406,12 +407,12 @@
       hour = hour % 12 + (/p/i.test(found.half) ? 12 : 0);
     }
     date.time = dayTime + ((hour * 60 + minute) * 60 + second) * 1000 - zoneMs(date.zone);
+    date.day = String(year).padStart(4, '0') + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0');
     // Written the same way in every cell, or the column is not read.
     date.style = JSON.stringify({
       separators: [found.separator || '', found.secondSeparator || ''],
       gap: found.gap || '',
       hasSecond: found.second !== undefined,
-      fraction: found.fraction || '',
       hasZone: Boolean(date.zone),
       morning: (found.half || '').replace('P', 'A').replace('p', 'a'),
       letterCase: found.monthName ? letterCaseOf(found.monthName) : ''
@@ -442,7 +443,7 @@
       return (partPos === 0 ? '' : style.separators[partPos - 1]) + texts[part];
     }).join('') + (!style.gap ? '' : style.gap + digits('hour', half ? hour % 12 || 12 : hour) + ':' +
       String(date.getUTCMinutes()).padStart(2, '0') +
-      (style.hasSecond ? ':' + String(date.getUTCSeconds()).padStart(2, '0') + style.fraction : '') + half + last.zone);
+      (style.hasSecond ? ':' + String(date.getUTCSeconds()).padStart(2, '0') + last.fraction : '') + half + last.zone);
   }
 
   // The working days, Monday to Friday, before the day of time; a weekend counts as the Monday after it.
@@ -487,8 +488,9 @@
     }) || null;
   }
 
-  // The dates of cells in one format, as datesOf gives them; null when a cell is not such a date.
-  function datesInFormat(cells, format) {
+  // The filled cells of cells as dates of format: {known, [{rowPos, time, day, fraction}], shortParts and paddedParts of all, last date};
+  // null without one, or when a cell is not such a date.
+  function readDates(cells, format) {
     var known = [];
     var shortParts = new Set();
     var paddedParts = new Set();
@@ -501,13 +503,27 @@
         }
         date.short.forEach(function (part) { shortParts.add(part); });
         date.padded.forEach(function (part) { paddedParts.add(part); });
-        known.push({ rowPos: rowPos, time: date.time });
+        known.push({ rowPos: rowPos, time: date.time, day: date.day, fraction: date.fraction });
         last = date;
       }
     }
-    var timeAt = !last ? null : evenTimes(known, cells.length, format);
+    return last && { known: known, shortParts: shortParts, paddedParts: paddedParts, last: last };
+  }
+
+  // The dates of cells in one format, as datesOf gives them; null when a cell is not such a date.
+  function datesInFormat(cells, format) {
+    var read = readDates(cells, format);
+    if (!read) {
+      return null;
+    }
+    var known = read.known;
+    var shortParts = read.shortParts;
+    var paddedParts = read.paddedParts;
+    var last = read.last;
+    var timeAt = evenTimes(known, cells.length, format);
     // Without two different dates nothing tells which row is the newest.
-    if (!known.some(function (row) { return row.time !== known[0].time; }) || !format.isProven(known, timeAt, cells.length) ||
+    if (!known.some(function (row) { return row.time !== known[0].time; }) ||
+        known.some(function (row) { return row.fraction !== last.fraction; }) || !format.isProven(known, timeAt, cells.length) ||
         (shortParts.has('monthName') && paddedParts.has('monthName'))) {
       return null;
     }
@@ -549,6 +565,24 @@
     }
     var ordered = read.filter(function (dates) { return dates.order !== 'mixed'; });
     return ordered.some(function (dates) { return dates.order !== ordered[0].order; }) ? null : ordered[0] || read[0];
+  }
+
+  // Every way to read all filled cells as dates, for a column that the user calls dates: [{hasMonth, hasDay, keyAt(rowPos, by)}],
+  // the day (2025-03-04), month (2025-03) or year (2025) as written, whatever its time zone; '' for an empty cell.
+  function dateReadingsOf(cells) {
+    return DATE_FORMATS.map(function (format) {
+      var read = readDates(cells, format);
+      // The calendar of the server starts with the year 1.
+      if (!read || read.known.some(function (row) { return row.day < '0001'; })) {
+        return null;
+      }
+      var days = new Map(read.known.map(function (row) { return [row.rowPos, row.day]; }));
+      return {
+        hasMonth: format.parts.length > 1,
+        hasDay: format.hasDay,
+        keyAt: function (rowPos, by) { return (days.get(rowPos) || '').slice(0, { day: 10, month: 7, year: 4 }[by]); }
+      };
+    }).filter(Boolean);
   }
 
   // ---------------------------------------------------------------- parts of the screens
@@ -661,8 +695,8 @@
 
   webui.csvTable = { create: create, isNumber: isNumber, numberOf: numberOf, csvField: csvField, fileCell: fileCell,
     fileCellMaker: fileCellMaker, uniqueName: uniqueName,
-    decimalOf: decimalOf, describeColumn: describeColumn, datesOf: datesOf, readCsv: readCsv, wireFileInput: wireFileInput,
-    fileNote: fileNote, renderDecimal: renderDecimal, amountText: amountText, addCell: addCell,
+    decimalOf: decimalOf, describeColumn: describeColumn, datesOf: datesOf, dateReadingsOf: dateReadingsOf,
+    readCsv: readCsv, wireFileInput: wireFileInput, fileNote: fileNote, renderDecimal: renderDecimal, amountText: amountText, addCell: addCell,
     newElement: newElement, alikePercent: alikePercent, alikeText: alikeText, otherCellsText: otherCellsText,
     createTick: createTick };
 })();

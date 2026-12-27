@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -55,6 +55,7 @@ folder.
 - [Match Two Tables](#match-two-tables)
 - [Group Rows](#group-rows)
 - [Find Unusual Rows](#find-unusual-rows)
+- [Totals of a Table](#totals-of-a-table)
 - [Find Similar Photos](#find-similar-photos)
 - [Make an Animated GIF](#make-an-animated-gif)
 - [Label Texts from Examples](#label-texts-from-examples)
@@ -227,7 +228,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#table-totals/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1605,7 +1606,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Find Similar Photos and Search by Meaning use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1928,6 +1929,8 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
   day. Texts that may be something else need at least 3 rows and `isProven`: `20251101` rows that all go one way, `2025` an equal
   step without an empty cell, `Mar-25` an equal step below 12 months. Two-digit years are 1970 to 2069; month names are English. All
   times count as UTC, so the time zone of the computer changes nothing. A clock set back by an hour, at most once a year, keeps the order.
+- `dateReadingsOf(cells)`: for a column that the user calls dates, every format that reads all filled cells, without the proof, the order
+  or the two different dates that `datesOf` needs. `keyAt(rowPos, by)` gives the day, month or year as written, whatever its time zone.
 - `readCsv`, `wireFileInput`, `fileNote`, `renderDecimal`, `amountText` and `addCell` are parts that the screens share.
 
 In the CSV file `csvField(cell, mark)` writes a cell that is a number without the apostrophe of `webui.csvFile.quotedText`.
@@ -2025,6 +2028,16 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
 - `drawRows` draws the first 10 or 50 rows of `order`; `markCell` frames the cells of `standing_out`.
 - `.unusual-rows-cell` is positioned, so that its hidden words scroll with the table and do not widen the page.
 - `savedRows` adds the rank, the score and the cells that stand out to every row of the file.
+
+## Totals of a Table
+
+`client/js/table-totals.js` ([`DESIGN.md`](../DESIGN.md) "Totals of a Table", [`API.md`](API.md#totals-of-a-table)) has a
+[table file](#table-file) and the totals on the [table job](#table-job).
+
+- `chooseColumns` suggests the columns from the first 1,000 rows. Only the chosen column is read as dates in every row (`dateReadingsOf`).
+- `questionOf` groups the readings that give the same periods, with the first cell that tells the groups apart, and a further cell
+  when one is not enough. The answer is a set of readings, so an answer about the year does not decide the month.
+- The page trims the cells, because the server keeps non-breaking spaces, and sends periods as `2025-03`.
 
 ## Find Similar Photos
 

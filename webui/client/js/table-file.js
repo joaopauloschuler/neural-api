@@ -1,7 +1,7 @@
 /*
  * table-file.js -- one CSV or Excel file of a screen (webui.tableFile): its sheet, its column names, the column that the job
  * reads and the reasons why the table cannot be sent. Used by Match Two Tables and Label Texts from
- * Examples, twice each. See docs/CLIENT.md "Table file".
+ * Examples, twice each, and Totals of a Table. See docs/CLIENT.md "Table file".
  */
 (function () {
   'use strict';
@@ -180,6 +180,8 @@
       clear: clear,
       takeFiles: takeFiles,
       hasFile: function () { return file !== null; },
+      // Of webui.textList.readFile; null without one.
+      file: function () { return file; },
       // Without a file, and none is on its way.
       isEmpty: function () { return !file && !isReading; },
       // csvTable.create of the file; a new one after each change of the file, the sheet or the column names.

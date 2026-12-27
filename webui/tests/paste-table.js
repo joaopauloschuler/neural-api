@@ -1,6 +1,6 @@
 /*
  * paste-table.js -- checks in a browser that cells copied in a spreadsheet and pasted outside a text box become the table of
- * Predict a Column, Forecast a Column, Group Rows, Find Unusual Rows, Label Texts, Match Two Tables, Find Duplicates, Sort Texts
+ * Predict a Column, Forecast a Column, Group Rows, Find Unusual Rows, Totals of a Table, Label Texts, Match Two Tables, Find Duplicates, Sort Texts
  * and Make a Table from Texts, and when a paste is left alone. Run: node webui/tests/paste-table.js http://127.0.0.1:PORT/  (a server of its own
  * with a throwaway --data-dir)
  */
@@ -10,7 +10,7 @@ const assert = require('assert');
 const { chromium } = require('playwright');
 
 const SCREENS = {
-  'predict-column': 'predict-column', forecast: 'forecast', 'group-rows': 'group-rows', 'unusual-rows': 'unusual-rows', 'label-texts': 'label-texts',
+  'predict-column': 'predict-column', forecast: 'forecast', 'group-rows': 'group-rows', 'unusual-rows': 'unusual-rows', 'table-totals': 'table-totals', 'label-texts': 'label-texts',
   'match-tables': 'match-tables-first', 'find-duplicates': 'find-duplicates', 'sort-texts': 'sort-texts', 'text-table': 'text-table'
 };
 const TEXT_LISTS = ['find-duplicates', 'sort-texts', 'text-table'];
@@ -75,6 +75,10 @@ const CELLS = 'Name\tPrice\r\n"two\nlines"\t1,5\r\nMary, Ann\t2,25\r\n';
         assert(await page.locator('#' + prefix + '-paste-hint').isHidden());
       } else {
         assert.strictEqual(await textOf(prefix + '-file-size'), '2 rows, 2 columns');
+      }
+      if (screen === 'table-totals') {
+        // A count of the rows needs no decimal mark.
+        await page.locator('#table-totals-measure').selectOption('sum');
       }
       if (await page.locator('#' + prefix + '-decimal').count()) {
         assert.strictEqual(await page.locator('#' + prefix + '-decimal').inputValue(), ',');
