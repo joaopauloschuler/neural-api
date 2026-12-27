@@ -1630,6 +1630,73 @@ begin
 end;
 
 type
+  // Copies its input; the pass that brings PassesUntilFailure to 0 raises
+  // EOutOfMemory (0: no pass does).
+  TFailingLayer = class(TNNetIdentity)
+  public
+    PassCount, PassesUntilFailure: integer;
+    procedure Compute(); override;
+  end;
+
+  // Appends a TFailingLayer to a network of the loaded checkpoint: the chat
+  // network, the Whisper encoder or the T5 encoder of MusicGen.
+  TAppendFailingLayerJob = class(TWebUIJob)
+  private
+    FSlot: TWebUICheckpointSlot;
+  protected
+    procedure Execute(); override;
+  public
+    Net: TNNet;
+    Layer: TFailingLayer;
+    constructor Create(ASlot: TWebUICheckpointSlot);
+  end;
+
+procedure TFailingLayer.Compute();
+begin
+  Inc(PassCount);
+  if PassesUntilFailure > 0 then
+  begin
+    Dec(PassesUntilFailure);
+    if PassesUntilFailure = 0 then raise EOutOfMemory.Create('Out of memory');
+  end;
+  inherited Compute();
+end;
+
+constructor TAppendFailingLayerJob.Create(ASlot: TWebUICheckpointSlot);
+begin
+  inherited Create('probe', 'Append a failing layer', wjlCompute);
+  FSlot := ASlot;
+end;
+
+procedure TAppendFailingLayerJob.Execute();
+begin
+  if FSlot.Current is TWebUIChatCheckpoint then
+    Net := TWebUIChatCheckpoint(FSlot.Current).Engine.NN
+  else if FSlot.Current is TWebUIWhisperCheckpoint then
+    Net := TWebUIWhisperCheckpoint(FSlot.Current).Session.Encoder
+  else
+    Net := (FSlot.Current as TWebUIMusicCheckpoint).Session.TextEncoder;
+  Layer := TFailingLayer.Create();
+  Net.AddLayer(Layer.SetTrainable(false));
+end;
+
+// The layer, which its network owns; it fails in no pass until told to.
+function AppendFailingLayer(JobSystem: TWebUIJobSystem; out Net: TNNet):
+  TFailingLayer;
+var
+  Job: TAppendFailingLayerJob;
+begin
+  Job := TAppendFailingLayerJob.Create(JobSystem.CheckpointSlot);
+  JobSystem.SubmitHeld(Job);
+  Job.WaitUntilFinishedForever();
+  Result := Job.Layer;
+  Net := Job.Net;
+  if Result = nil then
+    raise Exception.Create('No failing layer: ' + Job.ErrorText());
+  Job.Release();
+end;
+
+type
   TDatasetWriteEvent = procedure(WriteNumber: integer; IsWritten: boolean) is nested;
 
   // Calls OnWrite before and after each record write; the writes of FailedWrites fail.
@@ -6606,6 +6673,49 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       LoadJob.Release();
     end;
 
+    // A layer that runs out of memory fails the reply with the memory sentence,
+    // before and after the stream starts; the next reply is right again.
+    procedure CheckLayerFailures();
+    const
+      csMemoryText = 'The server ran out of memory while writing the answer.' +
+        ' Start a new conversation or choose a smaller model.';
+    var
+      Layer: TFailingLayer;
+      Net: TNNet;
+      ReplyPassCount: integer;
+    begin
+      Layer := AppendFailingLayer(JobSystem, Net);
+      Net.ResetSchedulerStats();
+      Layer.PassesUntilFailure := 1;
+      Body := PostJSON('/v1/chat/completions', GreedyBody);
+      Check((Code = 500) and (Pos(csMemoryText, Body) > 0) and
+        ((NeuralDefaultThreadCount() < 2) or
+        (Pos(' 0 parallel', Net.SchedulerStatsReport()) = 0)),
+        'chat: a layer that runs out of memory in a parallel pass fails the' +
+        ' reply: ' + Body + ' ' + Net.SchedulerStatsReport());
+      Layer.PassCount := 0;
+      Body := PostJSON('/v1/chat/completions', GreedyBody);
+      ReplyPassCount := Layer.PassCount;
+      Check((Code = 200) and (ReplyContent(Body) = FreshReply),
+        'chat: after a failed layer the greedy reply equals the fresh' +
+        ' engine''s: ' + Body);
+      // Failed once more, so the stream starts with no cached prompt too.
+      Layer.PassesUntilFailure := 1;
+      PostJSON('/v1/chat/completions', GreedyBody);
+      Layer.PassesUntilFailure := ReplyPassCount - 1;
+      Body := PostJSON('/v1/chat/completions', StringReplace(GreedyBody,
+        '"max_tokens"', '"stream": true, "max_tokens"', []));
+      Check((Code = 200) and (Pos('"content"', Body) > 0) and
+        (Pos('"message" : "' + csMemoryText, Body) > 0) and
+        (Pos('[DONE]', Body) = 0),
+        'chat: a layer that fails while the answer streams ends it with the' +
+        ' memory sentence: ' + Body);
+      Body := PostJSON('/v1/chat/completions', GreedyBody);
+      Check((Code = 200) and (ReplyContent(Body) = FreshReply),
+        'chat: after a failed stream the greedy reply equals the fresh' +
+        ' engine''s: ' + Body);
+    end;
+
     // Puts deeply nested JSON into FileName of tiny-chat-2, asks for its chat
     // defaults and its load, then restores the file.
     procedure CheckNestedModelFile(const FileName: string);
@@ -7360,6 +7470,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'chat: after stopped replies the greedy reply equals the fresh engine''s: "' +
         ReplyContent(Body) + '" vs "' + FreshReply + '"');
       AnswerFormatReplyChecks();
+      CheckLayerFailures();
 
       // A changed engine setting: the model in memory loads again before
       // the next job, through the same unload/load path.
@@ -12717,6 +12828,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Output, Info: TJSONObject;
     IsDone, IsFixturePresent, AreAnswersRight, HasPreparingDetail: boolean;
     StartTick: QWord;
+    FailingLayer: TFailingLayer;
+    FailingNet: TNNet;
+    SlotState, SlotId: string;
 
     // The catalogue of these checks; PicoDefaults: the pico entry's defaults.
     function MusicCatalogueText(const PicoDefaults: string): string;
@@ -13029,6 +13143,24 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'music: after Stop the same request reuses the stopped decoder (no' +
         ' build) and makes the clip made before the Stop, byte for byte ' +
         Phases);
+
+      FailingLayer := AppendFailingLayer(Server.JobSystem, FailingNet);
+      FailingLayer.PassesUntilFailure := 1;
+      Body := FilesIn(MusicDir, '');
+      JobId := Server.Submit('/api/music', csSevenSeedRequest);
+      IsDone := Server.WaitJob(JobId, 'failed', 60000);
+      Server.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
+      Check(IsDone and (Server.OutputOfJob() = nil) and
+        (Server.JobObject.Get('error', '') = 'The server ran out of memory while' +
+        ' making the music. Choose a shorter length or a smaller model.') and
+        (SlotState = 'empty') and (FilesIn(MusicDir, '') = Body),
+        'music: a layer that runs out of memory fails the job, leaves no file' +
+        ' and unloads the model (' + SlotState + '): ' +
+        Server.JobObject.Get('error', ''));
+      IsDone := GenerateClip(csSevenSeedRequest);
+      Check(IsDone and (ServedWav(Server.OutputOfJob()) = SeedSevenBytes),
+        'music: the job after the failed one loads the model again and makes' +
+        ' the same clip ' + Phases);
 
       // generation_config.json values outside the limits give way to the recipe.
       WriteTextFile(HubLocalPath(RepoFiles[0].RepoId, GenerationConfigFileName),
@@ -17399,6 +17531,39 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           Server.JobObject.Get('error', '');
     end;
 
+    // A layer that runs out of memory in the third of the four parts; Wanted: the
+    // text of the same sound.
+    procedure LayerFailureChecks(const Wanted: string);
+    var
+      Layer: TFailingLayer;
+      Net: TNNet;
+      Files, RequestText: string;
+      IsRight: boolean;
+    begin
+      Layer := AppendFailingLayer(Server.JobSystem, Net);
+      Net.ResetSchedulerStats();
+      Files := FilesIn(OutputDir, '');
+      RequestText := '{"upload": "' + UploadIdOf(PostAudio(
+        SampleWav(22050, 2, 22050), 'audio/wav')) + '"}';
+      Layer.PassesUntilFailure := 3;
+      IsRight := RunTranscribe(RequestText, 'failed');
+      Check(IsRight and (Pos('The server ran out of memory while', Phases) > 0) and
+        (Server.OutputOfJob() = nil) and (FilesIn(OutputDir, '') = Files) and
+        ((NeuralDefaultThreadCount() < 2) or
+        (Pos(' 0 parallel', Net.SchedulerStatsReport()) = 0)),
+        'transcribe: a layer that runs out of memory in a parallel pass fails' +
+        ' the job and leaves no file: ' + Phases);
+      RequestText := '{"upload": "' + UploadIdOf(PostAudio(
+        SampleWav(22050, 2, 22050), 'audio/wav')) + '"}';
+      IsRight := RunTranscribe(RequestText, 'done');
+      Check(IsRight and (Server.Call('GET', Server.OutputOfJob().Get('url', ''),
+        '') = Wanted), 'transcribe: the job after the failed one writes the same' +
+        ' text as before ' + Phases);
+      if IsRight then
+        Server.Call('DELETE', '/api/outputs/transcript/' +
+          Server.OutputOfJob().Get('id', ''), '');
+    end;
+
     // GET and POST /api/transcribe/<id>/lines on a made-up transcript.
     procedure LineChecks();
     var
@@ -18234,6 +18399,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Abs(Output.Objects['settings'].Objects['recording'].Get('seconds', 0.0) -
         1300.5) < 1e-9),
         'transcribe: the settings hold task, part_start_seconds and recording');
+      LayerFailureChecks(Body);
 
       LineChecks();
       PublishSection('rec-other', 'fr', 'Bonjour');

@@ -834,6 +834,7 @@ The server returns `null` for a measurement it lacks.
 | --- | --- |
 | Cancelled while queued, loading, reading the prompt or generating a non-streamed reply | 409 `{"error": {"message": "The answer was stopped before it was finished. Send the message again to get a whole answer."}}`. A job cancelled while queued never runs. |
 | Failed before the reply started (load failure) | 500 with the job's sentence |
+| Out of memory while reading the prompt or writing the reply | "The server ran out of memory while writing the answer. Start a new conversation or choose a smaller model.": 500, or once the stream started its last frame `data: {"error": {"message": ..., "type": "server_error"}}` with no `[DONE]` |
 | Cancelled from Activity (`POST /api/jobs/<id>/cancel`) or `POST /api/chat/stop`, or the program stops (Ctrl+C cancels every job), while streaming | The engine stops at the next token; the stream ends with `data: {"error": {"message": "EWebUIJobCancelled: The answer was stopped before it was finished. Send the message again to get a whole answer.", "type": "server_error"}}` and no `[DONE]`; the job ends `cancelled` |
 | The client closes the connection, also before the first token | The next write fails (the headers count), generation stops and the job ends `done` |
 | The client keeps the connection open but takes no data for 30 s | The same, and the server closes the connection: the stream ends without an error frame and without `[DONE]` |
@@ -1282,7 +1283,8 @@ cannot read its weights, the job fails with the load sentence
 running out of memory says "The server ran out of memory while making the
 music. Choose a shorter length or a smaller model."; another failure while
 generating says "The music could not be made (...). Change the description
-or choose a shorter length, then press Generate again."
+or choose a shorter length, then press Generate again." Any failure while
+generating, except Stop, also unloads the model, so the next job loads it again.
 
 All three generation features share these failure rules in
 `TWebUIGenerateJob`: `EOutOfMemory` is tested first and always gives "The

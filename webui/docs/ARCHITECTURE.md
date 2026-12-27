@@ -42,6 +42,16 @@ reach it.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves, `ChangePicture`'s record writes and rename, and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing, finishing or changing, first).
 
+## A layer that fails
+
+`TNNet.Compute` raises a layer's exception on the calling thread with its own
+class, in a parallel pass too: the first worker that fails stops the others,
+`TNNetExecutionPlanner.ComputeParallel` waits for all of them, and the next pass
+of the same network starts clean. The outputs of the failed pass are unfinished,
+so a job never publishes them. State that lives longer than one pass is the
+caller's to reset: `TChatEngine` clears its key/value caches, and
+`TWebUIMusicJob` unloads its model.
+
 ## Replacing a file
 
 A file is written under a temporary name, then renamed. `server/uwebuisettings.pas`
