@@ -2044,7 +2044,7 @@ of pictures and its order on the shared [task screen](#task-screens-clientjstask
 - **Reading**: `readWaiting` opens one file at a time with `webui.imageChoice.readPicture`, which turns a photo by its Exif data,
   and keeps only a canvas no larger than the largest GIF. The list can hold twice as many pictures as a GIF, so that
   the user decides which to remove. A reading that "Remove all" overtook is dropped (`clearSerial`).
-- **Request**: `gifSize` gives the size from the width and the first picture. `frameCanvas` puts each picture whole on white, and
+- **Request**: `gifSize` gives the size from the width and the first picture. `drawFrame` puts each picture whole on white, and
   `jpegOf` lowers the quality until the JPEG is within the limit.
 - **Still picture**: `showStill` draws the GIF on a canvas, which always takes its first picture. The server's poster, at most 320
   pixels a side, shows until the GIF is loaded. A hidden screen loads no GIF (`showMotion`).

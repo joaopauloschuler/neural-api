@@ -224,6 +224,10 @@ function gifFacts(file) {
     await waitText('file-error', 'Up to 50 pictures. You chose 101. Choose fewer.');
     assert.strictEqual((await names()).length, 0);
     await chooseMany(51);
+    await waitText('count', 'Reading picture ');
+    // Too many more while these are being read: these stay.
+    await chooseMany(100);
+    await waitText('file-error', 'You chose 151.');
     await waitText('submit-reason', 'Up to 50 pictures. Remove 1.');
     assert.strictEqual((await names())[9], 'photo 10.jpg');
     await rowButton(50, 'remove').click();

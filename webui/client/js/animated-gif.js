@@ -31,6 +31,7 @@
   var repeatBox = byId('animated-gif-repeat');
   var backBox = byId('animated-gif-back');
   var resultImage = byId('animated-gif-result-image');
+  var submitButton = byId('animated-gif-submit');
   var motionButton = byId('animated-gif-motion');
   var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -133,11 +134,11 @@
     webui.setAlertText(byId('animated-gif-file-error'), text);
   }
 
-  // More than twice the most pictures are refused as a whole: the user cannot remove so many one by one.
-  function refuseTooMany() {
+  // More than twice the most pictures are refused as a whole: the user cannot remove so many one by one. earlierFiles still wait.
+  function refuseTooMany(earlierFiles) {
     var total = pictures.length + waitingFiles.length + (isReading ? 1 : 0);
     if (total > 2 * limits.max_pictures) {
-      waitingFiles = [];
+      waitingFiles = earlierFiles;
       showFileError('Up to ' + limits.max_pictures + ' pictures. You chose ' + total.toLocaleString('en-US') + '. Choose fewer.');
     }
   }
@@ -147,12 +148,13 @@
     if (files.length === 0) {
       return;
     }
+    var earlierFiles = waitingFiles;
     showFileError('');
-    waitingFiles = waitingFiles.concat(files.slice().sort(function (fileA, fileB) {
+    waitingFiles = earlierFiles.concat(files.slice().sort(function (fileA, fileB) {
       return fileA.name.localeCompare(fileB.name, undefined, { numeric: true });
     }));
     if (limits) {
-      refuseTooMany();
+      refuseTooMany(earlierFiles);
     }
     render();
     moveLostFocus();
@@ -194,7 +196,7 @@
     if (isReading || !limits) {
       return;
     }
-    refuseTooMany();
+    refuseTooMany([]);
     var unreadNames = [];
     readPos = 0;
     while (waitingFiles.length > 0) {
@@ -278,27 +280,23 @@
 
   // ---------------------------------------------------------------- the request
 
-  // The whole picture in the middle of a white canvas of size.
-  function frameCanvas(picture, size) {
-    var canvas = document.createElement('canvas');
+  // Draws the whole picture in the middle of canvas, on white.
+  function drawFrame(canvas, picture) {
     var context = canvas.getContext('2d');
-    var scale = Math.min(size.width / picture.width, size.height / picture.height);
+    var scale = Math.min(canvas.width / picture.width, canvas.height / picture.height);
     // A picture of the same shape fills the canvas, also where rounding would leave a white line.
-    var hasSameShape = Math.abs(size.width * picture.height / picture.width - size.height) < 1 ||
-      Math.abs(size.height * picture.width / picture.height - size.width) < 1;
-    var width = hasSameShape ? size.width : Math.max(1, Math.round(picture.width * scale));
-    var height = hasSameShape ? size.height : Math.max(1, Math.round(picture.height * scale));
-    canvas.width = size.width;
-    canvas.height = size.height;
+    var hasSameShape = Math.abs(canvas.width * picture.height / picture.width - canvas.height) < 1 ||
+      Math.abs(canvas.height * picture.width / picture.height - canvas.width) < 1;
+    var width = hasSameShape ? canvas.width : Math.max(1, Math.round(picture.width * scale));
+    var height = hasSameShape ? canvas.height : Math.max(1, Math.round(picture.height * scale));
     context.imageSmoothingQuality = 'high';
     context.fillStyle = '#fff';
-    context.fillRect(0, 0, size.width, size.height);
-    context.drawImage(picture.canvas, Math.round((size.width - width) / 2), Math.round((size.height - height) / 2), width, height);
-    return canvas;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(picture.canvas, Math.round((canvas.width - width) / 2), Math.round((canvas.height - height) / 2), width, height);
   }
 
-  function jpegOf(picture, size) {
-    var canvas = frameCanvas(picture, size);
+  function jpegOf(canvas, picture) {
+    drawFrame(canvas, picture);
     for (var tryPos = 0; tryPos < JPEG_QUALITIES.length; tryPos++) {
       var jpeg = imageChoice.jpegBase64(canvas, JPEG_QUALITIES[tryPos], limits.max_picture_bytes);
       if (jpeg) {
@@ -311,10 +309,12 @@
   async function requestBody() {
     // The user can change the list and the form meanwhile.
     var sentPictures = pictures.slice();
-    var size = gifSize();
+    // One canvas for all: phones limit the memory of all canvases together.
+    var canvas = Object.assign(document.createElement('canvas'), gifSize());
     var body = { pictures: [], name: sentPictures[0].name, frame_ms: frameMs(), repeat: repeatBox.checked, back_and_forth: backBox.checked };
+    webui.setDisabledReason(submitButton, 'pictures', 'Sending the pictures…');
     for (var picturePos = 0; picturePos < sentPictures.length; picturePos++) {
-      body.pictures.push(jpegOf(sentPictures[picturePos], size));
+      body.pictures.push(jpegOf(canvas, sentPictures[picturePos]));
       // The page stays usable between two pictures.
       await new Promise(function (resolve) { window.setTimeout(resolve, 0); });
     }
@@ -500,6 +500,7 @@
     },
     validate: formProblem,
     requestBody: requestBody,
+    onSendingEnd: function () { webui.setDisabledReason(submitButton, 'pictures', null); },
     formFocus: chooseButton,
     resultBodyId: 'animated-gif-result-figure',
     recentListId: 'animated-gif-gallery',

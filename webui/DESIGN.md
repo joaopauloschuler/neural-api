@@ -1700,12 +1700,12 @@ chosen on Home open it. Progress, Stop, the error and Keep work as on the other 
 | Element | Shows / sends |
 | --- | --- |
 | `#animated-gif-drop` | "Drop pictures here, or paste them: 2 to 50." and "Choose pictures"; then "Reading picture 3 of 12…" or "12 pictures" and "Add pictures", which adds to the list. Pictures chosen together go in the order of their names |
-| `#animated-gif-file-error` | "1 file could not be read and is left out: a.heic." (5 names, then "and 12 more"); "Up to 50 pictures. You chose 812. Choose fewer." when the list would pass 100, and none of these is added |
+| `#animated-gif-file-error` | "1 file could not be read and is left out: a.heic." (5 names, then "and 12 more"); "Up to 50 pictures. You chose 812. Choose fewer." when the list would pass 100, and none of the new ones is added |
 | `#animated-gif-list` | "Order": per picture its number, a small copy, the name (two lines, the whole as a tooltip), "Move earlier", "Move later" and "Remove". The focus stays on the moved row, on its other button at an end of the list; "Picture 3 is now 2 of 8." is announced. `#animated-gif-clear` "Remove all" |
 | `#animated-gif-seconds`, `#animated-gif-width` | "Time per picture" (0.1 to 10 seconds, at first 0.5); "Width" (240, 320, 480 or 640 pixels, at first 480) |
 | `#animated-gif-repeat`, `#animated-gif-back` | Switches "Repeat for ever" (on at first) and "Back and forth" (off at first). The four settings are remembered |
 | `#animated-gif-plan` | "The GIF will be 480 × 320 pixels and 6 s long."; for a tall first picture "It is narrower than you chose, because it can be at most 960 pixels high." |
-| `#animated-gif-submit`, `-submit-reason` | "Make GIF"; "Choose at least 2 pictures.", "Up to 50 pictures. Remove 3.", "Wait until the pictures have been read.", "Time per picture must be 0.1 to 10 seconds." The pictures stay after a result, so that the settings can be changed and run again |
+| `#animated-gif-submit`, `-submit-reason` | "Make GIF"; "Choose at least 2 pictures.", "Up to 50 pictures. Remove 3.", "Wait until the pictures have been read.", "Time per picture must be 0.1 to 10 seconds.", "Sending the pictures…". The pictures stay after a result, so that the settings can be changed and run again |
 | `#animated-gif-progress-text` | "Picture 3 of 12", "Picture 11 of 12, on the way back" |
 | `#animated-gif-result-image`, `#animated-gif-motion` | The GIF; "Show still picture" shows its first picture in the same place, "Play" the GIF from its start. With reduced motion the still shows first |
 | `#animated-gif-result-detail` | "480 × 320 · 12 pictures · back and forth · 11 s · plays once · 3.1 MB" |
