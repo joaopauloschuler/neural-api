@@ -177,6 +177,14 @@ const isoDay = (pos) => new Date(Date.UTC(2025, 0, 1 + pos)).toISOString().slice
       assert.deepStrictEqual(await numbersOf(mark, grouped.map(textOf)), [1234, -12345678, 123456.7, 1234.5, 1234, 1234567.25]);
       assert.deepStrictEqual(await numbersOf(mark, wrong.map(textOf)), wrong.map(() => null));
     }
+    // Part numbers and addresses do not outweigh 3.5 or decide about 1,234, also not in a saved file.
+    const decide = (rows) => page.evaluate((cells) => {
+      const decimal = window.webui.csvTable.decimalOf({ rows: cells }, [0, 1], { separator: ',' });
+      return [decimal.mark, decimal.isCertain, window.webui.csvTable.fileCellMaker(cells)(cells[0][1]).value];
+    }, rows);
+    assert.deepStrictEqual(await decide([['555.123.456', '3.5'], ['555.123.457', '4']]), ['.', true, 3.5]);
+    assert.deepStrictEqual(await decide([['192.168.1.1', '1,234'], ['192.168.100.200', '2,345']]), ['.', false, '1,234']);
+    assert.deepStrictEqual(await decide([['1.234.567', '1,234'], ['7.654.321', '2,345']]), [',', true, '1,234']);
     const describe = (cells) => page.evaluate((texts) => {
       const column = window.webui.csvTable.describeColumn({ names: ['A'], rows: texts.map((text) => [text]) }, 0, '.', 20);
       return [column.type, column.note];

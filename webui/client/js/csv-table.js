@@ -26,6 +26,8 @@
   var MIN_SPREADSHEET_NUMBER = 2.3e-308;
   // 1,234 is 1234 for some people and 1.234 for others.
   var UNCLEAR_PATTERN = /^[+-]?[1-9]\d{0,2}[.,]\d{3}$/;
+  // 192.168.100.200 is an address, not a proof that the point separates thousands.
+  var ADDRESS_PATTERN = /^[12]?\d?\d(\.[0-2]\d\d){3}$/;
   var NUMBERLIKE_PATTERN = /^[+-]?[.,]?\d[\d.,'\u2019\s]*%?$/;
   // 555 123 may be a phone number or another code.
   var SPACED_CODE_PATTERN = /^\d{1,3}(['\u2019\s]\d{3})+$/;
@@ -93,7 +95,7 @@
   // fileCell for rows whose decimal mark nobody chose: that of all their cells, or none when they do not show it.
   function fileCellMaker(rows) {
     var decimal = decimalOf({ rows: rows }, rows.length > 0 ? Array.from(rows[0].keys()) : [], {});
-    return function (cell) { return cellToSave(cell, csvField(cell), decimal.isCertain ? decimal.mark : ''); };
+    return function (cell) { return cellToSave(cell, csvField(cell), decimal.hasDecimals ? decimal.mark : ''); };
   }
 
   // name, or "name (2)" and so on when it is in taken, a Set of the names in use. nextNumbers, for many calls with a taken
@@ -165,15 +167,16 @@
     };
   }
 
-  // {mark, isCertain, example, isFixed}: the decimal mark that fits the columns columnPositions of the whole table of file.
-  // isCertain: a cell such as 3.5 or 1,234,567 shows it; else a file with ";" between its fields has the comma. example: the first cell
-  // such as 1,234. isFixed: the file, an Excel file, has one mark, so there is nothing to choose.
+  // {mark, isCertain, hasDecimals, example, isFixed}: the decimal mark that fits the columns columnPositions of the whole table of
+  // file. isCertain: a cell such as 3.5 (hasDecimals) or else 1,234,567 shows it; else a file with ";" between its fields has the
+  // comma. example: the first cell such as 1,234. isFixed: the file, an Excel file, has one mark, so there is nothing to choose.
   function decimalOf(table, columnPositions, file) {
     if (file.decimalMark) {
-      return { mark: file.decimalMark, isCertain: true, example: '', isFixed: true };
+      return { mark: file.decimalMark, isCertain: true, hasDecimals: true, example: '', isFixed: true };
     }
     var fittingColumns = { '.': 0, ',': 0 };
     var clearCells = { '.': 0, ',': 0 };
+    var groupedCells = { '.': 0, ',': 0 };
     var example = '';
     columnPositions.forEach(function (columnPos) {
       var isFitting = { '.': true, ',': true };
@@ -188,8 +191,10 @@
         MARKS.forEach(function (mark) {
           var isRead = isNumber(cell, mark);
           isFitting[mark] = isFitting[mark] && isRead;
-          // With . or , in it, only 1,234 is a number for both marks.
-          clearHere[mark] += isRead && !isUnclear && /[.,]/.test(cell) ? 1 : 0;
+          if (isRead && !isUnclear) {
+            clearHere[mark] += cell.indexOf(mark) >= 0 ? 1 : 0;
+            groupedCells[mark] += cell.indexOf(mark) < 0 && /[.,]/.test(cell) && !ADDRESS_PATTERN.test(cell) ? 1 : 0;
+          }
         });
       });
       MARKS.forEach(function (mark) {
@@ -197,8 +202,10 @@
         fittingColumns[mark] += isFitting[mark] && clearHere[mark] > 0 ? 1 : 0;
       });
     });
-    var lead = fittingColumns[','] - fittingColumns['.'] || clearCells[','] - clearCells['.'];
-    return { mark: lead > 0 || (lead === 0 && file.separator === ';') ? ',' : '.', isCertain: lead !== 0, example: example, isFixed: false };
+    var decimalLead = fittingColumns[','] - fittingColumns['.'] || clearCells[','] - clearCells['.'];
+    var lead = decimalLead || groupedCells[','] - groupedCells['.'];
+    return { mark: lead > 0 || (lead === 0 && file.separator === ';') ? ',' : '.', isCertain: lead !== 0, hasDecimals: decimalLead !== 0,
+      example: example, isFixed: false };
   }
 
   // What the user must know about a number such as 1,234 when mark is the decimal mark; '' when it is clear.
