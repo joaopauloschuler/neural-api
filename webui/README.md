@@ -134,11 +134,15 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   or broadcast (−14, −16 or −23 LUFS), or as near as its highest peak allows; it can be saved as MP3 too.
 - **Cut a Sound**: keeps one part of a sound file of up to 30 minutes, or takes one part out and joins the rest without a
   click. Type the times or take them from the player. The result, up to 10 minutes long, is saved as WAV or MP3, or goes on to
-  Transcribe, Reduce Background Noise or Set the loudness. It needs no model.
+  Transcribe, Reduce Background Noise, Add Echo or Room Sound or Set the loudness. It needs no model.
 - **Reduce Background Noise**: makes steady noise in a recording of up to 10 minutes quieter, such as a fan, hiss or hum, in
   three strengths. It does not remove traffic, voices or echo. Right after it you can switch between before and after while the
   sound plays. Without a quiet pause parts of the recording itself may be removed too; the page warns of that. The result is
-  saved as WAV or MP3, or goes on to Transcribe or Set the loudness. It needs no model.
+  saved as WAV or MP3, or goes on to Transcribe, Add Echo or Room Sound or Set the loudness. It needs no model.
+- **Add Echo or Room Sound**: makes a sound file of up to 10 minutes sound as if it was recorded in a room, repeats it as an
+  echo, or makes it thin as in a phone call, each in three strengths. A room and an echo go on after the end, so the result is a
+  little longer. Right after it you can switch between before and after while the sound plays. The result is saved as WAV or MP3,
+  or goes on to Set the loudness. It needs no model.
 - **Put Music behind a Voice**: lays quiet music under a spoken recording, 12, 18 or 24 dB below it. Shorter music is
   repeated, longer music is cut, and the result is saved as WAV or MP3. **Add music…** on Speak and **Put behind a voice…**
   on Music open it with their clip. Each sound can be up to 10 minutes long; it needs no model.
@@ -283,7 +287,7 @@ Ctrl+C ends it at once.
    pictures, videos, sounds, Word (.docx) and TXT files, SRT and VTT subtitles, and CSV and Excel (.xlsx) tables. Enlarge
    video, Cut Out video and Hide faces in video send the video to the server when they open.
 3. If the task needs a model, press Download once. Synth Music, Synth Sound,
-   Check a Sound, Cut a Sound, Reduce Background Noise, Put Music behind a Voice and Image Enlarge need no model download.
+   Check a Sound, Cut a Sound, Reduce Background Noise, Add Echo or Room Sound, Put Music behind a Voice and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the
    task's screen. Home links to the 6 newest under **Recent results**.
    **Results** lists those of all tools by day, with a search, a tool choice

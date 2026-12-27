@@ -322,7 +322,8 @@ const long = wavFile('long.wav', 660 * 8000, 8000, 1, (second) => 0.2 * Math.sin
     await page.evaluate(() => {
       webui.fileTargets['sound-noise'].busyText = window.realBusyText;
     });
-    for (const [button, screen] of [['reduce-noise', 'sound-noise'], ['transcribe', 'transcribe'], ['set-loudness', 'sound-loudness']]) {
+    for (const [button, screen] of [['reduce-noise', 'sound-noise'], ['transcribe', 'transcribe'], ['add-effect', 'sound-effect'],
+      ['set-loudness', 'sound-loudness']]) {
       await el(button).click();
       await page.locator('#screen-' + screen).waitFor();
       await page.waitForFunction((id) => document.getElementById(id).textContent === 'sound-mix-music-cut.wav', screen + '-choice-name');

@@ -1,7 +1,7 @@
 /*
  * sound-noise.js -- checks the Reduce Background Noise screen in a browser: a file from Home, the three strengths, before and
- * after at one position, a sound without a pause and one above full scale, the ways to Transcribe and Set the loudness, the
- * saved WAV and MP3, a silent sound, Stop, reload, Results and a narrow window. Run:
+ * after at one position, a sound without a pause and one above full scale, the ways to Transcribe, Add Echo or Room Sound and
+ * Set the loudness, the saved WAV and MP3, a silent sound, Stop, reload, Results and a narrow window. Run:
  * node webui/tests/sound-noise.js http://127.0.0.1:PORT/ [FOLDER]  (a server of its own with a throwaway --data-dir;
  * FOLDER gets screenshots)
  */
@@ -202,7 +202,7 @@ const long = wavFile('long.wav', 590, talkAt(0.3));
     }
     console.log(mp3Reason ? 'MP3 reason: OK' : 'MP3: OK');
 
-    // Both next steps; a busy Transcribe says why.
+    // The next steps; a busy Transcribe says why.
     await page.evaluate(() => {
       window.realBusyText = webui.fileTargets.transcribe.busyText;
       webui.fileTargets.transcribe.busyText = () => 'Stop the recording first.';
@@ -215,6 +215,10 @@ const long = wavFile('long.wav', 590, talkAt(0.3));
     await el('transcribe').click();
     await page.locator('#screen-transcribe').waitFor();
     await waitText('#transcribe-choice-name', 'talk-less-noise.wav');
+    await page.goBack();
+    await el('add-effect').click();
+    await page.locator('#screen-sound-effect').waitFor();
+    await waitText('#sound-effect-choice-name', 'talk-less-noise.wav');
     await page.goBack();
     await el('set-loudness').click();
     await page.locator('#screen-sound-loudness').waitFor();

@@ -225,6 +225,12 @@
     return value.toFixed(1).replace(/^-0\.0$/, '0.0').replace('-', '−');
   }
 
+  // For the info of a result that the server turned down; '' when it did not.
+  function turnedDownText(info) {
+    var turnedDown = decibelText(info.turned_down_db);
+    return Number(turnedDown) > 0 ? 'Everything was made ' + turnedDown + ' dB quieter, so that no peak goes over −1 dBTP.' : '';
+  }
+
   webui.soundFile = {
     FILE_BYTES_MAX: FILE_BYTES_MAX,
     SHORTEST_SECONDS: SHORTEST_SECONDS,
@@ -239,6 +245,7 @@
     wavBlob: wavBlob,
     lengthText: lengthText,
     decibelText: decibelText,
+    turnedDownText: turnedDownText,
     unreadableText: 'This sound file cannot be read by this browser. Choose another file.',
     tooShortText: 'This sound file holds no sound, or less than a tenth of a second. Choose another file.'
   };

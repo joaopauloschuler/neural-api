@@ -4315,7 +4315,7 @@ button.transcript-cue .transcript-cue-time {
   font-weight: 500;
 }
 
-/* ---------- Check a Sound, Set the loudness, Reduce Background Noise, Put Music behind a Voice ---------- */
+/* ---------- Check a Sound, Set the loudness, Reduce Background Noise, Add Echo or Room Sound, Put Music behind a Voice ---------- */
 
 .sound-figures {
   margin: 0.75rem 0;

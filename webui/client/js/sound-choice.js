@@ -1,8 +1,9 @@
 /*
- * sound-choice.js -- the sound file of Check a Sound, Set the loudness, Cut a Sound and Reduce Background Noise, and both of
- * Put Music behind a Voice: a file choice (file-choice.js) with a player (sound-player.js). The file is decoded at its own rate
+ * sound-choice.js -- the sound file of Check a Sound, Set the loudness, Cut a Sound, Reduce Background Noise and Add Echo or
+ * Room Sound, and both of Put Music behind a Voice: a file choice (file-choice.js) with a player (sound-player.js). The file is decoded at its own rate
  * and written as a 16-bit WAV (sound-file.js) when it is chosen, by Cut a Sound when it is sent, with POST /api/uploads/audio.
- * Also the buttons that open a sound result in Transcribe, Reduce Background Noise and Set the loudness.
+ * Also the buttons that open a sound result in Transcribe, Reduce Background Noise, Add Echo or Room Sound
+ * and Set the loudness.
  * See docs/CLIENT.md "Sound choice".
  */
 (function () {
@@ -218,7 +219,8 @@
     });
   }
 
-  // The buttons "<prefix>-transcribe", "-reduce-noise" and "-set-loudness" (those the page has) open the shown result there.
+  // The buttons "<prefix>-transcribe", "-reduce-noise", "-add-effect" and "-set-loudness" (those the page has) open the shown
+  // result there.
   // config: see docs/CLIENT.md "Sound choice". Returns {clearError()}, for another shown result.
   function createSoundNextSteps(config) {
     var fetchResult = webui.fileChoice.createResultFetch();
@@ -261,6 +263,7 @@
 
     wireButton('transcribe', 'transcribe', openTarget('transcribe', 'Transcribe'));
     wireButton('reduce-noise', 'sound-noise', openTarget('sound-noise', 'Reduce Background Noise'));
+    wireButton('add-effect', 'sound-effect', openTarget('sound-effect', 'Add Echo or Room Sound'));
     wireButton('set-loudness', 'sound-loudness', function (file) {
       webui.soundLoudnessScreen.openFile(file);
     });
