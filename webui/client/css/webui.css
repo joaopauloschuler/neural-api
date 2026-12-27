@@ -3678,7 +3678,7 @@ h4[tabindex="-1"]:focus {
   font-size: 0.75rem;
 }
 
-/* ---------- Find Similar Photos ---------- */
+/* ---------- Find Similar Photos, Find Photos by Words ---------- */
 
 .similar-photos-choices {
   display: flex;
@@ -3687,11 +3687,13 @@ h4[tabindex="-1"]:focus {
   gap: 0.5rem 1rem;
 }
 
-#similar-photos-file-error {
+#similar-photos-file-error,
+#find-photos-file-error {
   overflow-wrap: anywhere;
 }
 
-#similar-photos-box {
+#similar-photos-box,
+#find-photos-box {
   max-height: 75vh;
   padding-inline: 0.5rem;
   border: 1px solid var(--bs-border-color);
@@ -3767,6 +3769,33 @@ h4[tabindex="-1"]:focus {
   color: var(--bs-success-text-emphasis);
   font-size: 0.875rem;
   font-weight: 600;
+}
+
+/* The copies are squares, with the rank on a corner. */
+#find-photos-rows .similar-photos-thumbnail {
+  position: relative;
+  height: auto;
+  aspect-ratio: 1;
+}
+
+#find-photos-rows img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.find-photos-rank {
+  position: absolute;
+  inset: 0.25rem auto auto 0.25rem;
+  min-width: 1.75rem;
+  padding: 0.25rem;
+  border-radius: 0.25rem;
+  background: var(--bs-body-bg);
+  color: var(--bs-body-color);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
 }
 
 /* ---------- Make an Animated GIF ---------- */

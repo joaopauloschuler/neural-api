@@ -58,6 +58,8 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/group-rows.js` | The Group Rows screen; see "Group Rows" |
 | `client/js/unusual-rows.js` | The Find Unusual Rows screen; see "Find Unusual Rows" |
 | `client/js/table-totals.js` | The Totals of a Table screen; see "Totals of a Table" |
+| `client/js/photo-list.js` | The choice of many photos of Find Similar Photos and Find Photos by Words; see `docs/CLIENT.md` "Photo list" |
+| `client/js/find-photos.js` | The Find Photos by Words screen; see "Find Photos by Words" |
 | `client/js/similar-photos.js` | The Find Similar Photos screen; see "Find Similar Photos" |
 | `client/js/animated-gif.js` | The Make an Animated GIF screen; see "Make an Animated GIF" |
 | `client/js/moving-photo.js` | The Moving 3D Photo screen; see "Moving 3D Photo" |
@@ -66,15 +68,15 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/typed-table.js` | A CSV or Excel file of a form with a type per column, for Predict a Column, Group Rows and Find Unusual Rows; see `docs/CLIENT.md` "Typed table" |
 | `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
-| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning; see `docs/CLIENT.md` "Table job" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Find Photos by Words and Search by Meaning; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates and Search by Meaning, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Save as Excel, Use in…, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/zip-xml.js` | The ZIP file and XML of Excel and Word files; see `docs/CLIENT.md` "ZIP and XML" |
 | `client/js/docx-file.js` | Word files read in the page, for Chat, Translate and Speak; see `docs/CLIENT.md` "Word files" |
 | `client/js/xlsx-file.js` | Excel files read in the page, for the twelve screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
-| `client/js/xlsx-write.js` | The Excel file of "Save as Excel" on these screens, Find Similar Photos and the tables in Chat; see `docs/CLIENT.md` "Excel files written" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning, and read in the page, for all of these but Describe Pictures, Classify and Find Similar Photos; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/xlsx-write.js` | The Excel file of "Save as Excel" on these screens, Find Similar Photos, Find Photos by Words and the tables in Chat; see `docs/CLIENT.md` "Excel files written" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Find Photos by Words and Search by Meaning, and read in the page, for all of these but Describe Pictures, Classify, Find Similar Photos and Find Photos by Words; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), KaTeX, and `VENDORED.md` (versions, sources, sha256) |
@@ -170,7 +172,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#moving-photo-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#search-texts-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#stack-tables-submit-reason`, `#group-rows-submit-reason`, `#unusual-rows-submit-reason`, `#table-totals-submit-reason`, `#similar-photos-submit-reason`, `#animated-gif-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`, `#sound-noise-submit-reason`, `#sound-mix-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#moving-photo-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#search-texts-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#stack-tables-submit-reason`, `#group-rows-submit-reason`, `#unusual-rows-submit-reason`, `#table-totals-submit-reason`, `#find-photos-submit-reason`, `#similar-photos-submit-reason`, `#animated-gif-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`, `#sound-noise-submit-reason`, `#sound-mix-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -336,7 +338,7 @@ empty table, else in the one last used, and Put Tables Together adds it to its f
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
 `#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-search-texts`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-stack-tables`, `#home-tile-group-rows`, `#home-tile-unusual-rows`, `#home-tile-table-totals`,
-`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-moving-photo`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-similar-photos`, `#home-tile-animated-gif`, `#home-tile-sound-check`, `#home-tile-sound-noise`, `#home-tile-sound-mix`, `#home-tile-classifiers`,
+`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-moving-photo`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-find-photos`, `#home-tile-similar-photos`, `#home-tile-animated-gif`, `#home-tile-sound-check`, `#home-tile-sound-noise`, `#home-tile-sound-mix`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
 the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
@@ -574,7 +576,7 @@ not a live region). The parts of a model show as "Reading the model (part 1 of
 
 **Model choice.** Chat, Speak, Music, Image, Transcribe, Translate, Cut Out, Find Objects and Classify use
 `#<screen>-checkpoint-choice` to list the task’s models on disk. The page
-hides the choice when no model is on disk. Image Enlarge, Colorize, Blur Background, Moving 3D Photo, Erase, Describe Pictures and Search by Meaning have no
+hides the choice when no model is on disk. Image Enlarge, Colorize, Blur Background, Moving 3D Photo, Erase, Describe Pictures, Search by Meaning and Find Photos by Words have no
 choice or swap note. With `data-state="one"`, a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>", Translate: "Languages: English to German",
 `data-field="name"`); `data-state="many"`: the native select
@@ -1464,7 +1466,7 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | `#sort-texts-saved` | "Saved tables": the user's name or "340 texts" ("40 of 340 texts" after Stop), and the date, newest first. A finished run shows its table; `#sort-texts/<id>` opens one, and `#sort-texts-link-notice` says "This table is no longer on the server." or "Wait until the running task ends, then open this table again." |
 | `#sort-texts-save` | "Save CSV": always every row, with the columns Text, Category, Confidence (%), Unsure and Corrected (Yes or No); a corrected row has the user's category and no confidence; the file has the user's name, else `sorted-texts.csv`. With the other columns kept: the columns and rows of the file, then the new columns without Text; a name the file already has becomes "Category (2)" |
 | `#<prefix>-save-excel` | On all twelve table screens, after "Save CSV": "Save as Excel" saves the same rows as `.xlsx`, with a bold first row that stays in view; announces "Excel file saved." A cell becomes a number when it loses nothing but zeros after the decimal mark ("1.10" becomes 1.1): "007", "+5", "12E3", a number of more than 15 digits and "1,234" with an unclear decimal mark stay texts. In the error line of the table: "Row 12, column "Notes" has more than 32,767 characters, the most an Excel cell can hold. Save CSV instead." or "This table has more rows than an Excel sheet can hold (1,048,576). Save CSV instead." |
-| `#<prefix>-use-in` | On the twelve table screens, after "Save as Excel": "Use in…" ("Put this table in another screen"), a menu with Sort Texts, Label Texts, Make a Table, Search by Meaning, Predict a Column, Forecast, Find Duplicates, Match Tables, Put Tables Together, Group Rows, Find Unusual Rows and Totals of a Table, without the screen's own. An item opens its screen with the rows that "Save CSV" saves, as a file named after the table; no job starts. Cells arrive as they are in the table: "1.10" and "3,50" stay so, and no text gets the apostrophe of the CSV file. An open correction must be saved or cancelled first. In the error line of the table: "This table has no rows to use." or "Wait until the job on that screen has ended, or stop it there."; the focus then returns to "Use in…". Find Similar Photos has no such menu |
+| `#<prefix>-use-in` | On the twelve table screens, after "Save as Excel": "Use in…" ("Put this table in another screen"), a menu with Sort Texts, Label Texts, Make a Table, Search by Meaning, Predict a Column, Forecast, Find Duplicates, Match Tables, Put Tables Together, Group Rows, Find Unusual Rows and Totals of a Table, without the screen's own. An item opens its screen with the rows that "Save CSV" saves, as a file named after the table; no job starts. Cells arrive as they are in the table: "1.10" and "3,50" stay so, and no text gets the apostrophe of the CSV file. An open correction must be saved or cancelled first. In the error line of the table: "This table has no rows to use." or "Wait until the job on that screen has ended, or stop it there."; the focus then returns to "Use in…". Find Similar Photos and Find Photos by Words have no such menu |
 | `#sort-texts-source-note` | Only with the other columns kept: "The saved file also has the 4 other columns of your file. Rows without a text, or after a Stop, have empty cells in the new columns." |
 | `#sort-texts-reuse` | "Use these categories": puts the categories, their descriptions and "More careful" of the table into the form; the texts and the model stay. When the form has other categories: "Replace the categories in the form?" |
 | `#sort-texts-rename`, `#sort-texts-keep`, `#sort-texts-delete` | As on the task screens. "Delete this table?" "The table and its texts are deleted from the server.", or "The table, its texts and the other columns of the file are deleted from the server." A failure shows in `#sort-texts-action-error` |
@@ -1731,10 +1733,27 @@ Counts the rows of a table, or adds up or averages a column, for each category, 
 | `#table-totals-rows` | The value or period, the sum or average ("–" without a number) and "Rows". Periods in time order, one without rows has no row; values with the largest result first. `#table-totals-more`: 100 more rows |
 | `#table-totals-save` | "Save CSV": the first two columns, named as the column of the file and "Sum of Amount", "Average of Amount" or "Rows", with a number behind a name that is taken. `sales-totals.csv` without a user's name |
 
+## Find Photos by Words (`#screen-find-photos`)
+
+Ranks photos by how well they fit words ([`docs/API.md`](docs/API.md#find-photos-by-words)), with a model of task `photo-search`.
+Navigation link "Photos" after "Describe", group "Pictures and video"; Home tile `#home-tile-find-photos`. The screen states and the
+download panel are those of [Search by Meaning](#search-by-meaning-screen-search-texts), the choice of photos is that of
+[Find Similar Photos](#find-similar-photos-screen-similar-photos), and the error and the saved results work as in
+[Sort Texts](#sort-texts-screen-sort-texts), with the prefix `find-photos` and "result" in place of "table".
+
+| Element | Shows / sends |
+| --- | --- |
+| `#find-photos-words` | "What is in the photo?", placeholder "a dog on a beach", hint "English works best. Only the middle square of each photo is looked at." Enter starts the search. The words and the photos stay after a run, for the next question |
+| `#find-photos-submit`, `-submit-reason` | "Find photos"; "Type what is in the photo first.", "The words are longer than 200 characters. Shorten them.", the reasons about the photos ("Choose at least 1 photo."), "Download the model first.", "Find photos turns on when the download finishes." Above it: "Your photos stay where they are. Small copies go to this program; those of the best matches are saved with the result." |
+| `#find-photos-progress-text`, `-stop` | "Loading <name>", "Photo 120 of 500"; Stop keeps nothing |
+| `#find-photos-result-detail`, `-asked` | "13 photos · Rome" or "The 50 best of 340 photos · Rome"; "Words: “…”". Below: "Something always comes first, even when no photo fits." |
+| `#find-photos-rows` | A card per photo, the best first: the middle square with the rank on its corner, the name, its folder inside the chosen one, "4000 × 3000 · 3.2 MB". No score shows, because it is low also for a photo that fits |
+| `#find-photos-save`, `-save-excel` | `found-photos.csv` or `.xlsx` without a user's name: Rank, File, Width, Height, Bytes, Score |
+
 ## Find Similar Photos (`#screen-similar-photos`)
 
 Shows photos that look alike side by side, and saves a list with the ones the user ticks to drop
-([`docs/API.md`](docs/API.md#find-similar-photos)). It needs no model from Models. Navigation link "Similar" after "Describe",
+([`docs/API.md`](docs/API.md#find-similar-photos)). It needs no model from Models. Navigation link "Similar" after "Photos",
 group "Pictures and video"; Home tile `#home-tile-similar-photos`, always "Ready". "Your photos stay in this browser. Only small
 copies go to the program. This page deletes nothing. No model is needed." is above the form. Stop, the error and the saved results
 work as in [Sort Texts](#sort-texts-screen-sort-texts), with the prefix `similar-photos` and "result" in place of "table"; Stop

@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Reduce Background Noise, Put Music behind a Voice, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Photos by Words, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Reduce Background Noise, Put Music behind a Voice, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -60,6 +60,8 @@ folder.
 - [Group Rows](#group-rows)
 - [Find Unusual Rows](#find-unusual-rows)
 - [Totals of a Table](#totals-of-a-table)
+- [Photo list](#photo-list)
+- [Find Photos by Words](#find-photos-by-words)
 - [Find Similar Photos](#find-similar-photos)
 - [Make an Animated GIF](#make-an-animated-gif)
 - [GIF view](#gif-view)
@@ -237,7 +239,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#moving-photo/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#stack-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#table-totals/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>`, `#sound-loudness/<id>`, `#sound-noise/<id>` and `#sound-mix/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#moving-photo/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#stack-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#table-totals/<id>`, `#find-photos/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>`, `#sound-loudness/<id>`, `#sound-noise/<id>` and `#sound-mix/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1629,7 +1631,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Search by Meaning and Chat use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Find Photos by Words, Search by Meaning and Chat use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1881,7 +1883,7 @@ table. The options are described at `create`.
 - **Restart in the middle of a run**: `lostRun` waits for the next list of the saved tables. `settleLostRun` shows the table that
   the ending program saved (made after the start of the run, and `isOutputOfRun`), and tells `onLostRun(isSaved)`.
 - **Tables from other screens**: `acceptTables(takeFiles)` registers the screen in `webui.fileTargets`, busy while its job is
-  sent or active. Find Similar Photos does not call it, because it takes photos.
+  sent or active. Find Similar Photos and Find Photos by Words do not call it, because they take photos.
 
 ### Kept tables
 
@@ -2103,16 +2105,34 @@ which it reads one after the other, and the result on the [table job](#table-job
   when one is not enough. The answer is a set of readings, so an answer about the year does not decide the month.
 - The page trims the cells, because the server keeps non-breaking spaces, and sends periods as `2025-03`.
 
+## Photo list
+
+`webui.photoList.create(prefix, {limits, copyOf, onChange})` (`client/js/photo-list.js`) is the choice of many photos of Find Photos by
+Words and Find Similar Photos. `problem(limits)` gives the submit reason, `pictures()` and `folder()` what the request needs.
+
+- **Choice**: `chosen` holds the files, and after `startReading` the pictures of the request. Photos chosen before the limits are
+  read wait for them, so the screen passes `startReading` to the table job as `onLimits`. A folder comes from an `input` with
+  `webkitdirectory`; the name of a photo is then its path in the folder, and `nameToSend` keeps the end of a long one.
+- **Reading**: `readPhoto` opens one photo at a time with `webui.imageChoice.readPicture`; `copyOf(bitmap, limits)` of the screen makes
+  the small copies, and a photo for which it throws is left out.
+- `thumbnailElement`, `namePartsOf` and `wordsElement` draw a photo of a result.
+
+## Find Photos by Words
+
+`client/js/find-photos.js` ([`DESIGN.md`](../DESIGN.md) "Find Photos by Words", [`API.md`](API.md#find-photos-by-words)) has a
+[photo list](#photo-list) and the words on the [table job](#table-job), and draws the results. The download panel works as in
+[Search by Meaning](#search-by-meaning).
+
+- `middleSquare` draws the middle square of a photo, 224 x 224 pixels, over white; `jpegOf` lowers the quality until the JPEG is within
+  the limit.
+- The page makes each copy once and sends the same bytes with every question, so the server computes only the words of the next one.
+
 ## Find Similar Photos
 
-`client/js/similar-photos.js` ([`DESIGN.md`](../DESIGN.md) "Find Similar Photos", [`API.md`](API.md#find-similar-photos)) has the
-choice of photos, the groups and the ticks on the [table job](#table-job).
+`client/js/similar-photos.js` ([`DESIGN.md`](../DESIGN.md) "Find Similar Photos", [`API.md`](API.md#find-similar-photos)) has a
+[photo list](#photo-list), the groups and the ticks on the [table job](#table-job).
 
-- **Choice**: `chosen` holds the files, and after `startReading` the `pictures` of the request. Photos chosen before the limits are
-  read wait for them. A folder comes from an `input` with `webkitdirectory`; the name of a photo is then its path in the folder, and
-  `nameToSend` keeps the end of a long one.
-- **Reading**: `readPhoto` opens one photo at a time with `webui.imageChoice.readPicture`, draws a canvas of at most 160 pixels a side
-  over white and makes the grey copy of 32 x 32 pixels and the thumbnail from that canvas, never from the large photo.
+- **Copies**: `smallCopies` draws a canvas of at most 160 pixels a side over white and makes the grey copy of 32 x 32 pixels and the thumbnail from that canvas, never from the large photo.
   `thumbnailOf` takes less quality, then fewer pixels, until the JPEG is within the limit, else ''.
 - **Ticks**: `ticksByOutput` holds the ticked photos of each output, so they stay when another result shows. `savedRows` leaves the
   column Drop out when Results saves, because the ticks do not show there.

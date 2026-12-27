@@ -79,6 +79,7 @@
   <symbol id="icon-group-rows" viewBox="0 0 24 24"><circle cx="5" cy="6.5" r="2"/><circle cx="11" cy="4.5" r="2"/><circle cx="9.5" cy="10.5" r="2"/><circle cx="19" cy="13" r="2"/><circle cx="14" cy="18.5" r="2"/><circle cx="20" cy="19.5" r="2"/></symbol>
   <symbol id="icon-unusual-rows" viewBox="0 0 24 24"><path d="M4 5h16M4 19h16"/><rect x="2.5" y="8.5" width="19" height="7" rx="1.5"/><path d="M6 12h4M14 12h4"/></symbol>
   <symbol id="icon-table-totals" viewBox="0 0 24 24"><path d="M4 5h9M4 10h9M4 15h16M4 20h7"/><path d="M15 20h5"/><path d="M16.5 5h4M18.5 3v4"/></symbol>
+  <symbol id="icon-find-photos" viewBox="0 0 24 24"><path d="M10 19H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v3"/><circle cx="7.5" cy="8.5" r="1.25"/><path d="M3.5 16.5l5.5-5 1.5 1.3"/><circle cx="15.5" cy="15" r="4"/><path d="M18.5 18l3.5 3.5"/></symbol>
   <symbol id="icon-similar-photos" viewBox="0 0 24 24"><rect x="3" y="7.5" width="13.5" height="12.5" rx="2"/><path d="M7.5 4H19a2 2 0 0 1 2 2v10"/><circle cx="7.5" cy="11.75" r="1.25"/><path d="M16.5 17l-3.5-3.5-6.5 6.5"/></symbol>
   <symbol id="icon-animated-gif" viewBox="0 0 24 24"><rect x="3" y="7.5" width="14" height="12.5" rx="2"/><path d="M7 4h11a3 3 0 0 1 3 3v9.5"/><path d="M8 11l5 2.75-5 2.75z"/></symbol>
   <symbol id="icon-coder" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5"/><path d="M12 18h7"/></symbol>
@@ -107,6 +108,7 @@
       <a href="#detect" data-screen-link="detect"><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg><span>Objects</span></a>
       <a href="#erase" data-screen-link="erase"><svg class="icon" aria-hidden="true"><use href="#icon-erase"/></svg><span>Erase</span></a>
       <a href="#describe" data-screen-link="describe"><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg><span>Describe</span></a>
+      <a href="#find-photos" data-screen-link="find-photos"><svg class="icon" aria-hidden="true"><use href="#icon-find-photos"/></svg><span>Photos</span></a>
       <a href="#similar-photos" data-screen-link="similar-photos"><svg class="icon" aria-hidden="true"><use href="#icon-similar-photos"/></svg><span>Similar</span></a>
       <a href="#animated-gif" data-screen-link="animated-gif"><svg class="icon" aria-hidden="true"><use href="#icon-animated-gif"/></svg><span>GIF</span></a>
       <a href="#transcribe" data-screen-link="transcribe" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
@@ -543,6 +545,18 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Describe Pictures</span>
               <span class="home-tile-description">Get one short sentence about a picture.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
+                <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-find-photos" href="#find-photos" data-task="photo-search" data-state="loading">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-find-photos"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Find Photos by Words</span>
+              <span class="home-tile-description">Type what is in a photo and find the photos of a folder that fit best. English works best.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
@@ -3219,6 +3233,94 @@
               <p class="recent-note" id="describe-recent-note"></p>
               <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="describe-recent-more" hidden>Show more</button>
             </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Find Photos by Words ============================== -->
+    <section class="screen screen-task" id="screen-find-photos" data-screen="find-photos" data-screen-title="Find Photos by Words" data-screen-state="missing" aria-labelledby="find-photos-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="find-photos-heading" class="screen-heading">Find Photos by Words</h1>
+
+        <div id="find-photos-checkpoint-panel" data-show-in="missing downloading"></div>
+
+        <div class="task-layout">
+          <form class="task-form" id="find-photos-form" novalidate>
+            <div class="mb-3">
+              <label class="form-label" for="find-photos-words">What is in the photo?</label>
+              <input type="text" class="form-control" id="find-photos-words" placeholder="a dog on a beach" aria-describedby="find-photos-words-hint" autocomplete="off">
+              <p class="form-text mb-0" id="find-photos-words-hint">English works best. Only the middle square of each photo is looked at.</p>
+            </div>
+
+            <div class="file-choice-drop mb-3" id="find-photos-drop" data-state="empty" role="group" aria-label="Photos">
+              <input type="file" id="find-photos-file" accept="image/*" multiple hidden>
+              <input type="file" id="find-photos-folder" webkitdirectory multiple hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-find-photos"/></svg>
+                <p class="file-choice-text">Drop photos here.</p>
+                <div class="similar-photos-choices">
+                  <button type="button" class="btn btn-outline-primary" id="find-photos-choose">Choose photos</button>
+                  <button type="button" class="btn btn-outline-primary" id="find-photos-choose-folder">Choose a folder</button>
+                </div>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <span class="result-caption" id="find-photos-file-name"></span>
+                <span class="result-detail" id="find-photos-file-size"></span>
+                <div class="similar-photos-choices">
+                  <button type="button" class="text-button" id="find-photos-choose-other">Choose other photos</button>
+                  <button type="button" class="text-button" id="find-photos-choose-other-folder">Choose another folder</button>
+                </div>
+              </div>
+              <div class="form-error" id="find-photos-file-error" role="alert"></div>
+            </div>
+
+            <p class="form-text mt-0 mb-3">Your photos stay where they are. Small copies go to this program; those of the best matches are saved with the result.</p>
+
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="find-photos-submit" data-show-in="ready missing downloading" disabled aria-describedby="find-photos-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-find-photos"/></svg> Find photos
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="find-photos-stop" data-show-in="generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="find-photos-submit-reason" data-show-in="ready missing downloading"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="find-photos-progress" data-show-in="generating">
+              <div class="progress-caption"><span id="find-photos-progress-text"></span><span id="find-photos-progress-eta"></span></div>
+              <div class="progress" role="progressbar" aria-label="Search progress" aria-valuemin="0" aria-valuemax="100" id="find-photos-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="find-photos-error" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <span id="find-photos-error-text" role="alert"></span>
+            </div>
+
+            <div class="result-panel" id="find-photos-result" data-show-in="ready missing downloading">
+              <p class="empty-hint" id="find-photos-empty">The photos that fit your words best appear here.</p>
+              <p id="find-photos-stopped" hidden></p>
+              <div class="mb-3" id="find-photos-saved-box" hidden>
+                <label class="form-label" for="find-photos-saved">Saved results</label>
+                <select class="form-select" id="find-photos-saved" autocomplete="off"></select>
+              </div>
+              <div id="find-photos-result-body" hidden>
+                <h2 class="picture-several-heading mb-1" id="find-photos-result-heading">Best matches</h2>
+                <p class="result-detail" id="find-photos-result-detail"></p>
+                <p class="mb-2">Words: <q id="find-photos-asked"></q></p>
+                <p class="form-text">Something always comes first, even when no photo fits.</p>
+                <div class="classifiers-table-box text-job-table-box" id="find-photos-box" tabindex="0" role="region" aria-labelledby="find-photos-result-heading">
+                  <ol class="similar-photos-cards" id="find-photos-rows"></ol>
+                </div>
+                <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="find-photos-save" aria-describedby="find-photos-save-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="find-photos-save-excel" aria-describedby="find-photos-save-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as Excel</button>
+                  <button type="button" class="btn btn-outline-secondary" id="find-photos-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <p class="result-note" id="find-photos-save-note">The file lists the names of these photos in this order.</p>
+                <p class="result-note" id="find-photos-keep-note"></p>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -6600,6 +6702,7 @@ end.</code></pre>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-detect" value="detect"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-detect">Find Objects <span class="checkpoints-task-count" data-field="count-detect"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-erase" value="erase"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-erase">Erase <span class="checkpoints-task-count" data-field="count-erase"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-describe" value="describe"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-describe">Describe Pictures <span class="checkpoints-task-count" data-field="count-describe"></span></label>
+              <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-photo-search" value="photo-search"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-photo-search">Find Photos <span class="checkpoints-task-count" data-field="count-photo-search"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-transcribe" value="transcribe"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-transcribe">Transcribe <span class="checkpoints-task-count" data-field="count-transcribe"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-translate" value="translate"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-translate">Translate <span class="checkpoints-task-count" data-field="count-translate"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-search" value="search"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-search">Search <span class="checkpoints-task-count" data-field="count-search"></span></label>
@@ -8766,6 +8869,8 @@ end.</code></pre>
 <script src="js/group-rows.js"></script>
 <script src="js/unusual-rows.js"></script>
 <script src="js/table-totals.js"></script>
+<script src="js/photo-list.js"></script>
+<script src="js/find-photos.js"></script>
 <script src="js/similar-photos.js"></script>
 <script src="js/animated-gif.js"></script>
 <script src="js/transcribe.js"></script>

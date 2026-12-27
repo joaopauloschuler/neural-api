@@ -4211,8 +4211,8 @@ texts, the best first and equally good ones in the order of the table:
 
 ## Find Photos by Words
 
-Ranks photos by how well they fit words such as "a dog on a beach". It needs a model of task `photo-search`. The model
-list has none and no screen uses the route yet; a catalogue passed with `--catalogue` can have one.
+Ranks photos by how well they fit words such as "a dog on a beach". It needs a model of task
+`photo-search`; the model list has CLIP ViT-B/32.
 
 ### `POST /api/find-photos`
 

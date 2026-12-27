@@ -45,6 +45,7 @@
     group_rows: { name: 'Group Rows', icon: 'group-rows' },
     unusual_rows: { name: 'Find Unusual Rows', icon: 'unusual-rows' },
     table_totals: { name: 'Totals of a Table', icon: 'table-totals' },
+    photo_search: { name: 'Find Photos by Words', icon: 'find-photos' },
     similar_photos: { name: 'Find Similar Photos', icon: 'similar-photos' },
     animated_gif: { name: 'Animated GIF', icon: 'animated-gif' },
     sound_check: { name: 'Check a Sound', icon: 'sound-check' },

@@ -2271,13 +2271,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       of its model are read (`onOutputChosen` in `webui/client/js/erase.js`); the refusal shows behind the dialog.
 - [ ] Proposal: click a thing to mark it in Erase and in Image "Change only a
       part", with SAM (`TSAMPredictor`; needs the SAM fix above).
-- [ ] Proposal: search the pictures in Results by what they show, with CLIP.
+- [ ] Proposal: search the pictures in Results by what they show, with CLIP (`TWebUIPhotoEmbedder`,
+      `webui/server/uwebuifindphotos.pas`).
 - [ ] "Extend a picture beyond its edges" for Stable Diffusion on the Image screen (`BuildOutpaintCanvas`,
       `GrowOutpaintSidesToMultiple`, `PasteInpaintCrop` with a ramp mask, `TStableDiffusionInpainter` at strength 1).
       First check the quality with the real SD 1.5 weights: send a prepared canvas and mask to `POST /api/image`
       at strength 1. That exceeds the 3 GB cap of the coding guide, so it needs the owner's agreement.
 - [ ] Proposal: Image gets "Improve description" with the local chat model, as Music has (`openAgentDialog`).
-- [ ] Proposal: sort pictures by typed words with CLIP (`BuildClipFromSafeTensors`, `EncodeCLIPText`) in Classify.
+- [ ] Proposal: sort pictures by typed words with CLIP (`TWebUIPhotoEmbedder`, `webui/server/uwebuifindphotos.pas`) in Classify.
       Owner decision: it is next to the downloaded ViT that item C13 leaves out.
 - [ ] Proposal, Search by Meaning: search all saved transcripts at once, and send the passages found to Chat
       (`webui/client/js/search-texts.js`).

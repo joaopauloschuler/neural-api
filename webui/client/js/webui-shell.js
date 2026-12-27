@@ -12,7 +12,7 @@
     { title: 'Speech and sound', screens: ['speak', 'transcribe', 'music', 'synth-music', 'synth-sound', 'sound-check', 'sound-noise',
       'sound-mix'] },
     { title: 'Pictures and video', screens: ['image', 'enlarge', 'cutout', 'colorize', 'blur', 'moving-photo', 'detect', 'erase', 'describe',
-      'similar-photos', 'animated-gif'] },
+      'find-photos', 'similar-photos', 'animated-gif'] },
     { title: 'Training and models', screens: ['classifiers', 'datasets', 'checkpoints', 'dependencies'] }
   ];
   var wideWindow = window.matchMedia('(min-width: 992px)');

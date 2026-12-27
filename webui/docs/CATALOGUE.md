@@ -330,6 +330,13 @@ entry pins the commit `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`; its `model.saf
 has 90,868,376 bytes and the SHA-256
 `53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db`.
 
+`clip-vit-base-patch32` (Find Photos by Words) comes from `openai/clip-vit-base-patch32`, whose
+page states no licence; OpenAI's CLIP code is MIT. The page says that the model is for research and calls any
+deployed use, commercial or not, out of scope. The entry's `licence` sentence says all this (`licence_kind`
+`other`). The entry pins the commit `3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268`; its `pytorch_model.bin` has
+605,247,071 bytes and the SHA-256
+`a63082132ba4f97a80bea76823f544493bffa8082296d62d71581a4feff1576f`.
+
 The `opus-mt-*` entries (Translate) come from `Helsinki-NLP/opus-mt-*`. The page of
 `opus-mt-en-de` states CC BY 4.0, so its `licence` sentence names the authors; the pages of
 the others state Apache 2.0. The pinned commits are in the catalogue file. The SHA-256 of
@@ -421,6 +428,7 @@ for memory. Where the numbers come from:
 | `opus-mt-*`, except the two below | 950000000 | The server's peak RSS (VmHWM) while it translates sentences of up to 235 tokens with Spanish to English, then English to German, the loads included: 885,000 KiB, 0.91 GB (AVX2, CPU). Short sentences stay near 0.75 GB |
 | `opus-mt-en-it`, `opus-mt-it-en` | 1000000000 | The server's peak RSS (VmHWM) while it translates with Italian to English, the load included: 957,492 KiB, 0.98 GB (AVX2, CPU). English to Italian has weights of about the same size |
 | `all-minilm-l6-v2` | 620000000 | The server's peak RSS while it searches, the load included: 574 MB (AVX2, CPU) |
+| `clip-vit-base-patch32` | 900000000 | The server's peak RSS (VmHWM) while it searches, the load included: 817,236 KiB, 0.84 GB (AVX2, CPU). One photo is computed at a time |
 | `musicgen-small` | 19700000000 | The server's peak RSS (VmHWM) for one 8 s clip at the page defaults (conditions below) |
 | `qwen3-0.6b` | 7200000000 | 7.13 GB, at the default context of 32768 tokens (conditions below) |
 | `qwen3.5-0.8b`, `qwen3.5-4b` | 2300000000, 6600000000 | 2.23 and 6.55 GB (conditions below) |
