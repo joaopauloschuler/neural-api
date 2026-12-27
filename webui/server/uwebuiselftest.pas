@@ -34970,13 +34970,17 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (ExpectedIn(181, 0) = '-') and (Item.Objects['info'].Get('scored_count',
         0) = 199), 'unusual-rows: a million ranks above 100000, and both above a' +
         ' smaller error; an empty row has no score: ' + Copy(Text, 1, 60));
-      // The largest number among tiny ones.
-      for RowPos := 0 to High(Rows) do
-        Rows[RowPos] := [IntToStr(40 + Drawn(10)) + 'e-90'];
-      Rows[77] := ['1e30'];
-      if not RunJob(RequestOfRows('n')) then exit;
-      Check((FirstRows(1) = '77') and (StandingOutText(77) <> '[]'),
-        'unusual-rows: numbers of any size have a score: ' + FirstRows(1));
+      // The largest number among tiny ones, whose squares can be 0.
+      for Text in TStringArray.Create('e-90', 'e-160', 'e-300') do
+      begin
+        for RowPos := 0 to High(Rows) do
+          Rows[RowPos] := [IntToStr(40 + Drawn(10)) + Text];
+        Rows[77] := ['1e30'];
+        if not RunJob(RequestOfRows('n')) then exit;
+        Check((FirstRows(1) = '77') and (StandingOutText(77) <> '[]'),
+          'unusual-rows: numbers like 40' + Text + ' and 1e30 have a score: ' +
+          FirstRows(1));
+      end;
       // Four equal wrong rows, which can be in the rows of one network.
       for RowPos := 0 to High(Rows) do
       begin

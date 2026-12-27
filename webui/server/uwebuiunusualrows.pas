@@ -71,6 +71,8 @@ type
     FDecimals: TIntegerDynArray;         // by used column
     FScores: TDoubleDynArray;
     function IsFilled(ColumnPos, RowPos: integer): boolean;
+    // The rows of the table at Places, positions in FRowPositions.
+    function TableRows(const Places: TIntegerDynArray): TIntegerDynArray;
     // Encodes the rows; an empty cell gets the input of a missing one.
     function EncodeRows(const Places: TIntegerDynArray): TWebUIEncodedRows;
     procedure HideCell(var Row: TWebUIEncodedRow; ColumnPos: integer);
@@ -286,17 +288,23 @@ begin
   Row[ColumnPos].Value := 1;
 end;
 
+function TWebUIUnusualRowScorer.TableRows(const Places: TIntegerDynArray):
+  TIntegerDynArray;
+var
+  PlacePos: integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(Places));
+  for PlacePos := 0 to High(Places) do
+    Result[PlacePos] := FRowPositions[Places[PlacePos]];
+end;
+
 function TWebUIUnusualRowScorer.EncodeRows(const Places: TIntegerDynArray):
   TWebUIEncodedRows;
 var
   PlacePos, ColumnPos: integer;
-  Positions: TIntegerDynArray;
 begin
-  Positions := nil;
-  SetLength(Positions, Length(Places));
-  for PlacePos := 0 to High(Places) do
-    Positions[PlacePos] := FRowPositions[Places[PlacePos]];
-  Result := FEncoder.EncodeRows(FTable, Positions);
+  Result := FEncoder.EncodeRows(FTable, TableRows(Places));
   // Hidden cells train this input, also when no training row has an empty one.
   for PlacePos := 0 to High(Places) do
     for ColumnPos := 0 to High(FColumnPositions) do
@@ -306,17 +314,10 @@ end;
 
 procedure TWebUIUnusualRowScorer.StartPart(const TrainingPlaces:
   TIntegerDynArray);
-var
-  PlacePos: integer;
-  Positions: TIntegerDynArray;
 begin
-  Positions := nil;
-  SetLength(Positions, Length(TrainingPlaces));
-  for PlacePos := 0 to High(Positions) do
-    Positions[PlacePos] := FRowPositions[TrainingPlaces[PlacePos]];
   FreeAndNil(FEncoder);
-  FEncoder := TWebUIColumnEncoder.CreateFromRows(FTable, Positions, -1, true,
-    true);
+  FEncoder := TWebUIColumnEncoder.CreateFromRows(FTable,
+    TableRows(TrainingPlaces), -1, true, true);
   FTrainingRows := EncodeRows(TrainingPlaces);
 end;
 

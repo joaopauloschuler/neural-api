@@ -1135,16 +1135,17 @@ distance stays. The names go through `ReadTableToChange` and `StoreChangedTable`
 the corrected cells of Sort Texts and Make a Table from Texts do.
 
 **Find Unusual Rows (`server/uwebuiunusualrows.pas`)**: the [route](API.md#find-unusual-rows) submits a
-`TWebUIUnusualRowsJob`. `TWebUIUnusualRowScorer` splits the rows into 3 parts; a network (64 ReLU neurons, with the inputs
-of `TWebUIColumnEncoder` as its outputs) trains on two of them and scores the third. A network that trained on a row knows its wrong cell by
-heart and expects it. `TWebUIHiddenCellFit` hides one random column of a sample and often some others, by the input of a
-missing cell, and only the outputs of hidden cells give an error. For the score each cell is hidden once, so the network
-cannot copy it. The epochs get fewer with more rows (192,000 samples together, 10 to 500 epochs); there are no stopping
-samples, because a small table needs all its rows. The scale of a number is its middle half (`LearnColumnScale` with
-`IsRobust`): one huge number makes the standard deviation so large that the other rows look equal. A cell's distance is
-the unclipped difference in scales or, for a category, the probability of the likeliest value less that of the cell's own.
-Divided by the mean distance of the column it is comparable between columns, and the score is the root of the summed
-squares of `ln(1 + d²)`, so that a column with many far numbers does not hide the others.
+`TWebUIUnusualRowsJob`. `TWebUIUnusualRowScorer` splits the rows into 3 parts; a network (64 ReLU neurons, with the
+inputs of `TWebUIColumnEncoder` as its outputs) trains on two of them and scores the third. A network that trained on a
+row knows its wrong cell by heart and expects it. `TWebUIHiddenCellFit` hides one random column of a sample and often
+some others, by the input of a missing cell, and only the outputs of hidden cells give an error. For the score each cell
+is hidden once, so the network cannot copy it. The epochs get fewer with more rows (192,000 samples together, 10 to 500
+epochs); there are no stopping samples, because a small table needs all its rows. The scale of a number is its middle
+half (`LearnColumnScale` with `IsRobust`): one huge number makes the standard deviation so large that the other rows
+look equal. A cell's distance is the unclipped difference in scales or, for a category, the probability of the likeliest
+value less that of the cell's own. Divided by the mean distance of the column it is comparable between columns, and the
+score is the root of the summed squares of `ln(1 + d²)`, so that a column with many far numbers does not hide the
+others.
 
 **Find Similar Photos (`server/uwebuisimilarphotos.pas`)**: the [route](API.md#find-similar-photos) submits a
 `TWebUISimilarPhotosJob`. `TWebUISimilarPhotoFinder` takes the photos in the order of `KeepOrderOf`, the best one to keep

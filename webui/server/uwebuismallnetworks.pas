@@ -116,13 +116,11 @@ type
   protected
     // Calls BuildNetwork so that its first weights are always the same.
     procedure BuildWithFixedSeed(BuildNetwork: TThreadMethod);
-    // Leaves Network with the weights that did best on the stopping samples, and
-    // ends when 15 epochs lower the loss by no more than LeastGain. Frees Fit.
-    // Without stopping samples it takes MaxEpochs and leaves the last weights.
-    // PartPos and PartCount: which of the networks of the job this is.
+    // Leaves the best weights on the stopping samples and ends when 15 epochs gain
+    // at most LeastGain; without such samples, the last of MaxEpochs. Frees Fit.
     procedure Train(Fit: TWebUISmallNetworkFit; Network: TNNet;
       TrainingCount, StoppingCount, MaxEpochs: integer; LeastGain: double = 0;
-      PartPos: integer = 0; PartCount: integer = 1);
+      PartPos: integer = 0; PartCount: integer = 1);   // which network of the job
     // Writes the network and the encoder as companions of the output. Predictor
     // then has the network of the stored text.
     procedure StorePredictor(Predictor: TWebUIStoredPredictor);

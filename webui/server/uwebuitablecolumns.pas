@@ -140,9 +140,8 @@ function FindColumn(const Table: TWebUITypedTable; const Name: string): integer;
 // The "columns" of a table; the caller owns the result.
 function TypedColumnsJSON(const Table: TWebUITypedTable): TJSONArray;
 
-// The encoding of a column with its name and type and, of a number, the mean and
-// the scale of the rows RowPositions; no values or flags. IsRobust: by the median
-// and the middle half of the numbers, so that a huge one does not hide the others.
+// The name and type of a column and, of a number, its mean and scale in the rows
+// RowPositions; IsRobust: from its middle half, so that a huge one hides no other.
 function LearnColumnScale(const Table: TWebUITypedTable; ColumnPos: integer;
   const RowPositions: TIntegerDynArray; IsRobust: boolean = false):
   TWebUIColumnEncoding;
@@ -199,7 +198,7 @@ const
   // The middle half of normally distributed numbers is so many standard
   // deviations wide.
   csNormalMiddleHalf = 1.349;
-  csLeastMiddleHalf = 1e-100;          // no number divided by it overflows
+  csLeastRobustScale = 1e-100;         // (1e30 divided by it) squared is a double
 
 function CountValues(const Cells: TStringArray; MaxValues: integer):
   TWebUIValueCounts;
@@ -372,8 +371,8 @@ begin
   Encoding.Scale := Sqrt(SquareSum / Max(1, FilledCount));
 end;
 
-// Replaces the mean and the scale by those of the middle half of the numbers;
-// a middle half of equal numbers keeps the learned ones.
+// Replaces the mean and the scale by those of the middle half of the numbers; a
+// middle half of equal numbers keeps the learned ones, but no tiny scale.
 procedure LearnMiddleHalf(const Table: TWebUITypedTable; ColumnPos: integer;
   const RowPositions: TIntegerDynArray; var Encoding: TWebUIColumnEncoding);
 var
@@ -395,7 +394,12 @@ begin
   specialize TArrayHelper<double>.Sort(Numbers);
   MiddleHalf := Numbers[FilledCount - 1 - FilledCount div 4] -
     Numbers[FilledCount div 4];
-  if MiddleHalf < csLeastMiddleHalf then exit;
+  if MiddleHalf / csNormalMiddleHalf < csLeastRobustScale then
+  begin
+    if Numbers[0] < Numbers[FilledCount - 1] then
+      Encoding.Scale := Max(Encoding.Scale, csLeastRobustScale);
+    exit;
+  end;
   Encoding.Mean := (Numbers[(FilledCount - 1) div 2] +
     Numbers[FilledCount div 2]) / 2;
   Encoding.Scale := MiddleHalf / csNormalMiddleHalf;
