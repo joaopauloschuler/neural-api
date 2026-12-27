@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, uwebuianimatedgif, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, uwebuianimatedgif, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPReadGif, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -35267,6 +35267,270 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // Totals of a Table end to end.
+  procedure TableTotalsChecks(const ClientDir: string);
+  const
+    csKind = csWebUITableTotalsKind;
+    csPath = csWebUITableTotalsPath;
+    csRows = '["2025-03", "12,5"], ["2024-12", "1"], [" 2025-03 ", "-2,25"],' +
+      ' ["", "7"], ["2025-01", "n/a"], ["2025-03", ""], ["2024-12", "1.5"]';
+    csFieldRefusals: array[0..16, 0..3] of string = (
+      ('"top": 1, "by"', '"by"', '400 unknown_field', '"top"'),
+      ('"name": 1', '"name": "my\nsales.csv"', '400 name_invalid', ''),
+      ('"decimal": ";"', '"decimal": ","', '400 decimal_invalid', ''),
+      ('"by": "week"', '"by": "month"', '400 by_invalid', '"value", "day"'),
+      ('"by": null', '"by": "month"', '400 by_invalid', ''),
+      ('"measure": "median"', '"measure": "sum"', '400 measure_invalid', ''),
+      ('"measure": 1e999', '"measure": "sum"', '400 measure_invalid', ''),
+      ('" "', '" Date "', '400 column_invalid', 'Column 1 has no name'),
+      ('null', '" Date "', '400 column_invalid', ''),
+      ('null', '"Amount"', '400 column_invalid', 'Column 2 has no name'),
+      ('"Date"', '"Amount"', '400 column_invalid',
+        'Two columns have the name "Date"'),
+      ('"a\nb"', '"Amount"', '400 column_invalid', 'line break'),
+      ('"measure": "count"', '"measure": "sum"', '400 column_invalid',
+        'Leave out "value_column"'),
+      ('["2025-03"]', '["2025-03", "12,5"]', '400 rows_invalid', 'Row 1 '),
+      ('["2025-03", 12.5]', '["2025-03", "12,5"]', '400 rows_invalid',
+        'Row 1,'),
+      ('"2025-13"', '"2024-12"', '400 period_invalid', 'Row 2, column "Date":' +
+        ' "2025-13" is not a month'),
+      ('"rows": null, "x"', '"rows"', '400 unknown_field', ''));
+    // "by", the rows, the refusal and its sentence.
+    csRowRefusals: array[0..11, 0..3] of string = (
+      ('month', '', '400 rows_invalid', '1 to 100000 rows'),
+      ('month', '["2025-1", "1"]', '400 period_invalid', 'YYYY-MM.'),
+      ('month', '["2025/01", "1"]', '400 period_invalid', ''),
+      ('month', '["2025-00", "1"]', '400 period_invalid', ''),
+      ('month', '["2025-01-01", "1"]', '400 period_invalid', ''),
+      ('year', '["2025", "1"], ["+025", "1"]', '400 period_invalid', 'Row 2,'),
+      ('year', '["0000", "1"]', '400 period_invalid', 'YYYY.'),
+      ('day', '["2024-02-29", "1"], ["2025-02-29", "1"]', '400 period_invalid',
+        '"2025-02-29" is not a day'),
+      ('day', '["2025-04-31", "1"]', '400 period_invalid', 'YYYY-MM-DD.'),
+      ('value', '["", "1"], [" ", "2"]', '400 no_groups', '"Date"'),
+      ('month', '["", "1"], ["2025-01", "x"], ["2025-01", ""]',
+        '400 no_numbers', '"Amount"'),
+      ('value', '["a", "1.5"]', '400 no_numbers', 'decimal mark'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Item: TJSONObject;
+    TempRoot, Body, Good, Answer, Files: string;
+    JobId, JobCount, RefusalPos, PollCount: integer;
+    IsRight: boolean;
+
+    // A request with the rows Rows; a count has no value column.
+    function TotalsRequest(const By, Measure, Rows: string;
+      const Decimal: string = '.'): string;
+    begin
+      Result := '{"name": "my\nsales.csv", "decimal": "' + Decimal +
+        '", "by": "' + By + '", "measure": "' + Measure +
+        '", "group_column": " Date ", ' + IfThen(Measure = 'count', '',
+        '"value_column": "Amount", ') + '"rows": [' + Rows + ']}';
+    end;
+
+    procedure CheckRefusal(const Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csPath, Request);
+      ErrorText := Server.Call('POST', csPath, Request);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(StringReplace(
+        Sentence, '"', '\"', [rfReplaceAll]), ErrorText) > 0)), 'table-totals:' +
+        ' refused with ' + Expected + ', "' + Sentence + '": ' + Refused + ' ' +
+        Copy(ErrorText, 1, 300));
+    end;
+
+    // Item is the output of a finished run and Body its table.
+    function RunTotals(const Request: string; TimeoutMs: integer = 10000): boolean;
+    begin
+      Item := nil;
+      Body := '';
+      JobId := Server.Submit(csPath, Request);
+      if (JobId > 0) and Server.WaitJob(JobId, 'done', TimeoutMs) then
+        Item := Server.OutputOfJob();
+      Result := Item <> nil;
+      Check(Result, 'table-totals: a run ends with an output: ' + Copy(
+        Server.Reply.AsJSON, 1, 300));
+      if Result then Body := Server.Call('GET', Item.Get('url', ''), '');
+    end;
+
+    // The saved rows must be Expected: "group=value/rows/numbers", with spaces.
+    procedure CheckTotals(const Name, Request, Expected: string);
+    var
+      Saved: TJSONObject;
+      Row: TJSONEnum;
+      Found: string;
+    begin
+      if not RunTotals(Request) then exit;
+      Found := '';
+      Saved := ParseJSONObject(Body);
+      if Saved <> nil then
+        for Row in Saved.Arrays['rows'] do
+          with TJSONObject(Row.Value) do
+            Found := Found + Format(' %s=%s/%d/%d', [Strings['group'],
+              Strings['value'], Integers['rows'], Integers['numbers']]);
+      Saved.Free;
+      Check(Trim(Found) = Expected, 'table-totals: ' + Name + ':' + Found);
+    end;
+
+    // 100,000 rows of two decimals in GroupCount groups.
+    procedure CheckManyRows(GroupCount: integer);
+    var
+      Rows: TStringArray;
+      RowPos: integer;
+      StartTick: QWord;
+    begin
+      Rows := nil;
+      SetLength(Rows, csWebUITableTotalsMaxRows);
+      for RowPos := 0 to High(Rows) do
+        Rows[RowPos] := Format('["g%d", "%d.25"]', [RowPos mod GroupCount,
+          RowPos]);
+      Body := TotalsRequest('value', 'sum', string.Join(',', Rows));
+      StartTick := GetTickCount64();
+      IsRight := RunTotals(Body, 20000);
+      StartTick := GetTickCount64() - StartTick;
+      Check(IsRight and (Item.Objects['info'].Get('group_count', 0) =
+        GroupCount) and (StartTick < 10000), Format('table-totals: 100,000 rows' +
+        ' in %d groups take %d ms', [GroupCount, StartTick]));
+      if GroupCount = 1 then
+        Check(Pos('"value" : "4999975000.00", "rows" : 100000', Body) > 0,
+          'table-totals: the sum of 100,000 rows: ' + Body);
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-table-totals-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'table-totals-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUITableTotalsFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "max_source_columns" : 50,' +
+        ' "max_source_rows" : 100000, "max_text_chars" : 1000,' +
+        ' "max_name_chars" : 200, "max_body_bytes" : 16777216 }', Body) > 0),
+        'table-totals: GET gives the limits: ' + Body);
+      JobCount := Server.JobSystem.Jobs.Count();
+      Good := TotalsRequest('month', 'sum', csRows, ',');
+      for RefusalPos := 0 to High(csFieldRefusals) do
+        CheckRefusal(StringReplace(Good, csFieldRefusals[RefusalPos, 1],
+          csFieldRefusals[RefusalPos, 0], []), csFieldRefusals[RefusalPos, 2],
+          csFieldRefusals[RefusalPos, 3]);
+      for RefusalPos := 0 to High(csRowRefusals) do
+        CheckRefusal(TotalsRequest(csRowRefusals[RefusalPos, 0], 'sum',
+          csRowRefusals[RefusalPos, 1], ','), csRowRefusals[RefusalPos, 2],
+          csRowRefusals[RefusalPos, 3]);
+      CheckRefusal(TotalsRequest('value', 'count', '["x"]' + DupeString(',["x"]',
+        csWebUITableTotalsMaxRows)), '400 rows_invalid', '1 to 100000 rows');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' + csPath +
+        ' HTTP/1.1'#13#10 + Format('Host: 127.0.0.1:%d'#13#10,
+        [Server.Handler.Options.Port]) + 'Content-Type: application/json' +
+        #13#10'Content-Length: 16777217'#13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('larger than 16 MB', Answer) >
+        0), 'table-totals: a body above 16 MB is 413: ' + Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'table-totals: a refused request makes no job');
+
+      if not RunTotals(Good) then exit;
+      Check((Server.Code = 200) and (Body = '{ "version" : 1, "decimal" : ",",' +
+        ' "by" : "month", "measure" : "sum", "group_column" : "Date",' +
+        ' "value_column" : "Amount", "rows" : [{ "group" : "2024-12", "value" :' +
+        ' "1,00", "rows" : 2, "numbers" : 1 }, { "group" : "2025-01", "value" :' +
+        ' "", "rows" : 1, "numbers" : 0 }, { "group" : "2025-03", "value" :' +
+        ' "10,25", "rows" : 3, "numbers" : 2 }] }'),
+        'table-totals: the saved table: ' + Body);
+      Check((Item.Objects['settings'].AsJSON = '{ "by" : "month", "measure" :' +
+        ' "sum", "group_column" : "Date", "value_column" : "Amount", "source" :' +
+        ' { "kind" : "upload", "name" : "my sales.csv" } }') and
+        (Item.Objects['info'].AsJSON = '{ "row_count" : 7, "group_count" : 3,' +
+        ' "no_group_count" : 1, "empty_count" : 1, "not_number_count" : 2,' +
+        ' "not_number_examples" : ["n/a", "1.5"], "preview" : "Sum of Amount by' +
+        ' month" }') and (Pos('Totals · my sales.csv', Server.JobObject.Get(
+        'title', '')) > 0), 'table-totals: the settings and the info: ' +
+        Item.AsJSON);
+      CheckTotals('averages have two more decimals', TotalsRequest('month',
+        'average', csRows, ','),
+        '2024-12=1,0000/2/1 2025-01=/1/0 2025-03=5,1250/3/2');
+      CheckTotals('rows are counted, the most first', TotalsRequest('value',
+        'count', '["x"], ["y"], [" y"], [""], ["X"]'), 'y=2/2/0 X=1/1/0 x=1/1/0');
+      if Item <> nil then
+        Check((Pos('"value_column" : null', Body) > 0) and (Pos(
+          '"value_column" : null', Item.AsJSON) > 0) and (Item.Objects['info'].Get(
+          'preview', '') = 'Rows by Date') and (Item.Objects['info'].Get(
+          'no_group_count', 0) = 1), 'table-totals: a count has no value column: ' +
+          Item.AsJSON);
+      CheckTotals('the largest sum is first, equal ones in text order',
+        TotalsRequest('value', 'sum', '["d", "2.3"], ["b", "2"], ["B", "2"],' +
+        ' ["a", "x"], ["c", "-5"], ["b", "0.1"], ["b", "0.2"], ["é", "10"]'),
+        'é=10.0/1/1 b=2.3/3/3 d=2.3/1/1 B=2.0/1/1 c=-5.0/1/1 a=/1/0');
+      CheckTotals('exponents are read', TotalsRequest('value', 'sum',
+        '["x", "1e3"], ["x", "2.5E-1"]'), 'x=1000.25/2/2');
+      CheckTotals('a large number hides no small one', TotalsRequest('value',
+        'sum', '["x", "1e16"], ["x", "1"], ["x", "1"], ["x", "-1e16"]'),
+        'x=2/4/4');
+      CheckTotals('averages are rounded', TotalsRequest('value', 'average',
+        '["x", "1"], ["x", "1"], ["x", "0"], ["y", "-0.001"]'),
+        'x=0.66667/3/3 y=-0.00100/1/1');
+      CheckTotals('days are in time order', TotalsRequest('day', 'sum',
+        '["2025-01-01", "1"], ["2024-02-29", "2"], ["2024-12-31", "9"]'),
+        '2024-02-29=2/1/1 2024-12-31=9/1/1 2025-01-01=1/1/1');
+      CheckTotals('years are in time order', TotalsRequest('year', 'count',
+        '["2025"], ["2025"], ["1999"]'), '1999=1/1/0 2025=2/2/0');
+      // Examples: the first three different ones, each at most 40 characters.
+      if RunTotals(TotalsRequest('value', 'sum', '["x", "1"], ["x", "a"],' +
+        ' ["x", "a"], ["", "z"], ["x", "' + DupeString('é', 60) +
+        '"], ["x", "1,5"], ["x", "d"]')) then
+        Check((Item.Objects['info'].Get('not_number_count', 0) = 5) and
+          (Item.Objects['info'].Arrays['not_number_examples'].AsJSON = '["a", "' +
+          DupeString('é', 40) + '", "1,5"]'), 'table-totals: examples of other' +
+          ' texts: ' + Item.AsJSON);
+      // Beyond the largest number of a table.
+      Files := OutputFileNames(Server.Store, csKind);
+      JobId := Server.Submit(csPath, TotalsRequest('value', 'sum',
+        '["x", "1e30"], ["x", "1e30"]'));
+      IsRight := Server.WaitJob(JobId, 'failed', 5000);
+      Answer := Server.JobObject.Get('error', '');
+      Check(IsRight and (Pos('The sum of "Amount" for "x" is beyond 1e30',
+        Answer) = 1) and (OutputFileNames(Server.Store, csKind) = Files),
+        'table-totals: a sum that is too large fails: ' + Answer);
+      CheckTotals('the average of these numbers is not too large', TotalsRequest(
+        'value', 'average', '["x", "1e30"], ["x", "1e30"]'), 'x=1' +
+        StringOfChar('0', 30) + '.00/2/2');
+      CheckManyRows(1);
+      CheckManyRows(csWebUITableTotalsMaxRows);
+
+      // Stop and the limit of one job.
+      Files := OutputFileNames(Server.Store, csKind);
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csPath, TotalsRequest('value', 'count', '["x"]' +
+        DupeString(',["x"]', 19999)));
+      for PollCount := 1 to 200 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Row 2,000 of 20,000', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check((Pos('Row 2,000 of 20,000', Answer) > 0) and (Pos(
+        '"step_count" : 20000', Answer) > 0), 'table-totals: the job reports its' +
+        ' rows: ' + Answer);
+      CheckRefusal(Good, '429 totals_jobs_busy', 'another table');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'table-totals: Stop leaves no file: ' + Answer);
+    finally
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // Find Unusual Rows end to end.
   procedure UnusualRowsChecks(const ClientDir: string);
   const
@@ -36819,6 +37083,7 @@ begin
     if (ClientDir <> '') and IsAsked('similar-photos') then SimilarPhotosChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('search-texts') then SearchTextsChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('animated-gif') then AnimatedGIFChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('table-totals') then TableTotalsChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

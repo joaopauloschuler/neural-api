@@ -38,6 +38,7 @@ them too. The request checks every route passes are in
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Group Rows](#group-rows)
 - [Find Unusual Rows](#find-unusual-rows)
+- [Totals of a Table](#totals-of-a-table)
 - [Find Similar Photos](#find-similar-photos)
 - [Search by Meaning](#search-by-meaning)
 - [Make an Animated GIF](#make-an-animated-gif)
@@ -226,7 +227,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `similar_photos`, `text_search`, `animated_gif`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `animated_gif`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -1000,7 +1001,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `similar_photos`, `animated_gif`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
 `checkpoint`.
 
 ```json
@@ -3918,6 +3919,76 @@ When cells of a row contradict each other, each of them can stand out: a wrong t
 ### `GET /api/unusual-rows`
 
 `{"now_ms", "limits": {"min_rows": 20, "max_rows": 20000, "min_columns": 1, "max_columns": 50, "max_cells": 500000, "max_cell_chars": 1000, "max_name_chars": 200, "max_inputs": 500, "max_body_bytes": 16777216}}`
+
+## Totals of a Table
+
+Counts the rows of a table, or adds up or averages a column, for each value, day, month or year of another column. It
+needs no model from the Models screen.
+
+### `POST /api/table-totals`
+
+```json
+{"name": "sales.csv", "decimal": ",", "by": "month", "measure": "sum",
+ "group_column": "Date", "value_column": "Amount",
+ "rows": [["2025-03", "12,5"], ["2025-03", "n/a"], ["2025-01", "7"]]}
+```
+
+| Field | Holds |
+| --- | --- |
+| `name`, `decimal` | As in [Predict a Column](#post-apipredict-column) |
+| `by` | `value`: one group for each different text, upper and lower case kept apart. `day`, `month` or `year`: one for each period |
+| `measure` | `count` (of the rows), `sum` or `average` |
+| `group_column`, `value_column` | The names of the two columns, 1 to 200 characters. Leave out `value_column` for a `count` |
+| `rows` | One or two texts per row, in the order of these columns. The spaces around them are dropped |
+
+Send a period as `YYYY-MM-DD`, `YYYY-MM` or `YYYY`, as `by` says. The server reads no other form of a date.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `table_totals` titled "Totals · sales.csv", or "Totals · 340 rows"
+without a `name`.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid`, `decimal_invalid` | as in Predict a Column |
+| 400 | `by_invalid`, `measure_invalid` | not one of the values above |
+| 400 | `column_invalid` | a missing or unusable name, two equal names, or a `value_column` with `count` |
+| 400 | `rows_invalid` | not 1 to 100,000 rows; a row without exactly one text per column; a cell above 1,000 characters |
+| 400 | `period_invalid` | a filled group cell is no period of the calendar in the form of `by`; the sentence names the row |
+| 400 | `no_groups` | every group cell is empty |
+| 400 | `no_numbers` | a sum or an average, and no row with a group has a number |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `totals_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other tables are being sent |
+
+The job reports "Row 2,000 of 20,000" in `detail`, `step` and `step_count`, for every thousandth row. Stop keeps nothing. It
+fails when a sum is beyond ±1e30, the largest number of a table. A finished job has its [output](#outputs) in
+`result.output`. Its main file is `<id>.table.json`:
+
+```json
+{"version": 1, "decimal": ",", "by": "month", "measure": "sum", "group_column": "Date", "value_column": "Amount",
+ "rows": [{"group": "2025-01", "value": "7,0", "rows": 1, "numbers": 1}, {"group": "2025-03", "value": "12,5", "rows": 2, "numbers": 1}]}
+```
+
+| Field | Holds |
+| --- | --- |
+| `value_column` | `null` for a `count` |
+| `rows` | One entry per group. Periods are in time order, and one without rows has no entry. Values have the largest result first, equal results in text order and empty ones last |
+| `rows[].value` | The result with the mark of `decimal`: a sum with the most decimals of a number of the table, an average with two more, both at most 15. "" for a group without a number |
+| `rows[].rows`, `rows[].numbers` | The rows of the group; those of them with a number, 0 for a `count` |
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `by`, `measure`, `group_column`, `value_column`, `source` (`{"kind": "upload", "name"}`) |
+| `info.row_count`, `info.group_count` | All rows; the groups |
+| `info.no_group_count` | The rows without a group cell. They are left out, also of the next counts |
+| `info.empty_count`, `info.not_number_count` | The empty value cells; those with another text than a number. Both are 0 for a `count` |
+| `info.not_number_examples` | Up to three different such texts, each cut to 40 characters |
+| `info.preview` | "Sum of Amount by month" |
+
+### `GET /api/table-totals`
+
+`{"now_ms", "limits": {"max_source_columns": 50, "max_source_rows": 100000, "max_text_chars": 1000, "max_name_chars": 200, "max_body_bytes": 16777216}}`
+
+`max_source_columns` is for the file that the client reads; a request has at most two columns.
 
 ## Find Similar Photos
 
