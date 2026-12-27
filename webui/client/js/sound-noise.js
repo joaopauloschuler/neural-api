@@ -20,8 +20,6 @@
   var beforeRadio = byId('sound-noise-side-before');
   var afterRadio = byId('sound-noise-side-after');
   var playError = byId('sound-noise-play-error');
-  var nextError = byId('sound-noise-next-error');
-  var fetchResult = webui.fileChoice.createResultFetch();
   var taskScreen = null;
   var sentSound = null;           // {item, audio, jobId}: the chosen sound of the last request, as it was sent
   var original = null;            // {item, audio, outputIds}: the sound before, and the results made from it in this page
@@ -147,7 +145,7 @@
   function setShown(output) {
     setPlayWanted(false);
     webui.setAlertText(playError, '');
-    webui.setAlertText(nextError, '');
+    nextSteps.clearError();
     afterRadio.checked = true;
     shown = output && {
       output: output,
@@ -175,37 +173,13 @@
 
   // ------------------------------------------------------------ next steps
 
-  // open(file) for the WAV file of the shown result; target names the screen it is for.
-  function openResultIn(target, open) {
-    var output = taskScreen.currentOutput();
-    if (output) {
-      fetchResult({
-        url: output.url,
-        name: fileName(output),
-        target: target,
-        player: { pause: pauseResult },
-        errorLine: nextError,
-        failureText: 'The sound could not be read. Try again.',
-        open: open
-      });
-    }
-  }
-
-  byId('sound-noise-transcribe').addEventListener('click', function () {
-    openResultIn('transcribe', function (file) {
-      var target = webui.fileTargets.transcribe;
-      var busyText = target.busyText();
-      webui.setAlertText(nextError, busyText && 'Transcribe is busy. ' + busyText);
-      if (!busyText) {
-        webui.openScreen('transcribe', function () {
-          target.choose(file);
-        });
-      }
-    });
-  });
-
-  byId('sound-noise-set-loudness').addEventListener('click', function () {
-    openResultIn('sound-loudness', webui.soundLoudnessScreen.openFile);
+  var nextSteps = webui.createSoundNextSteps({
+    prefix: SCREEN_NAME,
+    currentOutput: function () {
+      return taskScreen.currentOutput();
+    },
+    fileName: fileName,
+    player: { pause: pauseResult }
   });
 
   // ------------------------------------------------------------ results

@@ -2248,13 +2248,15 @@ The result player and the player of the chosen file pause each other, and leavin
 `client/js/sound-cut.js` ([`DESIGN.md`](../DESIGN.md) "Cut a Sound") is the screen `#sound-cut`, on the shared task screen
 (`task` null, output `kind` `sound_cut`, [`POST /api/sound-cut`](API.md#post-apisound-cut), `hasMp3`) with a
 [sound choice](#sound-choice-clientjssound-choicejs) and a [sound part](#sound-part-clientjssound-partjs).
-`fileTargets['sound-cut']` takes a file from Home.
+`fileTargets['sound-cut']` takes a file from Home. `webui.soundCutScreen.openFile(file)` works as the one of
+[Set the loudness](#set-the-loudness); `secondsMax` tells the other screens the longest sound Cut a Sound takes.
 
 - `chosenCut(item)` turns the form into the pieces to join, in whole frames, or a reason why not. `cutWav` (the choice's
   `makeWav`) joins and fades them at the start of the upload, so the chosen sound can be cut again.
 - The form is locked during the upload, so `requestBody` and `cutWav` see the same cut.
 - `secondsMax` is 1,800 and `estimateFactor` 1.5, because the decoded sound stays in memory: 30 minutes of stereo at 48 kHz
   take about 690 MB.
+- The buttons to the next screens are those of `webui.createSoundNextSteps` ([sound choice](#sound-choice-clientjssound-choicejs)).
 - The saved form holds keep or remove; the file, From and To are lost at a reload.
 
 ## Reduce Background Noise
@@ -2269,8 +2271,7 @@ task screen (`task` null, output `kind` `sound_noise`, [`POST /api/sound-noise`]
 - Before is the decoded sound of the choice, or of the WAV as sent when it was turned down (`level_db`), so that both sides are
   equally loud. `original` keeps it in memory for the results made from the last file, so its strengths can be compared,
   until the last of them is deleted.
-- "Transcribe…" and "Set the loudness…" read the WAV with `webui.fileChoice.createResultFetch` and use
-  `fileTargets.transcribe` and `webui.soundLoudnessScreen.openFile`.
+- "Transcribe…" and "Set the loudness…" are wired by `webui.createSoundNextSteps` ([sound choice](#sound-choice-clientjssound-choicejs)).
 - The saved form holds the strength; the file and Before are lost at a reload.
 
 ## Put Music behind a Voice
@@ -2941,6 +2942,15 @@ the whole screen), `waitingButtons` (the other one's Choose buttons), `isAccepti
 Optional, for Cut a Sound: `secondsMax` (default 600), `estimateFactor` (default 3: an estimated length refuses a file only from
 this many times `secondsMax` on) and `makeWav(item)`. With `makeWav`, choosing a file writes no WAV;
 `sourceBody()` calls `makeWav` for the WAV to send, and the screen uses `sourceBody()` in place of `requestBody()`.
+
+The script puts "Cut this sound…" (`<prefix>-cut-first`) after the button "Choose another sound file". It shows while the chosen
+sound is only too long: over `secondsMax` and at most `webui.soundCutScreen.secondsMax`, so never on Cut a Sound itself.
+
+`webui.createSoundNextSteps({prefix, currentOutput(), fileName(output), player})` wires those of the buttons `<prefix>-transcribe`,
+`-reduce-noise` and `-set-loudness` that the page has. A press reads the WAV of `currentOutput()` with
+`webui.fileChoice.createResultFetch`, pauses `player` and opens the other screen with it, through `webui.fileTargets` or
+`webui.soundLoudnessScreen.openFile`. `<prefix>-next-error` says why not; the screen calls the returned `clearError()` when it
+shows another result.
 
 `readSound` runs when the file is chosen. It refuses a file above 1 GB unread
 and one longer than `secondsMax` (10 minutes) by `headerFields`, before the decode. When the header

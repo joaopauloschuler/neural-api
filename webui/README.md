@@ -133,7 +133,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   change the sound. **Set the loudness…** writes the sound again as a WAV file at the loudness for streaming, podcasts
   or broadcast (−14, −16 or −23 LUFS), or as near as its highest peak allows; it can be saved as MP3 too.
 - **Cut a Sound**: keeps one part of a sound file of up to 30 minutes, or takes one part out and joins the rest without a
-  click. Type the times or take them from the player. The result, up to 10 minutes long, is saved as WAV or MP3. It needs no model.
+  click. Type the times or take them from the player. The result, up to 10 minutes long, is saved as WAV or MP3, or goes on to
+  Transcribe, Reduce Background Noise or Set the loudness. It needs no model.
 - **Reduce Background Noise**: makes steady noise in a recording of up to 10 minutes quieter, such as a fan, hiss or hum, in
   three strengths. It does not remove traffic, voices or echo. Right after it you can switch between before and after while the
   sound plays. Without a quiet pause parts of the recording itself may be removed too; the page warns of that. The result is

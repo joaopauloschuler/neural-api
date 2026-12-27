@@ -27,6 +27,7 @@
   var removeRadio = byId('sound-cut-action-remove');
   var resultPlayer = byId('sound-cut-result-player');
   var taskScreen = null;
+  var shownId = '';               // of the shown result
   var presetItem = null;          // the chosen sound that From and To were last set for
 
   var choice = webui.createSoundChoice({
@@ -70,6 +71,13 @@
       resultPlayer.pause();
     }
   });
+
+  // Opens the screen with a file that is too long for another screen.
+  function openFile(file) {
+    webui.openScreen(SCREEN_NAME, function () {
+      choice.takeFile(file);
+    });
+  }
 
   // ------------------------------------------------------------ the part
 
@@ -191,8 +199,21 @@
     return webui.taskScreen.savedBase(output, (name ? webui.taskScreen.baseName(name) : 'sound-' + output.id) + '-cut') + '.wav';
   }
 
+  var nextSteps = webui.createSoundNextSteps({
+    prefix: SCREEN_NAME,
+    currentOutput: function () {
+      return taskScreen.currentOutput();
+    },
+    fileName: fileName,
+    player: resultPlayer
+  });
+
   function renderResult(output) {
     var info = output.info;
+    if (shownId !== output.id) {
+      shownId = output.id;
+      nextSteps.clearError();
+    }
     webui.setTextIfChanged(byId('sound-cut-result-name'), resultName(output));
     webui.setTextIfChanged(byId('sound-cut-result-detail'), webui.taskScreen.namedDetail(output, outputSource(output).name,
       [cutText(output), webui.taskScreen.clipDuration(info.duration_seconds), info.channels === 1 ? 'mono' : 'stereo'].join(' · ')));
@@ -245,7 +266,7 @@
       var rate = item.audio.sampleRate;
       return choice.sourceBody().then(function (body) {
         return Object.assign(body, { action: values.action, from_seconds: cut.start / rate, to_seconds: cut.end / rate });
-      });
+      }).finally(choice.takeWaitingFile);
     },
     formFocus: choice.formFocus,
     hasMp3: true,
@@ -259,4 +280,6 @@
     renderItem: renderItem,
     resultName: resultName
   });
+
+  webui.soundCutScreen = { openFile: openFile, secondsMax: CHOSEN_SECONDS_MAX };
 })();

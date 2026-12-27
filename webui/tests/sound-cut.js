@@ -1,7 +1,7 @@
 /*
  * sound-cut.js -- checks the Cut a Sound screen in a browser: From and To with their refusals and the player position,
  * keep and remove with exact lengths and no click, long files, the form during an upload, WAV, MP3, Rename, Keep, reload,
- * Home, Results and a narrow window. Run:
+ * Home, Results, a narrow window, the way in from the other sound screens and the ways out of the result. Run:
  * node webui/tests/sound-cut.js http://127.0.0.1:PORT/ [FOLDER]  (a server of its own with a throwaway --data-dir;
  * FOLDER gets screenshots)
  */
@@ -244,6 +244,94 @@ const long = wavFile('long.wav', 660 * 8000, 8000, 1, (second) => 0.2 * Math.sin
     assert(await el('part').isHidden());
     console.log('Rename, Keep and reload: OK');
 
+    // "Cut this sound…" for a sound that is only too long for the screen it was chosen on.
+    const open = (hash) => page.goto(new URL(hash, process.argv[2]).href);
+    const tooLong = (name, minutes, channels) => wavFile(name, minutes * 60 * 8000 + 8000, 8000, channels, () => 0.1);
+    for (const prefix of ['sound-check', 'sound-loudness', 'sound-noise', 'sound-mix-voice', 'sound-mix-music']) {
+      const cutFirst = page.locator('#' + prefix + '-cut-first');
+      const reason = '#' + (prefix.startsWith('sound-mix') ? 'sound-mix' : prefix) + '-submit-reason';
+      const waitReason = (text) => page.waitForFunction(([selector, wanted]) =>
+        document.querySelector(selector).textContent.endsWith(wanted), [reason, text], { timeout: 30000 });
+      await open('#' + (prefix.startsWith('sound-mix') ? 'sound-mix' : prefix));
+      if (prefix === 'sound-mix-music') {
+        await page.locator('#sound-mix-voice-file').setInputFiles(talk);
+      }
+      const file = page.locator('#' + prefix + '-file');
+      await file.setInputFiles(talk);
+      await page.waitForFunction((id) => /^\d/.test(document.getElementById(id).textContent), prefix + '-choice-size');
+      assert(await cutFirst.isHidden());
+      await file.setInputFiles(tooLong('hour.wav', 30, 1));
+      await waitReason('This sound is 30:01 long; at most 10:00 can be read here. Choose a shorter sound.');
+      assert(await cutFirst.isHidden());
+      const name = prefix + '.wav';
+      await file.setInputFiles(Object.assign({}, long, { name: name }));
+      await waitReason('This sound is 11:00 long; at most 10:00 can be read here. Choose a shorter sound, or cut this one first.');
+      if (prefix === 'sound-check' || prefix === 'sound-mix-music') {
+        await screenshot('way-in-' + prefix + '.png');
+      }
+      await page.locator('#' + prefix + '-choose-other').focus();
+      await page.keyboard.press('Tab');
+      assert.strictEqual(await page.evaluate(() => document.activeElement.id), prefix + '-cut-first');
+      await page.keyboard.press('Enter');
+      await page.locator('#screen-sound-cut').waitFor();
+      await waitText('choice-name', name);
+      await el('part').waitFor();
+      assert.strictEqual(await el('part-end').inputValue(), '10:00');
+    }
+    assert(await el('cut-first').isHidden());
+    // The same file again keeps the marked part.
+    await el('part-start').fill('5:00');
+    await page.goBack();
+    await page.locator('#sound-mix-music-cut-first').click();
+    await page.locator('#screen-sound-cut').waitFor();
+    assert.strictEqual(await el('part-start').inputValue(), '5:00');
+
+    // A file that comes while Cut a Sound sends another one is taken after that.
+    await page.goBack();
+    await page.locator('#sound-mix-music-file').setInputFiles(Object.assign({}, long, { name: 'waiting.wav' }));
+    await page.locator('#sound-mix-music-cut-first').waitFor();
+    await page.goForward();
+    let sendWaiting = null;
+    await page.route('**/api/uploads/audio', (route) => {
+      sendWaiting = () => route.continue();
+    });
+    await setPart('keep', '10:00', '');
+    await el('submit').click();
+    while (!sendWaiting) {
+      await page.waitForTimeout(50);
+    }
+    await page.goBack();
+    await page.locator('#sound-mix-music-cut-first').click();
+    await page.locator('#screen-sound-cut').waitFor();
+    assert.strictEqual(await textOf('choice-name'), 'sound-mix-music.wav');
+    sendWaiting();
+    await waitText('choice-name', 'waiting.wav');
+    await page.unroute('**/api/uploads/audio');
+    await waitText('result-name', 'sound-mix-music.wav');
+    await el('part').waitFor();
+    console.log('ways in: OK');
+
+    // The result goes on to the other screens; a busy one says why.
+    await page.evaluate(() => {
+      window.realBusyText = webui.fileTargets['sound-noise'].busyText;
+      webui.fileTargets['sound-noise'].busyText = () => 'Wait until the sound has been sent.';
+    });
+    await el('reduce-noise').click();
+    await waitText('next-error', 'Reduce Background Noise is busy. Wait until the sound has been sent.');
+    await screenshot('ways-out.png');
+    await page.evaluate(() => {
+      webui.fileTargets['sound-noise'].busyText = window.realBusyText;
+    });
+    for (const [button, screen] of [['reduce-noise', 'sound-noise'], ['transcribe', 'transcribe'], ['set-loudness', 'sound-loudness']]) {
+      await el(button).click();
+      await page.locator('#screen-' + screen).waitFor();
+      await page.waitForFunction((id) => document.getElementById(id).textContent === 'sound-mix-music-cut.wav', screen + '-choice-name');
+      await page.goBack();
+      await page.locator('#screen-sound-cut').waitFor();
+      assert.strictEqual(await textOf('next-error'), '');
+    }
+    console.log('ways out: OK');
+
     // Narrow: no sideways scrolling.
     await page.setViewportSize({ width: 400, height: 900 });
     await choose(talk);
@@ -260,7 +348,7 @@ const long = wavFile('long.wav', 660 * 8000, 8000, 1, (second) => 0.2 * Math.sin
     await waitText('result-name', 'Last minute');
     await el('delete').click();
     await page.locator('#confirm-dialog-accept').click();
-    await page.waitForFunction(() => document.querySelectorAll('#sound-cut-list > li').length === 4);
+    await page.waitForFunction(() => document.querySelectorAll('#sound-cut-list > li').length === 5);
     console.log('400 px, Results and delete: OK');
 
     assert.deepStrictEqual(pageErrors, []);

@@ -1848,8 +1848,8 @@ list are those of the other task screens.
 | Element | Shows / sends |
 | --- | --- |
 | `#sound-check-note` | "Measures how loud a sound is and shows its picture. No model is needed, and the sound is not changed." |
-| `#sound-check-drop` | The file choice: "Drop a sound file here, up to 10 minutes long."; with a file its name, its length, the player `#sound-check-player` (Play or Pause, position), "Choose another sound file" and, once the sound can go, `#sound-check-set-loudness` "Set the loudness…", which opens [Set the loudness](#set-the-loudness-screen-sound-loudness) with the same file |
-| `#sound-check-submit`, `#sound-check-submit-reason` | "Check"; reasons: "Choose a sound file first.", "Wait until the sound has been read.", or why the file cannot go: "This sound is 11:00 long; at most 10:00 can be read here. Choose a shorter sound, or cut this one first." ("about 2:00:01 long" for an estimate), "This sound has 6 channels; only one or two can be read here. Choose another file.", the sentences of Transcribe for a file the browser cannot read and for one without sound. Nothing is sent before Check |
+| `#sound-check-drop` | The file choice: "Drop a sound file here, up to 10 minutes long."; with a file its name, its length, the player `#sound-check-player` (Play or Pause, position), "Choose another sound file" and, once the sound can go, `#sound-check-set-loudness` "Set the loudness…", which opens [Set the loudness](#set-the-loudness-screen-sound-loudness) with the same file. With a sound of over 10 and at most 30 minutes, `#sound-check-cut-first` "Cut this sound…" stands beside "Choose another sound file" and opens [Cut a Sound](#cut-a-sound-screen-sound-cut) with it |
+| `#sound-check-submit`, `#sound-check-submit-reason` | "Check"; reasons: "Choose a sound file first.", "Wait until the sound has been read.", or why the file cannot go: "This sound is 11:00 long; at most 10:00 can be read here. Choose a shorter sound, or cut this one first." (over 30 minutes only "Choose a shorter sound."; "about 2:00:01 long" for an estimate), "This sound has 6 channels; only one or two can be read here. Choose another file.", the sentences of Transcribe for a file the browser cannot read and for one without sound. Nothing is sent before Check |
 | `#sound-check-progress-text` | "Reading the sound", "Measuring the sound" |
 | `#sound-check-error` | "The sound was not checked." and the server's sentence, for a silent file "This sound is silent, so there is nothing to measure. Choose another file." |
 | `#sound-check-result-detail` | "3:12 · stereo" or "3:12 · mono, measured as played on both speakers" |
@@ -1861,7 +1861,7 @@ list are those of the other task screens.
 ## Set the loudness (`#screen-sound-loudness`)
 
 Writes one sound file again at a chosen loudness, without a model. The server part is `POST /api/sound-loudness`
-([`docs/API.md`](docs/API.md#sound-loudness)). It is opened with "Set the loudness…" on Check a Sound and Reduce Background Noise, from
+([`docs/API.md`](docs/API.md#sound-loudness)). It is opened with "Set the loudness…" on Check a Sound, Cut a Sound and Reduce Background Noise, from
 Activity and Results, has no navigation link or Home tile, and "Check" stays the current link. Progress, error,
 Rename, Keep and the list are those of the other task screens.
 
@@ -1883,8 +1883,9 @@ Rename, Keep and the list are those of the other task screens.
 
 Keeps one part of a sound file, or takes one part out and joins the rest, without a model. The page cuts the sound; the
 server part is `POST /api/sound-cut` ([`docs/API.md`](docs/API.md#sound-cut)). Navigation link "Cut sound" after "Check"; Home
-tile `#home-tile-sound-cut` ("Keep one part of a sound file, or take one part out. No download needed."). Progress, error,
-Rename, Keep and the list are those of the other task screens.
+tile `#home-tile-sound-cut` ("Keep one part of a sound file, or take one part out. No download needed."). "Cut this sound…"
+on the other sound screens opens it with a sound that is too long there. Progress, error, Rename, Keep and the list are those of
+the other task screens.
 
 | Element | Shows / sends |
 | --- | --- |
@@ -1898,6 +1899,7 @@ Rename, Keep and the list are those of the other task screens.
 | `#sound-cut-result-detail` | "Kept 0:10–1:10 · 1:00 · stereo" or "Removed 0:10–0:20 · 2:50 · mono" |
 | `#sound-cut-result-player` | Plays the result; a new result does not play by itself. It and the player of the chosen file pause each other |
 | `#sound-cut-download`, `-save-mp3`, `-delete` | "Save WAV" ("talk-cut.wav"; takes the focus after a result), "Save as MP3" as in Speak, "Delete" |
+| `#sound-cut-transcribe`, `-reduce-noise`, `-set-loudness`, `-next-error` | "Transcribe…", "Reduce Background Noise…" and "Set the loudness…" open that screen with the result as its file; the messages of Reduce Background Noise |
 | `#sound-cut-list` | "Recent sounds": Play, name, "Kept 0:10–1:10", length |
 
 The new edges fade over 5 ms, so they do not click; the original start and end stay as they are. A result above full scale is

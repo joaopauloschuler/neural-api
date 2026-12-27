@@ -2,6 +2,7 @@
  * sound-choice.js -- the sound file of Check a Sound, Set the loudness, Cut a Sound and Reduce Background Noise, and both of
  * Put Music behind a Voice: a file choice (file-choice.js) with a player (sound-player.js). The file is decoded at its own rate
  * and written as a 16-bit WAV (sound-file.js) when it is chosen, by Cut a Sound when it is sent, with POST /api/uploads/audio.
+ * Also the buttons that open a sound result in Transcribe, Reduce Background Noise and Set the loudness.
  * See docs/CLIENT.md "Sound choice".
  */
 (function () {
@@ -61,6 +62,11 @@
     return (sound.isEstimated ? 'about ' : '') + lengthText(sound.seconds);
   }
 
+  // Whether the sound is only too long here, and Cut a Sound can take it. A channelCount of 0 is not known yet.
+  function isForCutting(sound, secondsMax) {
+    return sound.seconds > secondsMax && sound.seconds <= webui.soundCutScreen.secondsMax && sound.channelCount <= CHANNELS_MAX;
+  }
+
   // Why a sound of these fields cannot be sent, or ''.
   function soundProblem(sound, secondsMax) {
     if (sound.isFileTooLarge) {
@@ -69,7 +75,7 @@
     }
     if (sound.seconds > secondsMax) {
       return 'This sound is ' + soundLengthText(sound) + ' long; at most ' + lengthText(secondsMax) +
-        ' can be read here. Choose a shorter sound, or cut this one first.';
+        ' can be read here. Choose a shorter sound' + (isForCutting(sound, secondsMax) ? ', or cut this one first.' : '.');
     }
     if (sound.channelCount > CHANNELS_MAX) {
       return 'This sound has ' + sound.channelCount + ' channels; only one or two can be read here. Choose another file.';
@@ -90,6 +96,17 @@
     var waitingFile = null;       // came while the chosen sound was being sent
     var chooseButton = byId(prefix + '-choose');
     var chooseOtherButton = byId(prefix + '-choose-other');
+    var cutButton = document.createElement('button');
+    cutButton.type = 'button';
+    cutButton.className = 'text-button';
+    cutButton.id = prefix + '-cut-first';
+    cutButton.textContent = 'Cut this sound…';
+    cutButton.setAttribute('aria-describedby', prefix + '-choice-name');
+    cutButton.hidden = true;
+    chooseOtherButton.after(cutButton);
+    cutButton.addEventListener('click', function () {
+      webui.soundCutScreen.openFile(choice.chosen().file);
+    });
 
     // The decoded sound, before it is turned down for the copy to send; null while there is none.
     function chosenAudio() {
@@ -127,7 +144,8 @@
         return readSound(file, secondsMax, config.estimateFactor || ESTIMATE_FACTOR, Boolean(config.makeWav));
       },
       take: Object.assign,
-      renderChosen: function () {
+      renderChosen: function (item) {
+        cutButton.hidden = !item || !isForCutting(item, secondsMax);
         player.render();
       },
       forget: function (item) {
@@ -200,5 +218,60 @@
     });
   }
 
+  // The buttons "<prefix>-transcribe", "-reduce-noise" and "-set-loudness" (those the page has) open the shown result there.
+  // config: see docs/CLIENT.md "Sound choice". Returns {clearError()}, for another shown result.
+  function createSoundNextSteps(config) {
+    var fetchResult = webui.fileChoice.createResultFetch();
+    var errorLine = byId(config.prefix + '-next-error');
+
+    function wireButton(action, target, open) {
+      var button = byId(config.prefix + '-' + action);
+      if (!button) {
+        return;
+      }
+      button.addEventListener('click', function () {
+        var output = config.currentOutput();
+        if (output) {
+          fetchResult({
+            url: output.url,
+            name: config.fileName(output),
+            target: target,
+            player: config.player,
+            errorLine: errorLine,
+            failureText: 'The sound could not be read. Try again.',
+            open: open
+          });
+        }
+      });
+    }
+
+    // Opens a screen of webui.fileTargets with the file, or says why it cannot take one now.
+    function openTarget(target, title) {
+      return function (file) {
+        var fileTarget = webui.fileTargets[target];
+        var busyText = fileTarget.busyText();
+        webui.setAlertText(errorLine, busyText && title + ' is busy. ' + busyText);
+        if (!busyText) {
+          webui.openScreen(target, function () {
+            fileTarget.choose(file);
+          });
+        }
+      };
+    }
+
+    wireButton('transcribe', 'transcribe', openTarget('transcribe', 'Transcribe'));
+    wireButton('reduce-noise', 'sound-noise', openTarget('sound-noise', 'Reduce Background Noise'));
+    wireButton('set-loudness', 'sound-loudness', function (file) {
+      webui.soundLoudnessScreen.openFile(file);
+    });
+
+    return {
+      clearError: function () {
+        webui.setAlertText(errorLine, '');
+      }
+    };
+  }
+
   webui.createSoundChoice = createSoundChoice;
+  webui.createSoundNextSteps = createSoundNextSteps;
 })();

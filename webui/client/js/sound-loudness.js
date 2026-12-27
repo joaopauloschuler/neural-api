@@ -39,7 +39,7 @@
     }
   });
 
-  // Opens the screen with the file chosen on Check a Sound.
+  // Opens the screen with a sound file of another screen.
   function openFile(file) {
     webui.openScreen(SCREEN_NAME, function () {
       choice.takeFile(file);
