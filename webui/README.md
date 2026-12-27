@@ -473,7 +473,9 @@ limit includes the JSON wrapper and escaping around the score text.
   **own chords** before editing chords for one section. Otherwise changes
   to shared chords affect every section that uses them. If the chords you
   typed cannot be saved, the problem shows beside the saved ones: click the
-  chords to fix what you typed, or choose **Revert** to discard it.
+  chords to fix what you typed, or choose **Revert** to discard it. If Undo
+  removes the section, or the track of steps with a problem, Studio keeps what
+  you typed and shows it again when the section or track is back.
 - Choose **⧉** on a track to add a copy with all its settings below the
   last track.
 - In **Steps**, choose a symbol and drag to paint, or tap individual steps

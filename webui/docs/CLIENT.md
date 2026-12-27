@@ -1120,16 +1120,20 @@ ends or the painting stops; after that the server's score wins. Steps still
 being typed stay in the field, with the caret, when a save that ends redraws
 the Inspector; Enter or leaving the field saves them. Typed steps
 that do not read or that the server refuses stay in the field with the problem
-(`refusedSteps`) until the user fixes them or chooses **Revert**, or their
-track or section is gone. Steps typed in a track row are kept there too; the
+(`refusedSteps`) until the user fixes them or chooses **Revert**. Steps typed in a track row are kept there too; the
 row opens with them again, and Esc in the row discards them. The Inspector's
 field stays even when the track then rests in that section or holds chords.
 Chords that were not saved wait in `keptChords` (`strip.js`), per project and
 section or for the shared chords; the strip shows the problem and **Revert**,
-and the field opens with them again. They follow a section renamed in the
-section bar, also when Undo takes the name back. They are dropped with a
-removed section, or once the score has the same chords. While such steps or chords wait,
-`draftVersion` throws; Play uses the saved draft. Back to Library also
+and the field opens with them again. They are dropped once the score has the
+same chords. `placeKept` (`timeline.js`) moves the texts of both maps along with
+a section renamed in the section bar, also when Undo takes the name back. A
+text whose track or section is missing stays in its map as `isMissing`, and
+`drawScore` says so once. It shows again, with its problem and **Revert**, when
+the name returns. Opening another project clears both maps. While steps or
+chords that have a place wait, `draftVersion` throws; missing ones do not block
+it, but leaving the page still asks. While the score text is invalid, all
+of them count as having a place. Play uses the saved draft. Back to Library also
 calls `finishNote`, which requires the user to save or close an unfinished
 note. The server stores project data. The browser uses
 `webui.synth.studio.*` in `localStorage` for the hint, tabs, check display,

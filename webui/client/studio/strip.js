@@ -7,7 +7,7 @@
 import { api } from "./api.js";
 import { html } from "./dom.js";
 import { editText, isTextTyped, problemText } from "./text-edit.js";
-import { followSection, refuse } from "./timeline.js";
+import { firstPlaced, followSection, missingNotice, placeKept, refuse } from "./timeline.js";
 
 const TONICS = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 const MODES = ["major", "minor", "dorian", "phrygian", "lydian", "mixolydian"];
@@ -15,7 +15,7 @@ const MODES = ["major", "minor", "dorian", "phrygian", "lydian", "mixolydian"];
 let ctx = null;
 let shownSection = null; // the section whose chords the strip shows
 let editor = null;       // the open chords field, as editText returns it
-const keptChords = new Map(); // chordsKey → {text, problem, readSection}: typed chords not saved; readSection null: the shared ones
+const keptChords = new Map(); // chordsKey → typed chords not saved, as placeKept has them; readSection null: the shared ones
 
 export function initStrip(context) {
   ctx = context;
@@ -70,7 +70,6 @@ export function showFacts() {
   document.getElementById("f-time").textContent = outline ? outline.time : "–";
   document.getElementById("f-bars").textContent = outline ? `${outline.bars} · ${ctx.clock(outline.seconds)}` : "–";
   document.getElementById("song-summary").textContent = outline ? `${outline.key} · ${outline.tempo} BPM · ${outline.bars} bars` : "";
-  dropGoneChords();
   showChords(ctx.chordSection(), true);
   if (!outline) return;
   const [t, m] = outline.key.split(" ");
@@ -117,22 +116,24 @@ export function hasTypedChords() {
 
 // Why the draft lacks typed chords, as a sentence; "" when it lacks none.
 export function keptChordsMessage() {
-  const [kept] = keptChords.values();
+  placeKeptChords();
+  const kept = firstPlaced(keptChords);
   if (!kept) return "";
-  const name = kept.readSection?.().name;
-  return `The ${name ? `chords of ${name}` : "shared chords"} have a problem: fix or revert them first.`;
+  return `The ${kept.section ? `chords of ${kept.section}` : "shared chords"} have a problem: fix or revert them first.`;
 }
 
-// Forget typed chords whose project or section is gone, or that the score has: their save's reply was lost.
-// A section renamed in the section bar keeps its own.
-function dropGoneChords() {
-  for (const [key, kept] of [...keptChords]) {
-    const isInProject = key.startsWith(`${ctx.state.session.id}:`);
-    if (isInProject && !ctx.outline()) continue;
-    keptChords.delete(key);
-    const { name = null, refused } = isInProject ? kept.readSection?.() ?? {} : { refused: true };
-    const isSaved = !editor && kept.text === savedChords(name)?.trim(); // the open field settles its own text
-    if (!refused && !isSaved) keptChords.set(chordsKey(name), kept);
+// Says once that typed chords wait for their section to return; "" when there is nothing new to say.
+export function missingChordsNotice() {
+  placeKeptChords();
+  return missingNotice(keptChords, ({ section }) => `The chords typed for ${section} are kept. They show again when ${section} is back.`);
+}
+
+// Move typed chords to the place their section has now, and forget those the score has: their save's reply was lost.
+function placeKeptChords() {
+  placeKept(keptChords, ({ section }) => chordsKey(section));
+  if (editor) return; // the open field settles its own text
+  for (const [key, { text, section, isMissing }] of keptChords) {
+    if (!isMissing && text === savedChords(section)?.trim()) keptChords.delete(key);
   }
 }
 
@@ -152,6 +153,7 @@ function showHint(text, isError = false) {
 function showChords(section, force = false) {
   if (editor || (!force && section?.name === shownSection)) return;
   shownSection = section?.name ?? null;
+  placeKeptChords();
   const outline = ctx.outline();
   const label = document.getElementById("chords-label");
   const box = document.getElementById("chords");
@@ -231,7 +233,7 @@ function editChords() {
     saved: () => (key() ? savedChords(sectionName()) : null),
     kept: () => keptChords.get(key()) ?? null,
     keep: (text, problem) => {
-      keptChords.set(key(), { text, problem, readSection });
+      keptChords.set(key(), { text, problem, session: ctx.state.session.id, section: sectionName(), readSection });
       revert.hidden = false;
       ctx.status("The chords were not saved. Fix them or choose Revert.", "error");
     },

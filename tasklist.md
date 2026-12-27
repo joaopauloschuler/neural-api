@@ -2132,11 +2132,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio: a save reply that redraws the controls closes an open
       select list, and empties a text field being typed in (accent, a slider's
       number), except the steps, chords, name, bars, tempo and seed fields.
-- [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
-      or section drops its refused steps without a question
-      (`webui/client/studio/inspector.js`).
-- [ ] Synth Studio, chords: chords typed after a section rename are dropped when
-      Undo takes back that rename (`webui/client/studio/strip.js`).
 - [ ] Synth Studio: the refusal of Save says kept chords or steps "have a
       problem" also when only the contact with the server was lost.
 - [ ] Synth Studio, listening notes: after a lost reply, closing the editor says
@@ -2188,9 +2183,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       check them first.
 - [ ] Video choice (`dropUpload`, `webui/client/js/video-choice.js`): another video chosen while the start request waits for
       its answer deletes the upload that this request names. Read in the code.
-- [ ] Synth Studio: Undo of an added track deletes the steps typed for it that were not saved, without a question
-      (`dropGoneSteps`, `webui/client/studio/inspector.js`); chords typed after a section rename go the same way
-      (`dropGoneChords`, `webui/client/studio/strip.js`; read in the code). Keep such text until the project closes.
 - [ ] Correct text (`webui/client/js/transcript-edit.js`): after "Keep editing", a save that ends before the question has
       faded out leaves the dialog open, although the text is saved.
 - [ ] `POST /api/translate/<id>/text` (`uwebuitranslate.pas`) accepts invalid UTF-8 in a typed text.

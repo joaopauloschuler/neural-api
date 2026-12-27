@@ -4,11 +4,11 @@
 import { api, onConnection } from "./api.js";
 import { fetchEnergy, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
 import { initLibrary } from "./library.js";
-import { hasTypedSteps, initInspector, refusedStepsMessage, showInspector, tickInspector } from "./inspector.js";
+import { hasTypedSteps, initInspector, missingStepsNotice, refusedStepsMessage, showInspector, tickInspector } from "./inspector.js";
 import { flushScoreText, initYamlEditor, retryScoreText, showScoreText } from "./json_edit.js";
 import { finishNote, hasUnsavedWords, initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
 import { Player } from "./player.js";
-import { hasTypedChords, initStrip, keptChordsMessage, showFacts, tickChords } from "./strip.js";
+import { hasTypedChords, initStrip, keptChordsMessage, missingChordsNotice, showFacts, tickChords } from "./strip.js";
 import { initTimeline, refuse, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
 import { hasTypedRowSteps, initTracks, mutedTracks, showMuted, showTrackSelection, showTracks, tickMeters } from "./tracks.js";
 import { initVariations, restoreVariations, showVariationsButton } from "./variations.js";
@@ -113,6 +113,8 @@ function drawScore() {
   showTracks();
   showInspector();
   showNotes();
+  const notice = [missingStepsNotice(), missingChordsNotice()].filter(Boolean).join(" ");
+  if (notice) status(notice);
 }
 
 // ----- redraws that wait ------------------------------------------------------------------

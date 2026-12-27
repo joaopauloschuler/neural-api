@@ -8,7 +8,7 @@
 
 import { cellKind, gridHtml, readSteps, replaceCell, resample, writeBars } from "./stepgrid.js";
 import { html } from "./dom.js";
-import { refuse, revealSection } from "./timeline.js";
+import { firstPlaced, followSection, missingNotice, placeKept, refuse, revealSection } from "./timeline.js";
 
 let ctx = null;
 const ui = {
@@ -21,7 +21,7 @@ const ui = {
   change: null,       // a previewed instrument change {instrument, notes, ok}
 };
 const workingSteps = new Map();  // stepsKey → {text, waiting, sending, isRetyped}: edited steps until their saves end; isRetyped: refusedSteps is newer
-const refusedSteps = new Map();  // stepsKey → {text, problem, trackName, section}: typed steps not saved, `problem` the {ok: false} answer
+const refusedSteps = new Map();  // stepsKey → typed steps not saved, as placeKept has them, with their trackName
 let isDrawing = false;      // showInspector is replacing the controls: the browser reports focusout for them
 const sliders = new Map();  // slider id → {field, commit(value, track), reset()}; `track` as the score has it now
 const KINDS = [["drum", "drums and noises"], ["note", "notes"], ["pad", "pads"]];
@@ -178,7 +178,7 @@ export function showInspector() {
   const changed = $("inspector-track").textContent !== heading;
   if (changed) $("inspector-track").textContent = heading;
   sliders.clear();
-  dropGoneSteps();
+  placeRefusedSteps();
   if (!t) {
     replaceControls(box, html`<p class="empty-text">Select a track to see its instrument and settings.</p>`);
     return;
@@ -407,18 +407,21 @@ export function hasTypedSteps() {
 
 // Why the draft lacks typed steps, as a sentence; "" when it lacks none.
 export function refusedStepsMessage() {
-  const [refused] = refusedSteps.values();
+  placeRefusedSteps();
+  const refused = firstPlaced(refusedSteps);
   return refused ? `The steps of ${refused.trackName}${scopeWords(refused.section)} have a problem: fix or revert them first.` : "";
 }
 
-// Forget typed steps whose project, track or section is gone.
-function dropGoneSteps() {
-  const o = ctx.outline();
-  for (const [key, { trackName, section }] of refusedSteps) {
-    const isInProject = key.startsWith(`${ctx.state.session.id}:`);
-    const hasPlace = !o || (trackNamed(trackName) && (!section || o.sections.some((s) => s.name === section)));
-    if (!isInProject || !hasPlace) refusedSteps.delete(key);
-  }
+// Says once that typed steps wait for their track or section to return; "" when there is nothing new to say.
+export function missingStepsNotice() {
+  placeRefusedSteps();
+  return missingNotice(refusedSteps, ({ trackName, section }) =>
+    `The steps typed for ${trackName}${scopeWords(section)} are kept. They show again when ${trackNamed(trackName) ? section : trackName} is back.`);
+}
+
+// Move typed steps to the place their track and section have now.
+function placeRefusedSteps() {
+  placeKept(refusedSteps, ({ trackName, section }) => stepsKey({ name: trackName }, section), ({ trackName }) => trackNamed(trackName));
 }
 
 // Show the problem of the track's refused steps and Revert, or hide both.
@@ -1043,12 +1046,23 @@ function commitTypedSteps(t) {
   const { error } = readSteps(text);
   if (!error) return commitSteps(t, text, true);
   ui.steps = null;
-  keepRefusedSteps(t.name, ui.scope, stepsKey(t), text, refuse(error));
+  keepRefusedSteps(stepsPlace(t.name, ui.scope), text, refuse(error));
   showRefusedSteps(t);
 }
 
-function keepRefusedSteps(trackName, section, key, text, problem) {
-  refusedSteps.set(key, { text, problem, trackName, section });
+// The track and section of steps typed now; the section is followed through later renames.
+const stepsPlace = (trackName, section) => ({ session: ctx.state.session.id, trackName, section, readSection: section ? followSection(section) : null });
+
+// Keep the steps typed at `place`, instead of older ones there. Returns their key.
+function setRefusedSteps(place, text, problem) {
+  const section = place.readSection?.().name ?? place.section;
+  const key = stepsKey({ name: place.trackName }, section);
+  refusedSteps.set(key, { ...place, section, text, problem });
+  return key;
+}
+
+function keepRefusedSteps(place, text, problem) {
+  const key = setRefusedSteps(place, text, problem);
   const working = workingSteps.get(key);
   if (working && working.text !== text) working.isRetyped = true;
 }
@@ -1068,7 +1082,7 @@ export function isSavingSteps(name) {
 }
 
 export function keepRowSteps(name, text, problem) {
-  keepRefusedSteps(name, null, rowKey(name), text, problem);
+  keepRefusedSteps(stepsPlace(name, null), text, problem);
   ctx.whenReleased("inspector", showInspector);
 }
 
@@ -1086,6 +1100,7 @@ function revertSteps(t) {
 // Save steps after `delay` ms. A refusal keeps typed text in the field; other edits go back.
 function saveSteps(t, text, section, delay = 0, isTypedText = false) {
   const key = stepsKey(t, section);
+  const place = stepsPlace(t.name, section);
   const ops = [{ op: "set", path: `${base(t, section)}.steps`, value: text }];
   const label = `${t.name}${scopeWords(section)}: steps`;
   workingSteps.get(key).waiting = true;
@@ -1106,7 +1121,9 @@ function saveSteps(t, text, section, delay = 0, isTypedText = false) {
     } else {
       // steps typed during the save replace the text it sent, and are saved in their turn
       const isTypingNewer = ui.steps?.key === key && ui.steps.text !== text;
-      if (!isTypingNewer && isTypedText && !working.isRetyped && !r.stale) refusedSteps.set(key, { text, problem: r, trackName: t.name, section });
+      if (!isTypingNewer && isTypedText && !working.isRetyped && !r.stale && setRefusedSteps(place, text, r) !== key) {
+        ctx.whenReleased("inspector", showInspector); // the section was renamed meanwhile
+      }
       if (!working.waiting && !working.sending) {
         workingSteps.delete(key);
         if (isShown(key)) {

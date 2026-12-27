@@ -108,16 +108,15 @@ async function moveNow(call, words) {
     if (doc.stale || doc.score?.version === from) return;
     state.ab.on = false;
     state.variation = null;
-    ctx.show(doc, before);
-    ctx.status(`${words} · ${currentLabel()}`);
+    ctx.status(`${words} · ${currentLabel(doc.session)}`);
+    ctx.show(doc, before); // last: it can say that typed text is kept
   } catch (err) {
     ctx.status(err.message, "error");
   }
 }
 
-function currentLabel() {
-  const s = ctx.state.session;
-  return s?.versions.find((v) => v.number === s.current)?.label || "";
+function currentLabel(session) {
+  return session.versions.find((v) => v.number === session.current)?.label || "";
 }
 
 export const undo = () => move(() => api.undo(), "undo");

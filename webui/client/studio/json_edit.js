@@ -154,7 +154,6 @@ function keep(text, seq) {
       setState("Text not saved");
     } else {
       setState("");
-      ctx.status("");
     }
     return r;
   });

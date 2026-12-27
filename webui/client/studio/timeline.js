@@ -392,6 +392,42 @@ export function followSection(name) {
   };
 }
 
+// ----- typed text that was not saved ----------------------------------------------------------------
+// The steps and chords the server refused: a Map of {text, problem, session, section, readSection, isMissing, isTold}
+// by the key of their place. readSection, from followSection, is null for text of no section.
+
+// Key each text of `kept` by the place it has in the score now and forget those of another project. Text without
+// a place, or whose place has other text, waits as `isMissing` under a key that no place has: itself.
+export function placeKept(kept, keyOf, hasTrack = () => true) {
+  for (const [key, typed] of kept) if (typed.session !== ctx.state.session?.id) kept.delete(key);
+  const outline = ctx.outline();
+  if (!outline) return;
+  const placedFirst = [...kept.values()].sort((a, b) => Boolean(a.isMissing) - Boolean(b.isMissing));
+  kept.clear();
+  for (const typed of placedFirst) {
+    // a score without a list of sections has one that followSection does not find
+    const { name = typed.section } = typed.readSection?.() ?? {};
+    const hasPlace = (name === null || outline.sections.some((s) => s.name === name)) && hasTrack(typed);
+    if (hasPlace) typed.section = name;
+    const key = keyOf(typed);
+    typed.isMissing = !hasPlace || kept.has(key);
+    if (!typed.isMissing) typed.isTold = false;
+    kept.set(typed.isMissing ? typed : key, typed);
+  }
+}
+
+// The first text of `kept` that has a place; while the score text is invalid every one counts.
+export const firstPlaced = (kept) => [...kept.values()].find((typed) => !typed.isMissing || !ctx.outline());
+
+// `words(typed)` for each text of `kept` that went missing since the last call, as one text; "" for none.
+export function missingNotice(kept, words) {
+  const untold = [...kept.values()].filter((typed) => typed.isMissing && !typed.isTold);
+  for (const typed of untold) typed.isTold = true;
+  return untold.map(words).join(" ");
+}
+
+// ----- edits of a section ---------------------------------------------------------------------------
+
 // Edit the section named `clicked` where the score has it once the edits before this one are saved.
 // `build` gets {data, name, index} and returns {ops, label}, or the answer when nothing is to be sent.
 function commitSection(clicked, build, beforeShow) {
