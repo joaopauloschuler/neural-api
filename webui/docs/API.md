@@ -42,6 +42,7 @@ them too. The request checks every route passes are in
 - [Find Similar Photos](#find-similar-photos)
 - [Search by Meaning](#search-by-meaning)
 - [Make an Animated GIF](#make-an-animated-gif)
+- [Moving 3D Photo](#moving-3d-photo)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -228,7 +229,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `animated_gif`, `sound_check`, `sound_loudness`, `sound_mix` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `animated_gif`, `moving_photo`, `sound_check`, `sound_loudness`, `sound_mix` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -1002,7 +1003,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`), `moving_photo` (`POST /api/moving-photo`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
 `checkpoint`.
 
 ```json
@@ -4175,6 +4176,58 @@ of 640 x 960 pixels) gives about 30 MB in 6 s.
 `{"now_ms", "limits": {"min_pictures": 2, "max_pictures": 50, "max_side": 960, "widths": [240, 320, 480, 640], "min_frame_ms": 100, "max_frame_ms": 10000, "max_picture_bytes": 471040, "max_body_bytes": 33554432}}`
 
 `max_side` is the largest height; the largest width is the last of `widths`. Any smaller width is taken too.
+
+## Moving 3D Photo
+
+### `POST /api/moving-photo`
+
+Turns one picture into a short looping GIF in which near parts move more than far ones (`server/uwebuimovingphoto.pas`).
+It uses the models of the task `blur`. The source, the answer and the refusals are those of [`POST /api/blur`](#blur-background),
+with other fields:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // or "output", as POST /api/blur
+ "model": "<entry id>",                  // optional
+ "movement": "side",                     // optional: "side" or "circle"
+ "strength": 50,                         // optional, 1 to 100
+ "still": "middle",                      // optional: "near", "middle" or "far", what stays still
+ "side_max": 480}                        // optional: 320, 480 or 640
+```
+
+The longer side of the GIF is `side_max` pixels; a smaller picture keeps its size. At strength 100 the largest shift is
+5% of the shorter side. A crop of at most 10% keeps the border out of every frame. See-through parts lie over white.
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 400 | `movement_invalid`, `strength_invalid`, `still_invalid`, `side_max_invalid` | The field has another value |
+| 400 | `image_too_small` | A side is below 64 pixels; the upload is deleted |
+
+The job has the kind `moving_photo` and the title "Moving 3D Photo · <name>". After the phases of `POST /api/blur` for the
+model it adds `Making the frames` and reports "Frame 12 of 30" in `detail`; Stop works between frames and keeps nothing.
+A picture whose depth is the same everywhere fails with "This picture has no near and far parts, so nothing would move.
+Choose another picture."
+
+Output in `outputs/moving_photo/`: `<id>.gif`, 30 frames of 70 ms that repeat for ever; `<id>.poster.png` (`poster_url`), the
+picture at rest in the size of the GIF; `<id>.input.png` and `<id>.depth.png` as for `POST /api/blur`. `info` is `{"width",
+"height", "frame_count", "duration_seconds", "elapsed_seconds"}`. `settings` holds the four fields, with the default of a
+missing one, and `source`. The result is no source for the other picture routes.
+
+### `POST /api/moving-photo/adjust`
+
+Makes another GIF from the stored input and depth of a result, without a model.
+
+```jsonc
+{"id": "<id of a moving_photo output>", "movement": "circle", "strength": 80, "still": "near", "side_max": 640}
+```
+
+A missing field has its default, not the value of the first result. The answer and the new result are as for
+[`POST /api/blur/adjust`](#post-apibluradjust).
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 400 | `movement_invalid`, `strength_invalid`, `still_invalid`, `side_max_invalid` | As above |
+| 404 | `unknown_output` | No moving photo has this `id` |
+| 409 | `depth_missing` | "The depth of this result is missing. Use the original image again." |
 
 ## Datasets
 

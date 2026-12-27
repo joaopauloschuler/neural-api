@@ -46,7 +46,7 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthdsp, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuimovingphoto, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
   uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, uwebuianimatedgif, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
@@ -23225,6 +23225,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  const
+    // The pico net has patches of 2 pixels.
+    csPicoDepthPreprocessor = '{"do_normalize": true, "do_pad": false, "do_rescale":' +
+      ' true, "do_resize": true, "ensure_multiple_of": 2, "image_mean":' +
+      ' [0.485, 0.456, 0.406], "image_processor_type": "DPTImageProcessor",' +
+      ' "image_std": [0.229, 0.224, 0.225], "keep_aspect_ratio": true,' +
+      ' "resample": 3, "rescale_factor": 0.00392156862745098, "size":' +
+      ' {"height": 518, "width": 518}}';
+
   // BlurByDepth on made-up depths: no colour bleeds out of the sharp subject,
   // strength, flat depths, transparent pixels, the automatic focus.
   procedure BlurByDepthChecks();
@@ -23356,13 +23365,6 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
       csRevision + '", "files": ["config.json", "preprocessor_config.json",' +
       ' "model.safetensors"]}]}';
-    // The pico net has patches of 2 pixels.
-    csPreprocessor = '{"do_normalize": true, "do_pad": false, "do_rescale":' +
-      ' true, "do_resize": true, "ensure_multiple_of": 2, "image_mean":' +
-      ' [0.485, 0.456, 0.406], "image_processor_type": "DPTImageProcessor",' +
-      ' "image_std": [0.229, 0.224, 0.225], "keep_aspect_ratio": true,' +
-      ' "resample": 3, "rescale_factor": 0.00392156862745098, "size":' +
-      ' {"height": 518, "width": 518}}';
   var
     DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
     Entry: TWebUICheckpointEntry;
@@ -23380,7 +23382,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       WriteTextFile(HubLocalPath(Repo, csWebUIDepthConfigFile, csRevision),
         FileBytes(FixturesDir + 'tiny_depth_anything_v2_config.json'));
       WriteTextFile(HubLocalPath(Repo, csWebUIDepthPreprocessorFile,
-        csRevision), csPreprocessor);
+        csRevision), csPicoDepthPreprocessor);
       CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
         csWebUIDepthWeightsFile, csRevision));
     end;
@@ -37022,11 +37024,79 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   end;
 
   // Make an Animated GIF end to end.
+  // The frames of a GIF as "<delay><colour>" per frame, the colour r, g, b or
+  // w of the mean; what is wrong with the file otherwise.
+  function GIFFramesOf(const GIF: string; IsRepeated: boolean): string;
+  const
+    csHeaderBytes = 6 + 7 + 768;             // with the palette
+    csLoopBlock = #$21#$FF#$0B'NETSCAPE2.0'#3#1#0#0#0;
+  var
+    BytePos, FrameStart, DelayCs, X, Y: integer;
+    Stream: TMemoryStream;
+    Image: TFPMemoryImage;
+    Reader: TFPReaderGif;
+    Sums: array[0..2] of int64;
+    Frame: string;
+
+    function IsHigh(Channel: integer): boolean;
+    begin
+      Result := Sums[Channel] > int64(Image.Width) * Image.Height * 128;
+    end;
+
+  begin
+    Result := '';
+    if Copy(GIF, 1, 6) <> 'GIF89a' then Exit('no GIF');
+    BytePos := csHeaderBytes + 1;
+    if (Copy(GIF, BytePos, Length(csLoopBlock)) = csLoopBlock) <> IsRepeated then
+      Exit('the wrong loop block');
+    if IsRepeated then Inc(BytePos, Length(csLoopBlock));
+    while Copy(GIF, BytePos, 1) = #$21 do
+    begin
+      if Copy(GIF, BytePos, 3) <> #$21#$F9#4 then Exit(Result + ' extension');
+      DelayCs := Ord(GIF[BytePos + 4]) + 256 * Ord(GIF[BytePos + 5]);
+      Inc(BytePos, 8);
+      FrameStart := BytePos;
+      Inc(BytePos, 11);                    // the descriptor and the code size
+      while (BytePos <= Length(GIF)) and (GIF[BytePos] <> #0) do
+        Inc(BytePos, Ord(GIF[BytePos]) + 1);
+      Inc(BytePos);
+      // The reader takes only the first frame of a file.
+      Frame := Copy(GIF, 1, csHeaderBytes) + Copy(GIF, FrameStart, BytePos -
+        FrameStart) + #$3B;
+      Stream := TMemoryStream.Create;
+      Image := TFPMemoryImage.Create(1, 1);
+      Reader := TFPReaderGif.Create;
+      try
+        Stream.WriteBuffer(Frame[1], Length(Frame));
+        Stream.Position := 0;
+        Image.LoadFromStream(Stream, Reader);
+        FillChar(Sums, SizeOf(Sums), 0);
+        for Y := 0 to Image.Height - 1 do
+          for X := 0 to Image.Width - 1 do
+            with Image.Colors[X, Y] do
+            begin
+              Inc(Sums[0], Red shr 8);
+              Inc(Sums[1], Green shr 8);
+              Inc(Sums[2], Blue shr 8);
+            end;
+        Result := Result + IntToStr(DelayCs);
+        if IsHigh(0) and IsHigh(1) and IsHigh(2) then Result := Result + 'w'
+        else if IsHigh(0) then Result := Result + 'r'
+        else if IsHigh(1) then Result := Result + 'g'
+        else if IsHigh(2) then Result := Result + 'b'
+        else Result := Result + '?';
+      finally
+        Reader.Free;
+        Image.Free;
+        Stream.Free;
+      end;
+    end;
+    if Copy(GIF, BytePos, MaxInt) <> #$3B then Result := Result + ' trailer';
+  end;
+
   procedure AnimatedGIFChecks(const ClientDir: string);
   const
     csKind = csWebUIAnimatedGIFKind;
-    csHeaderBytes = 6 + 7 + 768;             // with the palette
-    csLoopBlock = #$21#$FF#$0B'NETSCAPE2.0'#3#1#0#0#0;
     // What replaces a part of a good request, the code and a part of the sentence.
     csRefusals: array[0..13, 0..3] of string = (
       ('"name"', '"title": "x", "name"', 'unknown_field', '"title" is not a field'),
@@ -37082,73 +37152,6 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           Quoted(Colours[Ord(Position) - Ord('0')]);
     end;
 
-    // The frames of a GIF as "<delay><colour>" per frame, the colour r, g, b or
-    // w of the mean; what is wrong with the file otherwise.
-    function FramesOf(const GIF: string; IsRepeated: boolean): string;
-    var
-      BytePos, FrameStart, DelayCs, X, Y: integer;
-      Stream: TMemoryStream;
-      Image: TFPMemoryImage;
-      Reader: TFPReaderGif;
-      Sums: array[0..2] of int64;
-      Frame: string;
-
-      function IsHigh(Channel: integer): boolean;
-      begin
-        Result := Sums[Channel] > int64(Image.Width) * Image.Height * 128;
-      end;
-
-    begin
-      Result := '';
-      if Copy(GIF, 1, 6) <> 'GIF89a' then Exit('no GIF');
-      BytePos := csHeaderBytes + 1;
-      if (Copy(GIF, BytePos, Length(csLoopBlock)) = csLoopBlock) <> IsRepeated then
-        Exit('the wrong loop block');
-      if IsRepeated then Inc(BytePos, Length(csLoopBlock));
-      while Copy(GIF, BytePos, 1) = #$21 do
-      begin
-        if Copy(GIF, BytePos, 3) <> #$21#$F9#4 then Exit(Result + ' extension');
-        DelayCs := Ord(GIF[BytePos + 4]) + 256 * Ord(GIF[BytePos + 5]);
-        Inc(BytePos, 8);
-        FrameStart := BytePos;
-        Inc(BytePos, 11);                    // the descriptor and the code size
-        while (BytePos <= Length(GIF)) and (GIF[BytePos] <> #0) do
-          Inc(BytePos, Ord(GIF[BytePos]) + 1);
-        Inc(BytePos);
-        // The reader takes only the first frame of a file.
-        Frame := Copy(GIF, 1, csHeaderBytes) + Copy(GIF, FrameStart, BytePos -
-          FrameStart) + #$3B;
-        Stream := TMemoryStream.Create;
-        Image := TFPMemoryImage.Create(1, 1);
-        Reader := TFPReaderGif.Create;
-        try
-          Stream.WriteBuffer(Frame[1], Length(Frame));
-          Stream.Position := 0;
-          Image.LoadFromStream(Stream, Reader);
-          FillChar(Sums, SizeOf(Sums), 0);
-          for Y := 0 to Image.Height - 1 do
-            for X := 0 to Image.Width - 1 do
-              with Image.Colors[X, Y] do
-              begin
-                Inc(Sums[0], Red shr 8);
-                Inc(Sums[1], Green shr 8);
-                Inc(Sums[2], Blue shr 8);
-              end;
-          Result := Result + IntToStr(DelayCs);
-          if IsHigh(0) and IsHigh(1) and IsHigh(2) then Result := Result + 'w'
-          else if IsHigh(0) then Result := Result + 'r'
-          else if IsHigh(1) then Result := Result + 'g'
-          else if IsHigh(2) then Result := Result + 'b'
-          else Result := Result + '?';
-        finally
-          Reader.Free;
-          Image.Free;
-          Stream.Free;
-        end;
-      end;
-      if Copy(GIF, BytePos, MaxInt) <> #$3B then Result := Result + ' trailer';
-    end;
-
     procedure CheckRefusal(const Request, Expected, Sentence: string);
     var
       Refused, ErrorText: string;
@@ -37174,7 +37177,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(Item <> nil, 'animated-gif: a run ends with an output: ' +
         Copy(Server.Reply.AsJSON, 1, 300));
       if Item = nil then exit;
-      Found := FramesOf(Server.Call('GET', Item.Get('url', ''), ''), IsRepeated);
+      Found := GIFFramesOf(Server.Call('GET', Item.Get('url', ''), ''), IsRepeated);
       Check((Server.Code = 200) and (Found = Frames) and
         (Pos('image/gif', Server.Headers) > 0),
         'animated-gif: the frames, their time and the repeat: ' + Found);
@@ -37321,6 +37324,391 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // WarpByDepth on a red square (near) before a striped background (far): what
+  // stays still, the strength, the crop and the borders.
+  procedure WarpByDepthChecks();
+  const
+    csSide = 96;
+  var
+    Color, Depth, WarpDepth, Frame, Rest: TNNetVolume;
+    X, Y, Direction: integer;
+    MaxShift, SquareShift, WeakShift, BackgroundChange, SmallestStep: TNeuralFloat;
+
+    // The horizontal centre of what is red in Frame.
+    function SquareCentre(Source: TNNetVolume): TNeuralFloat;
+    var
+      X, Y: integer;
+      Redness, Total: TNeuralFloat;
+    begin
+      Result := 0;
+      Total := 0;
+      for Y := 0 to csSide - 1 do
+        for X := 0 to csSide - 1 do
+        begin
+          Redness := Source[X, Y, 0] - Source[X, Y, 1];
+          Result := Result + Redness * X;
+          Total := Total + Redness;
+        end;
+      Result := Result / Total;
+    end;
+
+    // Moves the picture to the right with what "still" names still; sets
+    // SquareShift and BackgroundChange, that of the rows above the square.
+    procedure MoveRight(const Still: string; Strength: integer);
+    var
+      Pivot: TNeuralFloat;
+      X, Y: integer;
+    begin
+      Pivot := StillDepth(Still, Depth);
+      MaxShift := MaxShiftOf(csSide, csSide, Strength);
+      WarpByDepth(Color, WarpDepth, Rest, Pivot, MaxShift, 0, 0);
+      WarpByDepth(Color, WarpDepth, Frame, Pivot, MaxShift, MaxShift, 0);
+      SquareShift := SquareCentre(Frame) - SquareCentre(Rest);
+      BackgroundChange := 0;
+      for Y := 0 to 23 do
+        for X := 0 to csSide - 1 do
+          BackgroundChange := Max(BackgroundChange, Abs(Frame[X, Y, 1] -
+            Rest[X, Y, 1]));
+    end;
+
+  begin
+    Color := TNNetVolume.Create(csSide, csSide, 3);
+    Depth := TNNetVolume.Create(csSide, csSide, 1);
+    WarpDepth := TNNetVolume.Create;
+    Frame := TNNetVolume.Create;
+    Rest := TNNetVolume.Create;
+    try
+      Depth.Fill(0);
+      for Y := 0 to csSide - 1 do
+        for X := 0 to csSide - 1 do
+          if (X in [32..63]) and (Y in [32..63]) then
+          begin
+            Color[X, Y, 0] := 255;
+            Color[X, Y, 1] := 0;
+            Color[X, Y, 2] := 0;
+            Depth[X, Y, 0] := 255;
+          end
+          else
+          begin
+            Color[X, Y, 0] := 60 + 120 * (X div 4 mod 2);
+            Color[X, Y, 1] := Color[X, Y, 0];
+            Color[X, Y, 2] := Color[X, Y, 0];
+          end;
+      WarpDepth.Copy(Depth);
+      PrepareWarpDepth(WarpDepth, csSide, csSide);
+      Check((WarpDepth[31, 31, 0] = 1) and (WarpDepth[30, 40, 0] = 0),
+        'moving-photo: a near part is one pixel wider in the depth');
+
+      MoveRight('far', 20);
+      WeakShift := SquareShift;
+      MoveRight('far', 100);
+      Check((Abs(SquareShift - 1.1 * MaxShift) < 0.1 * MaxShift) and
+        (BackgroundChange = 0) and (SquareShift > 4 * WeakShift) and
+        (WeakShift > 0.5) and (Frame.SizeX = csSide) and (Frame.SizeY = csSide),
+        Format('moving-photo: with the background still the square moves by %g,' +
+        ' by %g at strength 20, and the background changes by %g', [SquareShift,
+        WeakShift, BackgroundChange]));
+      MoveRight('near', 100);
+      Check((Abs(SquareShift) < 0.25) and (BackgroundChange > 50),
+        Format('moving-photo: with the nearest part still the square moves by %g' +
+        ' and the background changes by %g', [SquareShift, BackgroundChange]));
+
+      WarpByDepth(Color, WarpDepth, Frame, 0.5, 0, 0, 0);
+      WeakShift := Frame.SumDiff(Color);
+      WarpByDepth(Color, WarpDepth, Rest, 0.5, 4.8, 0, 0);
+      WarpDepth.Fill(0);
+      WarpByDepth(Color, WarpDepth, Frame, 0.5, 4.8, 0, 0);
+      Check((WeakShift = 0) and (Frame.SumDiff(Rest) = 0), 'moving-photo:' +
+        ' without a shift the depth changes nothing, and without a crop' +
+        ' nothing changes');
+
+      // A red frame two pixels wide lies outside the crop of the picture at rest.
+      Color.Fill(100);
+      for Y := 0 to csSide - 1 do
+        for X := 0 to csSide - 1 do
+          if (Min(X, Y) < 2) or (Max(X, Y) > csSide - 3) then
+            Color[X, Y, 0] := 255;
+      WarpByDepth(Color, WarpDepth, Frame, 0.5, 4.8, 0, 0);
+      Check(Frame.GetMax() < 100.01, Format('moving-photo: the crop leaves out' +
+        ' the border (%g)', [Frame.GetMax()]));
+      // Colours that count the columns and rows: a repeated border has equal ones.
+      for Y := 0 to csSide - 1 do
+        for X := 0 to csSide - 1 do
+        begin
+          Color[X, Y, 0] := X;
+          Color[X, Y, 1] := Y;
+        end;
+      SmallestStep := 1;
+      for Direction := 0 to 3 do
+      begin
+        WarpDepth.Fill(Direction div 2);
+        WarpByDepth(Color, WarpDepth, Frame, {Pivot=}0.5, 4.8,
+          4.8 * (1 - 2 * (Direction mod 2)), 2.4);
+        SmallestStep := Min(SmallestStep, Min(
+          Min(Frame[1, 50, 0] - Frame[0, 50, 0],
+          Frame[csSide - 1, 50, 0] - Frame[csSide - 2, 50, 0]),
+          Min(Frame[50, 1, 1] - Frame[50, 0, 1],
+          Frame[50, csSide - 1, 1] - Frame[50, csSide - 2, 1])));
+      end;
+      Check(SmallestStep > 0.9, Format('moving-photo: the largest shifts show no' +
+        ' repeated border (%g)', [SmallestStep]));
+    finally
+      Rest.Free;
+      Frame.Free;
+      WarpDepth.Free;
+      Depth.Free;
+      Color.Free;
+    end;
+  end;
+
+  // POST /api/moving-photo and its adjust route with the pico Depth Anything V2
+  // fixture: refusals, sizes, records, files, sources, Stop, a deleted model.
+  procedure MovingPhotoChecks(const ClientDir: string);
+  const
+    csKind = csWebUIMovingPhotoKind;
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Poster, FlatDepth: TNNetVolume;
+    FixturesDir, TempRoot, OldCacheDir, MovingDir, Body, Answer, Files, UploadId,
+      FirstId, SecondId, FirstGIF, Phases: string;
+    JobId: integer;
+    Output: TJSONObject;
+    IsDone: boolean;
+
+    function ModelFile(const Name: string): string;
+    begin
+      Result := HubLocalPath('test/pico-depth', Name, csRevision);
+    end;
+
+    // Runs a new W x H upload with Fields and checks the size and the files.
+    procedure CheckSize(W, H: integer; const Fields: string; GIFWidth,
+      GIFHeight: integer);
+    begin
+      IsDone := Server.RunJob(csWebUIMovingPhotoPath, '{"upload": "' +
+        Server.PostUpload(SamplePng(W, H, false)) + '"' + Fields + '}', 'done',
+        JobId, Output, Phases);
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = GIFWidth) and
+        (Output.Objects['info'].Get('height', 0) = GIFHeight) and
+        Server.LoadPicture(Output.Get('poster_url', ''), Poster) and
+        (Poster.SizeX = GIFWidth) and (Poster.SizeY = GIFHeight),
+        Format('moving-photo: %d x %d%s gives %d x %d: %s', [W, H, Fields,
+        GIFWidth, GIFHeight, Phases]));
+    end;
+
+    function AdjustJob(const Id, Fields, State: string): boolean;
+    begin
+      Result := Server.RunJob(csWebUIMovingPhotoAdjustPath, '{"id": "' + Id +
+        '"' + Fields + '}', State, JobId, Output, Phases);
+    end;
+
+    // Stop at the third frame of a job of Path leaves no file.
+    procedure CheckStop(const Path, RequestBody: string);
+    var
+      PollCount: integer;
+    begin
+      Files := OutputFileNames(Server.Store, csKind);
+      Server.Handler.Options.TestStepDelayMs := 100;
+      JobId := Server.Submit(Path, RequestBody);
+      for PollCount := 1 to 500 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('"Frame 3 of 30"', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 5000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check((Pos('"Frame 3 of 30"', Answer) > 0) and IsDone and
+        (OutputFileNames(Server.Store, csKind) = Files),
+        'moving-photo: ' + Path + ' reports its frames, and Stop leaves no file: '
+        + OutputFileNames(Server.Store, csKind));
+    end;
+
+  begin
+    WarpByDepthChecks();
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-moving-photo-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    WriteTextFile(ModelFile(csWebUIDepthConfigFile), FileBytes(FixturesDir +
+      'tiny_depth_anything_v2_config.json'));
+    WriteTextFile(ModelFile(csWebUIDepthPreprocessorFile),
+      csPicoDepthPreprocessor);
+    CopyFixture(FixturesDir + 'tiny_depth_anything_v2.safetensors',
+      ModelFile(csWebUIDepthWeightsFile));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Poster := TNNetVolume.Create;
+    FlatDepth := TNNetVolume.Create(20, 16, 1);
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText(', {"id": "pico-depth",' +
+        ' "name": "Pico Depth", "task": "blur", "family": "depth_anything_v2",' +
+        ' "description": "d", "recommended": true, "size_bytes": 3, "sources":' +
+        ' [{"repo": "test/pico-depth", "revision": "' + csRevision + '",' +
+        ' "files": ["config.json", "preprocessor_config.json",' +
+        ' "model.safetensors"]}]}', '', ''), 'moving-photo-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIBlurFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIMovingPhotoFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIMovingPhotoAdjustFeature.Create(Server.Store));
+      MovingDir := Server.Store.KindDir(csKind);
+      Server.Start(csKind);
+
+      UploadId := Server.PostUpload(SamplePng(100, 80, false));
+      Body := '{"upload": "' + UploadId + '", ';
+      Answer := Server.Refusal(csWebUIMovingPhotoPath, '{}') + '|' +
+        Server.Refusal(csWebUIMovingPhotoPath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUIMovingPhotoPath, Body + '"movement": "up"}') + '|' +
+        Server.Refusal(csWebUIMovingPhotoPath, Body + '"movement": 1}') + '|' +
+        Server.Refusal(csWebUIMovingPhotoPath, Body + '"strength": 0}') + '|' +
+        Server.Refusal(csWebUIMovingPhotoPath, Body + '"strength": 101}') + '|' +
+        Server.Refusal(csWebUIMovingPhotoPath, Body + '"still": ""}') + '|' +
+        Server.Refusal(csWebUIMovingPhotoPath, Body + '"side_max": 400}') + '|' +
+        Server.Refusal(csWebUIMovingPhotoPath, Body + '"side_max": "480"}');
+      Check((Answer = '400 source_missing|404 upload_unknown|400' +
+        ' movement_invalid|400 movement_invalid|400 strength_invalid|400' +
+        ' strength_invalid|400 still_invalid|400 side_max_invalid|400' +
+        ' side_max_invalid') and FileExists(Uploads.UploadsDir + UploadId +
+        '.png'), 'moving-photo: the refusals; the upload stays: ' + Answer);
+      Answer := Server.Refusal(csWebUIMovingPhotoPath, '{"upload": "' +
+        Server.PostUpload(SamplePng(63, 200, false)) + '"}') + '|' +
+        Server.Refusal(csWebUIMovingPhotoPath, '{"upload": "' +
+        Server.PostUpload(SamplePng(200, 63, false)) + '"}');
+      Check(Answer = '400 image_too_small|400 image_too_small',
+        'moving-photo: a side below 64 pixels: ' + Answer);
+
+      // The defaults; a picture smaller than side_max keeps its size.
+      IsDone := Server.RunJob(csWebUIMovingPhotoPath, Body + '"name": "old.png"}',
+        'done', JobId, Output, Phases);
+      Check(IsDone, 'moving-photo: a run ends with an output: ' + Phases);
+      if not IsDone then exit;
+      FirstId := Output.Get('id', '');
+      FirstGIF := FileBytes(MovingDir + FirstId + '.gif');
+      Answer := GIFFramesOf(FirstGIF, {IsRepeated=}true);
+      Check((Length(Answer) = 60) and (Length(StringReplace(Answer, '7', '',
+        [rfReplaceAll])) = 30) and (Copy(FirstGIF, 7, 4) = #100#0#80#0),
+        'moving-photo: 30 frames of 70 ms and the loop block: ' + Answer);
+      Check((Output.Objects['settings'].AsJSON = '{ "movement" : "side",' +
+        ' "strength" : 50, "still" : "middle", "side_max" : 480, "source" :' +
+        ' { "kind" : "upload", "name" : "old.png" } }') and
+        (Output.Objects['info'].Get('width', 0) = 100) and
+        (Output.Objects['info'].Get('height', 0) = 80) and
+        (Output.Objects['info'].Get('frame_count', 0) = 30) and
+        (Abs(Output.Objects['info'].Get('duration_seconds', 0.0) - 2.1) < 1e-9) and
+        (Output.Objects['info'].Find('elapsed_seconds') is TJSONNumber) and
+        (Output.Objects['checkpoint'].Get('id', '') = 'pico-depth') and
+        (Output.Get('url', '') = '/files/moving_photo/' + FirstId + '.gif') and
+        (Pos('Moving 3D Photo · old.png', Phases) > 0),
+        'moving-photo: the record of the defaults: ' + Output.AsJSON);
+      Answer := OutputFileNames(Server.Store, csKind);
+      Check((Answer = Format('%0:s.depth.png,%0:s.gif,%0:s.input.png,%0:s.json,' +
+        '%0:s.poster.png', [FirstId])) and (Output.Get('poster_url', '') <> '') and
+        (Output.Get('input_url', '') <> '') and (Output.Get('depth_url', '') <> '')
+        and not FileExists(Uploads.UploadsDir + UploadId + '.png'),
+        'moving-photo: the companions, and the upload is gone: ' + Answer);
+
+      CheckSize(700, 400, ', "side_max": 320, "movement": "circle"', 320, 183);
+      CheckSize(400, 700, '', 274, 480);
+      CheckSize(700, 700, ', "side_max": 640, "strength": 100', 640, 640);
+      CheckSize(1300, 64, ', "side_max": 320, "still": "far"', 320, 16);
+
+      // A half see-through corner lies over white. The model stays loaded.
+      IsDone := Server.RunJob(csWebUIMovingPhotoPath, '{"upload": "' +
+        Server.PostUpload(SamplePng(100, 80, true)) + '", "strength": 1}', 'done',
+        JobId, Output, Phases);
+      Check(IsDone and Server.LoadPicture(Output.Get('poster_url', ''), Poster) and
+        (Poster[1, 1, 0] > 120) and (Poster[1, 1, 3] = 255) and
+        (Poster[6, 1, 1] < 80) and (Pos('Loaded', Phases) = 0),
+        'moving-photo: a see-through picture lies over white: ' + Phases);
+
+      IsDone := Server.RunJob(csWebUIBlurPath, '{"upload": "' +
+        Server.PostUpload(SamplePng(100, 80, false)) + '"}', 'done', JobId,
+        Output, Phases);
+      if IsDone then
+        IsDone := (Pos('Loaded', Phases) = 0) and Server.RunJob(
+          csWebUIMovingPhotoPath, '{"output": {"kind": "blur", "id": "' +
+          Output.Get('id', '') + '"}}', 'done', JobId, Output, Phases);
+      Check(IsDone and (Output.Objects['settings'].Objects['source'].Get('kind',
+        '') = 'blur') and (Pos('Moving 3D Photo · blurred image', Phases) > 0),
+        'moving-photo: Blur Background uses the loaded model, and its result is' +
+        ' a source: ' + Phases);
+      Check(Server.Refusal(csWebUIBlurPath, '{"output": {"kind": "moving_photo",' +
+        ' "id": "' + FirstId + '"}}') = '400 source_invalid',
+        'moving-photo: a GIF is no source for another picture route');
+
+      CheckStop(csWebUIMovingPhotoPath, '{"upload": "' + Server.PostUpload(
+        SamplePng(100, 80, false)) + '"}');
+      CheckStop(csWebUIMovingPhotoAdjustPath, '{"id": "' + FirstId + '"}');
+
+      // Without the model.
+      DeleteFile(ModelFile(csWebUIDepthWeightsFile));
+      IsDone := AdjustJob(FirstId, '', 'done');
+      Check(IsDone and (Output.Get('id', '') <> FirstId) and
+        (FileBytes(MovingDir + Output.Get('id', '') + '.gif') = FirstGIF) and
+        (Output.Objects['checkpoint'].Get('id', '') = 'pico-depth') and
+        (Output.Objects['settings'].Objects['source'].Get('name', '') = 'old.png')
+        and (Pos('Load', Phases) = 0) and (Pos('Unload', Phases) = 0) and
+        (Pos('Moving 3D Photo · old.png', Phases) > 0), 'moving-photo: adjust' +
+        ' without the model and with the same settings gives the same GIF: ' +
+        Phases);
+      if IsDone then SecondId := Output.Get('id', '') else SecondId := '';
+      Server.Call('DELETE', '/api/outputs/moving_photo/' + FirstId, '');
+      IsDone := AdjustJob(SecondId, ', "movement": "circle", "strength": 80,' +
+        ' "still": "near", "side_max": 320', 'done');
+      Check(IsDone and
+        (FileBytes(MovingDir + Output.Get('id', '') + '.gif') <> FirstGIF) and
+        (Pos('{ "movement" : "circle", "strength" : 80, "still" : "near",' +
+        ' "side_max" : 320, "source"', Output.Objects['settings'].AsJSON) = 1) and
+        not FileExists(MovingDir + FirstId + '.gif'), 'moving-photo: adjust with' +
+        ' other settings after the first result was deleted: ' + Phases);
+
+      Body := '{"id": "' + SecondId + '"';
+      FlatDepth.Fill(90);
+      SaveImageFromVolumeIntoPNGFile(FlatDepth, MovingDir + SecondId + '.depth.png');
+      Files := OutputFileNames(Server.Store, csKind);
+      IsDone := AdjustJob(SecondId, '', 'failed');
+      Check(IsDone and (Server.JobObject.Get('error', '') = 'This picture has no' +
+        ' near and far parts, so nothing would move. Choose another picture.') and
+        (OutputFileNames(Server.Store, csKind) = Files),
+        'moving-photo: a picture with the same depth everywhere fails: ' + Phases);
+      Answer := Server.Refusal(csWebUIMovingPhotoAdjustPath, Body +
+        ', "movement": true}') + '|' +
+        Server.Refusal(csWebUIMovingPhotoAdjustPath, Body + ', "strength": 1.5}') +
+        '|' + Server.Refusal(csWebUIMovingPhotoAdjustPath, Body +
+        ', "still": "me"}') + '|' +
+        Server.Refusal(csWebUIMovingPhotoAdjustPath, Body + ', "side_max": 0}') +
+        '|' + Server.Refusal(csWebUIMovingPhotoAdjustPath, '{}') + '|' +
+        Server.Refusal(csWebUIMovingPhotoAdjustPath, '{"id": "' + FirstId + '"}');
+      DeleteFile(MovingDir + SecondId + '.depth.png');
+      Answer := Answer + '|' + Server.Refusal(csWebUIMovingPhotoAdjustPath,
+        Body + '}');
+      Check((Answer = '400 movement_invalid|400 strength_invalid|400' +
+        ' still_invalid|400 side_max_invalid|404 unknown_output|404' +
+        ' unknown_output|409 depth_missing') and (Pos('The depth of this result' +
+        ' is missing. Use the original image again.', Server.Call('POST',
+        csWebUIMovingPhotoAdjustPath, Body + '}')) > 0),
+        'moving-photo: the refusals of adjust: ' + Answer);
+    finally
+      Server.Free;
+      FlatDepth.Free;
+      Poster.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -37389,6 +37777,7 @@ begin
     if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-check') then SoundCheckChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-mix') then SoundMixChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('moving-photo') then MovingPhotoChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
