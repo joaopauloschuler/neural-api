@@ -35499,8 +35499,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Answer) = 1) and (OutputFileNames(Server.Store, csKind) = Files),
         'table-totals: a sum that is too large fails: ' + Answer);
       CheckTotals('the average of these numbers is not too large', TotalsRequest(
-        'value', 'average', '["x", "1e30"], ["x", "1e30"]'), 'x=1' +
-        StringOfChar('0', 30) + '.00/2/2');
+        'value', 'average', '["x", "1e30"], ["x", "1e30"], ["x", "1e30"]'), 'x=1' +
+        StringOfChar('0', 30) + '/3/3');
+      CheckTotals('a result has at most 15 digits', TotalsRequest('value', 'sum',
+        '["x", "1234567.1"], ["y", "0.30000000000000004"], ["z", "9.3"]'),
+        'x=1234567.10000000/1/1 z=9.30000000000000/1/1 y=0.30000000000000/1/1');
       CheckManyRows(1);
       CheckManyRows(csWebUITableTotalsMaxRows);
 

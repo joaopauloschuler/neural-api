@@ -116,7 +116,7 @@ const
     'YYYY');
   csGroupColumn = 0;
   csValueColumn = 1;
-  csMaxDecimals = 15;                  // a double has no more digits
+  csMaxDigits = 15;                    // of a result; a double has no more
   csAverageDecimals = 2;               // more than its numbers have
   csReportedRows = 1000;               // from one progress report to the next
   csMaxExamples = 3;                   // of cells that are not numbers
@@ -297,11 +297,15 @@ begin
   Value := Total.Sum + Total.LostPart;
   if FTable.Measure = wtmAverage then
   begin
-    Value := Value / Total.NumberCount;
+    // The rounding of the sum must not carry it beyond its numbers.
+    Value := EnsureRange(Value / Total.NumberCount, -csWebUIMaxTableNumber,
+      csWebUIMaxTableNumber);
     Inc(Decimals, csAverageDecimals);
   end;
-  Total.ResultText := FormatTableNumber(Value, Min(Decimals, csMaxDecimals),
-    FTable.DecimalMark);
+  // Further decimals would show what the double rounded.
+  Decimals := EnsureRange(csMaxDigits - 1 - Floor(Log10(Max(1, Abs(Value)))), 0,
+    Decimals);
+  Total.ResultText := FormatTableNumber(Value, Decimals, FTable.DecimalMark);
   // Read back: results that look the same are equal, and a table can hold them.
   if not ParsePredictNumber(Total.ResultText, FTable.DecimalMark,
     Total.ShownResult) then

@@ -3972,7 +3972,7 @@ fails when a sum is beyond ±1e30, the largest number of a table. A finished job
 | --- | --- |
 | `value_column` | `null` for a `count` |
 | `rows` | One entry per group. Periods are in time order, and one without rows has no entry. Values have the largest result first, equal results in text order and empty ones last |
-| `rows[].value` | The result with the mark of `decimal`: a sum with the most decimals of a number of the table, an average with two more, both at most 15. "" for a group without a number |
+| `rows[].value` | The result with the mark of `decimal`: a sum with the most decimals of a number of the table, an average with two more; fewer when the result would have over 15 digits. "" for a group without a number |
 | `rows[].rows`, `rows[].numbers` | The rows of the group; those of them with a number, 0 for a `count` |
 
 | Item field | Holds |
