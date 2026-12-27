@@ -2226,6 +2226,15 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Label Texts from Examples: after about 150 examples nearly all of the 4,096 hashed inputs are used, so an
       unknown text, also one in another script, gets a low confidence instead of 0 (`TextInputsOf`,
       `webui/server/uwebuilabeltexts.pas`).
+- [ ] Transcribe and other screens with several files: when the server refuses the first file of a run, its upload seems
+      to stay on the server and the next press sends it again (`webui/client/js/file-several.js`). Read in the code.
+- [ ] Transcribe: the disabled Play button looks almost like the enabled one during a recording.
+- [ ] Totals of a Table: `Mar-25` is always read as March 2025, without a question; it can mean 25 March
+      (`dateReadingsOf`, `webui/client/js/csv-table.js`).
+- [ ] Put Music behind a Voice: music whose silent start is longer than the voice is refused as "silent"
+      (`TWebUISoundMixJob`, `webui/server/uwebuisoundcheck.pas`).
+- [ ] `webui/tests/navigation.js` fails now and then although the page is right: it compares the panel's position with 0
+      before the slide-in ends, and its count of hidden links is already true before the page rearranges.
 
 ### Features to add in `webui/`
 
