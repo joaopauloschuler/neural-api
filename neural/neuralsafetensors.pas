@@ -46,6 +46,9 @@ type
     Shape: array of Int64;       // row-major dims as stored in the file
     DataBegin, DataEnd: Int64;   // byte offsets RELATIVE to the data section
     Shard: integer;              // index of the owning shard file (0 if single)
+    // The file has the elements of this 2-D tensor column by column (only
+    // TNNetTorchBinReader sets it: a tensor saved as the .T of another).
+    IsColumnMajor: boolean;
   end;
 
   { TNNetSafeTensorsReader }

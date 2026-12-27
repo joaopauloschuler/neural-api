@@ -49,7 +49,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisavedtables, uwebuisorttexts, uwebuitexttables, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuistacktables, uwebuilabeltexts, uwebuisimilarphotos, uwebuisearchtexts, uwebuianimatedgif, uwebuimovingphoto,
+  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisavedtables, uwebuisorttexts, uwebuitexttables, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuistacktables, uwebuilabeltexts, uwebuisimilarphotos, uwebuisearchtexts, uwebuifindphotos, uwebuianimatedgif, uwebuimovingphoto,
   uwebuinetworks, uwebuidependencies, uwebuicoder,
   {$IFDEF UNIX}nccommand,{$ENDIF} uwebuiselftest;
 
@@ -259,6 +259,8 @@ begin
   Handler.AddFeature(TWebUISoundLoudnessFeature.Create(OutputStore, UploadStore));
   Handler.AddFeature(TWebUISoundMixFeature.Create(OutputStore, UploadStore));
   Handler.AddFeature(TWebUISoundNoiseFeature.Create(OutputStore, UploadStore));
+  Handler.AddFeature(TWebUISoundCutFeature.Create(OutputStore, UploadStore));
+  Handler.AddFeature(TWebUISoundEffectFeature.Create(OutputStore, UploadStore));
   Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIColorizeFeature.Create(Catalogue, OutputStore,
@@ -310,6 +312,7 @@ begin
   Handler.AddFeature(TWebUITableTotalsFeature.Create(OutputStore));
   Handler.AddFeature(TWebUISimilarPhotosFeature.Create(OutputStore));
   Handler.AddFeature(TWebUISearchTextsFeature.Create(Catalogue, OutputStore));
+  Handler.AddFeature(TWebUIFindPhotosFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIAnimatedGIFFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg,
     OutputsFeature));

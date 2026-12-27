@@ -1,6 +1,6 @@
 /*
- * similar-photos.js -- the Find Similar Photos screen (no model from Models): the photos of a choice, a folder or a drop are read
- * one by one in the page, and only small copies go to a job that groups those that look alike (POST /api/similar-photos). The
+ * similar-photos.js -- the Find Similar Photos screen (no model from Models): webui.photoList reads the photos in the page, and
+ * only small copies go to a job that groups those that look alike (POST /api/similar-photos). The
  * user ticks the ones to drop and saves a list; the page deletes no photo. webui.tableJob follows the job and shows the saved
  * results. All names are inserted as text. See docs/CLIENT.md "Find Similar Photos".
  */
@@ -18,20 +18,17 @@
   var THUMBNAIL_SIDE = 160;
   // The first copy within the server's limit goes.
   var THUMBNAIL_TRIES = [{ side: THUMBNAIL_SIDE, quality: 0.7 }, { side: THUMBNAIL_SIDE, quality: 0.5 }, { side: 120, quality: 0.5 }];
-  var JPEG_URL_START = imageChoice.JPEG_URL_START;
-  // For the files of a folder: a system may not know the type of a picture that the page then reports as not readable.
-  var PICTURE_NAME = /\.(avif|bmp|gif|heic|heif|jpe?g|jfif|png|tiff?|webp)$/i;
   var MATCH_NAMES = { same: 'same picture', similar: 'very similar' };
 
-  var drop = byId('similar-photos-drop');
-  var fileInput = byId('similar-photos-file');
-  var folderInput = byId('similar-photos-folder');
   var groupList = byId('similar-photos-rows');
-  // {folder, files, isRead, position of the file being read, pictures as the request has them, unread names}
-  var chosen = null;
   var ticksByOutput = new Map();   // output id -> Set of the ticked positions in table.pictures; a reload loses them
   var shown = null;                // {table, ticks} of the drawn result
 
+  var photoList = webui.photoList.create('similar-photos', {
+    limits: function () { return job.limits(); },
+    copyOf: smallCopies,
+    onChange: function () { job.renderForm(); }
+  });
   var job = webui.tableJob.create('similar-photos', {
     jobKind: 'similar_photos',
     path: PATH,
@@ -43,8 +40,8 @@
       headingBefore: 'Similar photos from before'
     },
     // Photos chosen before the limits were known wait for them.
-    onLimits: startReading,
-    problem: formProblem,
+    onLimits: photoList.startReading,
+    problem: photoList.problem,
     request: photosRequest,
     hasRows: function (shownJob) { return Boolean(shownJob.result && shownJob.result.output); },
     stoppedText: function () { return 'Stopped. Nothing was kept.'; },
@@ -62,79 +59,7 @@
     }
   });
 
-  // ---------------------------------------------------------------- the choice
-
-  function formProblem(limits) {
-    if (!chosen) {
-      return 'Choose photos first.';
-    }
-    if (!limits) {
-      return '';
-    }
-    if (chosen.files.length > limits.max_pictures) {
-      return 'Up to ' + limits.max_pictures.toLocaleString('en-US') + ' photos at once. You chose ' +
-        chosen.files.length.toLocaleString('en-US') + '.';
-    }
-    if (!chosen.isRead) {
-      return 'Wait until the photos have been read.';
-    }
-    return chosen.pictures.length < limits.min_pictures ? 'Choose at least ' + limits.min_pictures + ' photos.' : '';
-  }
-
-  function renderChoice() {
-    drop.setAttribute('data-state', chosen ? 'chosen' : 'empty');
-    if (chosen) {
-      var isReading = !chosen.isRead && chosen.position > 0;
-      byId('similar-photos-file-name').textContent = chosen.folder || 'Chosen photos';
-      byId('similar-photos-file-size').textContent = isReading ? 'Reading photo ' + chosen.position.toLocaleString('en-US') + ' of ' +
-        chosen.files.length.toLocaleString('en-US') + '…' : count(chosen.isRead ? chosen.pictures.length : chosen.files.length, 'photo');
-    }
-    job.renderForm();
-  }
-
-  function showFileError(text) {
-    webui.setAlertText(byId('similar-photos-file-error'), text);
-  }
-
-  // Takes the place of the photos chosen before, whose reading ends.
-  function choose(files, folder) {
-    if (files.length === 0) {
-      return;
-    }
-    showFileError('');
-    chosen = { folder: folder, files: files, isRead: false, position: 0, pictures: [], unread: [] };
-    renderChoice();
-    if (document.activeElement === document.body || !document.activeElement.offsetWidth) {
-      byId('similar-photos-choose-other').focus({ preventScroll: true });
-    }
-    startReading();
-  }
-
-  // Leaves out hidden files and folders, such as the small copies that systems keep in .thumbnails.
-  function chooseFolder(files) {
-    var pictures = files.filter(function (file) {
-      return !/\/\./.test(file.webkitRelativePath) && (/^image\//.test(file.type) || PICTURE_NAME.test(file.name));
-    });
-    if (pictures.length === 0) {
-      showFileError('This folder has no photos. Choose another one.');
-    }
-    choose(pictures, pictures.length > 0 ? pictures[0].webkitRelativePath.split('/')[0] : '');
-  }
-
-  function hasFolder(event) {
-    return Array.from(event.dataTransfer.items || []).some(function (item) {
-      var entry = item.webkitGetAsEntry && item.webkitGetAsEntry();
-      return Boolean(entry) && entry.isDirectory;
-    });
-  }
-
-  // ---------------------------------------------------------------- reading the photos
-
-  // The server refuses a longer name; its end tells the photo.
-  function nameToSend(file, maxChars) {
-    var chars = Array.from(file.webkitRelativePath || file.name);
-    return chars.length > maxChars ? '…' + chars.slice(1 - maxChars).join('') : chars.join('');
-  }
+  // ---------------------------------------------------------------- the copies of a photo
 
   // canvas on white, stretched to side x side grey pixels, in base64.
   function greyCopy(canvas, side) {
@@ -158,54 +83,18 @@
     return '';
   }
 
-  // Promises the photo as the request has it. Both copies come from the small canvas, because a browser that shrinks a large
-  // photo to 32 pixels in one step takes samples and not means.
-  function readPhoto(file, limits) {
-    return imageChoice.readPicture(file, false).then(function (picture) {
-      var bitmap = picture.bitmap;
-      try {
-        var canvas = imageChoice.scaledCanvas(bitmap, THUMBNAIL_SIDE, '#fff');
-        return { name: nameToSend(file, limits.max_name_chars), width: bitmap.width, height: bitmap.height, bytes: file.size,
-          grey: greyCopy(canvas, limits.side), thumbnail: thumbnailOf(canvas, limits.max_thumbnail_bytes) };
-      } finally {
-        bitmap.close();
-      }
-    });
-  }
-
-  // One photo at a time, because an open one takes 4 bytes per pixel.
-  async function startReading() {
-    var limits = job.limits();
-    var own = chosen;
-    if (!own || !limits || own.position > 0 || own.files.length > limits.max_pictures) {
-      return;
-    }
-    while (own.position < own.files.length) {
-      var file = own.files[own.position];
-      own.position++;
-      renderChoice();
-      try {
-        own.pictures.push(await readPhoto(file, limits));
-      } catch (error) {
-        own.unread.push(file.name);
-      }
-      if (own !== chosen) {
-        return;
-      }
-    }
-    own.isRead = true;
-    renderChoice();
-    webui.announce(count(own.pictures.length, 'photo') + ' ' + (own.pictures.length === 1 ? 'was' : 'were') + ' read.');
-    if (own.unread.length > 0) {
-      showFileError(imageChoice.leftOutText(own.unread));
-    }
+  // Both copies come from the small canvas, because a browser that shrinks a large photo to 32 pixels in one step takes samples
+  // and not means.
+  function smallCopies(bitmap, limits) {
+    var canvas = imageChoice.scaledCanvas(bitmap, THUMBNAIL_SIDE, '#fff');
+    return { grey: greyCopy(canvas, limits.side), thumbnail: thumbnailOf(canvas, limits.max_thumbnail_bytes) };
   }
 
   function photosRequest() {
     return webui.tableJob.sizedRequest(PATH, {
       match: document.querySelector('input[name="similar-photos-match"]:checked').value,
-      name: chosen.folder,
-      pictures: chosen.pictures
+      name: photoList.folder(),
+      pictures: photoList.pictures()
     }, job.limits().max_body_bytes, function (maxText) {
       return 'The small copies of these photos are larger than ' + maxText + '. Choose fewer photos.';
     });
@@ -219,39 +108,16 @@
         count(info.picture_count, 'photo') + '.';
   }
 
-  function thumbnailElement(picture) {
-    var box = newElement('div', 'similar-photos-thumbnail', '');
-    if (picture.thumbnail) {
-      var image = newElement('img', '', '');
-      image.alt = '';
-      image.src = JPEG_URL_START + picture.thumbnail;
-      box.append(image);
-    } else {
-      box.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg>';
-    }
-    return box;
-  }
-
   function cardElement(member, memberPos) {
     var picture = shown.table.pictures[member.picture];
     var id = 'similar-photos-picture-' + member.picture;
     var card = newElement('li', 'similar-photos-card', '');
-    var words = newElement('div', 'similar-photos-words', '');
-    // The detail line already names the chosen folder.
-    var shownName = shown.table.name && picture.name.indexOf(shown.table.name + '/') === 0
-      ? picture.name.slice(shown.table.name.length + 1) : picture.name;
-    var nameStart = shownName.lastIndexOf('/') + 1;
+    var words = webui.photoList.wordsElement(picture, shown.table.name);
     words.id = id + '-words';
-    words.title = shownName;
-    words.append(newElement('p', 'similar-photos-name', shownName.slice(nameStart)));
-    if (nameStart > 0) {
-      words.append(newElement('p', 'result-detail similar-photos-place', shownName.slice(0, nameStart)));
-    }
-    words.append(newElement('p', 'result-detail mb-0', imageChoice.sizeText(picture.width, picture.height) + ' · ' + imageChoice.fileSizeText(picture.bytes)),
-      memberPos === 0 ? newElement('p', 'similar-photos-keep', 'Suggested to keep')
-        : newElement('p', 'result-detail mb-0', webui.csvTable.alikeText(member.similarity)));
-    card.append(thumbnailElement(picture), words,
-      webui.csvTable.createTick(id, 'Drop', member.picture, shown.ticks.has(member.picture), shownName.slice(nameStart)));
+    words.append(memberPos === 0 ? newElement('p', 'similar-photos-keep', 'Suggested to keep')
+      : newElement('p', 'result-detail mb-0', webui.csvTable.alikeText(member.similarity)));
+    card.append(webui.photoList.thumbnailElement(picture.thumbnail), words, webui.csvTable.createTick(id, 'Drop', member.picture,
+      shown.ticks.has(member.picture), webui.photoList.namePartsOf(picture, shown.table.name).name));
     return card;
   }
 
@@ -328,29 +194,6 @@
 
   // ---------------------------------------------------------------- start
 
-  function wireInput(input, buttonIds, takeFiles) {
-    buttonIds.forEach(function (id) {
-      byId(id).addEventListener('click', function () { input.click(); });
-    });
-    input.addEventListener('change', function () {
-      var files = Array.from(input.files);
-      input.value = '';
-      takeFiles(files);
-    });
-  }
-
-  wireInput(fileInput, ['similar-photos-choose', 'similar-photos-choose-other'], function (files) { choose(files, ''); });
-  wireInput(folderInput, ['similar-photos-choose-folder', 'similar-photos-choose-other-folder'], chooseFolder);
-  if (!('webkitdirectory' in folderInput)) {
-    byId('similar-photos-choose-folder').hidden = byId('similar-photos-choose-other-folder').hidden = true;
-  }
-  webui.fileChoice.wireFileDrop(byId('screen-similar-photos'), drop, function () { return true; }, function (event) {
-    if (hasFolder(event)) {
-      showFileError('Use "Choose a folder" for a folder.');
-    } else {
-      choose(Array.from(event.dataTransfer.files), '');
-    }
-  });
   groupList.addEventListener('change', function (event) {
     var picturePos = Number(event.target.dataset.row);
     if (event.target.checked) {
@@ -373,6 +216,6 @@
     renderTicks();
   });
 
-  renderChoice();
+  photoList.render();
   job.start();
 })();

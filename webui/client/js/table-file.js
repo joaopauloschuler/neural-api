@@ -1,7 +1,7 @@
 /*
  * table-file.js -- one CSV or Excel file of a screen (webui.tableFile): its sheet, its column names, the column that the job
  * reads and the reasons why the table cannot be sent. Used by Match Two Tables and Label Texts from
- * Examples, twice each, and Totals of a Table. See docs/CLIENT.md "Table file".
+ * Examples, twice each, Totals of a Table and Chart from a Table. See docs/CLIENT.md "Table file".
  */
 (function () {
   'use strict';
@@ -14,12 +14,26 @@
 
   var EXAMPLES = 3;
   var DEFAULT_MAX_COLUMNS = 50;   // until the limits of the server are read
+  // Enough rows to suggest the columns.
+  var SAMPLE_ROWS = 1000;
+  var MAX_CATEGORIES = 200;
+  var NO_COLUMN = -1;
+
+  // The first of columns, of describeColumns, that fits one of tests, the first test first; else NO_COLUMN.
+  function firstColumn(columns, columnLeftOut, tests) {
+    return tests.reduce(function (found, test) {
+      return found !== NO_COLUMN ? found : columns.findIndex(function (column, columnPos) {
+        return columnPos !== columnLeftOut && test(column);
+      });
+    }, NO_COLUMN);
+  }
 
   // The elements have ids that start with prefix: -file, -drop, -sheet, -header, -column and so on. options: limits(), null
   // until they are read; words {item, column, purpose} of the sentences, such as 'key', 'key column' and 'compared';
   // onReading(), a file is on its way or was refused; onChange(isNewFile), the table or the column changed: the owner chooses the
   // columns that the user did not, and calls render(); isNewFile: another file or sheet. Optional: title, which starts the
-  // problems; dropScreen, the element that takes a dropped file in place of -drop.
+  // problems; dropScreen, the element that takes a dropped file in place of -drop; noColumnText, the last choice of -column, whose
+  // columnPos() is NO_COLUMN.
   function create(prefix, options) {
     var words = options.words;
     var titleStart = options.title ? options.title + ': ' : '';
@@ -44,7 +58,7 @@
 
     function columnCells() {
       var columnPos = Number(columnSelect.value);
-      return table.rows.map(function (row) { return row[columnPos]; });
+      return columnPos === NO_COLUMN ? [] : table.rows.map(function (row) { return row[columnPos]; });
     }
 
     // Reads the table again after a new file or a change of "The first line has the column names".
@@ -52,12 +66,24 @@
       var columnPos = isColumnByUser ? columnSelect.value : 0;
       table = csvTable.create(file, headerBox.checked, true);
       charCount = null;
-      columnSelect.replaceChildren.apply(columnSelect, columnOptions());
+      columnSelect.replaceChildren.apply(columnSelect, columnOptions().concat(options.noColumnText ? new Option(options.noColumnText, NO_COLUMN) : []));
       columnSelect.value = columnPos;
     }
 
     function columnOptions() {
       return table.names.map(function (name, columnPos) { return new Option(excerpt(name, 60), columnPos); });
+    }
+
+    // What csvTable.describeColumn tells of the start of each column, and hasDates, to suggest columns.
+    function describeColumns() {
+      var rows = table.rows.slice(0, SAMPLE_ROWS).map(function (row) { return row.map(function (cell) { return cell.trim(); }); });
+      var sample = { names: table.names, rows: rows };
+      var mark = csvTable.decimalOf(sample, Array.from(table.names.keys()), file).mark;
+      return table.names.map(function (unused, columnPos) {
+        var column = csvTable.describeColumn(sample, columnPos, mark, MAX_CATEGORIES);
+        column.hasDates = !column.isNumber && csvTable.dateReadingsOf(rows.map(function (row) { return row[columnPos]; })).length > 0;
+        return column;
+      });
     }
 
     function render() {
@@ -143,7 +169,7 @@
           limits.max_total_chars.toLocaleString('en-US') + ' can be ' + words.purpose + '. Choose another ' + words.column +
           ' or a smaller file.';
       }
-      return byId(prefix + '-column-note').textContent ? '' : 'The ' + words.column + ' is empty. Choose another one.';
+      return Number(columnSelect.value) === NO_COLUMN || byId(prefix + '-column-note').textContent ? '' : 'The ' + words.column + ' is empty. Choose another one.';
     }
 
     [prefix + '-choose', prefix + '-choose-other'].forEach(function (id) {
@@ -189,6 +215,7 @@
       isColumnByUser: function () { return isColumnByUser; },
       // A new option per column, for another select of the screen.
       columnOptions: columnOptions,
+      describeColumns: describeColumns,
       columnPos: function () { return Number(columnSelect.value); },
       setColumnPos: function (columnPos) { columnSelect.value = columnPos; },
       cellCount: function () { return table.rows.length * table.names.length; },
@@ -210,5 +237,5 @@
     };
   }
 
-  webui.tableFile = { create: create };
+  webui.tableFile = { create: create, firstColumn: firstColumn, NO_COLUMN: NO_COLUMN };
 })();

@@ -45,11 +45,11 @@ uses
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthdsp, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthdsp, neuralsyntheffects, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuimovingphoto, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuistacktables, uwebuilabeltexts, uwebuisimilarphotos, uwebuianimatedgif, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuistacktables, uwebuilabeltexts, uwebuisimilarphotos, uwebuianimatedgif, uwebuisearchtexts, uwebuifindphotos, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPReadGif, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -687,6 +687,8 @@ function FakeViewerRowCount(const Dataset, Split: string; Category: integer):
 begin
   Result := 0;
   if Dataset = 'hubdata/sorted' then Result := 150
+  else if (Dataset = 'hubdata/ordered') and (Split = 'train') then
+    Result := 4 - Category mod 2 + 2 * (Category div 2)
   else if Split = 'test' then Result := 1
   else if (Split = 'train') and IsStringInList(Dataset, ['hubdata/slow',
     'hubdata/broken', 'hubdata/outage', 'hubdata/outage-alone',
@@ -701,29 +703,32 @@ begin
   Result := '{"_type":"ClassLabel","names":[' + Names + ']}';
 end;
 
-// The class of each row of Split of Dataset, in the split's order: the
-// classes in turn (hubdata/sorted: all of class 0, then all of class 1).
+function FakeViewerCategoryCount(const Dataset: string): integer;
+begin
+  if Dataset = 'hubdata/ordered' then Result := 3 else Result := 2;
+end;
+
+// The class of each row of Split of Dataset, in the split's order: the classes
+// in turn (hubdata/sorted and hubdata/ordered: all of class 0, then of class 1, ...).
 function FakeViewerLabels(const Dataset, Split: string): TIntegerDynArray;
 var
-  Counts: array[0..1] of integer;
-  Category, RowPos: integer;
+  Counts: array of integer;
+  Category: integer;
+  IsOrdered: boolean;
 begin
   Result := nil;
-  if Dataset = 'hubdata/sorted' then
-  begin
-    SetLength(Result, 300);
-    for RowPos := 0 to 299 do Result[RowPos] := Ord(RowPos >= 150);
-    exit;
-  end;
-  for Category := 0 to 1 do
+  IsOrdered := IsStringInList(Dataset, ['hubdata/sorted', 'hubdata/ordered']);
+  SetLength(Counts, FakeViewerCategoryCount(Dataset));
+  for Category := 0 to High(Counts) do
     Counts[Category] := FakeViewerRowCount(Dataset, Split, Category);
-  while Counts[0] + Counts[1] > 0 do
-    for Category := 0 to 1 do
-      if Counts[Category] > 0 then
+  while SumInt(Counts) > 0 do
+    for Category := 0 to High(Counts) do
+      while Counts[Category] > 0 do
       begin
         Dec(Counts[Category]);
         SetLength(Result, Length(Result) + 1);
         Result[High(Result)] := Category;
+        if not IsOrdered then break;
       end;
 end;
 
@@ -817,7 +822,11 @@ begin
   if Copy(Route, 1, 14) = 'cached-assets/' then
   begin
     Revision := '';
-    if (Pos('/hubdata/slow/', Route) > 0) and (Pos('/train/c0-4/', Route) > 0) then
+    // Downloads the test stops: in training, in the first class, in the third, in held-out.
+    if ((Pos('/hubdata/slow/', Route) > 0) and (Pos('/train/c0-4/', Route) > 0)) or
+      ((Pos('/hubdata/sorted/', Route) > 0) and (Pos('/train/c0-5/', Route) > 0)) or
+      ((Pos('/hubdata/ordered/', Route) > 0) and (Pos('/train/c2-8/', Route) > 0)) or
+      ((Pos('/hubdata/slowtest/', Route) > 0) and (Pos('/test/c1-1/', Route) > 0)) then
       Code := 429
     else if (Pos('/hubdata/replacements/', Route) > 0) and
       (Pos('/train/c0-4/', Route) > 0) then Result := 'invalid picture'
@@ -899,6 +908,9 @@ begin
         '"dtype":"int64"}'
     else if Dataset = 'hubdata/one' then
       Features := '"image":{"_type":"Image"},"label":' + FakeClassLabel('"only"')
+    else if Dataset = 'hubdata/ordered' then
+      Features := '"image":{"_type":"Image"},"label":' +
+        FakeClassLabel('"red","blue","green"')
     else if Dataset = 'hubdata/many' then
     begin
       Features := '"x0"';
@@ -964,9 +976,10 @@ begin
     end
     else
       Result := Format('{"statistics":[{"column_name":"label","column_type":' +
-        '"class_label","column_statistics":{"frequencies":{"red":%d,"blue":%d}' +
-        '}}],"partial":false}', [FakeViewerRowCount(Dataset, Split, 0),
-        FakeViewerRowCount(Dataset, Split, 1)]);
+        '"class_label","column_statistics":{"frequencies":{"red":%d,"blue":%d,' +
+        '"green":%d}}}],"partial":false}', [FakeViewerRowCount(Dataset, Split, 0),
+        FakeViewerRowCount(Dataset, Split, 1),
+        FakeViewerRowCount(Dataset, Split, 2)]);
   end
   else
   begin
@@ -5503,7 +5516,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         SettingField('prefill_tail_window', 'value');
     end;
 
-    function SystemPrecision(): string;
+    // A text field of GET /api/system; '' when missing.
+    function SystemField(const Name: string): string;
     var
       SystemReply: TJSONObject;
       SystemCode: integer;
@@ -5511,7 +5525,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := '';
       SystemReply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/system',
         '', SystemCode, Headers));
-      if SystemReply <> nil then Result := SystemReply.Get('precision', '');
+      if SystemReply <> nil then Result := SystemReply.Get(Name, '');
       SystemReply.Free;
     end;
 
@@ -5638,16 +5652,21 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           (SettingField('precision', 'flag') = '"--fp32"') and
           (SettingField('use_graphics_card', 'flag') = '"--cpu"') and
           (SettingField('prefill_window', 'flag') = 'null') and
-          (GraphicsCardState() = 'off') and (SystemPrecision() = 'fp32'),
+          (GraphicsCardState() =
+          {$IFDEF OpenCL}'off'{$ELSE}'not_built'{$ENDIF}) and
+          (SystemField('graphics_card_state') = GraphicsCardState()) and
+          (SystemField('precision') = 'fp32'),
           'settings: a flag wins over the file at start and is named in "flag";' +
-          ' the graphics card is "off"; GET /api/system has the "precision" in' +
-          ' use: ' + ValuesText());
+          ' the graphics card is "off" ("not_built" without OpenCL); GET' +
+          ' /api/system has the "precision" in use and the same' +
+          ' "graphics_card_state": ' + ValuesText() + ', ' +
+          SystemField('graphics_card_state'));
         HttpCall('POST', BaseURL + '/api/settings', '{"precision": "int4"}', Code,
           Headers);
         ReadSettings();
         FileText := ReadFileText();
         Check((Code = 200) and (ValuesText() = '"int4",false,32,8') and
-          (SystemPrecision() = 'int4') and
+          (SystemField('precision') = 'int4') and
           (Pos('"precision" : "int4"', FileText) > 0) and
           (Pos('"use_graphics_card" : true', FileText) > 0),
           'settings: a change from the page wins over a flag and is saved; the' +
@@ -5668,6 +5687,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Check(GraphicsCardState() = 'not_built',
           'settings: without OpenCL the graphics card stays "not_built"');
         {$ENDIF}
+        Check(SystemField('graphics_card_state') = GraphicsCardState(),
+          'settings: GET /api/system follows a change of the graphics card' +
+          ' state: ' + SystemField('graphics_card_state'));
       finally
         StopServer();
       end;
@@ -17855,7 +17877,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       for Strength := Low(TNNetNoiseReductionStrength) to High(TNNetNoiseReductionStrength) do
       begin
         IsDone := RunSound(NoisyWav, ', "name": "talk.wav", "level_db": 6,' +
-          ' "strength": "' + csWebUISoundNoiseStrengthNames[Strength] + '"', 'done');
+          ' "strength": "' + csWebUISoundStrengthNames[Strength] + '"', 'done');
         Check(IsDone and (Length(Reduced) = 2) and (ReducedRate = csRate) and
           (Length(Reduced[0]) = csSamples) and
           (Abs(LevelDb(0, 3) + 40 + csStrengthFallDb[Strength]) < 1.5) and
@@ -17866,7 +17888,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           Info.Get('has_quiet_part', false), Format('sound noise: "%s" lowers the' +
           ' noise in the pauses of a stereo sound by %.0f dB (%s) and neither its' +
           ' tone nor its rate, channels and length: %s',
-          [csWebUISoundNoiseStrengthNames[Strength], csStrengthFallDb[Strength],
+          [csWebUISoundStrengthNames[Strength], csStrengthFallDb[Strength],
           IfThen(IsDone, FloatToStr(Info.Get('noise_after_db', 0.0)), 'none'), Texts]));
       end;
       Check(IsDone and (Output.Get('kind', '') = 'sound_noise') and
@@ -17908,6 +17930,309 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         not FileExists(Uploads.UploadsDir + UploadId + '.wav') and
         (Server.Store.RemoveStaleTempFiles() = 0), 'sound noise: Stop while the' +
         ' noise is removed deletes the upload and leaves no part file');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // POST /api/sound-cut: refusals, the upload kept sample for sample, its settings and Stop.
+  procedure SoundCutChecks(const ClientDir: string);
+  const
+    csPath = '/api/sound-cut';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Output, Info: TJSONObject;
+    TempRoot, Texts, Phases, UploadId, Body, Wav: string;
+    JobId: integer;
+    IsDone: boolean;
+
+    function RefusedCut(const Fields: string): string;
+    begin
+      Result := Server.Refusal(csPath, '{' + Fields + '}') + ', ';
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-sound-cut-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/uploads');
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    try
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUISoundCutFeature.Create(Server.Store, Uploads));
+      Server.Start('sound_cut');
+      // Loud enough to clip if the server scaled it.
+      Wav := SampleWav(44100, 2, 44100 + 123, 997, 32767);
+      UploadId := Server.PostUpload(Wav, csWebUIAudioUploadsPath);
+      Body := '"upload": "' + UploadId + '"';
+      Texts := RefusedCut(Body + ', "from_seconds": 0, "to_seconds": 1') +
+        RefusedCut(Body + ', "action": "Keep", "from_seconds": 0, "to_seconds": 1') +
+        RefusedCut(Body + ', "action": "keep", "to_seconds": 1') +
+        RefusedCut(Body + ', "action": "keep", "from_seconds": -1, "to_seconds": 1') +
+        RefusedCut(Body + ', "action": "keep", "from_seconds": "0", "to_seconds": 1') +
+        RefusedCut(Body + ', "action": "remove", "from_seconds": 1, "to_seconds": 1') +
+        RefusedCut('"action": "keep", "from_seconds": 0, "to_seconds": 1') +
+        RefusedCut('"action": "keep", "from_seconds": 0, "to_seconds": 1, "upload": "gone"');
+      Check((Texts = '400 action_invalid, 400 action_invalid, 400' +
+        ' cut_times_invalid, 400 cut_times_invalid, 400 cut_times_invalid, 400' +
+        ' cut_times_invalid, 400 source_missing, 404 upload_unknown, ') and
+        (Uploads.WaitingCount() = 1), 'sound cut: refuses a wrong action, wrong' +
+        ' times and a missing or unknown upload, and leaves the upload waiting: ' +
+        Texts);
+
+      IsDone := Server.RunJob(csPath, '{' + Body + ', "name": "talk.wav",' +
+        ' "action": "remove", "from_seconds": 2.5, "to_seconds": 4, "level_db": 6}',
+        'done', JobId, Output, Phases) and (Output <> nil);
+      Texts := Phases;
+      if IsDone then
+      begin
+        Texts := Output.AsJSON;
+        Info := Output.Objects['info'];
+        IsDone := (ReadFileBytes(Server.Store.KindDir('sound_cut') +
+          Output.Get('file', '')) = Wav) and
+          (Output.Get('kind', '') = 'sound_cut') and
+          (Output.Find('checkpoint') = nil) and
+          (Output.Objects['settings'].Count = 4) and
+          (Output.Objects['settings'].Get('action', '') = 'remove') and
+          (Output.Objects['settings'].Get('from_seconds', 0.0) = 2.5) and
+          (Output.Objects['settings'].Get('to_seconds', 0.0) = 4) and
+          (Output.Objects['settings'].Objects['source'].Get('name', '') = 'talk.wav') and
+          (Abs(Info.Get('duration_seconds', 0.0) - 1.003) < 1e-6) and
+          (Info.Get('sample_rate', 0) = 44100) and (Info.Get('channels', 0) = 2);
+      end;
+      Check(IsDone and (Uploads.WaitingCount() = 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav'), 'sound cut: the' +
+        ' output is the upload byte for byte, with the cut in its settings: ' + Texts);
+
+      Server.Handler.Options.TestStepDelayMs := 300;
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 8000 * 300), csWebUIAudioUploadsPath);
+      JobId := Server.Submit(csPath, '{"upload": "' + UploadId +
+        '", "action": "keep", "from_seconds": 0, "to_seconds": 300}');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Check(Server.WaitJob(JobId, 'cancelled', 10000) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav') and
+        (Server.Store.RemoveStaleTempFiles() = 0), 'sound cut: Stop deletes the' +
+        ' upload and leaves no part file');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // POST /api/sound-effect: refusals, the windows against one call, each effect, the limits and Stop.
+  procedure SoundEffectChecks(const ClientDir: string);
+  const
+    csPath = '/api/sound-effect';
+    csClickPos = 4800;
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Output, Info: TJSONObject;
+    Sound: TSynthChannels;
+    TempRoot, Texts, Phases, UploadId, Body, ClickWav: string;
+    JobId, SoundRate, EchoPos: integer;
+    Click: smallint;
+    StartTick: QWord;
+    IsDone: boolean;
+    Effect: TWebUISoundEffect;
+    LargestError: double;
+
+    function RefusedEffect(const Fields: string): string;
+    begin
+      Result := Server.Refusal(csPath, '{' + Fields + '}') + ', ';
+    end;
+
+    // The largest difference between the windowed effect and one call of the synth on the whole sound.
+    function WindowedError(AnEffect: TWebUISoundEffect): double;
+    const
+      csSeconds = 50;            // more than one window of every effect
+      csPaddedCount = 1 shl 22;  // for the filter, which works around its ends
+    var
+      Fft: TSynthFFT;
+      Windowed, Whole: TSynthChannels;
+      ChannelPos, SamplePos, ShiftCount: integer;
+    begin
+      RandSeed := 11;
+      SetLength(Windowed, 2, csSeconds * csSynthRate);
+      for ChannelPos := 0 to 1 do
+        for SamplePos := 0 to High(Windowed[0]) do
+          Windowed[ChannelPos][SamplePos] := Random() - 0.5;
+      SetLength(Whole, 2);
+      for ChannelPos := 0 to 1 do Whole[ChannelPos] := Copy(Windowed[ChannelPos]);
+      WebUIAddSoundEffect(Windowed, AnEffect, nrsStrong, nil);
+      Fft := Default(TSynthFFT);
+      ShiftCount := 0;
+      if AnEffect = wseTelephone then
+      begin
+        ShiftCount := csSynthRate;
+        for ChannelPos := 0 to 1 do
+        begin
+          SetLength(Whole[ChannelPos], csPaddedCount);
+          Move(Whole[ChannelPos][0], Whole[ChannelPos][ShiftCount],
+            Length(Windowed[0]) * SizeOf(double));
+          FillChar(Whole[ChannelPos][0], ShiftCount * SizeOf(double), 0);
+        end;
+        Whole := SynthToneFilter(Fft, Whole, 2500, 500);
+      end
+      else
+      begin
+        for ChannelPos := 0 to 1 do
+          SetLength(Whole[ChannelPos], Length(Windowed[0]));
+        if AnEffect = wseRoom then
+          SynthAddReverb(Fft, Whole, WebUISoundRoom(nrsStrong), false, 'webui room')
+        else
+          SynthAddEchoes(Whole, WebUISoundEcho(nrsStrong), csSynthRate, false);
+        for ChannelPos := 0 to 1 do
+          SynthLinearFadeOut(Whole[ChannelPos], csSynthRate div 20);
+      end;
+      Result := 0;
+      for ChannelPos := 0 to 1 do
+        for SamplePos := 0 to High(Windowed[0]) do
+          Result := Max(Result, Abs(Windowed[ChannelPos][SamplePos] -
+            Whole[ChannelPos][ShiftCount + SamplePos]));
+    end;
+
+    function AddEffect(const Wav, EffectName, Strength, State: string;
+      const Fields: string = ''): boolean;
+    begin
+      UploadId := Server.PostUpload(Wav, csWebUIAudioUploadsPath);
+      Result := Server.RunJob(csPath, '{"upload": "' + UploadId + '", "effect": "' +
+        EffectName + '", "strength": "' + Strength + '"' + Fields + '}', State,
+        JobId, Output, Phases) and (Uploads.WaitingCount() = 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav');
+      Texts := Phases;
+      Info := nil;
+      Sound := nil;
+      if not Result or (Output = nil) then exit;
+      Texts := Output.AsJSON;
+      Info := Output.Objects['info'];
+      Sound := SynthReadWav(Server.Store.KindDir('sound_effect') +
+        Output.Get('file', ''), SoundRate);
+      Result := (SoundRate = 48000) and (Info.Get('sample_rate', 0) = 48000) and
+        (Info.Get('channels', 0) = Length(Sound)) and
+        (Abs(Info.Get('duration_seconds', 0.0) - Length(Sound[0]) / 48000) < 0.001);
+    end;
+
+    // How far "telephone" at medium changes a tone of Hz, in dB, in the middle of the sound.
+    function TelephoneGainDb(Hz: double): double;
+    begin
+      Result := NaN;
+      if AddEffect(SampleWav(24000, 1, 24000 * 2, Hz, 10000), 'telephone', 'medium',
+        'done') and (Length(Sound) = 1) and (Length(Sound[0]) = 96000) then
+        Result := 20 * Log10(SynthRms(Copy(Sound[0], 24000, 48000)) /
+          (10000 / 32768 / Sqrt(2)));
+    end;
+
+  begin
+    for Effect := Low(TWebUISoundEffect) to High(TWebUISoundEffect) do
+    begin
+      LargestError := WindowedError(Effect);
+      Check(LargestError < 1e-6, Format('sound effect: "%s" in windows equals one' +
+        ' call on the whole sound (largest difference %.2g)',
+        [csWebUISoundEffectNames[Effect], LargestError]));
+    end;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-sound-effect-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/uploads');
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    try
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUISoundEffectFeature.Create(Server.Store, Uploads));
+      Server.Start('sound_effect');
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 8000), csWebUIAudioUploadsPath);
+      Body := '"upload": "' + UploadId + '"';
+      Texts := RefusedEffect(Body + ', "strength": "light"') +
+        RefusedEffect(Body + ', "effect": "Room", "strength": "light"') +
+        RefusedEffect(Body + ', "effect": 1, "strength": "light"') +
+        RefusedEffect(Body + ', "effect": "room"') +
+        RefusedEffect(Body + ', "effect": "room", "strength": "huge"') +
+        RefusedEffect(Body + ', "effect": "room", "strength": "light", "level_db": 41') +
+        RefusedEffect('"effect": "room", "strength": "light"') +
+        RefusedEffect('"effect": "room", "strength": "light", "upload": "gone"');
+      Check((Texts = '400 effect_invalid, 400 effect_invalid, 400 effect_invalid,' +
+        ' 400 strength_invalid, 400 strength_invalid, 400 level_db_out_of_range,' +
+        ' 400 source_missing, 404 upload_unknown, ') and
+        (Uploads.WaitingCount() = 1), 'sound effect: refuses a wrong effect or' +
+        ' strength, a level_db out of range and a missing or unknown upload, and' +
+        ' leaves the upload waiting: ' + Texts);
+      Uploads.Discard(UploadId);
+
+      // One sample of 10000 in a second of silence; level_db doubles it.
+      ClickWav := SampleWav(48000, 1, 48000, 440, 0);
+      UniqueString(ClickWav);
+      Click := 10000;
+      Move(Click, ClickWav[45 + 2 * csClickPos], 2);   // SampleWav's header is 44 bytes
+      IsDone := AddEffect(ClickWav, 'echo', 'medium', 'done',
+        ', "name": "talk.wav", "level_db": 6.0206');
+      if IsDone then
+        IsDone := (Length(Sound) = 1) and (Length(Sound[0]) = 48000 + 4 * 13440);
+      if IsDone then
+        for EchoPos := 0 to 4 do
+          IsDone := IsDone and (Abs(Sound[0][csClickPos + EchoPos * 13440] -
+            20000 / 32768 * Power(0.4, EchoPos)) < 1e-4);
+      Check(IsDone and (Output.Get('kind', '') = 'sound_effect') and
+        (Output.Find('checkpoint') = nil) and
+        (Output.Objects['settings'].Count = 4) and
+        (Output.Objects['settings'].Get('effect', '') = 'echo') and
+        (Output.Objects['settings'].Get('strength', '') = 'medium') and
+        (Abs(Output.Objects['settings'].Get('level_db', 0.0) - 6.0206) < 1e-9) and
+        (Output.Objects['settings'].Objects['source'].Get('name', '') = 'talk.wav') and
+        (Info.Get('source_seconds', 0.0) = 1) and
+        (Info.Get('turned_down_db', -1.0) = 0) and (Pos('talk.wav', Phases) > 0),
+        'sound effect: "echo" repeats a click 4 times, 0.28 s apart and each at 0.4' +
+        ' of the one before, and undoes level_db: ' + Texts + Phases);
+
+      Texts := Format('%.1f and %.1f dB', [TelephoneGainDb(100), TelephoneGainDb(1000)]);
+      Check(Texts = '-19.1 and -0.1 dB', 'sound effect: "telephone" lowers 100 Hz,' +
+        ' keeps 1000 Hz and changes neither length nor channels: ' + Texts);
+
+      IsDone := AddEffect(SampleWav(48000, 1, 48000, 440, 32767), 'room', 'strong', 'done');
+      Check(IsDone and (Length(Sound) = 2) and
+        (Length(Sound[0]) = 48000 + 120000 + 960) and
+        (SynthRms(Copy(Sound[0], 60000, 24000)) > 0.001) and
+        (Abs(Sound[0][60000] - Sound[1][60000]) + Abs(Sound[0][60050] -
+        Sound[1][60050]) > 0) and (Sound[0][High(Sound[0])] = 0) and
+        (Info.Get('turned_down_db', 0.0) > 0.9) and
+        (Info.Get('true_peak_dbtp', 0.0) = -1) and
+        (Abs(20 * Log10(SynthTruePeak(Sound)) + 1) < 0.01), 'sound effect: "room"' +
+        ' makes a mono sound stereo, sounds on after its end and is turned down to' +
+        ' a peak of -1 dBTP: ' + Texts);
+
+      IsDone := AddEffect(SampleWav(8000, 1, 8000 * 599), 'echo', 'strong', 'done');
+      Check(IsDone and (Length(Sound[0]) = 600 * 48000) and
+        (Sound[0][High(Sound[0])] = 0) and (Info.Get('source_seconds', 0.0) = 599),
+        'sound effect: the tail ends at 10 minutes, faded: ' + Texts);
+
+      Texts := 'not failed';
+      if AddEffect(SampleWav(48000, 1, 48000, 440, 0), 'room', 'light', 'failed') then
+        Texts := Server.JobObject.Get('error', '');
+      Check(Texts = 'This sound is silent, so an effect would change nothing.' +
+        ' Choose another file.', 'sound effect: silence fails with a sentence: ' + Texts);
+
+      Server.Handler.Options.TestStepDelayMs := 300;
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 8000 * 60), csWebUIAudioUploadsPath);
+      JobId := Server.Submit(csPath, '{"upload": "' + UploadId +
+        '", "effect": "echo", "strength": "light"}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+      until (Pos('Adding the effect', Body) > 0) or (GetTickCount64() - StartTick > 15000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Check(Server.WaitJob(JobId, 'cancelled', 10000) and
+        (Pos('Adding the effect', Body) > 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav') and
+        (Server.Store.RemoveStaleTempFiles() = 0), 'sound effect: Stop while the' +
+        ' effect is added deletes the upload and leaves no part file');
     finally
       Server.Free;
       Uploads.Free;
@@ -29774,7 +30099,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
   procedure HubDatasetChecks(const ClientDir: string);
   var
-    Store: TWebUIDatasetStore;
+    Store: TProbeDatasetStore;
     HubFeature: TWebUIHubDatasetsFeature;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
@@ -30099,13 +30424,159 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if Pos('done', Counts) = 1 then Store.Delete(DatasetId);
     end;
 
+    // Starts a download with 10 training pictures per class and waits for its
+    // 30-second retry pause.
+    procedure StartUntilPause(const DatasetName: string);
+    begin
+      JobId := Server.Submit(csWebUIHubDownloadPath, '{"dataset": "hubdata/' +
+        DatasetName + '", "training_per_category": 10}');
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'never', 30);
+        if (Server.JobObject <> nil) and
+          (Pos('trying again in 30 s', Server.JobObject.Get('detail', '')) > 0) then
+          break;
+      until GetTickCount64() - StartTick > 10000;
+      Id := JobDatasetId();
+    end;
+
+    procedure StopInPause(const DatasetName: string);
+    begin
+      StartUntilPause(DatasetName);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Server.WaitJob(JobId, 'cancelled', 10000);
+    end;
+
+    // The result fields about the kept pictures of the last job, then
+    // "<class> <training>+<held-out>" of the ready dataset, which is deleted.
+    function KeptText(): string;
+    var
+      JobResult: TJSONObject;
+      CategoryPos: integer;
+    begin
+      JobResult := Server.JobObject.Objects['result'];
+      Result := Format('%s %s | %s | %s | %s %d | %s %d | %s', [
+        Server.JobObject.Get('state', ''), JSONText(JobResult.Find('kept')),
+        JobResult.Get('summary', ''), JSONText(JobResult.Find('pictures_kept')),
+        JSONText(JobResult.Find('missing_classes')),
+        JobResult.Get('missing_class_count', -1),
+        JSONText(JobResult.Find('incomplete_classes')),
+        JobResult.Get('incomplete_class_count', -1),
+        JSONText(JobResult.Find('held_out_complete'))]);
+      Result := StringReplace(Result, '"', '', [rfReplaceAll]);
+      if not Store.Find(Id, Dataset) then
+      begin
+        if DirectoryExists(Store.DatasetsDir + Id) then Exit(Result + ' | leftover');
+        Exit(Result + ' | gone');
+      end;
+      if Dataset.State = wdsReady then Result := Result + ' | ready';
+      for CategoryPos := 0 to High(Dataset.Categories) do
+        Result := Result + Format(' %s %d+%d', [Dataset.Categories[CategoryPos].Name,
+          Dataset.Categories[CategoryPos].PictureCounts[wdpTraining],
+          Dataset.Categories[CategoryPos].PictureCounts[wdpHeldOut]]);
+      Store.Delete(Id);
+    end;
+
+    // Stops and failures: what is kept, what the result says about it.
+    procedure KeptPicturesChecks();
+    var
+      Kept: string;
+      Job: TWebUIJob;
+    begin
+      // The fifth picture asks for a 30-second pause after four saves.
+      HubFeature.TestPictureWorkers := 4;
+      StopInPause('slow');
+      Kept := KeptText();
+      Check((Server.JobObject.FindPath('result.stopped').AsBoolean) and
+        (Server.JobObject.FindPath('result.retries').AsInteger = 1) and
+        (Server.JobObject.FindPath('result.seconds_waited').AsFloat < 30) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 4) and
+        (Kept = 'cancelled true | Stopped; kept 4 of 22 pictures. | 4 | [] 0 |' +
+        ' [{ name : red, kept : 2, planned : 11 }, { name : blue, kept : 2,' +
+        ' planned : 11 }] 2 | false | ready red 1+1 blue 1+1'), 'hub datasets:' +
+        ' Stop interrupts the shared retry wait and keeps the saved pictures: ' + Kept);
+      StopInPause('ordered');
+      Kept := KeptText();
+      Check(Kept = 'cancelled true | Stopped; kept 7 of 16 pictures. | 7 |' +
+        ' [{ name : green, pictures : 1 }] 1 | [{ name : red, kept : 4,' +
+        ' planned : 5 }, { name : blue, kept : 3, planned : 4 }] 2 | false |' +
+        ' ready red 3+1 blue 2+1', 'hub datasets: a stop in the third class of' +
+        ' an ordered split keeps the first two and names the third: ' + Kept);
+      HubFeature.TestPictureWorkers := 1;
+      StopInPause('slowtest');
+      Kept := KeptText();
+      Check(Kept = 'cancelled true | Stopped; kept 6 of 7 pictures. | 6 | [] 0 |' +
+        ' [{ name : blue, kept : 2, planned : 3 }] 1 | false | ready red 3+1' +
+        ' blue 1+1', 'hub datasets: a stop during the held-out part moves a' +
+        ' training picture of the class without one: ' + Kept);
+      HubFeature.TestPictureWorkers := 4;
+      StopInPause('sorted');
+      Kept := KeptText();
+      Check(Kept = 'cancelled false | Stopped; the 4 pictures saved so far were' +
+        ' deleted: a dataset needs 2 classes with 2 or more pictures. | nil |' +
+        ' nil -1 | nil -1 | nil | gone', 'hub datasets: a stop in the first class' +
+        ' deletes the dataset: ' + Kept);
+
+      // Another request finishes the dataset during the pause: it stays.
+      StartUntilPause('slow');
+      Store.Finish(Id, 1);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Server.WaitJob(JobId, 'cancelled', 10000);
+      Kept := KeptText();
+      Check(Kept = 'cancelled false | Stopped; another request finished the' +
+        ' dataset with the pictures saved so far. | nil | nil -1 | nil -1 | nil |' +
+        ' ready red 1+1 blue 1+1', 'hub datasets: a stop leaves a dataset' +
+        ' another request finished: ' + Kept);
+
+      // A page of another revision fails the download after the training part.
+      State := DownloadState('{"dataset": "hubdata/shifty"}');
+      Id := JobDatasetId();
+      Kept := KeptText();
+      Check((Answer = 'hubdata/shifty changed on Hugging Face since the' +
+        ' look-up; look it up again.') and
+        (Server.JobObject.FindPath('result.error_code').AsString =
+        'dataset_changed') and not Server.JobObject.FindPath(
+        'result.stopped').AsBoolean and (Kept = 'failed true | ' + Answer +
+        ' Kept 5 of 7 pictures. | 5 | [] 0 | [{ name : red, kept : 3, planned :' +
+        ' 4 }, { name : blue, kept : 2, planned : 3 }] 2 | false | ready red 2+1' +
+        ' blue 1+1'), 'hub datasets: a page of another revision fails the' +
+        ' download with its own error and keeps the saved pictures: ' + Answer +
+        ' ' + Kept);
+      // The second record is the one of the finished dataset.
+      Store.WriteCount := 0;
+      Store.FailedWrites := [2];
+      State := DownloadState('{"dataset": "hubdata/shifty"}');
+      Store.FailedWrites := [];
+      Id := JobDatasetId();
+      Kept := KeptText();
+      Check((Pos('hubdata/shifty changed', Answer) = 1) and
+        (Server.JobObject.FindPath('result.error_code').AsString =
+        'dataset_changed') and (Pos('failed false | ' + Answer + ' The pictures' +
+        ' saved so far could not be kept. |', Kept) = 1) and
+        (Pos('| gone', Kept) > 0), 'hub datasets: a disk failure while keeping' +
+        ' the pictures leaves the first error and no dataset: ' + Kept);
+
+      // The program's end; no request is answered after this.
+      StartUntilPause('slow');
+      Job := Server.JobSystem.Jobs.FindById(JobId);
+      Store.WriteCount := 0;
+      Server.Handler.RequestStop();
+      Server.JobSystem.Jobs.CancelAll();
+      Check((Job <> nil) and Job.WaitUntilFinished(10000) and
+        (Job.State = wjsCancelled) and (Store.WriteCount = 0) and (Id <> '') and
+        not Store.Find(Id, Dataset) and not DirectoryExists(Store.DatasetsDir + Id),
+        'hub datasets: at the program''s end a download deletes its pictures' +
+        ' without finishing the dataset');
+      if Job <> nil then Job.Release();
+    end;
+
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-hub-datasets-%d', [GetProcessID()]);
     LongName := StringOfChar('l', 90);
     RemoveFolderTree(TempRoot);
     ForceDirectories(TempRoot);
-    Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
+    Store := TProbeDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
     Catalogue := TWebUICheckpointCatalogue.Create;
     HubPort := FindFreeLoopbackPort();
     FakeHub := TFakeHubThread.Create(HubPort);
@@ -30466,43 +30937,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' 80-character suggested and default dataset name: ' + Answer);
       Store.Delete(Id);
 
-      // The fifth picture asks for a 30-second pause after four saves.
+      // A picture link on another host stops the download.
       HubFeature.TestPictureWorkers := 4;
       CountBefore := Store.Count();
-      JobId := Server.Submit(csWebUIHubDownloadPath, '{"dataset": "hubdata/slow",' +
-        ' "training_per_category": 10}');
-      StartTick := GetTickCount64();
-      repeat
-        Server.WaitJob(JobId, 'never', 30);
-        if (Server.JobObject <> nil) and
-          (Pos('trying again in 30 s', Server.JobObject.Get('detail', '')) > 0) then
-          break;
-      until GetTickCount64() - StartTick > 10000;
-      Id := JobDatasetId();
-      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
-      Server.WaitJob(JobId, 'cancelled', 10000);
-      Check((Server.JobObject <> nil) and
-        (Server.JobObject.Get('state', '') = 'cancelled') and (Id <> '') and
-        (Server.JobObject.FindPath('result.stopped').AsBoolean) and
-        (Server.JobObject.FindPath('result.retries').AsInteger = 1) and
-        (Server.JobObject.FindPath('result.seconds_waited').AsFloat < 30) and
-        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 4) and
-        (Store.Count() = CountBefore) and not DirectoryExists(
-        Store.DatasetsDir + Id), 'hub datasets: Stop interrupts the shared' +
-        ' retry wait and deletes the partial dataset: ' + JSONText(Server.JobObject));
-
-      // A revision change, and a picture link on another host, stop the download.
-      CountBefore := Store.Count();
-      State := DownloadState('{"dataset": "hubdata/shifty"}');
-      Answer := State + ' ' + Answer;
-      Id := JobDatasetId();
-      Check((Pos('failed hubdata/shifty changed on Hugging Face since the' +
-        ' look-up; look it up again.', Answer) = 1) and
-        (Server.JobObject.FindPath('result.error_code').AsString =
-        'dataset_changed') and (Store.Count() =
-        CountBefore) and (Id <> '') and not DirectoryExists(Store.DatasetsDir +
-        Id), 'hub datasets: a page of another revision stops the download and' +
-        ' deletes its dataset: ' + Answer);
       State := DownloadState('{"dataset": "hubdata/foreign"}');
       Answer := State + ' ' + Answer;
       Check((Pos('failed Hugging Face gave hubdata/foreign an address outside',
@@ -30510,6 +30947,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (FakeHub.ServedCount('/__url/evil.example/x.jpg') = 0),
         'hub datasets: a picture link on another host is refused before it is' +
         ' fetched: ' + Answer);
+      KeptPicturesChecks();
     finally
       FreeAndNil(Reply);
       Server.Free;
@@ -36759,6 +37197,24 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // The weights of every tensor become NaN.
+  procedure SpoilWeights(const FileName: string);
+  var
+    Stream: TFileStream;
+    HeaderBytes: int64;
+    Bytes: string;
+  begin
+    Stream := TFileStream.Create(FileName, fmOpenReadWrite);
+    try
+      Stream.ReadBuffer(HeaderBytes, SizeOf(HeaderBytes));
+      Stream.Position := SizeOf(HeaderBytes) + HeaderBytes;
+      Bytes := StringOfChar(#255, Stream.Size - Stream.Position);
+      Stream.WriteBuffer(Bytes[1], Length(Bytes));
+    finally
+      Stream.Free;
+    end;
+  end;
+
   // Search by Meaning with a tiny BERT of 16 positions: the vectors, the
   // passages, then the routes.
   procedure SearchTextsChecks(const ClientDir: string);
@@ -36854,24 +37310,6 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := 0;
       for ValuePos := 0 to High(First) do
         Result := Result + First[ValuePos] * Second[ValuePos];
-    end;
-
-    // The weights of every tensor become NaN.
-    procedure SpoilWeights(const FileName: string);
-    var
-      Stream: TFileStream;
-      HeaderBytes: int64;
-      Bytes: string;
-    begin
-      Stream := TFileStream.Create(FileName, fmOpenReadWrite);
-      try
-        Stream.ReadBuffer(HeaderBytes, SizeOf(HeaderBytes));
-        Stream.Position := SizeOf(HeaderBytes) + HeaderBytes;
-        Bytes := StringOfChar(#255, Stream.Size - Stream.Position);
-        Stream.WriteBuffer(Bytes[1], Length(Bytes));
-      finally
-        Stream.Free;
-      end;
     end;
 
     procedure EmbedderChecks();
@@ -37556,6 +37994,360 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     finally
       Server.Free;
       Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // The photo search with a tiny CLIP of 16 x 16 pixels and 12 tokens that knows
+  // the letters a to n.
+  procedure FindPhotosChecks(const ClientDir: string);
+  const
+    csKind = csWebUIFindPhotosKind;
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csStartToken = 31;
+    csEndToken = 32;
+    csPhotoEntry = ', {"id": "%0:s", "name": "%1:s", "task": "photo-search",' +
+      ' "family": "clip", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "preprocessor_config.json",' +
+      ' "vocab.json", "merges.txt", "model.safetensors"]}]}';
+    csColourCount = 5;
+    // Changes of a good request, the code and a part of the sentence.
+    csRefusals: array[0..15, 0..3] of string = (
+      ('"words"', '"top": 1, "words"', '400 unknown_field', '"top" is not a field'),
+      ('" a b "', '" "', '400 words_missing', 'Type what to find.'),
+      ('" a b "', '5', '400 words_invalid', 'must be a text'),
+      ('"name": "Rome\n2026"', '"name": 5', '400 name_invalid', 'name of the folder'),
+      ('"words"', '"model": "fake-c", "words"', '400 wrong_model', ''),
+      ('"words"', '"model": "nope", "words"', '404 unknown_model', ''),
+      ('"words"', '"model": "missing-clip", "words"', '409 model_not_downloaded', ''),
+      ('"0.jpg"', '""', '400 pictures_invalid', 'Picture 1 needs a "name"'),
+      ('"0.jpg", "width"', '"0.jpg", "side"', '400 pictures_invalid',
+        'Picture 1 has the field "side"'),
+      ('"width": 400', '"width": 0', '400 pictures_invalid',
+        'Picture 1 needs a "width"'),
+      ('"width": 400', '"width": 1e999', '400 pictures_invalid', 'too large'),
+      ('"bytes": 900', '"bytes": -1', '400 pictures_invalid',
+        'Picture 1 needs "bytes"'),
+      ('"jpeg": "', '"jpeg": "*', '400 pictures_invalid',
+        'Picture 1 needs a "jpeg": its middle square as a JPEG of 224 x 224'),
+      ('"jpeg": "', '"grey": "', '400 pictures_invalid',
+        'Picture 1 has the field "grey"'),
+      ('"pictures"', '"photos"', '400 unknown_field', '"photos" is not a field'),
+      ('"pictures": [', '"pictures": [7, ', '400 pictures_invalid',
+        'Picture 1 must be an object'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    FixturesDir, TempRoot, OldCacheDir, Body, Good, Stopped, Phases, Files,
+      Answer: string;
+    Squares: array[0..csColourCount - 1] of string;   // JPEG files
+    Expected: array[0..csColourCount - 1] of double;  // scores for "a b"
+    Item, Table, Hit: TJSONObject;
+    JobId, JobCount, RefusalPos, PhotoPos, HitPos, PollCount: integer;
+    IsRight: boolean;
+
+    procedure PlaceModel(const Repo, WeightsFixture: string; CropSide: integer);
+    var
+      Folder, Vocabulary: string;
+      Letter: char;
+    begin
+      Folder := ExtractFilePath(HubLocalPath(Repo, csWebUIClipConfigFile,
+        csRevision));
+      ForceDirectories(Folder);
+      CopyFixture(FixturesDir + 'tiny_clip_config.json', Folder +
+        csWebUIClipConfigFile);
+      CopyFixture(FixturesDir + WeightsFixture, Folder +
+        csWebUIClipWeightsFiles[0]);
+      Vocabulary := '';
+      for Letter := 'a' to 'n' do
+        Vocabulary := Vocabulary + Format('"%s": %d, "%0:s</w>": %2:d, ',
+          [Letter, Ord(Letter) - Ord('a'), Ord(Letter) - Ord('a') + 14]);
+      WriteTextFile(Folder + csWebUIClipVocabularyFile, '{' + Vocabulary +
+        Format('"<|startoftext|>": %d, "<|endoftext|>": %d}', [csStartToken,
+        csEndToken]));
+      WriteTextFile(Folder + csWebUIClipMergesFile, '#version: 0.2');
+      WriteTextFile(Folder + csWebUIClipProcessorFile, Format(
+        '{"image_processor_type": "CLIPImageProcessor", "do_resize": true,' +
+        ' "size": {"shortest_edge": %d}, "do_center_crop": true, "crop_size":' +
+        ' {"height": %0:d, "width": %0:d}, "do_normalize": true}', [CropSide]));
+    end;
+
+    // The library's own cosines of "a b" and each square.
+    procedure ComputeExpected();
+    var
+      Folder: string;
+      Config: TClipConfig;
+      Processor: TClipImageProcessorConfig;
+      TextNet, VisionNet: TNNet;
+      Picture, Pixels, WordsEmbedding, PictureEmbedding: TNNetVolume;
+      Data: TMemoryStream;
+      ImageFormat: TWebUIImageFormat;
+      SquarePos: integer;
+    begin
+      Folder := ExtractFilePath(HubLocalPath('test/pico-clip',
+        csWebUIClipConfigFile, csRevision));
+      Processor := ReadClipImageProcessorConfig(Folder + csWebUIClipProcessorFile);
+      BuildClipFromSafeTensors(Folder + csWebUIClipWeightsFiles[0], TextNet,
+        VisionNet, Config);
+      Picture := TNNetVolume.Create;
+      Pixels := TNNetVolume.Create;
+      WordsEmbedding := TNNetVolume.Create;
+      PictureEmbedding := TNNetVolume.Create;
+      try
+        ClipEncodeText(TextNet, Config, [14, 15], csStartToken, csEndToken,
+          WordsEmbedding);
+        for SquarePos := 0 to csColourCount - 1 do
+        begin
+          Data := MemoryStreamOf(Squares[SquarePos]);
+          try
+            ReadDatasetPicture(Data, Picture, ImageFormat);
+          finally
+            Data.Free;
+          end;
+          ClipPreprocessImage(Picture, Pixels, Processor);
+          VisionNet.Compute(Pixels);
+          ClipExtractEmbedding(VisionNet.GetLastLayer().Output, 0,
+            PictureEmbedding);
+          Expected[SquarePos] := ClipSimilarity(WordsEmbedding, PictureEmbedding);
+        end;
+      finally
+        PictureEmbedding.Free;
+        WordsEmbedding.Free;
+        Pixels.Free;
+        Picture.Free;
+        VisionNet.Free;
+        TextNet.Free;
+      end;
+    end;
+
+    function Picture(const Name, Square: string): string;
+    begin
+      Result := Format('{"name": "%s", "width": 400, "height": 300, "bytes":' +
+        ' 900, "jpeg": "%s"}', [Name, EncodeStringBase64(Square)]);
+    end;
+
+    function RequestOf(const Pictures: string): string;
+    begin
+      Result := '{"words": " a b ", "name": "Rome\n2026", "pictures": [' +
+        Pictures + ']}';
+    end;
+
+    procedure CheckRefusal(const Request, ExpectedCode, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUIFindPhotosPath, Request);
+      ErrorText := Server.Call('POST', csWebUIFindPhotosPath, Request);
+      Check((Refused = ExpectedCode) and ((Sentence = '') or
+        (Pos(StringToJSONString(Sentence), ErrorText) > 0)),
+        'find-photos: refused with ' + ExpectedCode + ', "' + Sentence + '": ' +
+        Refused + ' ' + Copy(ErrorText, 1, 300));
+    end;
+
+    // Runs Request; Table is the saved file, owned by the caller.
+    function RunFind(const Request: string): boolean;
+    begin
+      FreeAndNil(Table);
+      Result := Server.RunJob(csWebUIFindPhotosPath, Request, 'done', JobId, Item,
+        Phases);
+      if not Result then exit;
+      Body := Server.Call('GET', Item.Get('url', ''), '');
+      Table := GetJSON(Body) as TJSONObject;
+    end;
+
+    // Runs Request and tells whether it computed EncodedCount vectors.
+    procedure CheckEncoded(const Request, Name: string; EncodedCount: integer);
+    begin
+      IsRight := RunFind(Request) and (Item.Objects['info'].Get('encoded_count',
+        0) = EncodedCount);
+      Check(IsRight, Format('find-photos: %s computes %d vectors: %s', [Name,
+        EncodedCount, Phases]));
+    end;
+
+    procedure CheckFailure(const Request, Sentence, Name: string);
+    begin
+      IsRight := Server.RunJob(csWebUIFindPhotosPath, Request, 'failed', JobId,
+        Item, Phases);
+      Check(IsRight and (Pos(Sentence, Phases) > 0) and
+        (OutputFileNames(Server.Store, csKind) = Files), 'find-photos: ' + Name +
+        ': ' + Phases);
+    end;
+
+    function WithModel(const Id: string): string;
+    begin
+      Result := StringReplace(Good, '"words"', '"model": "' + Id + '", "words"',
+        []);
+    end;
+
+  begin
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-find-photos-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir();
+    UseTestCacheDir(TempRoot);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    Table := nil;
+    try
+      PlaceModel('test/pico-clip', 'tiny_clip.safetensors', 16);
+      PlaceModel('test/other-clip', 'tiny_clip.safetensors', 16);
+      PlaceModel('test/crop-clip', 'tiny_clip.safetensors', 8);
+      PlaceModel('test/wrong-clip', 'tiny_blip.safetensors', 16);
+      PlaceModel('test/nan-clip', 'tiny_clip.safetensors', 16);
+      SpoilWeights(HubLocalPath('test/nan-clip', csWebUIClipWeightsFiles[0],
+        csRevision));
+      Catalogue.LoadFromJSONText(TestCatalogueText(
+        Format(csPhotoEntry, ['pico-clip', 'Pico Clip', 'true']) +
+        Format(csPhotoEntry, ['other-clip', 'Other Clip', 'false']) +
+        Format(csPhotoEntry, ['crop-clip', 'Crop Clip', 'false']) +
+        Format(csPhotoEntry, ['wrong-clip', 'Wrong Clip', 'false']) +
+        Format(csPhotoEntry, ['nan-clip', 'NaN Clip', 'false']) +
+        Format(csPhotoEntry, ['missing-clip', 'Missing Clip', 'false']), '', ''),
+        'find-photos-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIFindPhotosFeature.Create(Catalogue,
+        Server.Store));
+      Server.Start(csKind);
+      Body := Server.Call('GET', csWebUIFindPhotosPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_pictures" : 1,' +
+        ' "max_pictures" : 500, "side" : 224, "max_jpeg_bytes" : 40960,' +
+        ' "max_name_chars" : 300, "max_words_chars" : 200, "max_hits" : 50,' +
+        ' "max_body_bytes" : 33554432 }', Body) > 0),
+        'find-photos: GET gives the limits: ' + Body);
+      Squares[0] := ColourJpeg(224, 224, FPColor($FFFF, 0, 0));
+      Squares[1] := ColourJpeg(224, 224, FPColor(0, $FFFF, 0));
+      Squares[2] := ColourJpeg(224, 224, FPColor(0, 0, $FFFF));
+      Squares[3] := ColourJpeg(224, 224, FPColor($FFFF, $FFFF, $FFFF));
+      Squares[4] := ColourJpeg(224, 224, FPColor(0, 0, 0));
+      Good := '';
+      for PhotoPos := 0 to csColourCount - 1 do
+        Good := Good + IfThen(PhotoPos > 0, ', ', '') + Picture(
+          IntToStr(PhotoPos) + '.jpg', Squares[PhotoPos]);
+      Good := RequestOf(Good);
+      // The refusals.
+      JobCount := Server.JobSystem.Jobs.Count();
+      for RefusalPos := 0 to High(csRefusals) do
+        CheckRefusal(StringReplace(Good, csRefusals[RefusalPos, 0],
+          csRefusals[RefusalPos, 1], []), csRefusals[RefusalPos, 2],
+          csRefusals[RefusalPos, 3]);
+      CheckRefusal(StringReplace(Good, 'a b', StringOfChar('a', 201), []),
+        '400 words_invalid', '201 characters; the limit is 200');
+      CheckRefusal(RequestOf(''), '400 pictures_invalid', 'Find Photos by Words' +
+        ' needs 1 to 500 photos; this request has 0.');
+      CheckRefusal(RequestOf('1' + DupeString(',1', 500)), '400 pictures_invalid',
+        'this request has 501.');
+      CheckRefusal(RequestOf(Picture('a.jpg', ColourJpeg(224, 223,
+        FPColor(0, 0, 0)))), '400 pictures_invalid', '224 x 224');
+      // A comment segment after the start marker makes the file larger.
+      Body := Squares[0];
+      Insert(#$FF#$FE#$A0#$00 + StringOfChar('x', 40958), Body, 3);
+      CheckRefusal(RequestOf(Picture('a.jpg', Body)), '400 pictures_invalid',
+        'Picture 1 has a "jpeg" above 40 KB.');
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'find-photos: a refused request makes no job');
+
+      // The order and the scores of the library's own calls.
+      ComputeExpected();
+      IsRight := RunFind(Good) and (Table.Arrays['hits'].Count = csColourCount);
+      Answer := '';
+      if IsRight then
+        for HitPos := 0 to csColourCount - 1 do
+        begin
+          Hit := Table.Arrays['hits'].Objects[HitPos];
+          PhotoPos := Hit.Get('picture', 0);
+          Answer := Answer + Format('%d %.4f %.4f ', [PhotoPos,
+            Hit.Get('score', 0.0), Expected[PhotoPos]]);
+          IsRight := IsRight and (Abs(Hit.Get('score', 0.0) - Expected[PhotoPos]) <
+            2e-4) and (Hit.Get('name', '') = IntToStr(PhotoPos) + '.jpg') and
+            (Hit.Get('thumbnail', '') = EncodeStringBase64(Squares[PhotoPos])) and
+            ((HitPos = 0) or (Hit.Get('score', 0.0) <=
+            Table.Arrays['hits'].Objects[HitPos - 1].Get('score', 0.0)));
+        end;
+      Check(IsRight and (MaxValue(Expected) - MinValue(Expected) > 0.01),
+        'find-photos: the scores of the library, the best first: ' + Answer +
+        Phases);
+      if not IsRight then exit;
+      Check((Pos('{ "version" : 1, "name" : "Rome 2026", "words" : "a b",' +
+        ' "picture_count" : 5, "hits" : [{ "picture" : ', Body) = 1) and
+        (Pos('"width" : 400, "height" : 300, "bytes" : 900, "thumbnail" : "',
+        Body) > 0) and (Item.Objects['settings'].AsJSON = '{ "words" : "a b",' +
+        ' "source" : { "kind" : "upload", "name" : "Rome 2026" } }') and
+        (Pos('{ "picture_count" : 5, "hit_count" : 5, "encoded_count" : 6,' +
+        ' "preview" : "a b", "elapsed_seconds" : ',
+        Item.Objects['info'].AsJSON) = 1) and
+        (Item.Objects['checkpoint'].Get('id', '') = 'pico-clip') and
+        (Pos('Find photos · a b', Phases) > 0),
+        'find-photos: the saved table, the settings and the info: ' +
+        Copy(Body, 1, 200) + Item.AsJSON + Phases);
+      // The vectors that a loaded model keeps.
+      CheckEncoded(StringReplace(Good, 'a b', 'c d', []),
+        'other words for the same photos', 1);
+      CheckEncoded(StringReplace(Good, '"0.jpg"', '"renamed.jpg"', []),
+        'another name', 1);
+      Check(IsRight and (Pos('"renamed.jpg"', Body) > 0),
+        'find-photos: the result has the new name');
+      CheckEncoded(RequestOf(Picture('0.jpg', Squares[1]) + ', ' + Picture('1.jpg',
+        Squares[0])), 'a list in another order', 3);
+      CheckEncoded(Good, 'the first list again', 6);
+      CheckEncoded(WithModel('other-clip'), 'another model', 6);
+      CheckEncoded(Good, 'the first model after another one', 6);
+      // Of 60 photos the best 50 are saved.
+      Body := '';
+      for PhotoPos := 1 to 60 do
+        Body := Body + IfThen(PhotoPos > 1, ', ', '') + Picture(IntToStr(PhotoPos),
+          Squares[PhotoPos mod csColourCount]);
+      IsRight := RunFind(RequestOf(Body)) and (Table.Arrays['hits'].Count = 50) and
+        (Item.Objects['info'].Get('picture_count', 0) = 60);
+      Check(IsRight, 'find-photos: the best 50 photos are saved: ' + Phases);
+
+      Files := OutputFileNames(Server.Store, csKind);
+      CheckFailure(StringReplace(Good, 'a b', 'a b c d e f g h i j k', []),
+        'Too many words for this model. Use fewer.', 'more tokens than the model' +
+        ' takes');
+      // Without its Huffman tables a picture passes the size check only.
+      CheckFailure(RequestOf(Picture('good.jpg', Squares[0]) + ', ' +
+        Picture('bad.jpg', StringReplace(Squares[1], #$FF#$C4, #$FF#$FE,
+        [rfReplaceAll]))), 'The photo "bad.jpg" could not be read. Leave it out.',
+        'a photo that fails in the job is named');
+      CheckFailure(WithModel('crop-clip'), 'Crop Clip', 'a processor of another' +
+        ' size fails the load');
+      CheckFailure(WithModel('wrong-clip'), 'Wrong Clip', 'the file of another' +
+        ' model fails the load');
+      CheckFailure(WithModel('nan-clip'), 'The photos could not be searched (',
+        'a model without numbers');
+      Check(FilesIn(Server.Store.KindDir(csKind), '.tmp') = '',
+        'find-photos: no temporary file stays');
+      // Stop and the limit of one job.
+      IsRight := RunFind(Good);
+      Files := OutputFileNames(Server.Store, csKind);
+      Server.Handler.Options.TestStepDelayMs := 200;
+      Stopped := RequestOf(Picture('new.jpg', Squares[4]) + DupeString(', ' +
+        Picture('x.jpg', Squares[3]), 19));
+      JobId := Server.Submit(csWebUIFindPhotosPath, Stopped);
+      for PollCount := 1 to 400 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Photo 3 of 20', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check(Pos('Photo 3 of 20', Answer) > 0,
+        'find-photos: the job reports its photos: ' + Answer);
+      CheckRefusal(Good, '429 find_photos_jobs_busy', 'Other photos');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'find-photos: Stop leaves no file: ' + Answer);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      CheckEncoded(Good, 'the list before the stopped one', 1);
+      CheckEncoded(Stopped, 'the stopped list', 21);
+    finally
+      Table.Free;
+      Server.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
       RemoveFolderTree(TempRoot);
     end;
   end;
@@ -38315,6 +39107,8 @@ begin
     if (ClientDir <> '') and IsAsked('sound-check') then SoundCheckChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-mix') then SoundMixChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-noise') then SoundNoiseChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('sound-cut') then SoundCutChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('sound-effect') then SoundEffectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('moving-photo') then MovingPhotoChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
@@ -38350,6 +39144,7 @@ begin
     if IsAsked('similar-photos') then SimilarPhotoFinderChecks();
     if (ClientDir <> '') and IsAsked('similar-photos') then SimilarPhotosChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('search-texts') then SearchTextsChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('find-photos') then FindPhotosChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('animated-gif') then AnimatedGIFChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('table-totals') then TableTotalsChecks(ClientDir);
     if IsAsked('stack-tables') then StackedCellChecks();

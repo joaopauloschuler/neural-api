@@ -26,7 +26,7 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translate`, `search`, `describe` and `classify` (whose
+`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translate`, `search`, `photo-search`, `describe` and `classify` (whose
 entries come only from training, so its folder can hold no valid entry);
 another folder, or a `.json` file outside a
 task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
@@ -70,12 +70,12 @@ Rules over every file: an unknown field is an error naming the file and the
 field (a typing mistake is not silently ignored); a file that is not valid
 JSON names itself; an `id` in two files is an error naming both files; a
 group in two task folders likewise; chat, speech, music and image each have
-exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur, detect, erase, translate, search and describe
+exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur, detect, erase, translate, search, photo-search and describe
 when they have entries (the error lists the files of the ones marked; upscale,
-transcribe, cutout, colorize, blur, detect, erase, translate, search and describe are the optional tasks: without entries their feature refuses with
+transcribe, cutout, colorize, blur, detect, erase, translate, search, photo-search and describe are the optional tasks: without entries their feature refuses with
 `unknown_model`). The
 order of the entries, which every list reply keeps: the task folders in the
-order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect, erase, translate, search, describe; within a folder the files by name in byte order
+order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect, erase, translate, search, photo-search, describe; within a folder the files by name in byte order
 (`CompareStr`); within a file the variants as written.
 
 `--catalogue` also takes one file of version 1, the format before the
@@ -84,7 +84,7 @@ with the entry fields below and without `variant`, `maker` and
 `licence_kind`; each entry is then its own group (`group` = `id`,
 `group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
 replies). It must hold one recommended entry per task (upscale, transcribe,
-cutout, colorize, blur, detect, erase, translate, search and describe: none, or one when they have entries). A version 1 file
+cutout, colorize, blur, detect, erase, translate, search, photo-search and describe: none, or one when they have entries). A version 1 file
 inside the folder is an error, and so is a version 2 file given alone: one
 group is one task, so it is read only inside a folder.
 
@@ -230,6 +230,7 @@ the program at start with a sentence that names the allowed ones:
 | `erase` | `lama` | `server/uwebuierase.pas` (`TWebUILaMaEraser`); one source with the one file `big-lama.safetensors` of `anyisalin/big-lama`, read by `BuildLaMaFromSafeTensors` |
 | `translate` | `marian` | `server/uwebuitranslate.pas` (`TWebUITranslator`); one source with `config.json`, `pytorch_model.bin`, `source.spm` and `vocab.json` of an OPUS-MT repository (`Helsinki-NLP/opus-mt-*`), read by `TNeuralMarianTokenizer` and `BuildMarianFromSafeTensors`. `defaults` must name `source_language` and `target_language` (`en`, `de`) |
 | `search` | `bert-embedding` | `server/uwebuisearchtexts.pas` (`TWebUITextEmbedder`); one source with `config.json`, `model.safetensors` and `tokenizer.json` of a BERT sentence embedding repository with mean pooling and no prefix words (`sentence-transformers/all-MiniLM-L6-v2`), read by `BuildBertFromSafeTensorsWithConfig` |
+| `photo-search` | `clip` | `server/uwebuifindphotos.pas` (`TWebUIPhotoEmbedder`); one source with `config.json`, `preprocessor_config.json`, `vocab.json`, `merges.txt` and `model.safetensors` or `pytorch_model.bin` of a CLIP repository (`openai/clip-vit-base-patch32`), read by `BuildClipFromSafeTensors`. The request names what to find (`takes_words`) |
 | `describe` | `blip` | `server/uwebuidescribe.pas` (`TWebUIBlipCaptioner`); one source with `config.json`, `preprocessor_config.json`, `pytorch_model.bin` and `tokenizer.json` of a BLIP captioning repository (`Salesforce/blip-image-captioning-base`), read by `BuildBlipForCaptioningFromSafeTensorsWithConfig` |
 | `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
@@ -329,6 +330,13 @@ entry pins the commit `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`; its `model.saf
 has 90,868,376 bytes and the SHA-256
 `53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db`.
 
+`clip-vit-base-patch32` (Find Photos by Words) comes from `openai/clip-vit-base-patch32`, whose
+page states no licence; OpenAI's CLIP code is MIT. The page says that the model is for research and calls any
+deployed use, commercial or not, out of scope. The entry's `licence` sentence says all this (`licence_kind`
+`other`). The entry pins the commit `3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268`; its `pytorch_model.bin` has
+605,247,071 bytes and the SHA-256
+`a63082132ba4f97a80bea76823f544493bffa8082296d62d71581a4feff1576f`.
+
 The `opus-mt-*` entries (Translate) come from `Helsinki-NLP/opus-mt-*`. The page of
 `opus-mt-en-de` states CC BY 4.0, so its `licence` sentence names the authors; the pages of
 the others state Apache 2.0. The pinned commits are in the catalogue file. The SHA-256 of
@@ -387,8 +395,14 @@ only part of the use. A chat entry's `ram_bytes` is for int4 weights, and
 `ram_bytes_fp32` for fp32. The page works out the need at the chosen
 precision (`memoryNeed` in `client/js/checkpoints.js`): at int8 `ram_bytes`,
 as a lower bound; at fp32 the larger of `ram_bytes` and `ram_bytes_fp32`, or
-without `ram_bytes_fp32` the larger of `ram_bytes` and `size_bytes`, as a
-lower bound. The client rounds the need and `total_ram_bytes` of
+without `ram_bytes_fp32` the larger of `ram_bytes` and the size of the weights, as a
+lower bound. That size is `size_bytes`; on the CPU (`graphics_card_state` of
+`GET /api/system` is `off`, `not_built` or `unusable`) it is twice `size_bytes`,
+because the files of the catalogue's chat models are 16-bit. A chat entry with
+32-bit files therefore needs its own `ram_bytes_fp32`. The page does not know
+the precision of the files of an added model and does not double them. The
+graphics card is `not_checked` until the first load that asks for it, so on a
+computer without one the page shows the lower figure until then. The client rounds the need and `total_ram_bytes` of
 `GET /api/system` to GB as it shows them (one decimal below 10 GB, else
 whole) and compares those numbers, so the sentence never contradicts itself.
 When the estimate is larger it shows "<name> needs about <ram> GB of memory
@@ -401,7 +415,8 @@ for the entry's size in the Models detail pane, and above the submit button of e
 task screen (`#chat-`, `#speak-`, `#music-`, `#image-memory-warning`) while
 that checkpoint is the chosen one. Download, Send (in Chat every action that
 starts an answer), Speak and Generate then ask once per model (in Chat, per
-model and precision) and page load
+model and precision, at fp32 also separately for the CPU and the graphics
+card) and page load
 through the confirm dialog ("Try anyway" / "Cancel"; `webui.checkpoints.confirmMemory(entry)`); the server never refuses
 for memory. Where the numbers come from:
 
@@ -420,6 +435,7 @@ for memory. Where the numbers come from:
 | `opus-mt-*`, except the two below | 950000000 | The server's peak RSS (VmHWM) while it translates sentences of up to 235 tokens with Spanish to English, then English to German, the loads included: 885,000 KiB, 0.91 GB (AVX2, CPU). Short sentences stay near 0.75 GB |
 | `opus-mt-en-it`, `opus-mt-it-en` | 1000000000 | The server's peak RSS (VmHWM) while it translates with Italian to English, the load included: 957,492 KiB, 0.98 GB (AVX2, CPU). English to Italian has weights of about the same size |
 | `all-minilm-l6-v2` | 620000000 | The server's peak RSS while it searches, the load included: 574 MB (AVX2, CPU) |
+| `clip-vit-base-patch32` | 900000000 | The server's peak RSS (VmHWM) while it searches, the load included: 817,236 KiB, 0.84 GB (AVX2, CPU). One photo is computed at a time |
 | `musicgen-small` | 19700000000 | The server's peak RSS (VmHWM) for one 8 s clip at the page defaults (conditions below) |
 | `qwen3-0.6b` | 7200000000 | 7.13 GB, at the default context of 32768 tokens (conditions below) |
 | `qwen3.5-0.8b`, `qwen3.5-4b` | 2300000000, 6600000000 | 2.23 and 6.55 GB (conditions below) |

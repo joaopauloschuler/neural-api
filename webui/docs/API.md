@@ -42,6 +42,7 @@ them too. The request checks every route passes are in
 - [Totals of a Table](#totals-of-a-table)
 - [Find Similar Photos](#find-similar-photos)
 - [Search by Meaning](#search-by-meaning)
+- [Find Photos by Words](#find-photos-by-words)
 - [Make an Animated GIF](#make-an-animated-gif)
 - [Moving 3D Photo](#moving-3d-photo)
 - [Datasets](#datasets)
@@ -58,6 +59,8 @@ them too. The request checks every route passes are in
 - [Sound loudness](#sound-loudness)
 - [Sound mix](#sound-mix)
 - [Sound noise](#sound-noise)
+- [Sound cut](#sound-cut)
+- [Sound effect](#sound-effect)
 - [Coder](#coder)
 - [Debug](#debug)
 
@@ -100,7 +103,7 @@ The checks on the path, the content types, ranges and size limits are in [`SECUR
   "cpu_threads": 8, "debug_endpoints": false,
   "started_ms": 1797200401000, "now_ms": 1797200497878,
   "process_rss_bytes": 5738496, "total_ram_bytes": 16654594048,
-  "precision": "int4",
+  "precision": "int4", "graphics_card_state": "not_checked",
   "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
   "catalogue_version": "3f0c2a9e5b1d7c44",
   "ffmpeg": {"available": true, "mp3_encoder": true, "version": "6.1.1-3ubuntu5",
@@ -114,7 +117,8 @@ The checks on the path, the content types, ranges and size limits are in [`SECUR
 fields through `TWebUIFeature.AddSystemFields`).
 `process_rss_bytes` and `total_ram_bytes` are `null` where `/proc` is missing
 (not Linux). `precision` is the one the next Chat model loads with (`int4`,
-`int8` or `fp32`; start-up flags included). `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
+`int8` or `fp32`; start-up flags included). `graphics_card_state` is the
+`graphics_card.state` of `GET /api/settings`. `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
 null) or `loaded`. `started_ms` is when this run of the program started; the
 client compares it to notice a restart. Job ids rise by 1 within a run and have at most 9 digits; each
 start begins at another number, so an id of an earlier run answers 404.
@@ -231,7 +235,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `animated_gif`, `moving_photo`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `photo_search`, `animated_gif`, `moving_photo`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise`, `sound_cut`, `sound_effect` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -310,7 +314,7 @@ changes a picture by an instruction ([`POST /api/image-edit`](#image-edit)).
 /api/upscale/video`, `POST /api/cutout/video` or `POST /api/detect/video` takes: the
 Image Enlarge models, Robust Video Matting and RetinaFace. `takes_words`
 (`IsWebUIWordsEntry`) is true for a model that needs `words`: CLIPSeg (`POST
-/api/cutout`) and OWL-ViT (`POST /api/detect`).
+/api/cutout`), OWL-ViT (`POST /api/detect`) and CLIP (`POST /api/find-photos`).
 
 ### `GET /api/checkpoint-states`
 
@@ -1005,7 +1009,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `sound_noise` (`POST /api/sound-noise`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `stack_tables` (`POST /api/stack-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`), `moving_photo` (`POST /api/moving-photo`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `sound_noise` (`POST /api/sound-noise`), `sound_cut` (`POST /api/sound-cut`), `sound_effect` (`POST /api/sound-effect`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `stack_tables` (`POST /api/stack-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `photo_search` (`POST /api/find-photos`), `animated_gif` (`POST /api/animated-gif`), `moving_photo` (`POST /api/moving-photo`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise`, `sound_cut`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
 `checkpoint`.
 
 ```json
@@ -4208,6 +4212,69 @@ texts, the best first and equally good ones in the order of the table:
 
 `{"now_ms", "limits": {"min_texts": 1, "max_texts": 20000, "max_text_chars": 20000, "max_total_chars": 1000000, "max_source_columns": 50, "max_source_rows": 20000, "max_source_cells": 500000, "max_source_chars": 5000000, "max_body_bytes": 16777216, "max_question_chars": 300, "max_hits": 100}}`
 
+## Find Photos by Words
+
+Ranks photos by how well they fit words such as "a dog on a beach". It needs a model of task
+`photo-search`; the model list has CLIP ViT-B/32.
+
+### `POST /api/find-photos`
+
+```json
+{"words": "a dog on a beach", "name": "Rome",
+ "pictures": [{"name": "a.jpg", "width": 4000, "height": 3000, "bytes": 3200000, "jpeg": "/9j/…"}]}
+```
+
+`jpeg` is the middle square of the photo, 224 x 224 pixels, as a JPEG in base64; the model sees nothing else of it.
+`width`, `height` and `bytes` are those of the original. `name` (the name of the folder) and `model` are optional;
+without `model` the recommended one of the task is used.
+
+The score of a photo is the cosine of its vector and that of the words. With `openai/clip-vit-base-patch32` a fitting
+photo has about 0.23 to 0.35 and another one up to about 0.26, so only the order tells something. Every photo gets a
+score, also when none fits.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `photo_search` titled "Find photos · a dog on a beach".
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid` | another field; not a text |
+| 400 | `words_missing`, `words_invalid` | no words; not a text, or more than 200 characters |
+| 400, 404, 409 | `invalid_model`, `wrong_model`, `unknown_model`, `model_not_downloaded` | as in [Translate](#translate) |
+| 400 | `pictures_invalid` | not 1 to 500 pictures. "Picture 3 …", counted from 1: `name`, `width`, `height` or `bytes` as in [Find Similar Photos](#find-similar-photos); `jpeg` not base64 of a JPEG of 224 x 224 pixels, or above 40,960 bytes |
+| 413 | `request_too_large` | a body above 32 MiB |
+| 429 | `find_photos_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other requests of this route are being sent |
+
+The job reports "Photo 120 of 500" in `detail`, `step` and `step_count`. It fails with "Too many words for this model. Use
+fewer." (CLIP takes 77 tokens, start and end included) and, for a picture that turns out to be damaged only when its
+pixels are read, with 'The photo "b.jpg" could not be read. Leave it out.' Stop keeps nothing. On 4 CPU cores with AVX2,
+`openai/clip-vit-base-patch32` takes about 0.35 seconds per photo and less than 1 GB of memory.
+
+The loaded model keeps the vectors of the last photos. To search them again, send the same `pictures` with other `words`:
+only the words are computed, in about 0.3 seconds (`info.encoded_count` is then 1). The names may differ; other photos or
+another order are computed again. The vectors go when the model is unloaded.
+
+A finished job has its [output](#outputs) in `result.output`. Its main file is `<id>.table.json`, with the best 50 photos,
+the best first and equally good ones in the order of the request:
+
+```json
+{"version": 1, "name": "Rome", "words": "a dog on a beach", "picture_count": 340,
+ "hits": [{"picture": 12, "score": 0.3121, "name": "a.jpg", "width": 4000, "height": 3000, "bytes": 3200000,
+  "thumbnail": "/9j/…"}, …]}
+```
+
+`picture` is the position in the request, from 0. `thumbnail` is the `jpeg` of the request.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `words`, `source` (`{"kind": "upload", "name"}`) |
+| `info.picture_count`, `info.hit_count` | All photos; those in the file |
+| `info.encoded_count` | The photos and words this job computed |
+| `info.preview`, `info.elapsed_seconds` | The words; the time without loading the model |
+
+### `GET /api/find-photos`
+
+`{"now_ms", "limits": {"min_pictures": 1, "max_pictures": 500, "side": 224, "max_jpeg_bytes": 40960, "max_name_chars": 300, "max_words_chars": 200, "max_hits": 50, "max_body_bytes": 33554432}}`
+
 ## Make an Animated GIF
 
 Turns pictures into one GIF that shows them in turn. It needs no model from the Models screen.
@@ -5054,7 +5121,7 @@ or 502–504 gets 4 retries; a page of rows, a 429 and no answer get 12, about
 8 minutes in all.
 `result`: `dataset` (`{id, name}` once made), `source` (`dataset`, `config`,
 `column`, `revision`), `pictures_planned`, `pictures_saved`,
-`pictures_skipped`, `stopped`, `summary` ("Saved 50 pictures in 10 classes
+`pictures_skipped`, `kept` and its fields (below), `stopped`, `summary` ("Saved 50 pictures in 10 classes
 from uoft-cs/cifar10. This program skipped 3 pictures that were missing, too
 large or unreadable, or had no class."), `error_code` (null, or the refusal's code when the
 task failed with one: `dataset_changed` means look it up again; `hub_error`,
@@ -5078,9 +5145,26 @@ task failed with one: `dataset_changed` means look it up again; `hub_error`,
 
 After Stop (`POST /api/jobs/<id>/cancel`) each reader checks for cancellation
 before its next request and every 100 ms during a retry pause. The job waits
-for requests already in progress. Stop and failures remove the receiving
-dataset. The job closes cancellation before `Finish`. If the server exits
-mid-download, the next start removes the receiving dataset.
+for requests already in progress. The job closes cancellation before `Finish`.
+
+After Stop or a failure the job also calls `Finish`, with the pictures saved
+so far; the state stays `cancelled` or `failed` and `error` stays the original
+sentence. `Finish` needs 2 classes with 2 or more pictures; otherwise, or when
+it fails, the job deletes the dataset. `summary` tells which: "Stopped; kept
+412 of 2,000 pictures.", "<error> Kept 412 of 2,000 pictures.", "Stopped; the 3
+pictures saved so far were deleted: a dataset needs 2 classes with 2 or more
+pictures." When the server stops, the job deletes the dataset without
+`Finish`; the next start removes one left by a server that exited mid-download.
+
+`kept` is true when the job, in any final state, left a ready dataset
+(`dataset.id`). Only then `result` also has:
+
+| Field | Holds |
+| --- | --- |
+| `pictures_kept` | The pictures in the dataset, without those of missing classes |
+| `missing_classes`, `missing_class_count` | `[{name, pictures}]`: the classes `Finish` left out and the pictures each had; at most 20 listed, and the full count |
+| `incomplete_classes`, `incomplete_class_count` | `[{name, kept, planned}]`: the classes in the dataset with fewer pictures than planned, both parts together; at most 20 listed, and the full count |
+| `held_out_complete` | Whether all planned held-out pictures arrived; true without a test part. If false, `Finish` moved training pictures to `held-out/` for each class without any |
 
 ## Classifier training
 
@@ -7221,6 +7305,80 @@ Failures: "This sound is silent, so there is no noise to remove. Choose another 
 one.", "The server ran out of memory while removing the noise. Choose a shorter sound.",
 "The noise could not be removed (<reason>). Choose another sound file, or save this one
 again."
+
+## Sound cut
+
+`server/uwebuisoundcheck.pas` keeps a sound that the page has cut. It needs no model.
+
+### `POST /api/sound-cut`
+
+```jsonc
+{"upload": "<id>", "name": "talk.wav",  // as in POST /api/sound-check: the finished result
+ "action": "keep",                      // required: "keep" or "remove"
+ "from_seconds": 10, "to_seconds": 70}  // required: the part of the original sound that was kept or removed
+```
+
+The server stores the last three fields for display and does not cut. The answer is `{"now_ms", "job"}`: a compute job of
+kind `sound_cut`, title `Cut · <name>`, detail `Writing the sound`. The upload is deleted when the job ends.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `action_invalid` | `action` is missing or another value |
+| 400 `cut_times_invalid` | `from_seconds` or `to_seconds` is missing or under 0, or `from_seconds` is not under `to_seconds` |
+| other | the refusals of `POST /api/sound-check`, without `level_db`, which is ignored |
+
+The output is the uploaded sound, sample for sample, as a 16-bit WAV, with `settings` `{"action", "from_seconds",
+"to_seconds", "source": {"kind": "upload", "name"}}` and `info` `{"duration_seconds", "sample_rate", "channels"}` of the
+output.
+
+Failures: "The server ran out of memory while saving the sound. Choose a shorter sound.", "The sound could not be saved
+(<reason>). Try again."
+
+## Sound effect
+
+`server/uwebuisoundcheck.pas` writes one sound as heard in a room, with an echo or over a telephone. It needs no model.
+
+### `POST /api/sound-effect`
+
+```jsonc
+{"upload": "<id>", "name": "talk.wav", "level_db": 0,  // as in POST /api/sound-check
+ "effect": "room",                                     // required: "room", "echo" or "telephone"
+ "strength": "medium"}                                 // required: "light", "medium" or "strong"
+```
+
+The answer is `{"now_ms", "job"}`: a compute job of kind `sound_effect`, title `Room sound · <name>`, `Echo · <name>` or
+`Telephone sound · <name>`, details `Reading the sound`, `Adding the effect` and `Writing the sound`. The upload is deleted
+when the job ends.
+
+| `effect` | What it does | `light` | `medium` | `strong` |
+| --- | --- | --- | --- | --- |
+| `room` | Adds the reverb of a room: its length in seconds, its level against the sound | 0.6, 0.15 | 1.2, 0.28 | 2.5, 0.45 |
+| `echo` | Repeats the sound: seconds between repeats, level of each against the one before, number of repeats | 0.18, 0.3, 3 | 0.28, 0.4, 4 | 0.4, 0.5, 5 |
+| `telephone` | Keeps only a band of frequencies, in Hz | 200 to 5000 | 300 to 3400 | 500 to 2500 |
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `effect_invalid` | `effect` is missing or another value |
+| 400 `strength_invalid` | `strength` is missing or another value |
+| other | the refusals of `POST /api/sound-check` |
+
+A room and an echo sound on after the end of the sound, so the output is longer, by the length of the room and 0.02 s or by
+all the repeats. It ends at 10 minutes at the latest, and its last 0.05 s fade out. `telephone` keeps the length. When the
+output would peak over -1 dBTP, all of it is turned down.
+
+The output is a 16-bit WAV of 48 kHz, stereo for `room` and else with the channels of the upload, with `settings`
+`{"effect", "strength", "level_db", "source": {"kind": "upload", "name"}}` and `info`:
+
+| Field | Meaning |
+| --- | --- |
+| `duration_seconds`, `sample_rate`, `channels` | Of the output |
+| `source_seconds` | Length of the upload |
+| `turned_down_db` | How far the output was turned down, 0 or more |
+| `true_peak_dbtp` | Highest peak of the output |
+
+Failures: "This sound is silent, so an effect would change nothing. Choose another file.", "The server ran out of memory
+while adding the effect. Choose a shorter sound.", "The effect could not be added (<reason>). Choose another sound file, or
+save this one again."
 
 ## Subtitles into a video
 

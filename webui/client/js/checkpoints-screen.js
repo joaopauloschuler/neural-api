@@ -602,7 +602,7 @@
     }
   }
 
-  // After each store change: a new catalogue, memory size or precision filters again;
+  // After each store change: a new catalogue or other memoryConditions() filter again;
   // otherwise only the disk summary, the local rows and the pane change.
   function onStoreChange() {
     if (screen().hidden || !store.reply) {

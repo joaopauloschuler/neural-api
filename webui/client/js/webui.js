@@ -1482,10 +1482,10 @@
     speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe', translation: '#translate',
     cutout: '#cutout', colorize: '#colorize', blur: '#blur', moving_photo: '#moving-photo', detect: '#detect', erase: '#erase', describe: '#describe', classify: '#classifiers/classify', classify_explanation: '#classifiers/classify',
     video_upscale: '#enlarge/video', video_cutout: '#cutout/video', video_detect: '#detect/video', synth: '#synth-music', synth_sound: '#synth-sound',
-    synth_render: '#synth-music', sound_check: '#sound-check', sound_loudness: '#sound-loudness', sound_noise: '#sound-noise', sound_mix: '#sound-mix', video_subtitle: '#subtitle-video',
+    synth_render: '#synth-music', sound_check: '#sound-check', sound_loudness: '#sound-loudness', sound_noise: '#sound-noise', sound_cut: '#sound-cut', sound_effect: '#sound-effect', sound_mix: '#sound-mix', video_subtitle: '#subtitle-video',
     sort_texts: '#sort-texts', text_table: '#text-table', column_prediction: '#predict-column', forecast: '#forecast',
     find_duplicates: '#find-duplicates', match_tables: '#match-tables', stack_tables: '#stack-tables', text_labels: '#label-texts', group_rows: '#group-rows',
-    unusual_rows: '#unusual-rows', table_totals: '#table-totals', similar_photos: '#similar-photos', text_search: '#search-texts', animated_gif: '#animated-gif'
+    unusual_rows: '#unusual-rows', table_totals: '#table-totals', photo_search: '#find-photos', similar_photos: '#similar-photos', text_search: '#search-texts', animated_gif: '#animated-gif'
   };
 
   function datasetHash(kind, id) {
@@ -1497,13 +1497,19 @@
     return (result.dataset && result.dataset.id) || result.import_id || result.catalogue_id;
   }
 
+  // The dataset a job left: a stopped or failed download may have kept its pictures.
+  function savedDatasetId(job) {
+    return (job.state === 'done' || (job.result && job.result.kept)) && jobDatasetId(job);
+  }
+
   webui.datasetHash = datasetHash;
+  webui.savedDatasetId = savedDatasetId;
   webui.datasetTransformHash = function (id, width, height) {
     return datasetHash('image', id) + '/transform' + (width && height ? '/' + width + '/' + height : '');
   };
   webui.jobDatasetId = jobDatasetId;
 
-  // Completed dataset jobs open their saved row. A transform also knows its source, a check its dataset.
+  // Dataset jobs that left a dataset open its row. A transform also knows its source, a check its dataset.
   function jobScreenHash(job) {
     var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
     if (job.kind === 'training' && job.result && job.result.dataset) {
@@ -1514,7 +1520,7 @@
     }
     if (job.kind === 'dataset_download') {
       var isImage = job.result && (job.result.source || job.result.dataset);
-      return datasetHash(isImage ? 'image' : 'all', job.state === 'done' && jobDatasetId(job));
+      return datasetHash(isImage ? 'image' : 'all', savedDatasetId(job));
     }
     if (job.kind === 'dataset_transform') {
       return datasetHash('image', jobDatasetId(job) || (job.result && job.result.source_id));
@@ -1530,9 +1536,9 @@
   var RESULT_ADDRESS_KINDS = {
     speech: true, music: true, synth_sound: true, image: true, upscale: true, cutout: true,
     colorize: true, blur: true, moving_photo: true, detect: true, erase: true, describe: true, video_upscale: true, video_cutout: true,
-    video_detect: true, transcript: true, translation: true, sound_check: true, sound_loudness: true, sound_noise: true, sound_mix: true, video_subtitle: true,
+    video_detect: true, transcript: true, translation: true, sound_check: true, sound_loudness: true, sound_noise: true, sound_cut: true, sound_effect: true, sound_mix: true, video_subtitle: true,
     sort_texts: true, text_table: true, column_prediction: true, forecast: true, find_duplicates: true, match_tables: true,
-    stack_tables: true, text_labels: true, group_rows: true, unusual_rows: true, table_totals: true, similar_photos: true, text_search: true,
+    stack_tables: true, text_labels: true, group_rows: true, unusual_rows: true, table_totals: true, photo_search: true, similar_photos: true, text_search: true,
     animated_gif: true
   };
 
@@ -2023,7 +2029,7 @@
       if ((job.kind === 'classifier_check' || job.kind === 'sort_texts' || job.kind === 'text_table' ||
           job.kind === 'column_prediction' || job.kind === 'forecast' || job.kind === 'find_duplicates' || job.kind === 'match_tables' ||
           job.kind === 'stack_tables' || job.kind === 'text_labels' || job.kind === 'group_rows' || job.kind === 'unusual_rows' || job.kind === 'table_totals' ||
-          job.kind === 'similar_photos' || job.kind === 'text_search' || job.kind === 'animated_gif' ||
+          job.kind === 'similar_photos' || job.kind === 'text_search' || job.kind === 'photo_search' || job.kind === 'animated_gif' ||
           job.kind === 'moving_photo') && job.detail) {
         return job.detail;
       }

@@ -139,7 +139,7 @@
     var job = trackedJobId && webui.jobs.find(trackedJobId);
     if (job && !webui.isActiveJob(job)) {
       trackedJobId = null;
-      return job.state === 'done' && webui.jobDatasetId(job);
+      return webui.savedDatasetId(job);
     }
   }
 
@@ -806,7 +806,7 @@
       if (job.kind === 'dataset_download' || job.kind === 'dataset_transform') {
         changed = true;
         if (job.state === 'failed' && !(job.kind === 'dataset_transform' && dialogOpen && trackedJobId === job.id)) {
-          showError(job.error || webui.api.INTERNAL_ERROR_TEXT);
+          showError((job.result && job.result.kept && job.result.summary) || job.error || webui.api.INTERNAL_ERROR_TEXT);
         }
       }
     });

@@ -7,14 +7,14 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'detect', 'erase', 'translate', 'search', 'describe', 'classify'];
+  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'detect', 'erase', 'translate', 'search', 'photo-search', 'describe', 'classify'];
   // Classify is a view of the Classifiers screen; its parts carry the ids classify-*.
   var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image', upscale: 'enlarge',
     transcribe: 'transcribe', translate: 'translate', cutout: 'cutout', colorize: 'colorize', blur: 'blur',
-    detect: 'detect', erase: 'erase', search: 'search-texts', describe: 'describe', classify: 'classify' };
+    detect: 'detect', erase: 'erase', search: 'search-texts', 'photo-search': 'find-photos', describe: 'describe', classify: 'classify' };
   var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image', upscale: 'Image Enlarge',
     transcribe: 'Transcribe', translate: 'Translate', cutout: 'Cut Out', colorize: 'Colorize', blur: 'Blur Background',
-    detect: 'Find Objects', erase: 'Erase', search: 'Search by Meaning', describe: 'Describe Pictures',
+    detect: 'Find Objects', erase: 'Erase', search: 'Search by Meaning', 'photo-search': 'Find Photos by Words', describe: 'Describe Pictures',
     classify: 'Classifiers' };
   var MISSING_TITLE = {
     chat: 'Chat needs a model',
@@ -29,10 +29,11 @@
     detect: 'Find Objects needs a model',
     erase: 'Erase needs a model',
     search: 'Search by Meaning needs a model',
+    'photo-search': 'Find Photos by Words needs a model',
     describe: 'Describe Pictures needs a model'
   };
   // The tasks whose screen has a model choice and the line about the model in
-  // memory; Image Enlarge, Colorize, Blur Background, Moving 3D Photo, Erase, Search by Meaning and Describe Pictures have none.
+  // memory; Image Enlarge, Colorize, Blur Background, Moving 3D Photo, Erase, Search by Meaning, Find Photos by Words and Describe Pictures have none.
   var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'translate', 'cutout', 'detect', 'classify'];
   // The submit button and the label the reason names (its reason element is its aria-describedby).
   var SUBMIT = {
@@ -49,6 +50,7 @@
     detect: { button: 'detect-submit', label: 'Find objects' },
     erase: { button: 'erase-submit', label: 'Erase' },
     search: { button: 'search-texts-submit', label: 'Search' },
+    'photo-search': { button: 'find-photos-submit', label: 'Find photos' },
     describe: { button: 'describe-submit', label: 'Describe' },
     classify: { button: 'classify-submit', label: 'Classify' }
   };
@@ -58,7 +60,7 @@
   // The word for the task's models in "Choose another chat model".
   var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image', upscale: 'image enlarge',
     transcribe: 'transcription', translate: 'translation', cutout: 'cut out', colorize: 'colorize', blur: 'blur background',
-    detect: 'object', erase: 'erase', search: 'search', describe: 'description', classify: 'trained' };
+    detect: 'object', erase: 'erase', search: 'search', 'photo-search': 'photo search', describe: 'description', classify: 'trained' };
   var UNLOAD_WAIT_MS = 10 * 60 * 1000;
   // The wait before the details of a model are asked for again; it doubles after each failure.
   var DETAIL_RETRY_FIRST_MS = 5000;
@@ -840,9 +842,14 @@
     return entry.task === 'chat' && webui.system ? webui.system.precision || '' : '';
   }
 
+  // False while the server has not tried the graphics card yet ("not_checked").
+  function runsOnCpu() {
+    return Boolean(webui.system) && ['off', 'not_built', 'unusable'].indexOf(webui.system.graphics_card_state) >= 0;
+  }
+
   // { bytes, isLowerBound } at the entry's precision, or null when nothing is known. The catalogue's
-  // ram_bytes is for 4-bit, so it is the least that 8-bit and 32-bit need; 32-bit weights also
-  // take at least the size of their files.
+  // ram_bytes is for 4-bit, so it is the least that 8-bit and 32-bit need. At 32-bit the weights also
+  // take the size of their files, and twice that on the CPU for the catalogue's models, whose files are 16-bit.
   function memoryNeed(entry) {
     var precision = precisionOf(entry);
     var bytes = entry.ram_bytes || 0;
@@ -850,7 +857,8 @@
     if (precision === 'int8') {
       isLowerBound = true;
     } else if (precision === 'fp32') {
-      bytes = Math.max(bytes, entry.ram_bytes_fp32 || entry.size_bytes);
+      var hasFilesOf16Bit = !entry.added_by_user && !entry.model_folder && !entry.trained_by_user;
+      bytes = Math.max(bytes, entry.ram_bytes_fp32 || entry.size_bytes * (runsOnCpu() && hasFilesOf16Bit ? 2 : 1));
       isLowerBound = !entry.ram_bytes_fp32;
     }
     return bytes > 0 ? { bytes: bytes, isLowerBound: isLowerBound } : null;
@@ -869,7 +877,7 @@
 
   // Changes when needsMoreMemory can answer otherwise for the same entry.
   function memoryConditions() {
-    return webui.system ? webui.system.total_ram_bytes + ' ' + webui.system.precision : '';
+    return webui.system ? webui.system.total_ram_bytes + ' ' + webui.system.precision + ' ' + runsOnCpu() : '';
   }
 
   // "Qwen-Image 2.1 needs about 17 GB of memory ..." when needsMoreMemory(entry); else ''.
@@ -903,12 +911,14 @@
       ' free. The download cannot start until there is enough room.';
   }
 
+  // At 32-bit the need depends on where the model runs, so a "Try anyway" counts only there.
   function memoryConfirmKey(entry) {
-    return entry.id + ' ' + precisionOf(entry);
+    var precision = precisionOf(entry);
+    return entry.id + ' ' + precision + (precision === 'fp32' && runsOnCpu() ? ' cpu' : '');
   }
 
   // Resolves true at once when the entry fits or the user already chose "Try
-  // anyway" for it at this precision; else asks through the confirm dialog.
+  // anyway" for it under these conditions; else asks through the confirm dialog.
   function confirmMemory(entry) {
     var text = memoryWarning(entry);
     var confirmKey = memoryConfirmKey(entry);

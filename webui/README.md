@@ -123,16 +123,26 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Find Unusual Rows**: lists the rows of a CSV or Excel (.xlsx) file (20 to 20,000 rows) that fit the others least, such as an order whose total does not match its price and quantity. It marks the cells that stand out and shows what it expected there. Unusual does not mean wrong, and the list always has a first row, so look at the rows and decide yourself; with fewer than 100 rows it can miss some. Save the file as CSV or Excel with the rank of each row. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Totals of a Table**: counts the rows of a CSV or Excel (.xlsx) file (up to 100,000), or adds up or averages a column, for each category, day, month or year. It asks when dates such as 03/04/2025 can be read in two ways, and says which cells it did not count. Save the totals as CSV or Excel. It needs no download; the tables stay on the server, as those of Sort Texts do.
   Every tool from Sort Texts to here also takes cells that you copy in Excel or Google Sheets and paste with Ctrl+V, outside a text box, instead of a file.
-  "Use in…" under a result puts its table in another of these tools, for example the rows without duplicates in Group Rows.
+  "Use in…" under a result puts its table in another of these tools or in Chart from a Table, for example the rows without duplicates in Group Rows.
+- **Chart from a Table**: draws one to four columns of numbers of a CSV or Excel (.xlsx) file, or of cells that you paste, as bars, horizontal
+  bars (up to 60 rows), a line or points (up to 2,000 rows). Point at a row to read its numbers. It says which cells are not numbers.
+  Save the chart as PNG or SVG, with light colours on white for reports and slides. It needs no download, and the file stays in the browser.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not
   change the sound. **Set the loudness…** writes the sound again as a WAV file at the loudness for streaming, podcasts
   or broadcast (−14, −16 or −23 LUFS), or as near as its highest peak allows; it can be saved as MP3 too.
+- **Cut a Sound**: keeps one part of a sound file of up to 30 minutes, or takes one part out and joins the rest without a
+  click. Type the times or take them from the player. The result, up to 10 minutes long, is saved as WAV or MP3, or goes on to
+  Transcribe, Reduce Background Noise, Add Echo or Room Sound or Set the loudness. It needs no model.
 - **Reduce Background Noise**: makes steady noise in a recording of up to 10 minutes quieter, such as a fan, hiss or hum, in
   three strengths. It does not remove traffic, voices or echo. Right after it you can switch between before and after while the
   sound plays. Without a quiet pause parts of the recording itself may be removed too; the page warns of that. The result is
-  saved as WAV or MP3, or goes on to Transcribe or Set the loudness. It needs no model.
+  saved as WAV or MP3, or goes on to Transcribe, Add Echo or Room Sound or Set the loudness. It needs no model.
+- **Add Echo or Room Sound**: makes a sound file of up to 10 minutes sound as if it was recorded in a room, repeats it as an
+  echo, or makes it thin as in a phone call, each in three strengths. A room and an echo go on after the end, so the result is a
+  little longer. Right after it you can switch between before and after while the sound plays. The result is saved as WAV or MP3,
+  or goes on to Set the loudness. It needs no model.
 - **Put Music behind a Voice**: lays quiet music under a spoken recording, 12, 18 or 24 dB below it. Shorter music is
   repeated, longer music is cut, and the result is saved as WAV or MP3. **Add music…** on Speak and **Put behind a voice…**
   on Music open it with their clip. Each sound can be up to 10 minutes long; it needs no model.
@@ -148,6 +158,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
   it also offers a see-through WebM to save (Safari does not show its
   transparency, from documentation). An odd width or height loses one pixel.
+- **Find Photos by Words**: type what is in a photo, such as "a dog on a beach", and see the photos of a folder (up to 500 at once) that fit best, the best 50 first. It uses CLIP (a 607 MB download); English works best, and only the middle square of each photo is looked at. A photo always comes first, even when none fits. The first search takes about a third of a second per photo on a 4-core computer, the next words for the same photos about a second. Your photos stay where they are; small copies go to the program, and those of the best matches stay on the server with the result. Save the list as CSV or Excel.
 - **Find Similar Photos**: finds the photos of a folder (up to 500 at once) that you have more than once, also in other sizes and qualities, or that are very similar. It shows them side by side and suggests the one to keep; tick the ones to drop and save the list as CSV or Excel. The photos stay in your browser, only small copies go to the program, and it deletes nothing. Turned or mirrored copies are not found. It needs no download; the results, with small pictures, stay on the server.
 - **Make an Animated GIF**: turns 2 to 50 pictures, in the order you choose, into one GIF up to 640 pixels wide. You set the time per picture and the width, whether it repeats for ever, and whether it runs back and forth. Pictures of another shape than the first one are shown whole, on white. It needs no download.
 - **Colorize**: gives a black-and-white photo colours with DDColor. The colours
@@ -276,7 +287,7 @@ Ctrl+C ends it at once.
    pictures, videos, sounds, Word (.docx) and TXT files, SRT and VTT subtitles, and CSV and Excel (.xlsx) tables. Enlarge
    video, Cut Out video and Hide faces in video send the video to the server when they open.
 3. If the task needs a model, press Download once. Synth Music, Synth Sound,
-   Check a Sound, Reduce Background Noise, Put Music behind a Voice and Image Enlarge need no model download.
+   Check a Sound, Cut a Sound, Reduce Background Noise, Add Echo or Room Sound, Put Music behind a Voice and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the
    task's screen. Home links to the 6 newest under **Recent results**.
    **Results** lists those of all tools by day, with a search, a tool choice

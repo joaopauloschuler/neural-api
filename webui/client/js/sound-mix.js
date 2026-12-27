@@ -125,10 +125,9 @@
 
   function figureTexts(output) {
     var info = output.info;
-    var turnedDown = webui.soundFile.decibelText(info.turned_down_db);
     return ['The music is ' + belowText(output) + '.',
       info.music_fit === 'repeated' ? 'The music was repeated.' : info.music_fit === 'cut' ? 'The music was cut.' : '',
-      Number(turnedDown) > 0 ? 'Everything was made ' + turnedDown + ' dB quieter, so that no peak goes over −1 dBTP.' : ''
+      webui.soundFile.turnedDownText(info)
     ].filter(Boolean);
   }
 

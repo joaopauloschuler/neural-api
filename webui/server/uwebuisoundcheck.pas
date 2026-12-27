@@ -21,21 +21,27 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 Coded by Claude (AI).
 *)
 
-// uwebuisoundcheck -- Check a Sound, Set the Loudness, Put Music behind a Voice and
-// Reduce Background Noise of WebUIServer (no model):
+// uwebuisoundcheck -- Check a Sound, Set the Loudness, Put Music behind a Voice,
+// Reduce Background Noise, Cut a Sound and Add Echo or Room Sound of WebUIServer
+// (no model):
 //   POST /api/sound-check     {"upload": "<id>", "name"?, "level_db"?} -> the job
 //   POST /api/sound-loudness  the same and "target_lufs" -> the job
 //   POST /api/sound-mix       "voice" and "music", each the first object, and
 //                             "music_below_db" -> the job
 //   POST /api/sound-noise     as sound-check and "strength" -> the job
+//   POST /api/sound-cut       {"upload", "name"?, "action", "from_seconds",
+//                             "to_seconds"} -> the job
+//   POST /api/sound-effect    as sound-check, "effect" and "strength" -> the job
 // The HTTP thread checks the request and takes the upload. A
 // TWebUISoundCheckJob (output kind "sound_check") measures it with
 // SynthCheckRecording and writes the picture (PNG); a TWebUISoundLoudnessJob
 // ("sound_loudness") writes the sound at another level (WAV); a
 // TWebUISoundMixJob ("sound_mix") writes the voice with the music behind it
 // (WAV); a TWebUISoundNoiseJob ("sound_noise") writes the sound with less steady
-// noise (WAV). The figures are the item's "info". The uploads are deleted when the
-// job ends.
+// noise (WAV); a TWebUISoundCutJob ("sound_cut") keeps the upload, which the page
+// has cut already (WAV); a TWebUISoundEffectJob ("sound_effect") writes the sound
+// in a room, with an echo or as over a telephone (WAV). The figures are the item's
+// "info". The uploads are deleted when the job ends.
 
 {$mode objfpc}{$H+}
 
@@ -43,7 +49,7 @@ interface
 
 uses
   Classes, SysUtils, fpjson, neuralvolume, neuralaudio, neuralsynthdsp,
-  neuralsynthrender, uwebuioutputs, uwebuiuploads;
+  neuralsynthrender, neuralsynthscore, uwebuioutputs, uwebuiuploads;
 
 const
   csWebUISoundCheckPath = '/api/sound-check';
@@ -62,11 +68,19 @@ const
   csWebUISoundMixBelowDb: array[0..2] of integer = (12, 18, 24);
   csWebUISoundNoisePath = '/api/sound-noise';
   csWebUISoundNoiseKind = 'sound_noise';
-  // "strength".
-  csWebUISoundNoiseStrengthNames: array[TNNetNoiseReductionStrength] of string =
+  // "strength" of Sound noise and Sound effect.
+  csWebUISoundStrengthNames: array[TNNetNoiseReductionStrength] of string =
     ('light', 'medium', 'strong');
+  csWebUISoundCutPath = '/api/sound-cut';
+  csWebUISoundCutKind = 'sound_cut';
+  csWebUISoundEffectPath = '/api/sound-effect';
+  csWebUISoundEffectKind = 'sound_effect';
 
 type
+  TWebUISoundEffect = (wseRoom, wseEcho, wseTelephone);
+  // The Fraction (0 to 1) of a sound that is done; it may raise to stop.
+  TWebUISoundFractionEvent = procedure(Fraction: double) of object;
+
   // A job that reads one uploaded WAV. Settings: source, level_db.
   // Coded by Claude (AI).
   TWebUISoundFileJob = class(TWebUIOutputJob)
@@ -80,6 +94,14 @@ type
     // The upload Source, LevelDb undone; raises with a sentence when it is gone.
     function ReadSamples(const Source: TWebUISourceFile; LevelDb: double;
       const Detail: string; out SampleRate: integer): TSynthChannels;
+    // Raises with a sentence when Source's upload is gone.
+    procedure CheckUploadIsHere(const Source: TWebUISourceFile);
+    // The upload's samples times Factor into the WAV FileName, a block at a time.
+    procedure WriteScaledSound(const FileName: string; Factor: double);
+    // Writes Sound (48 kHz, not silent), turned down to csWebUISoundLoudnessPeakDb when it peaks higher,
+    // and adds its facts to Info; measuring reports Detail from FirstFraction on.
+    procedure WriteUnderPeakLimit(const FileName: string; var Sound: TSynthChannels;
+      FirstFraction: double; const Detail: string; Info: TJSONObject);
     // "duration_seconds", "sample_rate" and "channels" of the upload.
     procedure AddSoundFacts(Info: TJSONObject);
   protected
@@ -109,9 +131,6 @@ type
   // Writes the sound at the loudness Settings.target_lufs, or as near as its peaks allow.
   // Coded by Claude (AI).
   TWebUISoundLoudnessJob = class(TWebUISoundFileJob)
-  private
-    // The upload's samples times Factor into the WAV FileName, a block at a time.
-    procedure WriteScaledSound(const FileName: string; Factor: double);
   protected
     procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
@@ -134,8 +153,6 @@ type
     // Adds Music times Gain to Voice, repeated and faded, in place (both at 48 kHz).
     procedure AddMusic(var Voice: TSynthChannels; const Music: TSynthChannels;
       Gain: double; IsRepeated: boolean);
-    // The true peak of Mix in dBTP, a step per channel.
-    function MixPeakDb(const Mix: TSynthChannels): double;
   protected
     procedure Finished(); override;
     procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
@@ -168,6 +185,30 @@ type
       const ASound: TWebUIWavInfo; AStepDelayMs: integer); override;
   end;
 
+  // Keeps the upload, which the page has cut already, as the output.
+  // Coded by Claude (AI).
+  TWebUISoundCutJob = class(TWebUISoundFileJob)
+  protected
+    procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
+    function GenerateFailureText(const Reason: string): string; override;
+  public
+    constructor Create(AStore: TWebUIOutputStore; ASettings: TJSONObject;
+      const ASound: TWebUIWavInfo; AStepDelayMs: integer); override;
+  end;
+
+  // Writes the sound with Settings.effect at Settings.strength, at 48 kHz.
+  // Coded by Claude (AI).
+  TWebUISoundEffectJob = class(TWebUISoundFileJob)
+  private
+    procedure EffectStep(Fraction: double);
+  protected
+    procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
+    function GenerateFailureText(const Reason: string): string; override;
+  public
+    constructor Create(AStore: TWebUIOutputStore; ASettings: TJSONObject;
+      const ASound: TWebUIWavInfo; AStepDelayMs: integer); override;
+  end;
+
   // The POST route of a TWebUISoundFileJob. The stores are not owned.
   // Coded by Claude (AI).
   TWebUISoundFileFeature = class(TWebUIOutputFeature)
@@ -175,6 +216,10 @@ type
     FUploads: TWebUIUploadStore;
     FJobClass: TWebUISoundFileJobClass;
     FActionWord, FButtonName: string;
+    // Adds Field, one of Choices, to Settings; else refuses with <Field>_invalid. Meaning ends the sentence.
+    function CheckChoice(RequestObject, Settings: TJSONObject; const Field: string;
+      const Choices: array of string; const Meaning: string;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean;
   protected
     // The feature's own request fields, checked first (it adds them to Settings); true: accepted.
     function CheckOwnFields(RequestObject, Settings: TJSONObject;
@@ -222,10 +267,44 @@ type
     constructor Create(AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
   end;
 
+  // POST /api/sound-cut.
+  // Coded by Claude (AI).
+  TWebUISoundCutFeature = class(TWebUISoundFileFeature)
+  protected
+    // No "level_db": the stored file is the upload as it is.
+    function CheckOwnFields(RequestObject, Settings: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean; override;
+  public
+    constructor Create(AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
+  end;
+
+  // POST /api/sound-effect.
+  // Coded by Claude (AI).
+  TWebUISoundEffectFeature = class(TWebUISoundFileFeature)
+  protected
+    function CheckOwnFields(RequestObject, Settings: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean; override;
+  public
+    constructor Create(AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
+  end;
+
+const
+  // "effect".
+  csWebUISoundEffectNames: array[TWebUISoundEffect] of string =
+    ('room', 'echo', 'telephone');
+
+// Adds Effect to Sound (48 kHz; stereo for a room) in place, a window at a time. A room and an echo
+// make it longer by their tail, up to 10 minutes, and fade its last 50 ms.
+procedure WebUIAddSoundEffect(var Sound: TSynthChannels; Effect: TWebUISoundEffect;
+  Strength: TNNetNoiseReductionStrength; OnFraction: TWebUISoundFractionEvent);
+// The room and the echo WebUIAddSoundEffect adds (Delay in seconds: a beat of csSynthRate samples).
+function WebUISoundRoom(Strength: TNNetNoiseReductionStrength): TSynthReverb;
+function WebUISoundEcho(Strength: TNNetNoiseReductionStrength): TSynthEcho;
+
 implementation
 
 uses
-  Math, StrUtils, neuraldatasets, neuralsynthcheck,
+  Math, StrUtils, neuraldatasets, neuralsynthcheck, neuralsyntheffects,
   neuralsynthpicture, neuralsynthcatalogue, uwebuijobs, uwebuicheckpoints;
 
 { TWebUISoundFileJob }
@@ -266,12 +345,17 @@ begin
   Result := 32768 / Power(10, LevelDb / 20);
 end;
 
+procedure TWebUISoundFileJob.CheckUploadIsHere(const Source: TWebUISourceFile);
+begin
+  if not FileExists(Source.FileName) then
+    raise EWebUIOutputError.Create(UploadNotHereText(wukAudio));
+end;
+
 function TWebUISoundFileJob.ReadSamples(const Source: TWebUISourceFile;
   LevelDb: double; const Detail: string; out SampleRate: integer): TSynthChannels;
 begin
   ReportStep(-1, 0, 0, Detail);
-  if not FileExists(Source.FileName) then
-    raise EWebUIOutputError.Create(UploadNotHereText(wukAudio));
+  CheckUploadIsHere(Source);
   // The upload passed CheckUploadedWav.
   Result := SynthReadWav(Source.FileName, SampleRate, FullScale(LevelDb));
 end;
@@ -282,6 +366,73 @@ begin
     FSound.SampleRate, 3));
   Info.Add('sample_rate', FSound.SampleRate);
   Info.Add('channels', FSound.ChannelCount);
+end;
+
+procedure TWebUISoundFileJob.WriteScaledSound(const FileName: string;
+  Factor: double);
+const
+  csBlockFrames = 256 * 1024;
+var
+  Source, Scaled: TFileStream;
+  Block: array of smallint;
+  ChannelCount: word;
+  SampleRate, FrameCount: longword;
+  SamplesLeft: int64;
+  BlockLength, SamplePos: integer;
+begin
+  Scaled := nil;
+  Source := TFileStream.Create(FSource.FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    ReadWav16Header(Source, 'the sound', ChannelCount, SampleRate, FrameCount);
+    Scaled := TFileStream.Create(FileName, fmCreate);
+    WriteWav16Header(Scaled, ChannelCount, SampleRate, FrameCount);
+    SetLength(Block, csBlockFrames * ChannelCount);
+    SamplesLeft := int64(FrameCount) * ChannelCount;
+    while SamplesLeft > 0 do
+    begin
+      ReportStep(-1, 0, 0, 'Writing the sound');
+      BlockLength := Min(SamplesLeft, Length(Block));
+      Source.ReadBuffer(Block[0], BlockLength * SizeOf(smallint));
+      for SamplePos := 0 to BlockLength - 1 do
+        Block[SamplePos] := Round(EnsureRange(Block[SamplePos] * Factor,
+          Low(smallint), High(smallint)));
+      Scaled.WriteBuffer(Block[0], BlockLength * SizeOf(smallint));
+      Dec(SamplesLeft, BlockLength);
+    end;
+  finally
+    Scaled.Free;
+    Source.Free;
+  end;
+end;
+
+procedure TWebUISoundFileJob.WriteUnderPeakLimit(const FileName: string;
+  var Sound: TSynthChannels; FirstFraction: double; const Detail: string;
+  Info: TJSONObject);
+var
+  OneChannel: TSynthChannels;
+  ChannelPos: integer;
+  Peak, PeakDb, GainDb: double;
+begin
+  Peak := 0;
+  SetLength(OneChannel, 1);
+  for ChannelPos := 0 to High(Sound) do
+  begin
+    ReportStep(FirstFraction + (1 - FirstFraction) * ChannelPos / Length(Sound),
+      0, 0, Detail);
+    OneChannel[0] := Sound[ChannelPos];
+    Peak := Max(Peak, SynthTruePeak(OneChannel));
+  end;
+  OneChannel := nil;
+  PeakDb := 20 * Log10(Peak);
+  GainDb := Min(0, csWebUISoundLoudnessPeakDb - PeakDb);
+  if GainDb < 0 then SynthFinishMusicInPlace(Sound, Power(10, GainDb / 20));
+  ReportStep(-1, 0, 0, 'Writing the sound');
+  SynthWriteWav(FileName, Sound);
+  Info.Add('duration_seconds', SynthRoundedJSON(Length(Sound[0]) / csSynthRate, 3));
+  Info.Add('sample_rate', csSynthRate);
+  Info.Add('channels', Length(Sound));
+  Info.Add('turned_down_db', SynthRoundedJSON(Abs(GainDb), 2));
+  Info.Add('true_peak_dbtp', SynthRoundedJSON(PeakDb + GainDb, 2));
 end;
 
 { TWebUISoundCheckJob }
@@ -375,43 +526,6 @@ begin
   CreateForSound(csWebUISoundLoudnessKind, 'Loudness', 'wav', AStore, ASettings,
     ASound, AStepDelayMs);
   FDoingText := 'setting the loudness';
-end;
-
-procedure TWebUISoundLoudnessJob.WriteScaledSound(const FileName: string;
-  Factor: double);
-const
-  csBlockFrames = 256 * 1024;
-var
-  Source, Scaled: TFileStream;
-  Block: array of smallint;
-  ChannelCount: word;
-  SampleRate, FrameCount: longword;
-  SamplesLeft: int64;
-  BlockLength, SamplePos: integer;
-begin
-  Scaled := nil;
-  Source := TFileStream.Create(FSource.FileName, fmOpenRead or fmShareDenyWrite);
-  try
-    ReadWav16Header(Source, 'the sound', ChannelCount, SampleRate, FrameCount);
-    Scaled := TFileStream.Create(FileName, fmCreate);
-    WriteWav16Header(Scaled, ChannelCount, SampleRate, FrameCount);
-    SetLength(Block, csBlockFrames * ChannelCount);
-    SamplesLeft := int64(FrameCount) * ChannelCount;
-    while SamplesLeft > 0 do
-    begin
-      ReportStep(-1, 0, 0, 'Writing the sound');
-      BlockLength := Min(SamplesLeft, Length(Block));
-      Source.ReadBuffer(Block[0], BlockLength * SizeOf(smallint));
-      for SamplePos := 0 to BlockLength - 1 do
-        Block[SamplePos] := Round(EnsureRange(Block[SamplePos] * Factor,
-          Low(smallint), High(smallint)));
-      Scaled.WriteBuffer(Block[0], BlockLength * SizeOf(smallint));
-      Dec(SamplesLeft, BlockLength);
-    end;
-  finally
-    Scaled.Free;
-    Source.Free;
-  end;
 end;
 
 procedure TWebUISoundLoudnessJob.WriteOutput(const FileName: string;
@@ -551,29 +665,11 @@ begin
   end;
 end;
 
-function TWebUISoundMixJob.MixPeakDb(const Mix: TSynthChannels): double;
-var
-  OneChannel: TSynthChannels;
-  ChannelPos: integer;
-  Peak: double;
-begin
-  Peak := 0;
-  SetLength(OneChannel, 1);
-  for ChannelPos := 0 to High(Mix) do
-  begin
-    ReportStep((1 + ChannelPos / Length(Mix)) / 2, 0, 0, 'Mixing the sounds');
-    OneChannel[0] := Mix[ChannelPos];
-    Peak := Max(Peak, SynthTruePeak(OneChannel));
-  end;
-  // Not silent: a mix of a voice that has a loudness.
-  Result := 20 * Log10(Peak);
-end;
-
 procedure TWebUISoundMixJob.WriteOutput(const FileName: string;
   Info: TJSONObject);
 var
   Voice, Music: TSynthChannels;
-  VoiceLufs, MusicLufs, WantedMusicLufs, PeakDb, GainDb: double;
+  VoiceLufs, MusicLufs, WantedMusicLufs: double;
   SampleRate, NeededCount, ChannelPos: integer;
   MusicSettings: TJSONObject;
   IsRepeated: boolean;
@@ -606,19 +702,10 @@ begin
   end;
   AddMusic(Voice, Music, Power(10, (WantedMusicLufs - MusicLufs) / 20), IsRepeated);
   Music := nil;
-  PeakDb := MixPeakDb(Voice);
-  GainDb := Min(0, csWebUISoundLoudnessPeakDb - PeakDb);
-  if GainDb < 0 then SynthFinishMusicInPlace(Voice, Power(10, GainDb / 20));
-  ReportStep(-1, 0, 0, 'Writing the sound');
-  SynthWriteWav(FileName, Voice);
-  Info.Add('duration_seconds', SynthRoundedJSON(Length(Voice[0]) / csSynthRate, 3));
-  Info.Add('sample_rate', csSynthRate);
-  Info.Add('channels', Length(Voice));
+  WriteUnderPeakLimit(FileName, Voice, 0.5, 'Mixing the sounds', Info);
   Info.Add('voice_loudness_lufs', SynthRoundedJSON(VoiceLufs, 2));
   Info.Add('music_loudness_lufs', SynthRoundedJSON(WantedMusicLufs, 2));
   Info.Add('music_fit', MusicFit);
-  Info.Add('turned_down_db', SynthRoundedJSON(Abs(GainDb), 2));
-  Info.Add('true_peak_dbtp', SynthRoundedJSON(PeakDb + GainDb, 2));
 end;
 
 function TWebUISoundMixJob.GenerateFailureText(const Reason: string): string;
@@ -690,8 +777,7 @@ var
   ChannelCount: word;
   SampleRate, FrameCount: longword;
 begin
-  if not FileExists(FSource.FileName) then
-    raise EWebUIOutputError.Create(UploadNotHereText(wukAudio));
+  CheckUploadIsHere(FSource);
   if FSound.FrameCount < FSound.SampleRate then
     raise EWebUIOutputError.Create('This sound is shorter than one second, too' +
       ' short to find its noise. Choose a longer one.');
@@ -712,7 +798,7 @@ begin
     FOutputStream := TFileStream.Create(FileName, fmCreate);
     WriteWav16Header(FOutputStream, ChannelCount, SampleRate, FrameCount);
     Reducer.Reduce(TNNetNoiseReductionStrength(IndexStr(
-      Settings.Get('strength', ''), csWebUISoundNoiseStrengthNames)));
+      Settings.Get('strength', ''), csWebUISoundStrengthNames)));
     Info.Add('noise_before_db', SynthRoundedJSON(Reducer.NoiseBeforeDb, 1));
     Info.Add('noise_after_db', SynthRoundedJSON(Reducer.NoiseAfterDb, 1));
     Info.Add('has_quiet_part', Reducer.HasQuietPart);
@@ -731,7 +817,219 @@ begin
     ' sound file, or save this one again.';
 end;
 
+{ TWebUISoundCutJob }
+
+constructor TWebUISoundCutJob.Create(AStore: TWebUIOutputStore;
+  ASettings: TJSONObject; const ASound: TWebUIWavInfo; AStepDelayMs: integer);
+begin
+  CreateForSound(csWebUISoundCutKind, 'Cut', 'wav', AStore, ASettings, ASound,
+    AStepDelayMs);
+  FDoingText := 'saving the sound';
+end;
+
+procedure TWebUISoundCutJob.WriteOutput(const FileName: string; Info: TJSONObject);
+begin
+  CheckUploadIsHere(FSource);
+  WriteScaledSound(FileName, 1);
+  AddSoundFacts(Info);
+end;
+
+function TWebUISoundCutJob.GenerateFailureText(const Reason: string): string;
+begin
+  Result := 'The sound could not be saved (' + Reason + '). Try again.';
+end;
+
+{ TWebUISoundEffectJob }
+
+const
+  csSoundRoomPredelaySeconds = 0.02;
+  csSoundRoomToneHz = 5000;
+  csSoundRoomSizeSeconds: array[TNNetNoiseReductionStrength] of double = (0.6, 1.2, 2.5);
+  csSoundRoomMix: array[TNNetNoiseReductionStrength] of double = (0.15, 0.28, 0.45);
+  csSoundEchoDelaySeconds: array[TNNetNoiseReductionStrength] of double = (0.18, 0.28, 0.4);
+  csSoundEchoFeedback: array[TNNetNoiseReductionStrength] of double = (0.3, 0.4, 0.5);
+  csSoundEchoRepeats: array[TNNetNoiseReductionStrength] of integer = (3, 4, 5);
+  csSoundTelephoneLowHz: array[TNNetNoiseReductionStrength] of double = (200, 300, 500);
+  csSoundTelephoneHighHz: array[TNNetNoiseReductionStrength] of double = (5000, 3400, 2500);
+
+function WebUISoundRoom(Strength: TNNetNoiseReductionStrength): TSynthReverb;
+begin
+  Result.IsOn := true;
+  Result.Size := csSoundRoomSizeSeconds[Strength];
+  Result.Mix := csSoundRoomMix[Strength];
+  Result.Tone := csSoundRoomToneHz;
+  Result.Predelay := csSoundRoomPredelaySeconds;
+end;
+
+function WebUISoundEcho(Strength: TNNetNoiseReductionStrength): TSynthEcho;
+begin
+  Result.IsOn := true;
+  Result.Delay := csSoundEchoDelaySeconds[Strength];
+  Result.Feedback := csSoundEchoFeedback[Strength];
+  Result.Repeats := csSoundEchoRepeats[Strength];
+  Result.PingPong := false;
+end;
+
+procedure WebUIAddSoundEffect(var Sound: TSynthChannels; Effect: TWebUISoundEffect;
+  Strength: TNNetNoiseReductionStrength; OnFraction: TWebUISoundFractionEvent);
+const
+  // Silence before a window's part of the sound: the filters also ring backwards in time.
+  csRingCount = csSynthRate div 2;
+  csSmallestFftSize = 1 shl 19;
+  csLargestFftSize = 1 shl 21;
+  csFadeOutSeconds = 0.05;
+var
+  Fft: TSynthFFT;
+  Window, Carried: TSynthChannels;
+  Room: TSynthReverb;
+  Echo: TSynthEcho;
+  SourceCount, TotalCount, TailCount, FftSize, WindowCount, PartMax, PartCount,
+    ReadyCount, FirstPos, ChannelPos, SamplePos: integer;
+  IsLastWindow: boolean;
+begin
+  Room := WebUISoundRoom(Strength);
+  Echo := WebUISoundEcho(Strength);
+  case Effect of
+    wseRoom: TailCount := SynthSampleCount(Room.Size) + SynthSampleCount(Room.Predelay);
+    wseEcho: TailCount := Round(Echo.Repeats * Echo.Delay * csSynthRate);
+    else TailCount := 0;
+  end;
+  SourceCount := Length(Sound[0]);
+  TotalCount := Max(SourceCount, Min(SourceCount + TailCount,
+    csWebUIMaxUploadAudioSeconds * csSynthRate));
+  // The smallest FFT that takes the sound in one window, or the largest.
+  FftSize := csSmallestFftSize;
+  repeat
+    WindowCount := FftSize;
+    // SynthAddReverb's FFT also holds the tail and 2 s on each side (SynthFoldedSize).
+    if Effect = wseRoom then Dec(WindowCount, TailCount + 4 * csSynthRate);
+    PartMax := WindowCount - TailCount - 2 * csRingCount;
+    if (PartMax >= SourceCount) or (FftSize = csLargestFftSize) then break;
+    FftSize := FftSize * 2;
+  until false;
+  Fft := Default(TSynthFFT);
+  SetLength(Carried, Length(Sound));
+  for ChannelPos := 0 to High(Sound) do SetLength(Sound[ChannelPos], TotalCount);
+  FirstPos := 0;
+  while FirstPos < SourceCount do
+  begin
+    if Assigned(OnFraction) then OnFraction(FirstPos / SourceCount);
+    PartCount := Min(PartMax, SourceCount - FirstPos);
+    IsLastWindow := FirstPos + PartCount = SourceCount;
+    Window := nil;
+    SetLength(Window, Length(Sound), WindowCount);
+    for ChannelPos := 0 to High(Sound) do
+      Move(Sound[ChannelPos][FirstPos], Window[ChannelPos][csRingCount],
+        PartCount * SizeOf(double));
+    case Effect of
+      // One SeedText: the same room in every window.
+      wseRoom: SynthAddReverb(Fft, Window, Room, {Wrap=}false, 'webui room');
+      wseEcho: SynthAddEchoes(Window, Echo, csSynthRate, {Wrap=}false);
+      wseTelephone: Window := SynthToneFilter(Fft, Window,
+        csSoundTelephoneHighHz[Strength], csSoundTelephoneLowHz[Strength]);
+    end;
+    // What follows the part waits in Carried: Sound still holds the next part there.
+    ReadyCount := PartCount;
+    if IsLastWindow then ReadyCount := TotalCount - FirstPos;
+    for ChannelPos := 0 to High(Sound) do
+    begin
+      for SamplePos := Max(0, csRingCount - FirstPos) to csRingCount - 1 do
+        Sound[ChannelPos][FirstPos - csRingCount + SamplePos] +=
+          Window[ChannelPos][SamplePos];
+      Move(Window[ChannelPos][csRingCount], Sound[ChannelPos][FirstPos],
+        ReadyCount * SizeOf(double));
+      for SamplePos := 0 to Min(Length(Carried[ChannelPos]), ReadyCount) - 1 do
+        Sound[ChannelPos][FirstPos + SamplePos] += Carried[ChannelPos][SamplePos];
+      if not IsLastWindow then
+        Carried[ChannelPos] := Copy(Window[ChannelPos], csRingCount + PartCount,
+          TailCount + csRingCount);
+    end;
+    Inc(FirstPos, PartCount);
+  end;
+  if TailCount > 0 then
+    for ChannelPos := 0 to High(Sound) do
+      SynthLinearFadeOut(Sound[ChannelPos], SynthSampleCount(csFadeOutSeconds));
+end;
+
+constructor TWebUISoundEffectJob.Create(AStore: TWebUIOutputStore;
+  ASettings: TJSONObject; const ASound: TWebUIWavInfo; AStepDelayMs: integer);
+const
+  csTitles: array[TWebUISoundEffect] of string = ('Room sound', 'Echo',
+    'Telephone sound');
+begin
+  CreateForSound(csWebUISoundEffectKind, csTitles[TWebUISoundEffect(IndexStr(
+    ASettings.Get('effect', ''), csWebUISoundEffectNames))], 'wav', AStore,
+    ASettings, ASound, AStepDelayMs);
+  FDoingText := 'adding the effect';
+end;
+
+const
+  csSoundEffectShare = 0.7;   // of the job's time; then the peak is measured
+
+procedure TWebUISoundEffectJob.EffectStep(Fraction: double);
+begin
+  ReportStep(csSoundEffectShare * Fraction, 0, 0, 'Adding the effect');
+end;
+
+procedure TWebUISoundEffectJob.WriteOutput(const FileName: string;
+  Info: TJSONObject);
+var
+  Samples: TSynthChannels;
+  SampleRate, ChannelPos: integer;
+  Effect: TWebUISoundEffect;
+  Peak: double;
+begin
+  Effect := TWebUISoundEffect(IndexStr(Settings.Get('effect', ''),
+    csWebUISoundEffectNames));
+  Samples := ReadSamples(FSource, Settings.Get('level_db', 0.0),
+    'Reading the sound', SampleRate);
+  Peak := 0;
+  for ChannelPos := 0 to High(Samples) do
+    Peak := Max(Peak, SynthPeak(Samples[ChannelPos]));
+  if Peak = 0 then
+    raise EWebUIOutputError.Create('This sound is silent, so an effect would' +
+      ' change nothing. Choose another file.');
+  if SampleRate <> csSynthRate then
+    for ChannelPos := 0 to High(Samples) do
+    begin
+      ReportStep(-1, 0, 0, 'Reading the sound');
+      Samples[ChannelPos] := SynthResample(Samples[ChannelPos], SampleRate, csSynthRate);
+    end;
+  // The two sides of a room differ.
+  if (Effect = wseRoom) and (Length(Samples) = 1) then
+  begin
+    SetLength(Samples, 2);
+    Samples[1] := Copy(Samples[0]);
+  end;
+  WebUIAddSoundEffect(Samples, Effect, TNNetNoiseReductionStrength(IndexStr(
+    Settings.Get('strength', ''), csWebUISoundStrengthNames)), @EffectStep);
+  WriteUnderPeakLimit(FileName, Samples, csSoundEffectShare, 'Adding the effect', Info);
+  Info.Add('source_seconds', SynthRoundedJSON(FSound.FrameCount /
+    FSound.SampleRate, 3));
+end;
+
+function TWebUISoundEffectJob.GenerateFailureText(const Reason: string): string;
+begin
+  Result := 'The effect could not be added (' + Reason + '). Choose another' +
+    ' sound file, or save this one again.';
+end;
+
 { TWebUISoundFileFeature }
+
+function TWebUISoundFileFeature.CheckChoice(RequestObject, Settings: TJSONObject;
+  const Field: string; const Choices: array of string; const Meaning: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  ChoiceNode: TJSONData;
+begin
+  ChoiceNode := FindRequestValue(RequestObject, Field);
+  if not (ChoiceNode is TJSONString) or
+    (IndexStr(ChoiceNode.AsString, Choices) < 0) then
+    Exit(WebUIRefuse(400, Field + '_invalid', Format('"%s" must be %s: %s.',
+      [Field, WebUIListText(Choices, {IsQuoted=}true, ' or '), Meaning]), Status, ErrorCode, ErrorText));
+  Settings.Add(Field, ChoiceNode.AsString);
+  Result := true;
+end;
 
 function TWebUISoundFileFeature.CheckOwnFields(RequestObject,
   Settings: TJSONObject; out Status: integer;
@@ -924,18 +1222,68 @@ end;
 function TWebUISoundNoiseFeature.CheckOwnFields(RequestObject,
   Settings: TJSONObject; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
-var
-  StrengthNode: TJSONData;
 begin
-  StrengthNode := FindRequestValue(RequestObject, 'strength');
-  if not (StrengthNode is TJSONString) or
-    (IndexStr(StrengthNode.AsString, csWebUISoundNoiseStrengthNames) < 0) then
-    Exit(WebUIRefuse(400, 'strength_invalid', '"strength" must be "light",' +
-      ' "medium" or "strong": how much of the noise to remove.', Status,
-      ErrorCode, ErrorText));
-  Settings.Add('strength', StrengthNode.AsString);
-  Result := inherited CheckOwnFields(RequestObject, Settings, Status, ErrorCode,
-    ErrorText);
+  Result := CheckChoice(RequestObject, Settings, 'strength',
+    csWebUISoundStrengthNames, 'how much of the noise to remove', Status,
+    ErrorCode, ErrorText) and
+    inherited CheckOwnFields(RequestObject, Settings, Status, ErrorCode, ErrorText);
+end;
+
+{ TWebUISoundCutFeature }
+
+constructor TWebUISoundCutFeature.Create(AStore: TWebUIOutputStore;
+  AUploads: TWebUIUploadStore);
+begin
+  inherited Create(AStore, csWebUISoundCutPath);
+  FUploads := AUploads;
+  FJobClass := TWebUISoundCutJob;
+  FActionWord := 'cut';
+  FButtonName := 'Cut the sound';
+end;
+
+function TWebUISoundCutFeature.CheckOwnFields(RequestObject,
+  Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  FromNode, ToNode: TJSONData;
+begin
+  Result := CheckChoice(RequestObject, Settings, 'action', ['keep', 'remove'],
+    'what was done with the part', Status, ErrorCode, ErrorText);
+  if not Result then exit;
+  FromNode := FindRequestValue(RequestObject, 'from_seconds');
+  ToNode := FindRequestValue(RequestObject, 'to_seconds');
+  if not (IsWebUINumberIn(FromNode, 0, MaxInt, false) and
+    IsWebUINumberIn(ToNode, 0, MaxInt, false)) or
+    (FromNode.AsFloat >= ToNode.AsFloat) then
+    Exit(WebUIRefuse(400, 'cut_times_invalid', '"from_seconds" and' +
+      ' "to_seconds" must be numbers from 0 up, "to_seconds" the larger one.',
+      Status, ErrorCode, ErrorText));
+  Settings.Add('from_seconds', FromNode.Clone);
+  Settings.Add('to_seconds', ToNode.Clone);
+end;
+
+{ TWebUISoundEffectFeature }
+
+constructor TWebUISoundEffectFeature.Create(AStore: TWebUIOutputStore;
+  AUploads: TWebUIUploadStore);
+begin
+  inherited Create(AStore, csWebUISoundEffectPath);
+  FUploads := AUploads;
+  FJobClass := TWebUISoundEffectJob;
+  FActionWord := 'add an effect to';
+  FButtonName := 'Add the effect';
+end;
+
+function TWebUISoundEffectFeature.CheckOwnFields(RequestObject,
+  Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  Result := CheckChoice(RequestObject, Settings, 'effect',
+    csWebUISoundEffectNames, 'how the sound is to be heard', Status, ErrorCode,
+    ErrorText) and
+    CheckChoice(RequestObject, Settings, 'strength', csWebUISoundStrengthNames,
+    'how much of the effect to add', Status, ErrorCode, ErrorText) and
+    inherited CheckOwnFields(RequestObject, Settings, Status, ErrorCode, ErrorText);
 end;
 
 end.

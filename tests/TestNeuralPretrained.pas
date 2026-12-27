@@ -670,6 +670,7 @@ type
     procedure TestTorchBinMatchesSafeTensorsTwin;
     procedure TestTorchBinLegacyMatchesSafeTensorsTwin;
     procedure TestTorchBinLegacyRejectsDamagedFiles;
+    procedure TestTorchBinTransposedMatrix;
     procedure TestTorchBinRejectsMaliciousPickle;
     procedure TestTorchBinKevHeadMetadata;
     procedure TestTorchBinOpenJevHeadAnyLocation;
@@ -5549,6 +5550,94 @@ begin
     CheckRefused(Patched(Intact, 'w_f16q'#14, 'w_f16r'#100#0#0#0),
       'memo index');
   finally
+    DeleteFile(TempPath);
+  end;
+end;
+
+// A matrix that torch.save wrote as the .T of another, as the projections of
+// openai/clip-vit-base-patch32: w_f32 (3 x 4) with its size and stride patched.
+procedure TTestNeuralPretrained.TestTorchBinTransposedMatrix;
+const
+  csSizeAndStride = 'K'#3'K'#4#$86'q'#8'K'#4'K'#1#$86;
+  csTransposed = 'K'#4'K'#3#$86'q'#8'K'#1'K'#4#$86;
+  csOtherStride = 'K'#4'K'#3#$86'q'#8'K'#2'K'#4#$86;
+var
+  Fixture: TStringStream;
+  Reader: TNNetTorchBinReader;
+  Original, Transposed: TNNetVolume;
+  TempPath, Msg: string;
+  RowPos, ColumnPos: integer;
+  Bytes: TBytes;
+
+  procedure SaveFixtureWith(const SizeAndStride: string);
+  var
+    Patched: TStringStream;
+  begin
+    AssertTrue('the fixture must hold the bytes to patch',
+      Pos(csSizeAndStride, Fixture.DataString) > 0);
+    Patched := TStringStream.Create(StringReplace(Fixture.DataString,
+      csSizeAndStride, SizeAndStride, []));
+    try
+      Patched.SaveToFile(TempPath);
+    finally
+      Patched.Free;
+    end;
+  end;
+
+begin
+  TempPath := GetTempFileName(GetTempDir(false), 'cai_transposed_torch_');
+  Reader := nil;
+  Fixture := TStringStream.Create('');
+  Original := TNNetVolume.Create;
+  Transposed := TNNetVolume.Create;
+  try
+    Fixture.LoadFromFile(FixturePath('tiny_torch_state.bin'));
+    Reader := TNNetTorchBinReader.Create(FixturePath('tiny_torch_state.bin'));
+    Reader.LoadTensorFlat('w_f32', Original);
+    AssertTrue('a contiguous matrix streams its rows',
+      Reader.CanStreamTensorRows('w_f32'));
+    FreeAndNil(Reader);
+    SaveFixtureWith(csTransposed);
+    Reader := TNNetTorchBinReader.Create(TempPath);
+    AssertEquals('rows', 4, Reader.DimSize('w_f32', 0));
+    AssertEquals('columns', 3, Reader.DimSize('w_f32', 1));
+    Reader.LoadTensorFlat('w_f32', Transposed);
+    AssertEquals('element count', 12, Transposed.SizeX);
+    for RowPos := 0 to 3 do
+      for ColumnPos := 0 to 2 do
+        AssertEquals('element ' + IntToStr(RowPos) + ', ' + IntToStr(ColumnPos),
+          Original.FData[ColumnPos * 4 + RowPos],
+          Transposed.FData[RowPos * 3 + ColumnPos], 0);
+    AssertFalse('a transposed matrix does not stream its rows',
+      Reader.CanStreamTensorRows('w_f32'));
+    Msg := '';
+    try
+      Reader.LoadTensorRowsFlat('w_f32', 0, 1, 3, Transposed);
+    except
+      on E: ETorchBinError do Msg := E.Message;
+    end;
+    AssertTrue('rows of a transposed matrix: ' + Msg, Pos('transposed', Msg) > 0);
+    Msg := '';
+    try
+      Reader.LoadTensorRawBytes('w_f32', Bytes);
+    except
+      on E: ETorchBinError do Msg := E.Message;
+    end;
+    AssertTrue('bytes of a transposed matrix: ' + Msg, Pos('transposed', Msg) > 0);
+    FreeAndNil(Reader);
+    SaveFixtureWith(csOtherStride);
+    Msg := '';
+    try
+      Reader := TNNetTorchBinReader.Create(TempPath);
+    except
+      on E: ETorchBinError do Msg := E.Message;
+    end;
+    AssertTrue('another stride: ' + Msg, Pos('not contiguous', Msg) > 0);
+  finally
+    Reader.Free;
+    Transposed.Free;
+    Original.Free;
+    Fixture.Free;
     DeleteFile(TempPath);
   end;
 end;

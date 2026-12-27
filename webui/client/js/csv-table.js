@@ -3,7 +3,7 @@
  * decimal mark of the whole file, what each column looks like, and its dates. Used by Predict a Column, Forecast a
  * Column, typed-table.js and table-file.js; Sort Texts and Make a Table from Texts use its fileCellMaker and uniqueName, Find Duplicates
  * its fileCellMaker and its parts of a row, Label Texts from Examples its cells, uniqueName and addCell, Group Rows and Find
- * Unusual Rows its addCell, Totals of a Table its dates and cells, Put Tables Together all but its typed columns. See docs/CLIENT.md "CSV tables".
+ * Unusual Rows its addCell, Totals of a Table its dates and cells, Chart from a Table its numbers and cells, Put Tables Together all but its typed columns. See docs/CLIENT.md "CSV tables".
  */
 (function () {
   'use strict';

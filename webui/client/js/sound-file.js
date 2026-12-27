@@ -160,6 +160,22 @@
     };
   }
 
+  // How far, in dB, the sound must be turned down so that no sample is above full scale; 0 when it fits.
+  function levelAboveFullScaleDb(channels) {
+    var peak = 1;
+    channels.forEach(function (channel) {
+      for (var samplePos = 0; samplePos < channel.length; samplePos += 1) {
+        peak = Math.max(peak, Math.abs(channel[samplePos]) || 0);
+      }
+    });
+    return 20 * Math.log10(peak);
+  }
+
+  // wavFile of channels turned down by levelDb.
+  function wavFileBelow(channels, sampleRate, levelDb) {
+    return wavFile(channels, sampleRate, Math.pow(10, -levelDb / 20));
+  }
+
   // A 16-bit PCM WAV file with the 44-byte header the server reads. channels: one Float32Array each, of equal
   // length; gain multiplies every sample.
   function wavFile(channels, sampleRate, gain) {
@@ -209,6 +225,12 @@
     return value.toFixed(1).replace(/^-0\.0$/, '0.0').replace('-', '−');
   }
 
+  // For the info of a result that the server turned down; '' when it did not.
+  function turnedDownText(info) {
+    var turnedDown = decibelText(info.turned_down_db);
+    return Number(turnedDown) > 0 ? 'Everything was made ' + turnedDown + ' dB quieter, so that no peak goes over −1 dBTP.' : '';
+  }
+
   webui.soundFile = {
     FILE_BYTES_MAX: FILE_BYTES_MAX,
     SHORTEST_SECONDS: SHORTEST_SECONDS,
@@ -217,10 +239,13 @@
     headerFields: headerFields,
     estimatedSeconds: estimatedSeconds,
     wavFile: wavFile,
+    wavFileBelow: wavFileBelow,
+    levelAboveFullScaleDb: levelAboveFullScaleDb,
     soundFields: soundFields,
     wavBlob: wavBlob,
     lengthText: lengthText,
     decibelText: decibelText,
+    turnedDownText: turnedDownText,
     unreadableText: 'This sound file cannot be read by this browser. Choose another file.',
     tooShortText: 'This sound file holds no sound, or less than a tenth of a second. Choose another file.'
   };

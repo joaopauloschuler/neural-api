@@ -1575,6 +1575,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     networkHash: networkHash,
     refreshList: refreshList,
     fillRows: fillRows,
+    fillList: fillList,
     setStep: setStep,
     step: step,
     limits: limits,

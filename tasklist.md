@@ -1957,8 +1957,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
-- [ ] Hugging Face dataset download (`webui/server/uwebuihubdatasets.pas`): when a job fails or the user stops it, `Execute`
-      deletes every picture saved so far. Offer to keep the saved ones.
 - [ ] Table screens: a column in which every cell looks like 192.168.100.200 is suggested as Number when the decimal mark is
       the comma (`describeColumn`, `webui/client/js/csv-table.js`); the user can choose Category.
 - [ ] Word files (`webui/client/js/docx-file.js`): symbols stored as `w:sym`, such as the arrow Word makes from `-->`, are left
@@ -1991,12 +1989,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       or part was switched is only announced to screen readers; after a lost reply the moved picture has no Undo.
 - [ ] Datasets, "Add pictures…" (`webui/client/js/dataset-add.js`): after a lost reply, a picture that another tab adds
       to the same class at that moment can be counted as the missing one, so one picture is skipped.
-- [ ] Memory question at fp32 (`memoryNeed`, `webui/client/js/checkpoints.js`): the need depends on where the model runs,
-      which the page does not take into account. On the CPU the weights take twice the size of a 16-bit file (Qwen3.5 4B:
-      about 17 GB without its picture part), so the bound `size_bytes` is too low. On the graphics card, Llama-type
-      models (Qwen, SmolLM2, TinyLlama; not Gemma 4) are uploaded part by part (`TChatEngine.LoadsNNInParts`) and
-      Qwen3.5 0.8B peaked at 1.55 GB, so `size_bytes`, and the 9.5 GB of Qwen2.5 0.5B measured before that, are too high.
-      Remedy: give the page the graphics card state, and use twice the size only for the CPU.
+- [ ] Memory question at fp32 on the graphics card (`memoryNeed`, `webui/client/js/checkpoints.js`): the bound is too high.
+      Llama-type models (Qwen, SmolLM2, TinyLlama; not Gemma 4) are uploaded part by part (`TChatEngine.LoadsNNInParts`):
+      Qwen3.5 0.8B peaked at 1.55 GB, below its `size_bytes`, and the `ram_bytes_fp32` of Qwen2.5 0.5B (9.5 GB) is for a
+      net kept whole in main memory.
 - [ ] Find Duplicates and the other table screens drop completely empty lines of a CSV file without a message.
 - [ ] Predict a Column (`webui/server/uwebuipredictcolumn.pas`): parsing a 16 MB body of millions of empty arrays takes
       the server to about 940 MB before the refusal.
@@ -2252,6 +2248,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       header: right after the screen opens, the visible link is still "Home".
 - [ ] `--selftest=sound-mix` fails now and then: `SoundMixChecks` (`webui/server/uwebuiselftest.pas`) puts the text `"18"`
       in place of the first 18 of the request, which can be inside the random id of an upload.
+- [ ] Sound screens: a sound of 10 to 30 minutes with more than two channels gets "Cut this sound…", and Cut a Sound then
+      refuses it for its channels (`createSoundChoice`, `webui/client/js/sound-choice.js`).
+- [ ] Add Echo or Room Sound: tune the strengths of the effects by ear (`webui/server/uwebuisoundcheck.pas`).
 
 ### Features to add in `webui/`
 
@@ -2273,13 +2272,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       of its model are read (`onOutputChosen` in `webui/client/js/erase.js`); the refusal shows behind the dialog.
 - [ ] Proposal: click a thing to mark it in Erase and in Image "Change only a
       part", with SAM (`TSAMPredictor`; needs the SAM fix above).
-- [ ] Proposal: search the pictures in Results by what they show, with CLIP.
+- [ ] Proposal: search the pictures in Results by what they show, with CLIP (`TWebUIPhotoEmbedder`,
+      `webui/server/uwebuifindphotos.pas`).
 - [ ] "Extend a picture beyond its edges" for Stable Diffusion on the Image screen (`BuildOutpaintCanvas`,
       `GrowOutpaintSidesToMultiple`, `PasteInpaintCrop` with a ramp mask, `TStableDiffusionInpainter` at strength 1).
       First check the quality with the real SD 1.5 weights: send a prepared canvas and mask to `POST /api/image`
       at strength 1. That exceeds the 3 GB cap of the coding guide, so it needs the owner's agreement.
 - [ ] Proposal: Image gets "Improve description" with the local chat model, as Music has (`openAgentDialog`).
-- [ ] Proposal: sort pictures by typed words with CLIP (`BuildClipFromSafeTensors`, `EncodeCLIPText`) in Classify.
+- [ ] Proposal: sort pictures by typed words with CLIP (`TWebUIPhotoEmbedder`, `webui/server/uwebuifindphotos.pas`) in Classify.
       Owner decision: it is next to the downloaded ViT that item C13 leaves out.
 - [ ] Proposal, Search by Meaning: search all saved transcripts at once, and send the passages found to Chat
       (`webui/client/js/search-texts.js`).
@@ -2301,6 +2301,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Proposal: Search by Meaning orders its best 100 texts again with `cross-encoder/ms-marco-MiniLM-L6-v2` (`RerankPassages`).
       `CrossEncoderScore` pads short texts without a mask, which changes their score.
 - [ ] Proposal: "Resize and Convert Pictures" in the page, for up to 20 pictures (`readPicture`, `scaledCanvas`, `canvasToBlob`).
+- [ ] Proposal: "Hide Parts of a Picture": paint over a name or a number plate, in black or coarse pixels, without a model
+      (`createPictureMarking`, `mask-dialog.js`). The page must say whether the server keeps the uncovered picture.
+- [ ] Proposal: Classify saves the pictures of a run sorted into class folders, as a ZIP file (`zipBlob` in
+      `webui/client/js/xlsx-write.js` needs to accept bytes and to set the UTF-8 flag).
+- [ ] Proposal: "Sort Sounds from Examples": learn a few kinds of sounds from short recordings and name new ones
+      (`ComputeWhisperLogMel`, the network of `examples/SpeechCommands`, `TWebUIStoredPredictor`).
+- [ ] Proposal: "Invent Names" in the style of a list, with a small network trained on it (`OneHotEncodingReversed`,
+      `TNNetSamplerTopP`, `TWebUISmallNetworkFit`).
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
