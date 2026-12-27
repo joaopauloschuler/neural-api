@@ -58,8 +58,8 @@ unit neuraltorchbin;
 //
 // Out of scope (raises a descriptive error): the tar format older than the
 // legacy one, storage views and big-endian data in legacy files,
-// DEFLATE-compressed entries, and non-contiguous (stride-permuted) tensors -
-// state_dict tensors are normally contiguous.
+// DEFLATE-compressed entries, and non-contiguous tensors other than a
+// transposed matrix (the projections of openai/clip-vit-base-patch32).
 //
 // This unit is coded by Claude (AI).
 {$mode objfpc}{$H+}
@@ -181,8 +181,16 @@ type
     // Parses a pytorch_model.bin.index.json and opens every referenced
     // shard. Mirrors TNNetSafeTensorsReader.OpenFromIndex.
     procedure OpenFromBinIndex(const pIndexFileName: string);
+    // Raises for a transposed matrix, whose rows are not stored as rows.
+    procedure CheckRowMajor(const pName: string);
   public
     constructor Create(const pFileName: string);
+    // The elements row by row, also those of a transposed matrix.
+    procedure LoadTensorFlat(const pName: string; Dest: TNNetVolume); override;
+    function CanStreamTensorRows(const pName: string): boolean; override;
+    procedure LoadTensorRowsFlat(const pName: string;
+      FirstRow, RowCount, RowSize: integer; Dest: TNNetVolume); override;
+    procedure LoadTensorRawBytes(const pName: string; out Dest: TBytes); override;
     function MetadataCount: integer;
     function MetadataAt(Idx: integer): TTorchBinMetadata;
     // Index of the metadata named pName (a dotted path such as 'args.lr');
@@ -1398,6 +1406,56 @@ begin
   Result := ZipEntryDataOffset(FStreams[FCurShard], EntryIdx);
 end;
 
+procedure TNNetTorchBinReader.CheckRowMajor(const pName: string);
+begin
+  if GetInfo(pName).IsColumnMajor then
+    raise ETorchBinError.CreateFmt('torch.bin: tensor "%s" is stored ' +
+      'transposed; only LoadTensorFlat reads it: %s', [pName, FFileName]);
+end;
+
+procedure TNNetTorchBinReader.LoadTensorFlat(const pName: string;
+  Dest: TNNetVolume);
+var
+  Info: TSafeTensorInfo;
+  Stored: TNNetVolume;
+begin
+  Info := GetInfo(pName);
+  if not Info.IsColumnMajor then
+  begin
+    inherited LoadTensorFlat(pName, Dest);
+    exit;
+  end;
+  Stored := TNNetVolume.Create;
+  try
+    inherited LoadTensorFlat(pName, Stored);
+    Stored.ReSize(Info.Shape[1], 1, Info.Shape[0]);
+    Dest.CopyTransposingXD(Stored);
+    Dest.ReSize(Stored.Size, 1, 1);
+  finally
+    Stored.Free;
+  end;
+end;
+
+function TNNetTorchBinReader.CanStreamTensorRows(const pName: string): boolean;
+begin
+  Result := not GetInfo(pName).IsColumnMajor and
+    inherited CanStreamTensorRows(pName);
+end;
+
+procedure TNNetTorchBinReader.LoadTensorRowsFlat(const pName: string;
+  FirstRow, RowCount, RowSize: integer; Dest: TNNetVolume);
+begin
+  CheckRowMajor(pName);
+  inherited LoadTensorRowsFlat(pName, FirstRow, RowCount, RowSize, Dest);
+end;
+
+procedure TNNetTorchBinReader.LoadTensorRawBytes(const pName: string;
+  out Dest: TBytes);
+begin
+  CheckRowMajor(pName);
+  inherited LoadTensorRawBytes(pName, Dest);
+end;
+
 procedure TNNetTorchBinReader.AddTensorsOfPickle(Root: TPickleNode;
   PickleNodes: TFPObjectList);
 var
@@ -1406,7 +1464,7 @@ var
   ByteBegin: Int64;
   Node, ValNode: TPickleNode;
   RootKeysHi, NodeShapeHi: integer;
-  HasNested: boolean;
+  HasNested, IsColumnMajor: boolean;
   VisitCount: integer;  // nodes RecordMetadata has walked
   NameBytes: Int64;     // total length of the names of those nodes
 
@@ -1610,13 +1668,16 @@ begin
       raise ETorchBinError.CreateFmt(
         'torch.bin: duplicate state_dict tensor "%s": %s',
         [Root.Keys[i].StrVal, ShardPath]);
-    // Contiguity: state_dict tensors are normally contiguous; reject the
-    // stride-permuted exception loudly rather than stride-walk in v1.
+    IsColumnMajor := (Length(Node.Shape) = 2) and (Node.Shape[0] > 1) and
+      (Node.Shape[1] > 1) and (Node.Stride[0] = 1) and
+      (Node.Stride[1] = Node.Shape[0]);
+    // Any other tensor must be contiguous: reject the exception loudly.
     // (PyTorch semantics: strides of size<=1 dims are irrelevant.)
     NumElements := 1;
     for j := High(Node.Shape) downto 0 do
     begin
-      if (Node.Shape[j] > 1) and (Node.Stride[j] <> NumElements) then
+      if not IsColumnMajor and (Node.Shape[j] > 1) and
+         (Node.Stride[j] <> NumElements) then
         raise ETorchBinError.CreateFmt(
           'torch.bin: tensor "%s" is not contiguous (dim %d stride %d, ' +
           'expected %d) - non-contiguous tensors are not supported: %s',
@@ -1632,6 +1693,7 @@ begin
     FTensors[TensorCnt].Name := Root.Keys[i].StrVal;
     AddTensorToIndex(TensorCnt);
     FTensors[TensorCnt].Shard := FCurShard;
+    FTensors[TensorCnt].IsColumnMajor := IsColumnMajor;
     FTensors[TensorCnt].DType := Node.Storage.StorageDType;
     SetLength(FTensors[TensorCnt].Shape, Length(Node.Shape));
     NodeShapeHi := High(Node.Shape);
