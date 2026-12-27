@@ -23,7 +23,7 @@
 
   // The item's fields: {isFileTooLarge, seconds, isEstimated, channelCount, levelDb, wav (the Blob to send), audio (the
   // AudioBuffer to play)}; both are null for a sound that cannot go. A long file is refused before it is decoded.
-  // isWavLater: wav stays null and levelDb 0, because the screen makes the WAV when it sends.
+  // isWavLater: wav stays null, because the screen makes the WAV when it sends.
   async function readSound(file, secondsMax, estimateFactor, isWavLater) {
     var sound = { isFileTooLarge: file.size > soundFile.FILE_BYTES_MAX, seconds: 0, isEstimated: false, channelCount: 0, levelDb: 0,
       wav: null, audio: null };
@@ -45,16 +45,12 @@
     if (soundProblem(sound, secondsMax)) {
       return sound;
     }
-    if (isWavLater) {
-      sound.audio = audio;
-      return sound;
-    }
     var channels = Array.from({ length: audio.numberOfChannels }, function (unused, channelPos) {
       return audio.getChannelData(channelPos);
     });
     sound.levelDb = soundFile.levelAboveFullScaleDb(channels);
     if (sound.levelDb <= LEVEL_DB_MAX) {
-      sound.wav = soundFile.wavFileBelow(channels, audio.sampleRate, sound.levelDb);
+      sound.wav = isWavLater ? null : soundFile.wavFileBelow(channels, audio.sampleRate, sound.levelDb);
       sound.audio = audio;
     }
     return sound;

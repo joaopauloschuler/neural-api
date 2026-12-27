@@ -196,6 +196,18 @@ const long = wavFile('long.wav', 660 * 8000, 8000, 1, (second) => 0.2 * Math.sin
     const minute = await saved('download');
     assert.strictEqual(minute.name, 'long-cut.wav');
     assert.strictEqual(minute.bytes.length, WAV_HEADER_BYTES + 60 * 8000 * 2);
+    // One sample without a finite value would turn the whole result down to silence.
+    const broken = wavFile('broken.wav', RATE, RATE, 2, () => 0.5);
+    broken.buffer.writeUInt16LE(3, 20);
+    broken.buffer.writeUInt32LE(RATE * 8, 28);
+    broken.buffer.writeUInt16LE(8, 32);
+    broken.buffer.writeUInt16LE(32, 34);
+    for (let bytePos = WAV_HEADER_BYTES; bytePos < broken.buffer.length; bytePos += 4) {
+      broken.buffer.writeFloatLE(bytePos === WAV_HEADER_BYTES + 8000 ? Infinity : 0.5, bytePos);
+    }
+    await el('file').setInputFiles(broken);
+    await waitText('submit-reason', 'This sound is far above full scale.');
+    assert(await el('part').isHidden());
     // Over 30 minutes nothing can be cut.
     await el('file').setInputFiles(wavFile('hour.wav', 1801 * 8000, 8000, 1, () => 0));
     await waitText('submit-reason', 'This sound is 30:01 long; at most 30:00 can be read here.');

@@ -2939,7 +2939,7 @@ Two choices on one screen each set `prefix` (their ids; the submit button keeps 
 the whole screen), `waitingButtons` (the other one's Choose buttons), `isAccepting()`, `isLocked()` and `chooseFirstText`.
 
 Optional, for Cut a Sound: `secondsMax` (default 600), `estimateFactor` (default 3: an estimated length refuses a file only from
-this many times `secondsMax` on) and `makeWav(item)`. With `makeWav`, choosing a file writes no WAV and leaves `level_db` 0;
+this many times `secondsMax` on) and `makeWav(item)`. With `makeWav`, choosing a file writes no WAV;
 `sourceBody()` calls `makeWav` for the WAV to send, and the screen uses `sourceBody()` in place of `requestBody()`.
 
 `readSound` runs when the file is chosen. It refuses a file above 1 GB unread
