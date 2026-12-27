@@ -418,7 +418,7 @@ for memory. Where the numbers come from:
 | `retinaface-mobilenet0.25` | 1250000000 | The server's peak RSS (VmHWM) while it finds faces in photos of up to 2048 × 2048, the load included: 1,166,108 KiB, 1.19 GB (AVX2, CPU). The 1280 × 1280 net takes most of it; a picture of at most 640 pixels a side does not need it and stays at 231,852 KiB |
 | `blip-image-captioning-base` | 2450000000 | The server's peak RSS (VmHWM) while it describes a 2048 × 2048 photo, the load included: 2,387,016 KiB, 2.44 GB (AVX2, CPU); 2,340,992 KiB for a 941 × 518 photo. Every picture is resized to the model's 384 × 384 input |
 | `opus-mt-*`, except the two below | 950000000 | The server's peak RSS (VmHWM) while it translates sentences of up to 235 tokens with Spanish to English, then English to German, the loads included: 885,000 KiB, 0.91 GB (AVX2, CPU). Short sentences stay near 0.75 GB |
-| `opus-mt-en-it`, `opus-mt-it-en` | 1000000000 | An estimate: the peak of Spanish to English above, plus the larger weights (about 32 MB per copy) |
+| `opus-mt-en-it`, `opus-mt-it-en` | 1000000000 | The server's peak RSS (VmHWM) while it translates with Italian to English, the load included: 957,492 KiB, 0.98 GB (AVX2, CPU). English to Italian has weights of about the same size |
 | `all-minilm-l6-v2` | 620000000 | The server's peak RSS while it searches, the load included: 574 MB (AVX2, CPU) |
 | `musicgen-small` | 19700000000 | The server's peak RSS (VmHWM) for one 8 s clip at the page defaults (conditions below) |
 | `qwen3-0.6b` | 7200000000 | 7.13 GB, at the default context of 32768 tokens (conditions below) |

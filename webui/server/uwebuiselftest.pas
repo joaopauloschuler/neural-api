@@ -21969,7 +21969,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   procedure SentenceSplitChecks();
   const
     // A line and its sentences, joined with '|'.
-    csLines: array[0..31, 0..1] of string = (
+    csLines: array[0..38, 0..1] of string = (
       ('One. Two! Three? Four', 'One.|Two!|Three?|Four'),
       ('  One.   Two.  ', 'One.|Two.'),
       ('Wait... Now. Hm… Yes', 'Wait...|Now.|Hm…|Yes'),
@@ -22000,6 +22000,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
        'Dhr. Jansen kwam bijv. met drs. Smit.|Goed.'),
       ('Kaas, brood enz. en melk. Klaar.', 'Kaas, brood enz. en melk.|Klaar.'),
       ('I don’t. He does.', 'I don’t.|He does.'),
+      ('I don''t. He does.', 'I don''t.|He does.'),
+      ('Non so dov''è. Vado.', 'Non so dov''è.|Vado.'),
+      ('Ecco l''avv. Rossi e ''J. Smith''. Bene.',
+       'Ecco l''avv. Rossi e ''J. Smith''.|Bene.'),
+      ('Un livre d''A. Dumas et d’A. Gide. Oui.',
+       'Un livre d''A. Dumas et d’A. Gide.|Oui.'),
+      ('Il libro è mio. Costa 5 Mio. Euro.',
+       'Il libro è mio.|Costa 5 Mio. Euro.'),
+      ('Ik zag Jan. Hij kwam op 5 jan. 2020.',
+       'Ik zag Jan.|Hij kwam op 5 jan. 2020.'),
+      ('Il a raté son vol. Rien de tel. Ils sont sept. Oui.',
+       'Il a raté son vol.|Rien de tel.|Ils sont sept.|Oui.'),
       ('He met “Dr. Miller.” He left.', 'He met “Dr. Miller.”|He left.'),
       ('¿Sr. García? «M. Dupont.» Sí.', '¿Sr. García?|«M. Dupont.»|Sí.'),
       ('"Really?" he asked. "Yes." She left.',
