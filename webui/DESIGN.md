@@ -28,7 +28,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js`, `client/js/sound-loudness.js`, `client/js/sound-mix.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video, Check a Sound, Set the loudness and Put Music behind a Voice share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
-| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify, one picture in and one picture (or a sentence, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat, Classify and Use in… actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Moving 3D Photo and Classify, one picture in and one picture (or a sentence, a GIF, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat, Classify and Use in… actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/file-several.js` | The list of 2 to 20 files chosen at once and the entries of its run, for any kind of file (`webui.createFileSeveral`); see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/subtitle-cues.js` | The lines and times of a subtitle file, the server's or the user's, and the links that save it, shared by Speak, Transcribe and Translate; see `docs/CLIENT.md` "Subtitle cues" |
@@ -39,8 +39,8 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-picture-change.js`, `client/js/dataset-add.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures, adding, moving or removing pictures, and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-file.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe, Check a Sound, Set the loudness and Put Music behind a Voice; see `docs/CLIENT.md` "File choice" |
-| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
-| `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit); see `docs/CLIENT.md` "Picture choice" |
+| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
+| `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures and Image edit); see `docs/CLIENT.md` "Picture choice" |
 | `client/js/image-styles.js` | The Style box and the dialog "Add a style" (`#add-style-dialog`) of the Image screen; see `docs/CLIENT.md` "Image" |
 | `client/js/mask-dialog.js` | The marking dialog (`#mask-dialog`) of the Image screen ("Change only a part") and Erase ("Mark what to erase"); see `docs/CLIENT.md` "Marking dialog" |
 | `client/js/picture-marking.js` | The marking of the chosen picture on the Image screen and Erase: its buttons and its upload; see `docs/CLIENT.md` "Picture marking" |
@@ -59,6 +59,8 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/table-totals.js` | The Totals of a Table screen; see "Totals of a Table" |
 | `client/js/similar-photos.js` | The Find Similar Photos screen; see "Find Similar Photos" |
 | `client/js/animated-gif.js` | The Make an Animated GIF screen; see "Make an Animated GIF" |
+| `client/js/moving-photo.js` | The Moving 3D Photo screen; see "Moving 3D Photo" |
+| `client/js/gif-view.js` | The GIF of a result and its button "Show still picture" / "Play", for Make an Animated GIF and Moving 3D Photo; see `docs/CLIENT.md` "GIF view" |
 | `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, two each for Match Two Tables and Label Texts from Examples, one for Totals of a Table; see `docs/CLIENT.md` "Table file" |
 | `client/js/typed-table.js` | A CSV or Excel file of a form with a type per column, for Predict a Column, Group Rows and Find Unusual Rows; see `docs/CLIENT.md` "Typed table" |
 | `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
@@ -68,7 +70,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Save as Excel, Use in…, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/zip-xml.js` | The ZIP file and XML of Excel and Word files; see `docs/CLIENT.md` "ZIP and XML" |
-| `client/js/docx-file.js` | Word files read in the page, for Chat and Translate; see `docs/CLIENT.md` "Word files" |
+| `client/js/docx-file.js` | Word files read in the page, for Chat, Translate and Speak; see `docs/CLIENT.md` "Word files" |
 | `client/js/xlsx-file.js` | Excel files read in the page, for the eleven screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
 | `client/js/xlsx-write.js` | The Excel file of "Save as Excel" on these screens, Find Similar Photos and the tables in Chat; see `docs/CLIENT.md` "Excel files written" |
 | `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning, and read in the page, for all of these but Describe Pictures, Classify and Find Similar Photos; see `docs/CLIENT.md` "Describe Pictures" |
@@ -99,7 +101,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-animated-gif`, `#screen-sound-check`, `#screen-sound-loudness`, `#screen-sound-mix` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-moving-photo`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-animated-gif`, `#screen-sound-check`, `#screen-sound-loudness`, `#screen-sound-mix` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -119,7 +121,7 @@ The item id goes in the attribute named in the table.
 
 | Template | Append to | Id attribute |
 | --- | --- | --- |
-| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#translate-checkpoint-panel`, `#cutout-checkpoint-panel`, `#colorize-checkpoint-panel`, `#blur-checkpoint-panel`, `#detect-checkpoint-panel`, `#erase-checkpoint-panel`, `#describe-checkpoint-panel` (one each) | `data-checkpoint-id` |
+| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#translate-checkpoint-panel`, `#cutout-checkpoint-panel`, `#colorize-checkpoint-panel`, `#blur-checkpoint-panel`, `#moving-photo-checkpoint-panel`, `#detect-checkpoint-panel`, `#erase-checkpoint-panel`, `#describe-checkpoint-panel` (one each) | `data-checkpoint-id` |
 | `tpl-checkpoint-row` | `#checkpoints-local-list`, `#checkpoints-all-list` | `data-group`, `data-block` (`local` or `all`) |
 | `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
 | `tpl-free-space-row` | `#free-space-list` | `data-checkpoint-id` |
@@ -139,7 +141,7 @@ The item id goes in the attribute named in the table.
 | `tpl-reuse-undo` | After `#speak-reuse-note`, `#music-reuse-note` and `#image-reuse-note` | none |
 | `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
-| `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery`, `#detect-gallery`, `#erase-gallery`, `#describe-gallery`, `#animated-gif-gallery` | `data-image-id` |
+| `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery`, `#moving-photo-gallery`, `#detect-gallery`, `#erase-gallery`, `#describe-gallery`, `#animated-gif-gallery` | `data-image-id` |
 | `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list`, `#blur-several-list`, `#detect-several-list`, `#describe-several-list`, `#transcribe-several-list` | none (`data-state`: `chosen`, `refused`) |
 | `tpl-transcript-row` | `#transcribe-list`, `#translate-list`, `#subtitle-video-list`, `#sound-check-list` | `data-transcript-id` on Transcribe |
 | `tpl-sort-category` | `#sort-texts-categories` | none |
@@ -167,7 +169,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#search-texts-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#unusual-rows-submit-reason`, `#table-totals-submit-reason`, `#similar-photos-submit-reason`, `#animated-gif-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`, `#sound-mix-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#moving-photo-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#search-texts-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#unusual-rows-submit-reason`, `#table-totals-submit-reason`, `#similar-photos-submit-reason`, `#animated-gif-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`, `#sound-mix-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -315,23 +317,25 @@ name, the tools that take it and `#home-file-cancel` "Cancel":
 
 | File | Tools |
 | --- | --- |
-| Image | "Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Erase", "Describe Pictures" and, while a model on the server edits images, "Edit in Image" |
+| Image | "Enlarge", "Cut Out", "Colorize", "Blur Background", "Moving 3D Photo", "Find Objects", "Erase", "Describe Pictures" and, while a model on the server edits images, "Edit in Image" |
 | Several images | "Animated GIF"; the status line names the screens that take several images |
 | MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Hide faces in video", "Transcribe" |
 | Sound or WebM | "Transcribe", "Check a Sound" |
+| DOCX, DOCM, TXT or MD | "Chat" (a new chat with the text in the message box), "Translate", "Speak" |
+| SRT or VTT | "Translate" |
 | CSV, TSV, XLSX or XLSM | "Sort Texts", "Label Texts", "Make a Table", "Search by Meaning", "Predict a Column", "Forecast", "Find Duplicates", "Match Tables", "Group Rows", "Find Unusual Rows", "Totals of a Table" |
 
 A tool whose model is missing adds "· Needs a download". The first tool takes
 the focus after a choice; "Choose a file" takes it after Cancel. A tool opens its
 screen with the file; no job starts. `#home-file-status` (`role="status"`) says
-why a file is refused, or why a tool's screen is busy; then Home stays open and
+why a file is refused (a DOC, PDF, ODT or RTF file with the sentences of Chat, "Text files"), or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file. The table goes to the form of its screen, also
 while a panel for another file is open there; Match Two Tables puts it in its
 empty table, else in the one last used.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
 `#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-search-texts`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-group-rows`, `#home-tile-unusual-rows`, `#home-tile-table-totals`,
-`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-similar-photos`, `#home-tile-animated-gif`, `#home-tile-sound-check`, `#home-tile-sound-mix`, `#home-tile-classifiers`,
+`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-moving-photo`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-similar-photos`, `#home-tile-animated-gif`, `#home-tile-sound-check`, `#home-tile-sound-mix`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
 the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
@@ -341,9 +345,7 @@ needed.") and `#home-tile-synth-sound` ("Synth Sound", "Make a sound effect: pic
 pitch. No download needed.") are the first two tiles; their status line is always "Ready", like Speak's when its model is on disk.
 
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
-and 4 columns from 1200 px (Synth Music, Synth Sound, Enlarge, Chat; Coder,
-Speak, Transcribe, Translate; Sort Texts, Make a Table from Texts, Music, Image; Cut Out, Colorize,
-Blur Background, Find Objects; Erase, Describe Pictures, Check a Sound, Train Image Classifiers; Models, Datasets, System Dependencies). From 1200 px the Home container
+and 4 columns from 1200 px, filled row by row in the order above. From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
@@ -374,7 +376,7 @@ uses `data-state="bundled"` for trained classifiers and folder imports.
 
 `#home-results` ("Recent results"), below the tiles, lists the 6 newest results
 of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
-Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table, Make an Animated GIF, Check a Sound, Set the loudness and Put Music behind a Voice, newest first. It is hidden while there are none. Each item is one
+Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table, Make an Animated GIF, Check a Sound, Set the loudness and Put Music behind a Voice, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
 
 | Part | Shows |
@@ -429,7 +431,7 @@ the tools, with these differences:
 ## Search in the recent lists
 
 Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
-Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Set the loudness, Put Music behind a Voice, Classify) has a search
+Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Moving 3D Photo, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Set the loudness, Put Music behind a Voice, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
 `tpl-recent-search`. The box shows when the server keeps more than 8 results, or
 while it holds text or the focus; "Kept only" does not depend on that number.
@@ -571,7 +573,7 @@ not a live region). The parts of a model show as "Reading the model (part 1 of
 
 **Model choice.** Chat, Speak, Music, Image, Transcribe, Translate, Cut Out, Find Objects and Classify use
 `#<screen>-checkpoint-choice` to list the task’s models on disk. The page
-hides the choice when no model is on disk. Image Enlarge, Colorize, Blur Background, Erase, Describe Pictures and Search by Meaning have no
+hides the choice when no model is on disk. Image Enlarge, Colorize, Blur Background, Moving 3D Photo, Erase, Describe Pictures and Search by Meaning have no
 choice or swap note. With `data-state="one"`, a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>", Translate: "Languages: English to German",
 `data-field="name"`); `data-state="many"`: the native select
@@ -970,6 +972,8 @@ The coding agent, with the header, the message column and the composer of Chat.
 | --- | --- |
 | `#speak-checkpoint-panel` | Slot for the checkpoint panel |
 | `#speak-form`, `#speak-text` | Text to speak; the placeholder ends with "(Ctrl+Enter speaks it)" |
+| `#speak-file-choose`, `#speak-file-hint` | "Choose a file…" (DOCX and DOCM up to 20 MB; TXT and MD up to 2 MB, UTF-8), or drop one on the screen: `#speak-input` gets a dashed outline. "Word or text file, or drop one here." Its text fills the text box, after "Replace the text in Speak?" when that has other text no clip has; nothing starts. Also while a clip is made |
+| `#speak-file-error` | `role="alert"`: "This file cannot be used here. Choose a Word or TXT file.", for a Word, PDF, ODT or RTF file the sentences of Chat ("Text files"), "This file is not UTF-8 text. Save it as UTF-8 text and try again.", "Choose one file at a time."; the text stays. Emptied by the next file and by Speak |
 | `#speak-voice` | One `<option>` per voice of the checkpoint; label "Name · accent, gender" |
 | `#speak-clip-count` | Under the text box when the text is over the limit of one clip: "This text is read in 4 clips."; else empty |
 | `#speak-reuse-note` | Under the text box after a reuse, also announced: "The voice model of this clip is not on the server; the voice model was left as it is." and/or 'The voice "Emma" is not available in this voice model. Check the voice before you press Speak.'; `hidden` again at the next reuse, at Speak and when the voice or the voice model changes |
@@ -1939,6 +1943,30 @@ one part of a photo sharp and blur the rest." It differs in:
 
 No result of another screen has a Blur button.
 
+## Moving 3D Photo (`#screen-moving-photo`)
+
+Turns one picture into a looping GIF in which near parts move more than far ones
+([`docs/API.md`](docs/API.md#moving-3d-photo)). It is Blur Background with the prefix `moving-photo`, without the point in
+focus and the list of several pictures, and with the same downloaded model: a download started on one of the two screens
+shows on both. Navigation link "3D Photo" after "Blur", group "Pictures and video"; the Home tile says "Make a photo move a
+little, so that it looks three-dimensional."
+
+| Element | Shows / sends |
+| --- | --- |
+| `#moving-photo-note` | "Near parts of the photo move more than far ones. Photos with a clear subject in front work best." |
+| `#moving-photo-movement-side`, `-movement-circle` | Radios "Movement": "Side to side" (at first), "In a circle" |
+| `#moving-photo-strength` | "Strength", 1 to 100, 50 at first |
+| `#moving-photo-still` | "What stays still": "The middle" (at first), "The nearest part", "The background" |
+| `#moving-photo-size` | "Size": "Small (320 pixels)", "Medium (480 pixels)" (at first), "Large (640 pixels)"; "The longer side of the GIF." The four settings are remembered |
+| `#moving-photo-submit`, `-error` | "Make moving photo"; "The moving photo was not made." and the server's sentence |
+| `#moving-photo-progress-text` | "Frame 12 of 30", also in Activity |
+| `#moving-photo-result-image`, `-motion` | As on [Make an Animated GIF](#make-an-animated-gif-screen-animated-gif) |
+| `#moving-photo-download`, `-delete` | "Save GIF" ("<name>-moving.gif", else "moving-<id>.gif"), "Delete" |
+| `#moving-photo-change-open` | "Change movement": opens `#moving-photo-change` under the GIF, with the same controls (`#moving-photo-change-…`) set as for this result. "Apply" makes a new result and keeps this one, without the model; "Cancel" closes the panel |
+| `#moving-photo-gallery` | "Recent moving photos": cards with the still picture, the size, Save, Keep and Delete |
+
+A result has no other picture action and no "Use in…": the other screens take no GIF.
+
 ## Find Objects (`#screen-detect`)
 
 Cut Out's Picture mode with the prefix `detect`, without backgrounds: choose a picture, press "Find objects", get it with a box and a name
@@ -2091,7 +2119,7 @@ blurred result, also while "Change blur" shows the original.
   Image Classifiers screen." (`#<prefix>-classify-reason`). While Classify sends a picture or
   works through several, the page stays and the sentence shows under the buttons.
 
-"Use in…" (`#<prefix>-use-in`, the same prefixes) is a menu after "Classify": Blur Background, Erase,
+"Use in…" (`#<prefix>-use-in`, the same prefixes) is a menu after "Classify": Blur Background, Moving 3D Photo, Erase,
 Find Objects, Colorize and Describe Pictures, without the result's own screen (Erase has "Erase more"). An
 item opens its screen with the picture in the drop area and starts nothing, also with the model on disk;
 Erase opens its marking dialog, as "Erase more" does. On Blur Background it sends the blurred result, also
@@ -2135,7 +2163,7 @@ shows no other picture. The result shown large stays the one the dialog was
 opened from. Close and Escape return the focus to the button; the browser's Back
 closes the dialog.
 
-"Crop" under a chosen picture file on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit opens
+"Crop" under a chosen picture file on Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures and Image edit opens
 `#crop-dialog`, "Crop the image" (the whole window on a phone). The picture shows with
 the area bright and the rest dark. The user drags the area, its 4 edges or its 4
 corners with the mouse or a finger, or enters Left, Top, Width and Height in

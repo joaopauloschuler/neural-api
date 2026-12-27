@@ -2,8 +2,8 @@
  * picture-screen.js -- the shared part of the screens that start from one picture:
  * Image Enlarge (enlarge.js), Cut Out (cutout.js), Colorize (colorize.js), Blur
  * Background (blur.js), Find Objects (detect.js) and Erase (erase.js), which make a picture, Describe
- * Pictures (describe.js), whose answer is a sentence, and the Classify view (classifiers-classify.js),
- * whose answer is a list of classes: the
+ * Pictures (describe.js), whose answer is a sentence, Moving 3D Photo (moving-photo.js), whose answer is a GIF,
+ * and the Classify view (classifiers-classify.js), whose answer is a list of classes: the
  * picture choice, the task screen, the before / after view, the cards, and the actions
  * that send a result of Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects or Erase to one of these screens,
  * to Chat or to Classify, or put it in the drop area of another screen ("Use in…").
@@ -271,6 +271,73 @@
     };
   }
 
+  // ------------------------------------------------------------ "Change ..." on a result
+
+  // #<prefix>-change of the shown result, with Apply and Cancel, opened by #<prefix>-change-open: Apply starts another
+  // result from the stored files of this one, without a model. config: createPictureScreen's changePanel.
+  function createChangePanel(prefix, config, taskScreen, busyText) {
+    var panel = byId(prefix + '-change');
+    var openButton = byId(prefix + '-change-open');
+    var applyButton = byId(prefix + '-change-apply');
+    var errorLine = byId(prefix + '-change-error');
+    var changedId = null;         // the result being changed; null while the panel is closed
+
+    function setOpen(isOpen) {
+      panel.hidden = !isOpen;
+      openButton.hidden = isOpen;
+      webui.setAlertText(errorLine, '');
+      if (config.onToggle) {
+        config.onToggle(isOpen);
+      }
+    }
+
+    function open() {
+      var output = taskScreen.currentOutput();
+      if (output) {
+        changedId = output.id;
+        config.fill(output.settings || {});
+        setOpen(true);
+        config.firstControl().focus();
+      }
+    }
+
+    function close() {
+      changedId = null;
+      setOpen(false);
+    }
+
+    function apply() {
+      var problem = busyText();
+      webui.setAlertText(errorLine, problem);
+      if (problem) {
+        return;
+      }
+      webui.setDisabledReason(applyButton, 'sending', true);
+      taskScreen.sendBody(Object.assign({ id: changedId }, config.fields()), true).finally(function () {
+        webui.setDisabledReason(applyButton, 'sending', null);
+        // Refused: the button lost the focus while it was disabled.
+        if (changedId && document.activeElement === document.body) {
+          applyButton.focus();
+        }
+      });
+    }
+
+    openButton.addEventListener('click', open);
+    applyButton.addEventListener('click', apply);
+    byId(prefix + '-change-cancel').addEventListener('click', function () {
+      close();
+      openButton.focus();
+    });
+    return {
+      // Another result, also the one Apply made, closes the panel.
+      showsOutput: function (output) {
+        if (changedId && output.id !== changedId) {
+          close();
+        }
+      }
+    };
+  }
+
   // ------------------------------------------------------------ the screen
 
   // config: see docs/CLIENT.md "Picture screens"; the ids follow DESIGN.md "Image Enlarge".
@@ -283,12 +350,13 @@
     var chooseOtherButton = byId(prefix + '-choose-other');
     var resultImage = byId(prefix + '-result-image');
     var editButton = byId(prefix + '-edit');
-    // The picture action of a screen that makes a picture; null for Classify and Describe Pictures.
+    // The picture action of a screen that makes a picture; null for Classify, Describe Pictures and Moving 3D Photo.
     var ownPictureAction = PICTURE_ACTIONS.filter(function (pictureAction) {
       return pictureAction.kind === config.kind;
     })[0] || null;
     var limits = null;           // "limits" of the screen's model
     var taskScreen = null;
+    var changePanel = null;
     var sentFile = null;         // the chosen file of the last start; the choice may change before its job does
     var pendingTake = null;      // a result sent here before the list of models was read
 
@@ -390,12 +458,12 @@
       return webui.taskScreen.shownName(output, sourceName(output));
     }
 
-    // "photo.jpg" -> "photo-enlarged.png"; without a name "enlarged-<id>.png". A user's name stands alone.
+    // "photo.jpg" -> "photo-enlarged.png" (config.fileExtension in place of ".png"); without a name "enlarged-<id>.png". A user's name stands alone.
     function fileName(output) {
       var source = outputSource(output);
       var base = source.kind === 'upload' && source.name ? webui.taskScreen.baseName(source.name) : '';
       var word = outputWord('file', output);
-      return webui.taskScreen.savedBase(output, base ? base + '-' + word : word + '-' + output.id) + '.png';
+      return webui.taskScreen.savedBase(output, base ? base + '-' + word : word + '-' + output.id) + (config.fileExtension || '.png');
     }
 
     // "640 × 480 → 1280 × 960 · took 2 s"; "640 × 480 · took 2 s" without input_width;
@@ -540,11 +608,13 @@
 
     var jpegSave = ownPictureAction ? createJpegSave(prefix, fileName, config.background) : null;
 
-    // config.renderAnswer(output) draws what a result says besides its picture (the classes, the description).
+    // config.showResult(output) shows a result that is no still picture; config.renderAnswer(output) draws what a result says besides its picture (the classes, the description).
     function renderResult(output) {
       var name = resultName(output);
       if (compareView) {
         compareView.show(output, outputWord('compare', output));
+      } else if (config.showResult) {
+        config.showResult(output);
       } else if (resultImage.getAttribute('src') !== output.url) {
         resultImage.src = output.url;
       }
@@ -557,6 +627,9 @@
       if (jpegSave) {
         jpegSave.show(output);
       }
+      if (changePanel) {
+        changePanel.showsOutput(output);
+      }
       if (config.renderAnswer) {
         config.renderAnswer(output);
       }
@@ -564,11 +637,11 @@
     }
 
     function thumbnailUrl(output) {
-      return config.isCardShowingInput && output.input_url ? output.input_url : output.url;
+      return output.poster_url || (config.isCardShowingInput && output.input_url) || output.url;
     }
 
     // A tpl-picture-card without this screen's own icon action ("again" does it, if hasAgainAction);
-    // a screen that makes no picture (Classify, Describe Pictures) keeps only open and delete, with config.cardText(output).
+    // a screen that makes no picture keeps only open, delete and, with words.saveLabel, download.
     function renderItem(output) {
       var card = webui.cloneTemplate('tpl-picture-card');
       var info = output.info || {};
@@ -590,9 +663,14 @@
         card.querySelector('[data-action="delete"]').setAttribute('aria-label', words.deleteLabel);
       }
       if (!ownPictureAction) {
-        ['enlarge', 'cutout', 'edit', 'download'].forEach(function (action) {
+        ['enlarge', 'cutout', 'edit'].concat(words.saveLabel ? [] : 'download').forEach(function (action) {
           card.querySelector('[data-action="' + action + '"]').remove();
         });
+        if (words.saveLabel) {
+          var saveLink = card.querySelector('[data-action="download"]');
+          saveLink.setAttribute('aria-label', words.saveLabel);
+          saveLink.title = words.saveLabel;
+        }
         return card;
       }
       var ownButton = card.querySelector('[data-action="' + ownPictureAction.action + '"]');
@@ -678,6 +756,10 @@
       resultName: resultName,
       thumbnailUrl: thumbnailUrl
     });
+
+    if (config.changePanel) {
+      changePanel = createChangePanel(prefix, config.changePanel, taskScreen, busyText);
+    }
 
     // config.saveResult(output, fileName) says whether it saves the file itself, in place of the link.
     if (config.saveResult) {

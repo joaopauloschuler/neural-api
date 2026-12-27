@@ -1957,6 +1957,17 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Hugging Face dataset download (`webui/server/uwebuihubdatasets.pas`): one picture that is missing or above 4 MB, or an
+      outage of about 30 s, ends the job, and `Execute` then deletes every picture saved so far. Skip and count such
+      pictures (`SaveRow`), wait longer (`TWebUIHubDatasetClient.Get`), and offer to keep the saved ones. Read in the code.
+- [ ] Table screens: a column in which every cell looks like 192.168.100.200 is suggested as Number when the decimal mark is
+      the comma (`describeColumn`, `webui/client/js/csv-table.js`); the user can choose Category.
+- [ ] Word files (`webui/client/js/docx-file.js`): symbols stored as `w:sym`, such as the arrow Word makes from `-->`, are left
+      out without a message.
+- [ ] Word and Excel files: about 60 MB of `&amp;` in one text element blocks the page for about 4 s before the refusal
+      (`plainText`, `webui/client/js/zip-xml.js`).
+- [ ] When the browser storage is full, `rememberForm` (`webui/client/js/taskscreen.js`) fails silently, and an older text of the
+      form comes back after a reload.
 - [ ] Synth Music: refused text typed in a section that was renamed later moves to another new section with the old name,
       when the renamed one is removed (`followSection` in `webui/client/studio/timeline.js` matches by name; read in the code).
 - [ ] `--selftest=group-rows` fails on a slower computer: "20,000 rows of 20 columns" does not end within the 30 s of
@@ -2281,6 +2292,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Proposal: Synth Music downloads its separate tracks as a ZIP file (`SynthMixTrackStems`).
 - [ ] Proposal: "Summarize" a long text or transcript in parts with the chat model (`TWebUIChatEngineJob`).
 - [ ] Owner decision: whether the 20,000 characters of Translate should rise for the subtitles of whole films.
+- [ ] Proposal: Speak in German, French, Spanish and Dutch with MMS-TTS (`BuildVitsFromSafeTensors`, `TNNetVits.Synthesize`).
+      First run a real `facebook/mms-tts-deu`; `TNNetVitsTokenizer.Encode` drops capital umlauts and accents. Owner
+      decision: the licence is CC-BY-NC 4.0.
+- [ ] Proposal: Search by Meaning orders its best 100 texts again with `cross-encoder/ms-marco-MiniLM-L6-v2` (`RerankPassages`).
+      `CrossEncoderScore` pads short texts without a mask, which changes their score.
+- [ ] Proposal: "Resize and Convert Pictures" in the page, for up to 20 pictures (`readPicture`, `scaledCanvas`, `canvasToBlob`).
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 

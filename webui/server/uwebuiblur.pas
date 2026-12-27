@@ -35,6 +35,7 @@ Coded by Claude (AI).
 // <id>.depth.png, "depth_url"); the upload is deleted when the job ends.
 // A TWebUIBlurAdjustJob blurs the stored input of a result again from its stored
 // depth into a new result: no model is loaded and the slot stays as it is.
+// Moving 3D Photo (uwebuimovingphoto) shares the model and the two depth jobs.
 
 {$mode objfpc}{$H+}
 
@@ -96,12 +97,41 @@ type
   // A loaded Blur Background checkpoint: owns its depth estimator.
   TWebUIDepthCheckpoint = specialize TWebUISessionCheckpoint<TWebUIDepthEstimator>;
 
-  // Blurs the source picture by its estimated depth into a PNG.
-  // Coded by Claude (AI).
-  TWebUIBlurJob = class(TWebUIImageSourceJob)
+  // A job that estimates the depth of its source picture and keeps it as the
+  // "depth" companion. Coded by Claude (AI).
+  TWebUIDepthSourceJob = class(TWebUIImageSourceJob)
   protected
     function CreateSession(const Local: TWebUICheckpointLocal;
       const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession; override;
+    // The source as ReadSplitImage gives it and its EstimateDepth, saved.
+    procedure ReadSourceAndDepth(Loaded: TWebUILoadedCheckpoint; Color, Alpha,
+      Depth: TNNetVolume; out HasAlpha: boolean);
+  public
+    constructor Create(const AKind, ATitle: string;
+      ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+      AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+      ASettings: TJSONObject; AStepDelayMs: integer;
+      const AExtension: string = 'png');
+  end;
+
+  // A TWebUIStoredInputJob that also reads and copies the "depth" companion.
+  // Coded by Claude (AI).
+  TWebUIStoredDepthJob = class(TWebUIStoredInputJob)
+  private
+    FDepth: TWebUISourceFile;
+  protected
+    procedure ReadStoredInputAndDepth(Color, Alpha, Depth: TNNetVolume;
+      out HasAlpha: boolean);
+  public
+    constructor Create(const AKind, ATitlePrefix: string;
+      AStore: TWebUIOutputStore; Stored, ASettings: TJSONObject;
+      AStepDelayMs: integer; const AExtension: string = 'png');
+  end;
+
+  // Blurs the source picture by its estimated depth into a PNG.
+  // Coded by Claude (AI).
+  TWebUIBlurJob = class(TWebUIDepthSourceJob)
+  protected
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
@@ -115,9 +145,7 @@ type
   // Blurs the input of an earlier result with its depth and other settings into
   // a new result, which keeps copies of both files.
   // Coded by Claude (AI).
-  TWebUIBlurAdjustJob = class(TWebUIStoredInputJob)
-  private
-    FDepth: TWebUISourceFile;
+  TWebUIBlurAdjustJob = class(TWebUIStoredDepthJob)
   protected
     procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
@@ -151,6 +179,15 @@ type
       AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
   end;
 
+// "strength" of a request, csWebUIBlurMinStrength to csWebUIBlurMaxStrength,
+// into Settings; false with strength_invalid.
+function CheckStrengthField(RequestObject, Settings: TJSONObject;
+  IsRequired: boolean; out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// The result of Kind that "id" names, for the caller to free; false (Stored nil)
+// with unknown_output or depth_missing, which ends with AgainText.
+function FindStoredDepthResult(RequestObject: TJSONObject;
+  Store: TWebUIOutputStore; const Kind, AgainText: string;
+  out Stored: TJSONObject; out Status: integer; out ErrorCode, ErrorText: string): boolean;
 // The input size of a depth net for an ImageWidth x ImageHeight picture: its
 // aspect ratio in multiples of PatchSide within the csWebUIDepth* patch limits.
 procedure DepthInputSize(ImageWidth, ImageHeight, PatchSide: integer;
@@ -170,6 +207,7 @@ uses
 
 const
   csBlurTitlePrefix = 'Blur Background';
+  csDepthExtension = 'depth.png';
   csBlurFailureFormat = 'The image could not be blurred (%s). Choose another' +
     ' image and try again.';
 
@@ -413,12 +451,10 @@ begin
   end;
 end;
 
-// "strength" and "focus" of a request into Settings; without "focus" none is
-// added. False with strength_invalid or focus_invalid.
-function CheckBlurFields(RequestObject, Settings: TJSONObject;
-  IsStrengthRequired: boolean; out Status: integer; out ErrorCode, ErrorText: string): boolean;
+function CheckStrengthField(RequestObject, Settings: TJSONObject;
+  IsRequired: boolean; out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
-  StrengthNode, FocusNode, FocusX, FocusY: TJSONData;
+  StrengthNode: TJSONData;
   Strength: integer;
 begin
   Status := 200;
@@ -426,7 +462,7 @@ begin
   ErrorText := '';
   Strength := csWebUIBlurDefaultStrength;
   StrengthNode := FindRequestValue(RequestObject, 'strength');
-  if IsStrengthRequired or (StrengthNode <> nil) then
+  if IsRequired or (StrengthNode <> nil) then
   begin
     if not IsWebUINumberIn(StrengthNode, csWebUIBlurMinStrength,
       csWebUIBlurMaxStrength, true) then
@@ -437,6 +473,42 @@ begin
   end;
   Settings.Add('strength', Strength);
   Result := true;
+end;
+
+function FindStoredDepthResult(RequestObject: TJSONObject;
+  Store: TWebUIOutputStore; const Kind, AgainText: string;
+  out Stored: TJSONObject; out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  IdNode: TJSONData;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Stored := nil;
+  IdNode := FindRequestValue(RequestObject, 'id');
+  if IdNode is TJSONString then
+    Stored := Store.ItemJSON(Kind, IdNode.AsString);
+  if Stored = nil then
+    Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+  if (Stored.Find('input_url') = nil) or (Stored.Find('depth_url') = nil) then
+  begin
+    FreeAndNil(Stored);
+    Exit(WebUIRefuse(409, 'depth_missing', 'The depth of this result is' +
+      ' missing. ' + AgainText, Status, ErrorCode, ErrorText));
+  end;
+  Result := true;
+end;
+
+// "strength" and "focus" of a request into Settings; without "focus" none is
+// added. False with strength_invalid or focus_invalid.
+function CheckBlurFields(RequestObject, Settings: TJSONObject;
+  IsStrengthRequired: boolean; out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  FocusNode, FocusX, FocusY: TJSONData;
+begin
+  Result := CheckStrengthField(RequestObject, Settings, IsStrengthRequired,
+    Status, ErrorCode, ErrorText);
+  if not Result then exit;
   FocusNode := FindRequestValue(RequestObject, 'focus');
   if FocusNode = nil then exit;
   FocusX := nil;
@@ -567,6 +639,78 @@ begin
         DepthRange * 255);
 end;
 
+{ TWebUIDepthSourceJob }
+
+constructor TWebUIDepthSourceJob.Create(const AKind, ATitle: string;
+  ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+  AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+  ASettings: TJSONObject; AStepDelayMs: integer; const AExtension: string);
+begin
+  inherited Create(AKind, ATitle, TWebUIDepthCheckpoint, ACatalogue, ASlot,
+    AStore, AEntry, ASettings, AStepDelayMs, {IsInputCompanion=}true, AExtension);
+  AddCompanion('depth', csDepthExtension);
+end;
+
+function TWebUIDepthSourceJob.CreateSession(const Local: TWebUICheckpointLocal;
+  const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
+begin
+  Result := TWebUIDepthEstimator.Create(IncludeTrailingPathDelimiter(
+    Local.SourceDirs[0]), OpenCL);
+end;
+
+procedure TWebUIDepthSourceJob.ReadSourceAndDepth(
+  Loaded: TWebUILoadedCheckpoint; Color, Alpha, Depth: TNNetVolume;
+  out HasAlpha: boolean);
+var
+  Estimator: TWebUIDepthEstimator;
+  InputWidth, InputHeight: integer;
+begin
+  Estimator := (Loaded as TWebUIDepthCheckpoint).Session;
+  AddPhase('Reading the image');
+  ReportStep(-1, 0, 0, 'Reading the image');
+  ReadSplitImageSource(Color, Alpha, HasAlpha);
+  Estimator.InputSizeFor(Color.SizeX, Color.SizeY, InputWidth, InputHeight);
+  if Estimator.NeedsBuild(InputWidth, InputHeight) then
+    BuildModelForSize(@Estimator.Build, InputWidth, InputHeight);
+  ReportSessionCompute(Estimator);
+  // One pass of the net: no parts to count, so no fraction until it ends.
+  RestartGeneratingClock();
+  ReportStep(-1, 0, 1, 'Estimating the depth');
+  Estimator.EstimateDepth(Color, Depth);
+  SaveImageFromVolumeIntoPNGFile(Depth, CompanionTempName(csDepthExtension));
+end;
+
+{ TWebUIStoredDepthJob }
+
+constructor TWebUIStoredDepthJob.Create(const AKind, ATitlePrefix: string;
+  AStore: TWebUIOutputStore; Stored, ASettings: TJSONObject;
+  AStepDelayMs: integer; const AExtension: string);
+begin
+  inherited Create(AKind, ATitlePrefix, AStore, Stored, ASettings,
+    AStepDelayMs, AExtension);
+  FDepth.FileName := AStore.ItemFileName(AKind, Stored.Get('id', ''),
+    csDepthExtension);
+  AddCompanion('depth', csDepthExtension);
+end;
+
+procedure TWebUIStoredDepthJob.ReadStoredInputAndDepth(Color, Alpha,
+  Depth: TNNetVolume; out HasAlpha: boolean);
+var
+  StoredDepth: TNNetVolume;
+begin
+  AddPhase('Reading the image');
+  ReportStep(-1, 0, 0, 'Reading the image');
+  ReadStoredInput(Color, Alpha, HasAlpha);
+  StoredDepth := TNNetVolume.Create;
+  try
+    // The grey PNG is read as four channels.
+    ReadImageSource(FDepth, StoredDepth, CompanionTempName(csDepthExtension));
+    Depth.CopyChannels(StoredDepth, [0]);
+  finally
+    StoredDepth.Free;
+  end;
+end;
+
 { TWebUIBlurJob }
 
 constructor TWebUIBlurJob.CreateForSource(const ATitle: string;
@@ -574,47 +718,25 @@ constructor TWebUIBlurJob.CreateForSource(const ATitle: string;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  inherited Create('blur', ATitle, TWebUIDepthCheckpoint, ACatalogue, ASlot,
-    AStore, AEntry, ASettings, AStepDelayMs);
-  AddCompanion('depth', 'depth.png');
+  inherited Create('blur', ATitle, ACatalogue, ASlot, AStore, AEntry,
+    ASettings, AStepDelayMs);
   FDoingText := 'blurring the image';
   FSmallerText := 'Choose a smaller image.';
-end;
-
-function TWebUIBlurJob.CreateSession(const Local: TWebUICheckpointLocal;
-  const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
-begin
-  Result := TWebUIDepthEstimator.Create(IncludeTrailingPathDelimiter(
-    Local.SourceDirs[0]), OpenCL);
 end;
 
 procedure TWebUIBlurJob.Generate(Loaded: TWebUILoadedCheckpoint;
   const FileName: string; Info: TJSONObject);
 var
-  Estimator: TWebUIDepthEstimator;
   Color, Alpha, Depth: TNNetVolume;
   HasAlpha: boolean;
-  InputWidth, InputHeight: integer;
   StartTick: QWord;
 begin
   StartTick := GetTickCount64();
-  Estimator := (Loaded as TWebUIDepthCheckpoint).Session;
-  AddPhase('Reading the image');
-  ReportStep(-1, 0, 0, 'Reading the image');
   Color := TNNetVolume.Create;
   Alpha := TNNetVolume.Create;
   Depth := TNNetVolume.Create;
   try
-    ReadSplitImageSource(Color, Alpha, HasAlpha);
-    Estimator.InputSizeFor(Color.SizeX, Color.SizeY, InputWidth, InputHeight);
-    if Estimator.NeedsBuild(InputWidth, InputHeight) then
-      BuildModelForSize(@Estimator.Build, InputWidth, InputHeight);
-    ReportSessionCompute(Estimator);
-    // One pass of the net: no parts to count, so no fraction until it ends.
-    RestartGeneratingClock();
-    ReportStep(-1, 0, 1, 'Estimating the depth');
-    Estimator.EstimateDepth(Color, Depth);
-    SaveImageFromVolumeIntoPNGFile(Depth, CompanionTempName('depth.png'));
+    ReadSourceAndDepth(Loaded, Color, Alpha, Depth, HasAlpha);
     BlurAndSave(Self, Color, Alpha, Depth, HasAlpha, Settings, FileName, Info);
     Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
   finally
@@ -636,9 +758,6 @@ constructor TWebUIBlurAdjustJob.Create(AStore: TWebUIOutputStore; Blurred,
 begin
   inherited Create('blur', csBlurTitlePrefix, AStore, Blurred, ASettings,
     AStepDelayMs);
-  FDepth.FileName := AStore.ItemFileName('blur', Blurred.Get('id', ''),
-    'depth.png');
-  AddCompanion('depth', 'depth.png');
   FDoingText := 'blurring the image';
   FSmallerText := 'Choose a smaller image.';
 end;
@@ -646,26 +765,19 @@ end;
 procedure TWebUIBlurAdjustJob.WriteOutput(const FileName: string;
   Info: TJSONObject);
 var
-  Color, Alpha, Depth, StoredDepth: TNNetVolume;
+  Color, Alpha, Depth: TNNetVolume;
   HasAlpha: boolean;
   StartTick: QWord;
 begin
   StartTick := GetTickCount64();
-  AddPhase('Reading the image');
-  ReportStep(-1, 0, 0, 'Reading the image');
   Color := TNNetVolume.Create;
   Alpha := TNNetVolume.Create;
   Depth := TNNetVolume.Create;
-  StoredDepth := TNNetVolume.Create;
   try
-    ReadStoredInput(Color, Alpha, HasAlpha);
-    // The grey PNG is read as four channels.
-    ReadImageSource(FDepth, StoredDepth, CompanionTempName('depth.png'));
-    Depth.CopyChannels(StoredDepth, [0]);
+    ReadStoredInputAndDepth(Color, Alpha, Depth, HasAlpha);
     BlurAndSave(Self, Color, Alpha, Depth, HasAlpha, Settings, FileName, Info);
     Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
   finally
-    StoredDepth.Free;
     Depth.Free;
     Alpha.Free;
     Color.Free;
@@ -688,7 +800,6 @@ function TWebUIBlurAdjustFeature.AcceptRequest(RequestObject: TJSONObject;
   out Job: TWebUIOutputJob; out Status: integer; out ErrorCode,
   ErrorText: string; out Details: TJSONObject): boolean;
 var
-  IdNode: TJSONData;
   Settings, Blurred: TJSONObject;
 begin
   Job := nil;
@@ -698,15 +809,9 @@ begin
   try
     if not CheckBlurFields(RequestObject, Settings, {IsStrengthRequired=}true,
       Status, ErrorCode, ErrorText) then Exit(false);
-    IdNode := FindRequestValue(RequestObject, 'id');
-    if IdNode is TJSONString then
-      Blurred := FStore.ItemJSON('blur', IdNode.AsString);
-    if Blurred = nil then
-      Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
-    if (Blurred.Find('input_url') = nil) or (Blurred.Find('depth_url') = nil) then
-      Exit(WebUIRefuse(409, 'depth_missing', 'The depth of this result is' +
-        ' missing. Blur the original image again.', Status, ErrorCode,
-        ErrorText));
+    if not FindStoredDepthResult(RequestObject, FStore, 'blur', 'Blur the' +
+      ' original image again.', Blurred, Status, ErrorCode, ErrorText) then
+      Exit(false);
     Job := TWebUIBlurAdjustJob.Create(FStore, Blurred, Settings,
       Handler.Options.TestStepDelayMs);
     Settings := nil;

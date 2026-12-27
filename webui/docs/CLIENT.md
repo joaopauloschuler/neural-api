@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Put Music behind a Voice, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Put Music behind a Voice, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -35,6 +35,7 @@ folder.
 - [Cut Out](#cut-out)
 - [Colorize](#colorize)
 - [Blur Background](#blur-background)
+- [Moving 3D Photo](#moving-3d-photo)
 - [Find Objects](#find-objects)
 - [Erase](#erase)
 - [Describe Pictures](#describe-pictures)
@@ -60,6 +61,7 @@ folder.
 - [Totals of a Table](#totals-of-a-table)
 - [Find Similar Photos](#find-similar-photos)
 - [Make an Animated GIF](#make-an-animated-gif)
+- [GIF view](#gif-view)
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
@@ -184,7 +186,9 @@ Classify links to “All trained models” on Train. The other choices link to
 memory now. Generate first replaces it with <name>, so the first result takes
 longer.", shown in the `ready` state when another model is in memory,
 recomputed on every store change and `GET /api/system`). Classify has no
-download panel. Tasks with downloadable models use
+download panel. `attachPanel` takes one record of `panelRecords()` per screen with a panel (`task`, `screen`, `title`,
+`missingTitle`, `submitButton`, `submitLabel`): one for each task, and one for Moving 3D Photo, whose task is `blur` too, so
+both screens show the same download. Tasks with downloadable models use
 `#<screen>-checkpoint-panel` (licence line before the Download
 button; "Continue download (X of Y already here)" for a `partial` entry,
 "Continue download (Y)" while less than half a megabyte is on disk; a
@@ -231,7 +235,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#table-totals/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>`, `#sound-loudness/<id>` and `#sound-mix/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#moving-photo/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#table-totals/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>`, `#sound-loudness/<id>` and `#sound-mix/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -258,7 +262,7 @@ also moves the ages on. A row is kept by its address
 
 `client/js/home-file.js` runs the file area. Its table `KINDS` tells pictures,
 videos and sounds apart by MIME type, or by extension when the browser gives no
-type. `kindOf` tests the extension of a table first, because Windows can give a `.csv` file the MIME
+type. `kindOf` tests `EXTENSION_KINDS` (tables, documents, subtitles) first, by extension alone, because Windows can give a `.csv` file the MIME
 type of an old Excel file. The tool buttons are in `index.html`: `data-file-kind` names the kinds the
 tool takes (`pictures`: several pictures) and `data-file-target` the address of the screen. That screen registers itself in
 `webui.fileTargets[<address>]`: `busyText()` says why it takes no file now (`''`
@@ -447,7 +451,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Make an Animated GIF, Check a Sound, Set the loudness and Put Music behind a Voice screens. Element ids follow
+Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Make an Animated GIF, Check a Sound, Set the loudness and Put Music behind a Voice screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -560,7 +564,7 @@ job, the user's Delete) or a submit puts the screen's own address back with
 leaves the shown result alone.
 
 What it does: remembers the form in `localStorage` (`webui.taskscreen.<screen>.form.v1`)
-and restores it; validates on every input through
+and restores it, but for a text of more than 50,000 characters, which would take the room of Chat's conversations; validates on every input through
 `webui.setDisabledReason(submit, 'form', ...)` (no sentence of its own while
 the checkpoint panel shows one); Ctrl+Enter submits; posts, then follows the
 job with `webui.watchJob` (`GET /api/jobs/<id>` every 300 ms, paused while the
@@ -809,7 +813,8 @@ not on disk, the note says so and the voice is looked up in the current list.
 `taskScreen.applySettings` and sends nothing. It asks first when
 the box holds other text that belongs to no listed clip, not to the clip shown
 last and not to the running request (`isTextUnspoken`). A long text belongs to
-clips when each of its pieces does.
+clips when each of its pieces does. `takeFiles` gives it the text of a chosen or dropped [Word or text file](#word-files), also
+while a clip is made; `fileSerial` drops a file whose reading ends after another choice or after the user left Speak.
 
 A text over `limits.max_text_chars` is spoken as several clips. `splitText(text,
 limit)` counts code points, as the server does, and ends each piece at the last
@@ -1219,30 +1224,32 @@ Scores rendered through `POST /api/synth` (kind
 
 Loaded after `taskscreen.js` and before `image.js`. Image Enlarge, Cut Out, Colorize,
 Blur Background, Find Objects and Erase have one shape: one picture in, one picture out; only Blur Background and
-Find Objects have form values. Describe Pictures takes a picture and returns a sentence, the Classify
+Find Objects have form values. Describe Pictures takes a picture and returns a sentence, Moving 3D Photo a GIF, the Classify
 view in Train a list of classes (see the optional keys below).
 `webui.createPictureScreen(config)` builds such a screen from the shared
 picture choice (below), the task screen (above) and the compare view, with
 the ids of [`DESIGN.md`](../DESIGN.md) "Image Enlarge" under the screen's
-prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js`, `detect.js`, `erase.js` and `describe.js` configure it:
+prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js`, `moving-photo.js`, `detect.js`, `erase.js` and `describe.js` configure it:
 
 | `config` key | Holds |
 | --- | --- |
-| `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout`; `colorize`, `colorize`, `colorize`, `/api/colorize`; `blur`, `blur`, `blur`, `/api/blur` (or `/api/blur/adjust`, by the body); `detect`, `detect`, `detect`, `/api/detect` (or `/api/detect/hide`, by the body); `erase`, `erase`, `erase`, `/api/erase`; `describe`, `describe`, `describe`, `/api/describe` |
+| `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout`; `colorize`, `colorize`, `colorize`, `/api/colorize`; `blur`, `blur`, `blur`, `/api/blur` (or `/api/blur/adjust`, by the body); `moving-photo`, `blur`, `moving_photo`, `/api/moving-photo` (or `/api/moving-photo/adjust`, by the body); `detect`, `detect`, `detect`, `/api/detect` (or `/api/detect/hide`, by the body); `erase`, `erase`, `erase`, `/api/erase`; `describe`, `describe`, `describe`, `/api/describe` |
 | Optional: `requestFields(hasPicture)` | The screen's own fields of each request, read when the request starts; `hasPicture` is true for the picture in the drop area, false for several pictures or a result sent from another screen |
 | Optional: `formProblem()` | What the screen's own fields still need, or `''` (Cut Out: "Type what to cut out."). The submit button waits with it, and a result sent from another screen waits in the drop area |
 | Optional: `onChoice(item)` | The chosen item of the picture choice, at each of its changes (null: none) |
 | Optional: `readForm()`, `writeForm(values)` | Passed to the task screen: the values kept in the browser |
-| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | Passed to the picture choice (Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Classify; not Image Enlarge) |
+| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | Passed to the picture choice (Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Classify; not Image Enlarge) |
 | Optional: `canCrop`, `onPictureChanged()`, `waitingButtons`, `secondUpload(item)`, `onRestored(item, restoredItem)` | Passed to the picture choice (the last three: Erase) |
 | Optional: `isSinglePicture` | True leaves out the list of several pictures and its elements (Erase) |
-| Optional: `takesSeveral`, `isFileTarget` | True gives a screen without a picture action of its own (Describe Pictures) the list of several pictures, and `webui.fileTargets[prefix]` for a file from Home; the other screens but Classify have both |
+| Optional: `takesSeveral`, `isFileTarget` | True gives a screen without a picture action of its own the list of several pictures (Describe Pictures), and `webui.fileTargets[prefix]` for a file from Home and for "Use in…" (Describe Pictures, Moving 3D Photo); the other screens but Classify have both |
 | Optional: `saveFile(output)` | Passed to the task screen |
 | Optional: `focusAfterChoice()` | The control that takes the focus after a choice, or null for the submit button (Erase: "Mark what to erase") |
 | Optional: `onOutputChosen()` | With it a result sent to the screen always goes to the drop area and starts no job; called then, once the screen shows and the picture is announced (Erase opens the marking dialog) |
 | Optional: `resultSize(width, height, limits)` | The result's size from the model's `limits` (Image Enlarge: times `limits.scale`, 2 by default); without it the size line is the picture's size alone |
 | `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out, Colorize, Blur Background, Find Objects, Erase); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again", Erase's "Erase more"; the others have none) |
-| Optional: `renderAnswer(output)` | Fills the screen's own part of the result after the picture is shown (Classify, Find Objects, Describe Pictures; Blur Background closes "Change blur") |
+| Optional: `renderAnswer(output)` | Fills the screen's own part of the result after the picture is shown (Classify, Find Objects, Describe Pictures) |
+| Optional: `showResult(output)`, `fileExtension`, `words.saveLabel` | For a result that is a GIF (Moving 3D Photo): shows it in place of setting `src`; the saved file's extension, else ".png"; the name of the card's Save button, which the other screens without a picture of their own do not have |
+| Optional: `changePanel` | `{fill(settings), fields(), firstControl(), onToggle(isOpen)}` (the last is optional) for the panel `#<prefix>-change` of a result ("Change blur", "Change movement"), filled from its `settings`. Apply posts `{id}` and the fields with `taskScreen.sendBody(body, true)`: `true` sends no `model` and asks nothing about memory, so it also works after the model was deleted. Another result closes the panel |
 | Optional, for a result that is not a picture of the screen's own (Classify, Describe Pictures) | `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `takeFiles(files)` (passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity), `onStarted(file, job)` (the `File` that was sent, also when the choice has changed since), `onDone(job)` (passed to the task screen). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. |
 | Optional: `saveResult(output, fileName)` | Called at a press of `#<prefix>-download`; true means that the screen saves the file itself, and the link does nothing (Cut Out with a background) |
 | Optional: `showsModelName` | True puts the name of the result's model in the result line (Cut Out) |
@@ -1532,14 +1539,20 @@ the picture); the screen has two sets:
 - `blur`: the chosen picture. The browser keeps the strength, not the point.
   `onChoice` clears the point when the picture changes; a picture made smaller
   keeps it.
-- `blur-change`: "Change blur" on a result, filled from its `settings`. While the
-  panel is open, `data-picking="on"` on `#blur-compare` shows the whole original
-  and hides the compare slider. Apply posts `{id, strength, focus}` with
-  `taskScreen.sendBody(body, true)`: `true` sends no `model` and asks nothing about
-  memory, so it also works after the model was deleted. Another result closes
-  the panel.
+- `blur-change`: "Change blur" on a result, the `changePanel` of the picture screen. While
+  it is open, `data-picking="on"` on `#blur-compare` shows the whole original
+  and hides the compare slider.
 
 A saved file is named "photo-blurred.png".
+
+## Moving 3D Photo
+
+Moving 3D Photo (`client/js/moving-photo.js`, [`DESIGN.md`](../DESIGN.md) "Moving 3D Photo") is a picture screen (above) on the
+task `blur`. `createMovementControls(prefix)` wires one set of the four settings, for the form and for the `changePanel`
+"Change movement". Its `fields()` always gives all four, because the server uses its defaults, not the values of the first
+result, for a missing one. The result shows in the [GIF view](#gif-view); cards show `poster_url`.
+
+`tests/moving-photo.js` runs with the tiny model that `tests/tiny-depth-model.js` puts in the place of the real one.
 
 ## Find Objects
 
@@ -1820,9 +1833,9 @@ the screens drop a sheet or file read before the last choice.
 
 ### Word files
 
-`webui.textList.readDocument(file, maxMegabytes)` promises the text of a file for Chat and Translate, by the extension of its name: `.docx` and `.docm`
+`webui.textList.readDocument(file, maxMegabytes)` promises the text of a file for Chat, Translate and Speak, by the extension of its name: `.docx` and `.docm`
 with `client/js/docx-file.js` (`webui.docxFile`), up to 20 MB, any other with `readText`. `documentRefusal(name)` is the
-sentence for `.doc`, `.pdf`, `.odt` and `.rtf`, else ''.
+sentence for `.doc`, `.pdf`, `.odt` and `.rtf`, else ''; Home shows it too.
 
 - **Read**: the main part of the document. A paragraph ends with a line break; three or more in a row become two. A table row is one line, with a tab between
   the cells and spaces inside a cell, also for a table in a cell; a row without text is left out. A text box is a block of its own.
@@ -2098,10 +2111,19 @@ of pictures and its order on the shared [task screen](#task-screens-clientjstask
   the user decides which to remove. A reading that "Remove all" overtook is dropped (`clearSerial`).
 - **Request**: `gifSize` gives the size from the width and the first picture. `drawFrame` puts each picture whole on white, and
   `jpegOf` lowers the quality until the JPEG is within the limit.
-- **Still picture**: `showStill` draws the GIF on a canvas, which always takes its first picture. The server's poster, at most 320
-  pixels a side, shows until the GIF is loaded. A hidden screen loads no GIF (`showMotion`).
+- **Result**: the [GIF view](#gif-view) shows it.
 - `settings.source.name` can come from another program: `sourceName` leaves out a name with text-direction characters, and
   `webui.taskScreen.cleanFileBase` makes the file name.
+
+## GIF view
+
+`webui.createGifView(prefix, isPosterWhole)` (`client/js/gif-view.js`) shows a GIF or its still picture in
+`#<prefix>-result-image`, with the button `#<prefix>-motion`. `show(output)` takes the result to show; another result plays, or
+starts with the still picture under `prefers-reduced-motion`. A hidden screen loads neither.
+
+With `isPosterWhole` (Moving 3D Photo) the still picture is `poster_url`. Without it (Make an Animated GIF, whose poster has at
+most 320 pixels a side) the poster shows until the GIF is loaded; `drawStill` then draws the GIF on a canvas, which always takes
+its first picture.
 
 ## Label Texts from Examples
 
@@ -2483,7 +2505,7 @@ kept from the browser); the file choice's CSS classes for the drop area; `webui.
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
-the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe, Check a Sound, Set the loudness and Put Music behind a Voice. The
+the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe, Check a Sound, Set the loudness and Put Music behind a Voice. The
 kind of file comes in through `config`.
 
 `webui.createFileChoice(config)` runs a drop area with the ids
@@ -2561,7 +2583,7 @@ screen is left) and `onStarted` and `onRefused` for the task screen. It also tur
 ## Picture choice (`client/js/image-choice.js`)
 
 Loaded before `chat.js`, `image.js` and `picture-screen.js`; one implementation for Image
-Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit, on the file choice above, whose picture functions Chat
+Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures and Image edit, on the file choice above, whose picture functions Chat
 uses too.
 
 `webui.createImageChoice(config)` runs the file choice for an image, with
@@ -2572,8 +2594,8 @@ the preview `<prefix>-choice-image` and the line `<prefix>-choice-notice` beside
 | `prefix`, `screen` | The id prefix; the screen element that takes drops and pastes |
 | `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Cut Out", "Qwen-Image 2.1") |
 | `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to"), or a function that gives them |
-| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Classify, Image edit); called before the smaller `File` replaces the chosen one |
-| Optional: `canCrop`, `onPictureChanged()` | True offers `#<prefix>-choice-crop`, `#<prefix>-choice-uncrop` and the turn buttons (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit); called when the user crops, undoes a crop, turns or mirrors |
+| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Classify, Image edit); called before the smaller `File` replaces the chosen one |
+| Optional: `canCrop`, `onPictureChanged()` | True offers `#<prefix>-choice-crop`, `#<prefix>-choice-uncrop` and the turn buttons (Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Image edit); called when the user crops, undoes a crop, turns or mirrors |
 | Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons`, `secondUpload(item)`, `onRestored(item, restoredItem)` | One more refusal ('' when none); the others are passed on to the file choice |
 | `onChange()`, `focusAfterChoice()` | Passed on to the file choice |
 

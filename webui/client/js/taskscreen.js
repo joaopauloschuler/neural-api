@@ -17,6 +17,7 @@
   var PHONE_QUERY = '(max-width: 767.98px)';
   var REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
   var STORAGE_PREFIX = 'webui.taskscreen.';
+  var MAX_REMEMBERED_CHARS = 50000; // of one text of a form: Chat keeps its conversations in the same storage
   // The server stops ffmpeg after 300 s (csWebUIMp3TimeLimitMs); its answer comes before this.
   var MP3_TIMEOUT_MS = 330 * 1000;
   var LEAVING_PAGE_MS = 1000; // a page that reloads is gone after it
@@ -267,9 +268,12 @@
 
     // ------------------------------------------------------------ form
 
+    // A longer text is left out, so that a reload shows an empty field and not an earlier text.
     function rememberForm() {
       try {
-        window.localStorage.setItem(storageKey, JSON.stringify(config.readForm()));
+        window.localStorage.setItem(storageKey, JSON.stringify(config.readForm(), function (name, value) {
+          return typeof value === 'string' && value.length > MAX_REMEMBERED_CHARS ? undefined : value;
+        }));
       } catch (storageError) {
         // Private windows may refuse; the values then last until reload.
       }

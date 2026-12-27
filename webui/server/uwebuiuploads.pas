@@ -505,7 +505,7 @@ type
     // kept); the job takes ASettings over.
     constructor Create(const AKind, ATitlePrefix: string;
       AStore: TWebUIOutputStore; Stored, ASettings: TJSONObject;
-      AStepDelayMs: integer);
+      AStepDelayMs: integer; const AExtension: string = 'png');
   end;
 
   // POST <Endpoint> {"upload" | "output", "name"?, "model"?} of Task: the
@@ -2825,13 +2825,13 @@ end;
 
 constructor TWebUIStoredInputJob.Create(const AKind, ATitlePrefix: string;
   AStore: TWebUIOutputStore; Stored, ASettings: TJSONObject;
-  AStepDelayMs: integer);
+  AStepDelayMs: integer; const AExtension: string);
 var
   Source, Checkpoint: TJSONObject;
 begin
   Source := Stored.Objects['settings'].Objects['source'];
   inherited Create(AKind, WebUIJobTitle(ATitlePrefix,
-    ImageSourceTitleText(Source)), AStore, ASettings, 'png', AStepDelayMs);
+    ImageSourceTitleText(Source)), AStore, ASettings, AExtension, AStepDelayMs);
   Settings.Add('source', Source.Clone());
   FInput.FileName := AStore.ItemFileName(AKind, Stored.Get('id', ''),
     'input.png');

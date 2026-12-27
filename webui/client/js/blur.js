@@ -119,59 +119,11 @@
   // ------------------------------------------------------------ "Change blur" on a result
 
   var compare = byId('blur-compare');
-  var changePanel = byId('blur-change');
   var changeControls = createBlurControls('blur-change');
-  var openButton = byId('blur-change-open');
-  var applyButton = byId('blur-change-apply');
-  var changeError = byId('blur-change-error');
-  var changedId = null;           // the result whose blur is being changed; null while the panel is closed
-
-  // While the panel is open the compare view shows the original, and its slider is hidden.
-  function showChange(isOpen) {
-    changePanel.hidden = !isOpen;
-    changeControls.pad.hidden = !isOpen;
-    openButton.hidden = isOpen;
-    compare.setAttribute('data-picking', isOpen ? 'on' : 'off');
-    webui.setAlertText(changeError, '');
-  }
-
-  function openChange() {
-    var output = pictureScreen.taskScreen.currentOutput();
-    if (!output) {
-      return;
-    }
-    var settings = output.settings || {};
-    changedId = output.id;
-    changeControls.setStrength(settings.strength || STRENGTH_DEFAULT);
-    changeControls.setFocus(settings.focus || null);
-    showChange(true);
-    changeControls.pad.focus();
-  }
-
-  function closeChange() {
-    changedId = null;
-    showChange(false);
-  }
-
-  function applyChange() {
-    var busyText = webui.fileTargets.blur.busyText();
-    webui.setAlertText(changeError, busyText);
-    if (busyText) {
-      return;
-    }
-    webui.setDisabledReason(applyButton, 'sending', true);
-    pictureScreen.taskScreen.sendBody(Object.assign({ id: changedId }, changeControls.fields()), true).finally(function () {
-      webui.setDisabledReason(applyButton, 'sending', null);
-      // Refused: the button lost the focus while it was disabled.
-      if (changedId && document.activeElement === document.body) {
-        applyButton.focus();
-      }
-    });
-  }
 
   // ------------------------------------------------------------ the screen
 
-  var pictureScreen = webui.createPictureScreen({
+  webui.createPictureScreen({
     prefix: 'blur',
     task: 'blur',
     kind: 'blur',
@@ -202,10 +154,19 @@
         formControls.setStrength(values.strength);
       }
     },
-    // Another result, also the one Apply made, closes the panel.
-    renderAnswer: function (output) {
-      if (changedId && output.id !== changedId) {
-        closeChange();
+    changePanel: {
+      fill: function (settings) {
+        changeControls.setStrength(settings.strength || STRENGTH_DEFAULT);
+        changeControls.setFocus(settings.focus || null);
+      },
+      fields: changeControls.fields,
+      // While the panel is open the compare view shows the original, and its slider is hidden.
+      onToggle: function (isOpen) {
+        changeControls.pad.hidden = !isOpen;
+        compare.setAttribute('data-picking', isOpen ? 'on' : 'off');
+      },
+      firstControl: function () {
+        return changeControls.pad;
       }
     },
     words: {
@@ -223,12 +184,5 @@
       alt: 'Blurred',
       outputName: 'Blurred image'
     }
-  });
-
-  openButton.addEventListener('click', openChange);
-  applyButton.addEventListener('click', applyChange);
-  byId('blur-change-cancel').addEventListener('click', function () {
-    closeChange();
-    openButton.focus();
   });
 })();

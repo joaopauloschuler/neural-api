@@ -54,6 +54,7 @@
   <symbol id="icon-cutout" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9"/><path d="M14.5 14.5L20 20"/><path d="M8.1 8.1L12 12"/></symbol>
   <symbol id="icon-colorize" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.7 0 2.3-1.2 1.8-2.5-.6-1.6.4-3 2.2-3h1.8A3.2 3.2 0 0 0 21 12.3A9.2 9.2 0 0 0 12 3z"/><circle cx="7.5" cy="12" r="1"/><circle cx="10" cy="7.8" r="1"/><circle cx="15" cy="8" r="1"/></symbol>
   <symbol id="icon-blur" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5.5 20a6.5 6.5 0 0 1 13 0"/><path d="M3 4v.01M3 9v.01M3 14v.01M21 4v.01M21 9v.01M21 14v.01M7 3v.01M17 3v.01"/></symbol>
+  <symbol id="icon-moving-photo" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="11" rx="1.5"/><path d="M5.5 12.5l4-4 3 3 1.5-1.5 4.5 3.5"/><path d="M3 19h18"/><path d="M5.5 16.5L3 19l2.5 2.5"/><path d="M18.5 16.5L21 19l-2.5 2.5"/></symbol>
   <symbol id="icon-detect" viewBox="0 0 24 24"><path d="M3 8V4a1 1 0 0 1 1-1h4M16 3h4a1 1 0 0 1 1 1v4M21 16v4a1 1 0 0 1-1 1h-4M8 21H4a1 1 0 0 1-1-1v-4"/><rect x="8" y="8" width="8" height="8" rx="1"/></symbol>
   <symbol id="icon-erase" viewBox="0 0 24 24"><path d="M9 20l-5-5a1.4 1.4 0 0 1 0-2l9-9a1.4 1.4 0 0 1 2 0l5 5a1.4 1.4 0 0 1 0 2l-9 9z"/><path d="M8.5 8.5l7 7"/><path d="M9 20h11"/></symbol>
   <symbol id="icon-describe" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="11" rx="1"/><circle cx="8" cy="7" r="1.2"/><path d="M6 14l5-4 3 2.5 2.5-2 4.5 3"/><path d="M4 18h16"/><path d="M4 21h10"/></symbol>
@@ -100,6 +101,7 @@
       <a href="#cutout" data-screen-link="cutout"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg><span>Cut</span></a>
       <a href="#colorize" data-screen-link="colorize"><svg class="icon" aria-hidden="true"><use href="#icon-colorize"/></svg><span>Colorize</span></a>
       <a href="#blur" data-screen-link="blur"><svg class="icon" aria-hidden="true"><use href="#icon-blur"/></svg><span>Blur</span></a>
+      <a href="#moving-photo" data-screen-link="moving-photo"><svg class="icon" aria-hidden="true"><use href="#icon-moving-photo"/></svg><span>3D Photo</span></a>
       <a href="#detect" data-screen-link="detect"><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg><span>Objects</span></a>
       <a href="#erase" data-screen-link="erase"><svg class="icon" aria-hidden="true"><use href="#icon-erase"/></svg><span>Erase</span></a>
       <a href="#describe" data-screen-link="describe"><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg><span>Describe</span></a>
@@ -179,7 +181,7 @@
         <h1 tabindex="-1" id="home-heading" class="home-heading">What would you like to do?</h1>
         <p class="home-notice" id="home-notice"><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg><span>Under construction: expect bugs and memory leaks.</span></p>
         <div class="file-choice-drop home-file" id="home-file" data-state="empty">
-          <input type="file" id="home-file-input" accept="image/*,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.m4a,.opus,.flac,.ogg,.webm,.csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
+          <input type="file" id="home-file-input" accept="image/*,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.m4a,.opus,.flac,.ogg,.webm,.csv,.tsv,.xlsx,.xlsm,.xls,.docx,.docm,.txt,.md,.srt,.vtt,text/csv,text/tab-separated-values,text/plain,text/markdown,text/vtt,application/x-subrip,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden>
           <div class="home-file-row" data-show-when="empty">
             <span>Have a file? Drop or paste it here.</span>
             <button type="button" class="btn btn-outline-primary" id="home-file-choose">Choose a file</button>
@@ -191,6 +193,7 @@
               <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="cutout" data-task="cutout" hidden><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut Out<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="colorize" data-task="colorize" hidden><svg class="icon" aria-hidden="true"><use href="#icon-colorize"/></svg> Colorize<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="blur" data-task="blur" hidden><svg class="icon" aria-hidden="true"><use href="#icon-blur"/></svg> Blur Background<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="moving-photo" data-task="blur" hidden><svg class="icon" aria-hidden="true"><use href="#icon-moving-photo"/></svg> Moving 3D Photo<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="detect" data-task="detect" hidden><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Find Objects<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="erase" data-task="erase" hidden><svg class="icon" aria-hidden="true"><use href="#icon-erase"/></svg> Erase<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="describe" data-task="describe" hidden><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg> Describe Pictures<span class="home-file-hint" hidden> · Needs a download</span></button>
@@ -201,6 +204,9 @@
               <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="detect/video" data-task="detect" hidden><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Hide faces in video<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video sound" data-file-target="transcribe" data-task="transcribe" hidden><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Transcribe<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="sound" data-file-target="sound-check" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg> Check a Sound</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="document" data-file-target="chat" data-task="chat" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Chat<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="document subtitle" data-file-target="translate" data-task="translate" hidden><svg class="icon" aria-hidden="true"><use href="#icon-translate"/></svg> Translate<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="document" data-file-target="speak" data-task="speech" hidden><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="sort-texts" data-task="chat" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg> Sort Texts<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="label-texts" hidden><svg class="icon" aria-hidden="true"><use href="#icon-label-texts"/></svg> Label Texts</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="text-table" data-task="chat" hidden><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg> Make a Table<span class="home-file-hint" hidden> · Needs a download</span></button>
@@ -473,6 +479,18 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Blur Background</span>
               <span class="home-tile-description">Keep one part of a photo sharp and blur the rest.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
+                <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-moving-photo" href="#moving-photo" data-task="blur" data-state="loading">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-moving-photo"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Moving 3D Photo</span>
+              <span class="home-tile-description">Make a photo move a little, so that it looks three-dimensional.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
@@ -883,8 +901,16 @@
         <div class="task-layout">
           <form class="task-form" id="speak-form">
             <div class="mb-3">
-              <label class="form-label" for="speak-text">Text to speak</label>
-              <textarea class="form-control" id="speak-text" rows="5" placeholder="Type or paste the text to read aloud&#10;(Ctrl+Enter speaks it)"></textarea>
+              <div class="text-list-source" id="speak-input">
+                <label class="form-label" for="speak-text">Text to speak</label>
+                <textarea class="form-control" id="speak-text" rows="5" placeholder="Type or paste the text to read aloud&#10;(Ctrl+Enter speaks it)"></textarea>
+                <div class="text-list-foot">
+                  <span class="form-text mt-0" id="speak-file-hint">Word or text file, or drop one here.</span>
+                  <button type="button" class="text-button" id="speak-file-choose" aria-describedby="speak-file-hint"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Choose a file…</button>
+                </div>
+                <input type="file" id="speak-file" accept=".txt,.md,.docx,.docm,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+                <div class="form-error" id="speak-file-error" role="alert"></div>
+              </div>
               <div class="form-text" id="speak-clip-count" role="status"></div>
               <div class="form-text" id="speak-reuse-note" hidden></div>
             </div>
@@ -2497,6 +2523,166 @@
       </div>
     </section>
 
+    <!-- ============================== Moving 3D Photo ============================== -->
+    <section class="screen screen-task" id="screen-moving-photo" data-screen="moving-photo" data-screen-title="Moving 3D Photo" data-screen-state="missing" aria-labelledby="moving-photo-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="moving-photo-heading" class="screen-heading">Moving 3D Photo</h1>
+
+        <div id="moving-photo-checkpoint-panel" data-show-in="missing downloading"></div>
+
+        <div class="task-layout">
+          <form class="task-form" id="moving-photo-form">
+            <p class="form-text mt-0 mb-2" id="moving-photo-note">Near parts of the photo move more than far ones. Photos with a clear subject in front work best.</p>
+            <div class="file-choice-drop mb-3" id="moving-photo-drop" data-state="empty">
+              <input type="file" id="moving-photo-file" accept="image/*" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-image"/></svg>
+                <p class="file-choice-text" id="moving-photo-drop-text">Drop an image here, or paste one.</p>
+                <button type="button" class="btn btn-outline-primary" id="moving-photo-choose" aria-describedby="moving-photo-choose-reason">Choose an image</button>
+              </div>
+              <figure class="image-choice-figure" data-show-when="chosen">
+                <img id="moving-photo-choice-image" alt="">
+                <figcaption>
+                  <span class="result-caption" id="moving-photo-choice-name"></span>
+                  <span class="result-detail" id="moving-photo-choice-size"></span>
+                </figcaption>
+                <p class="file-choice-status text-danger-emphasis" id="moving-photo-choice-notice" role="alert"></p>
+                <div class="file-choice-actions">
+                  <button type="button" class="text-button" id="moving-photo-choice-shrink" aria-describedby="moving-photo-choose-reason" hidden></button>
+                  <button type="button" class="text-button" id="moving-photo-choice-crop" aria-describedby="moving-photo-choose-reason" hidden>Crop</button>
+                  <button type="button" class="text-button" id="moving-photo-choice-uncrop" aria-describedby="moving-photo-choose-reason" hidden>Undo crop</button>
+                  <button type="button" class="text-button" id="moving-photo-choose-other" aria-describedby="moving-photo-choose-reason">Choose another image</button>
+                </div>
+              </figure>
+              <div class="disabled-reason" id="moving-photo-choose-reason"></div>
+            </div>
+            <fieldset class="mb-3">
+              <legend class="form-label">Movement</legend>
+              <div>
+                <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="moving-photo-movement" id="moving-photo-movement-side" value="side" checked autocomplete="off"><label class="form-check-label" for="moving-photo-movement-side">Side to side</label></div>
+                <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="moving-photo-movement" id="moving-photo-movement-circle" value="circle" autocomplete="off"><label class="form-check-label" for="moving-photo-movement-circle">In a circle</label></div>
+              </div>
+            </fieldset>
+            <div class="mb-3">
+              <label class="form-label slider-label" for="moving-photo-strength"><span>Strength</span><output id="moving-photo-strength-value" for="moving-photo-strength">50</output></label>
+              <input type="range" class="form-range" id="moving-photo-strength" min="1" max="100" step="1" value="50" autocomplete="off">
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="moving-photo-still">What stays still</label>
+              <select class="form-select" id="moving-photo-still" autocomplete="off">
+                <option value="middle" selected>The middle</option>
+                <option value="near">The nearest part</option>
+                <option value="far">The background</option>
+              </select>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="moving-photo-size">Size</label>
+              <select class="form-select" id="moving-photo-size" autocomplete="off" aria-describedby="moving-photo-size-hint">
+                <option value="320">Small (320 pixels)</option>
+                <option value="480" selected>Medium (480 pixels)</option>
+                <option value="640">Large (640 pixels)</option>
+              </select>
+              <div class="form-text" id="moving-photo-size-hint">The longer side of the GIF.</div>
+            </div>
+            <p class="file-choice-status" id="moving-photo-send-status" role="status"></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="moving-photo-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="moving-photo-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-moving-photo"/></svg> Make moving photo
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="moving-photo-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="moving-photo-submit-reason"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="moving-photo-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="moving-photo-loading-name"></span></h2>
+                <ol class="phase-log" id="moving-photo-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="moving-photo-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="moving-photo-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="moving-photo-progress-text" aria-live="polite"></span><span id="moving-photo-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Moving 3D Photo progress" aria-valuemin="0" aria-valuemax="100" id="moving-photo-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="moving-photo-error" role="alert" data-show-in="failed unusable">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="moving-photo-error-title"></strong>
+                <span id="moving-photo-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="moving-photo-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="moving-photo-result-empty" data-show-in="ready failed unusable">Your moving photo appears here.</p>
+              <figure class="picture-result" id="moving-photo-result-figure" hidden>
+                <img class="gif-view-image" id="moving-photo-result-image" alt="">
+                <div class="focus-change" id="moving-photo-change" role="group" aria-label="Change movement" hidden>
+                  <fieldset class="mb-3">
+                    <legend class="form-label">Movement</legend>
+                    <div>
+                      <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="moving-photo-change-movement" id="moving-photo-change-movement-side" value="side" checked autocomplete="off"><label class="form-check-label" for="moving-photo-change-movement-side">Side to side</label></div>
+                      <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="moving-photo-change-movement" id="moving-photo-change-movement-circle" value="circle" autocomplete="off"><label class="form-check-label" for="moving-photo-change-movement-circle">In a circle</label></div>
+                    </div>
+                  </fieldset>
+                  <div class="mb-3">
+                    <label class="form-label slider-label" for="moving-photo-change-strength"><span>Strength</span><output id="moving-photo-change-strength-value" for="moving-photo-change-strength">50</output></label>
+                    <input type="range" class="form-range" id="moving-photo-change-strength" min="1" max="100" step="1" value="50" autocomplete="off">
+                  </div>
+                  <div class="mb-3">
+                    <label class="form-label" for="moving-photo-change-still">What stays still</label>
+                    <select class="form-select" id="moving-photo-change-still" autocomplete="off">
+                      <option value="middle" selected>The middle</option>
+                      <option value="near">The nearest part</option>
+                      <option value="far">The background</option>
+                    </select>
+                  </div>
+                  <div class="mb-3">
+                    <label class="form-label" for="moving-photo-change-size">Size</label>
+                    <select class="form-select" id="moving-photo-change-size" autocomplete="off" aria-describedby="moving-photo-change-size-hint">
+                      <option value="320">Small (320 pixels)</option>
+                      <option value="480" selected>Medium (480 pixels)</option>
+                      <option value="640">Large (640 pixels)</option>
+                    </select>
+                    <div class="form-text" id="moving-photo-change-size-hint">The longer side of the GIF.</div>
+                  </div>
+                  <div class="focus-change-actions">
+                    <button type="button" class="btn btn-primary" id="moving-photo-change-apply">Apply</button>
+                    <button type="button" class="btn btn-outline-secondary" id="moving-photo-change-cancel">Cancel</button>
+                  </div>
+                  <p class="form-error mb-0" id="moving-photo-change-error" role="alert"></p>
+                </div>
+                <figcaption>
+                  <span class="result-caption" id="moving-photo-result-name"></span>
+                  <span class="result-detail" id="moving-photo-result-detail"></span>
+                </figcaption>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="moving-photo-download" href="#" download="moving.gif"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save GIF</a>
+                  <button type="button" class="btn btn-outline-secondary" id="moving-photo-motion"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-pause"/></svg> <span data-field="label">Show still picture</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="moving-photo-change-open"><svg class="icon" aria-hidden="true"><use href="#icon-moving-photo"/></svg> Change movement</button>
+                  <button type="button" class="btn btn-outline-secondary" id="moving-photo-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+              </figure>
+            </div>
+
+            <section class="recent" id="moving-photo-recent" aria-labelledby="moving-photo-recent-heading" hidden>
+              <h2 class="recent-heading" id="moving-photo-recent-heading">Recent moving photos</h2>
+              <ul class="image-gallery" id="moving-photo-gallery">
+              </ul>
+              <p class="recent-note" id="moving-photo-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="moving-photo-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================== Find Objects ============================== -->
     <section class="screen screen-task" id="detect-screen" data-screen="detect" data-screen-title="Find Objects" aria-labelledby="detect-heading" hidden>
       <div class="screen-wide">
@@ -3204,7 +3390,7 @@
             <div class="result-panel" id="animated-gif-result" data-show-in="ready failed">
               <p class="empty-hint" id="animated-gif-result-empty">Your GIF appears here.</p>
               <figure class="picture-result" id="animated-gif-result-figure" hidden>
-                <img class="animated-gif-image" id="animated-gif-result-image" alt="">
+                <img class="gif-view-image" id="animated-gif-result-image" alt="">
                 <figcaption>
                   <span class="result-caption" id="animated-gif-result-name"></span>
                   <span class="result-detail" id="animated-gif-result-detail"></span>
@@ -7341,6 +7527,7 @@ end.</code></pre>
     <button type="button" class="btn btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false" title="Put this picture in another screen"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg> Use in…</button>
     <ul class="dropdown-menu">
       <li><button type="button" class="dropdown-item" data-use-in="blur"><svg class="icon" aria-hidden="true"><use href="#icon-blur"/></svg> Blur Background</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="moving-photo"><svg class="icon" aria-hidden="true"><use href="#icon-moving-photo"/></svg> Moving 3D Photo</button></li>
       <li><button type="button" class="dropdown-item" data-use-in="erase"><svg class="icon" aria-hidden="true"><use href="#icon-erase"/></svg> Erase</button></li>
       <li><button type="button" class="dropdown-item" data-use-in="detect"><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Find Objects</button></li>
       <li><button type="button" class="dropdown-item" data-use-in="colorize"><svg class="icon" aria-hidden="true"><use href="#icon-colorize"/></svg> Colorize</button></li>
@@ -8195,6 +8382,7 @@ end.</code></pre>
 <script src="js/math-text.js"></script>
 <script src="js/file-choice.js"></script>
 <script src="js/image-choice.js"></script>
+<script src="js/gif-view.js"></script>
 <script src="js/crop-dialog.js"></script>
 <script src="js/mask-dialog.js"></script>
 <script src="js/picture-marking.js"></script>
@@ -8234,6 +8422,7 @@ end.</code></pre>
 <script src="js/cutout.js"></script>
 <script src="js/colorize.js"></script>
 <script src="js/blur.js"></script>
+<script src="js/moving-photo.js"></script>
 <script src="js/detect.js"></script>
 <script src="js/erase.js"></script>
 <script src="js/describe.js"></script>

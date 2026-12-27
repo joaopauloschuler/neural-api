@@ -32,7 +32,7 @@
     describe: 'Describe Pictures needs a model'
   };
   // The tasks whose screen has a model choice and the line about the model in
-  // memory; Image Enlarge, Colorize, Blur Background, Erase, Search by Meaning and Describe Pictures have none.
+  // memory; Image Enlarge, Colorize, Blur Background, Moving 3D Photo, Erase, Search by Meaning and Describe Pictures have none.
   var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'translate', 'cutout', 'detect', 'classify'];
   // The submit button and the label the reason names (its reason element is its aria-describedby).
   var SUBMIT = {
@@ -1194,12 +1194,22 @@
 
   // ---------------------------------------------------------------- checkpoint panel
 
+  // One record per screen with a panel: a task's own screen, and Moving 3D Photo, which uses the models of Blur Background.
+  function panelRecords() {
+    return TASKS.map(function (task) {
+      return { task: task, screen: SCREEN_OF_TASK[task], title: SCREEN_TITLE_OF_TASK[task], missingTitle: MISSING_TITLE[task],
+        submitButton: SUBMIT[task].button, submitLabel: SUBMIT[task].label };
+    }).concat({ task: 'blur', screen: 'moving-photo', title: 'Moving 3D Photo', missingTitle: 'Moving 3D Photo needs a model',
+      submitButton: 'moving-photo-submit', submitLabel: 'Make moving photo' });
+  }
+
   // The in-place panel of a task screen: the download of the offered model while
   // none is on disk, its progress, and the screen state missing / downloading / ready.
-  function attachPanel(task) {
-    var screen = byId('screen-' + SCREEN_OF_TASK[task]);
-    var slot = byId(SCREEN_OF_TASK[task] + '-checkpoint-panel');
-    var submit = SUBMIT[task];
+  // panelRecord: one of panelRecords().
+  function attachPanel(panelRecord) {
+    var task = panelRecord.task;
+    var screen = byId('screen-' + panelRecord.screen);
+    var slot = byId(panelRecord.screen + '-checkpoint-panel');
     var panel = null;
     var shownId = null;
 
@@ -1223,7 +1233,7 @@
 
     // The screen scripts add their own reasons under other keys.
     function setSubmitBlocked(reasonText) {
-      webui.setDisabledReason(byId(submit.button), 'checkpoint', reasonText || null);
+      webui.setDisabledReason(byId(panelRecord.submitButton), 'checkpoint', reasonText || null);
     }
 
     // webui:checkpoint goes out only once the entry's details are here, so the
@@ -1240,7 +1250,7 @@
         store.fetchDetails(entry.id).catch(function () {});
       }
       // Before generating: the screen's line; before downloading: the panel's.
-      showWarning(byId(SCREEN_OF_TASK[task] + '-memory-warning'),
+      showWarning(byId(panelRecord.screen + '-memory-warning'),
         availability.state === 'ready' ? memoryWarning(entry) : '');
       if (availability.state === 'ready') {
         // Without the details the screen keeps what it shows and its button waits.
@@ -1268,7 +1278,7 @@
       shownId = entry.id;
       panel.setAttribute('data-checkpoint-id', entry.id);
       webui.fillFields(panel, {
-        'missing-title': MISSING_TITLE[task],
+        'missing-title': panelRecord.missingTitle,
         description: entry.description + ' It downloads once and stays on the server.',
         name: entry.name,
         'download-label': downloadLabel(entry),
@@ -1284,7 +1294,7 @@
       showDiskWarning(panel, entry);
       if (availability.state === 'downloading') {
         fillDownloadProgress(panel, entry);
-        setSubmitBlocked(submit.label + ' turns on when the download finishes.');
+        setSubmitBlocked(panelRecord.submitLabel + ' turns on when the download finishes.');
       } else {
         setSubmitBlocked(task === 'speech' ? 'Download the voice model first.' : 'Download the model first.');
       }
@@ -1302,8 +1312,8 @@
       var text = store.unusableText(entry);
       setSubmitBlocked(text);
       if (!isStateKept) {
-        webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-title'), SCREEN_TITLE_OF_TASK[task] + ' cannot run.');
-        webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-text'), text);
+        webui.setTextIfChanged(byId(panelRecord.screen + '-error-title'), panelRecord.title + ' cannot run.');
+        webui.setTextIfChanged(byId(panelRecord.screen + '-error-text'), text);
         if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== 'unusable') {
           webui.setScreenState(screen, 'unusable');
         }
@@ -1455,7 +1465,7 @@
 
   function start() {
     store.subscribe(renderHomeTiles);
-    TASKS.forEach(attachPanel);
+    panelRecords().forEach(attachPanel);
     CHOICE_TASKS.forEach(attachChoice);
     CHOICE_TASKS.forEach(attachSwapNote);
     document.addEventListener('webui:server-restart', function () {

@@ -32,8 +32,7 @@
   var backBox = byId('animated-gif-back');
   var resultImage = byId('animated-gif-result-image');
   var submitButton = byId('animated-gif-submit');
-  var motionButton = byId('animated-gif-motion');
-  var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  var gifView = webui.createGifView(SCREEN_NAME, false);
 
   var limits = null;               // of GET PATH
   var limitsProblem = '';
@@ -44,9 +43,6 @@
   var isReading = false;
   var readPos = 0;                 // of the file being read, among those read in one go
   var clearSerial = 0;             // a picture read during "Remove all" is dropped
-  var shownOutput = null;
-  var isPlaying = true;
-  var drawnMotion = '';            // what resultImage shows: output id and still or playing
   var taskScreen = null;
 
   // ---------------------------------------------------------------- the pictures
@@ -362,7 +358,6 @@
   function onShown() {
     if (!screen.hidden) {
       readLimits();
-      showMotion();
     }
   }
 
@@ -393,60 +388,11 @@
       output.settings.repeat === false && 'plays once', imageChoice.fileSizeText(output.bytes)].filter(Boolean).join(' · '));
   }
 
-  // A canvas always gets the first picture of a GIF. source: an image that has the GIF.
-  function drawStill(source, output) {
-    resultImage.src = imageChoice.canvasOfSize(source, output.info.width, output.info.height).toDataURL('image/png');
-  }
-
-  // The server's small still shows until the page has the first picture of the GIF in its full size.
-  function showStill(output) {
-    var stillMotion = drawnMotion;
-    var gif = new window.Image();
-    if (resultImage.getAttribute('src') === output.url && resultImage.complete && resultImage.naturalWidth > 0) {
-      drawStill(resultImage, output);
-      return;
-    }
-    resultImage.src = output.poster_url;
-    gif.src = output.url;
-    gif.decode().then(function () {
-      if (drawnMotion === stillMotion) {
-        drawStill(gif, output);
-      }
-    }).catch(function () {
-      // The small still stays.
-    });
-  }
-
-  // Shows the GIF or its still. A hidden screen loads neither: a GIF can have 30 MB.
-  function showMotion() {
-    if (!shownOutput || screen.hidden) {
-      return;
-    }
-    var motion = shownOutput.id + (isPlaying ? ' playing' : ' still');
-    webui.setTextIfChanged(motionButton.querySelector('[data-field="label"]'), isPlaying ? 'Show still picture' : 'Play');
-    motionButton.querySelector('use').setAttribute('href', isPlaying ? '#icon-pause' : '#icon-play');
-    if (motion === drawnMotion) {
-      return;
-    }
-    drawnMotion = motion;
-    resultImage.style.setProperty('--gif-width', shownOutput.info.width);
-    resultImage.style.setProperty('--gif-height', shownOutput.info.height);
-    if (isPlaying) {
-      resultImage.src = shownOutput.url;
-    } else {
-      showStill(shownOutput);
-    }
-  }
-
   function renderResult(output) {
-    if (!shownOutput || shownOutput.id !== output.id) {
-      isPlaying = !reducedMotion.matches;
-    }
-    shownOutput = output;
     resultImage.alt = 'Animated GIF: ' + resultName(output);
     webui.setTextIfChanged(byId('animated-gif-result-name'), resultName(output));
     webui.setTextIfChanged(byId('animated-gif-result-detail'), detailText(output));
-    showMotion();
+    gifView.show(output);
   }
 
   // A tpl-picture-card with the still picture; the other screens take no GIF.
@@ -523,10 +469,6 @@
   byId('animated-gif-clear').addEventListener('click', removeAll);
   [secondsBox, widthSelect, repeatBox, backBox].forEach(function (field) {
     field.addEventListener('input', renderForm);
-  });
-  motionButton.addEventListener('click', function () {
-    isPlaying = !isPlaying;
-    showMotion();
   });
   webui.fileChoice.wireFileDrop(screen, drop, function () { return true; }, function (event) {
     addFiles(Array.from(event.dataTransfer.files));

@@ -11,7 +11,7 @@
       "id": "depth-anything-v2-small",
       "variant": "Small",
       "name": "Depth Anything V2 Small",
-      "description": "Estimates how near each part of a picture is, for Blur Background. It can miss thin or small dark details.",
+      "description": "Estimates how near each part of a picture is, for Blur Background and Moving 3D Photo. It can miss thin or small dark details.",
       "recommended": true,
       "size_bytes": 99175385,
       "ram_bytes": 1840000000,

@@ -3758,8 +3758,8 @@ h4[tabindex="-1"]:focus {
   margin: 0;
 }
 
-/* The GIF and its smaller still picture take the same room: animated-gif.js sets the size of the GIF. */
-.animated-gif-image {
+/* A GIF and its smaller still picture take the same room: gif-view.js sets the size of the GIF. */
+.gif-view-image {
   display: block;
   width: min(100%, var(--gif-width) * 1px, 70vh * var(--gif-width) / var(--gif-height));
   height: auto;
@@ -4663,6 +4663,15 @@ button.transcript-cue .transcript-cue-time {
   display: flex;
   justify-content: center;
   gap: 0.5rem;
+}
+
+/* Moving 3D Photo: its result is at the left edge, not centred. */
+#moving-photo-change {
+  margin: 1rem 0;
+}
+
+#moving-photo-change .focus-change-actions {
+  justify-content: flex-start;
 }
 
 /* A touch screen has no use for the keys; the canvas still names them for screen readers. */

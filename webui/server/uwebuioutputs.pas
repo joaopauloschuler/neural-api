@@ -60,13 +60,14 @@ const
   csWebUISynthRenderKind = 'synth_render';
   // The kind of the Translate feature (uwebuitranslate).
   csWebUITranslationKind = 'translation';
-  csWebUIOutputKinds: array[0..35] of string = ('speech', 'music', 'image',
+  csWebUIOutputKinds: array[0..36] of string = ('speech', 'music', 'image',
     'upscale', 'transcript', 'cutout', 'colorize', 'blur', 'detect', 'erase',
     csWebUIDescribeTask, 'classify', 'video_upscale', 'video_cutout', 'video_detect', 'video_subtitle', 'synth', 'synth_sound', csWebUISynthRenderKind,
     'sound_check', 'sound_loudness', csWebUITranslationKind, 'sort_texts', 'text_table',
     'column_prediction', 'forecast', 'find_duplicates', 'match_tables',
     'text_labels', 'group_rows', 'unusual_rows',
-    'similar_photos', 'text_search', 'animated_gif', 'table_totals', 'sound_mix');
+    'similar_photos', 'text_search', 'animated_gif', 'table_totals', 'sound_mix',
+    'moving_photo');
   // Publish keeps the newest this many outputs per kind, except studio previews (byte limit).
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
