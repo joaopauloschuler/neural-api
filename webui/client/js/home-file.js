@@ -1,6 +1,6 @@
 /*
- * home-file.js -- the file area on Home: one file chosen, dropped or pasted shows the
- * tools that take its type; a press opens the tool's screen and hands the file to it
+ * home-file.js -- the file area on Home: one file, or several pictures, chosen, dropped or pasted show the
+ * tools that take them; a press opens the tool's screen and hands them to it
  * (webui.fileTargets, filled by the screens). See docs/CLIENT.md "Home".
  */
 (function () {
@@ -20,13 +20,15 @@
   var TABLE_EXTENSION = /^\.(csv|tsv|xlsx|xlsm)$/i;
   var OLD_EXCEL_EXTENSION = /^\.xls$/i;
   var ANY_TYPE = /^/;
+  var SEVERAL_TEXT = 'On their own screens, Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures take ' +
+    'several images';
 
   var screen = byId('screen-home');
   var area = byId('home-file');
   var fileInput = byId('home-file-input');
   var chooseButton = byId('home-file-choose');
   var toolButtons = Array.from(area.querySelectorAll('[data-file-target]'));
-  var chosenFile = null;
+  var chosenFiles = [];         // one file, or several pictures
 
   // ".csv"; '' without one.
   function extensionOf(file) {
@@ -50,14 +52,24 @@
     return webui.fileChoice.displayName(file.name) || 'Your file';
   }
 
+  // "pictures" for several of them.
+  function kindOfFiles(files) {
+    return files.length === 1 ? kindOf(files[0])
+      : files.length > 1 && files.every(function (file) { return kindOf(file) === 'picture'; }) ? 'pictures' : '';
+  }
+
+  function nameOfFiles(files) {
+    return files.length === 1 ? nameOf(files[0]) : files.length > 1 ? files.length.toLocaleString('en-US') + ' pictures' : '';
+  }
+
   function showStatus(text) {
     webui.setTextIfChanged(byId('home-file-status'), text);
   }
 
   function render() {
-    var kind = chosenFile ? kindOf(chosenFile) : '';
-    area.setAttribute('data-state', chosenFile ? 'chosen' : 'empty');
-    webui.setTextIfChanged(byId('home-file-name'), chosenFile ? nameOf(chosenFile) : '');
+    var kind = kindOfFiles(chosenFiles);
+    area.setAttribute('data-state', chosenFiles.length > 0 ? 'chosen' : 'empty');
+    webui.setTextIfChanged(byId('home-file-name'), nameOfFiles(chosenFiles));
     toolButtons.forEach(function (button) {
       var target = webui.fileTargets[button.getAttribute('data-file-target')];
       var task = button.getAttribute('data-task');
@@ -72,13 +84,13 @@
     });
   }
 
-  function setChosen(file, statusText) {
+  function setChosen(files, statusText) {
     var hadFocus = area.contains(document.activeElement);
-    chosenFile = file;
+    chosenFiles = files;
     render();
     showStatus(statusText);
-    if (file) {
-      webui.announce(nameOf(file) + ': choose what to do with it.');
+    if (files.length > 0) {
+      webui.announce(nameOfFiles(files) + ': choose what to do with ' + (files.length === 1 ? 'it.' : 'them.'));
       toolButtons.filter(function (button) {
         return !button.hidden;
       })[0].focus();
@@ -88,12 +100,12 @@
   }
 
   function takeFiles(files) {
+    var isTaken = kindOfFiles(files) !== '';
     if (files.length > 1) {
-      setChosen(null, 'Choose one file here. On their own screens, Enlarge, Cut Out, Colorize, ' +
-        'Blur Background, Find Objects and Describe Pictures take several images, and Transcribe takes several sound files.');
+      setChosen(isTaken ? files : [], isTaken ? SEVERAL_TEXT + '.'
+        : 'Choose one file here, or several images for an animated GIF. ' + SEVERAL_TEXT + ', and Transcribe takes several sound files.');
     } else if (files.length === 1) {
-      var isTaken = kindOf(files[0]) !== '';
-      setChosen(isTaken ? files[0] : null, isTaken ? ''
+      setChosen(isTaken ? files : [], isTaken ? ''
         : OLD_EXCEL_EXTENSION.test(extensionOf(files[0])) ? webui.xlsxFile.OLD_FILE_TEXT
           : 'Home takes an image, an MP4 or MOV video, a sound file, or a CSV or Excel table.');
     }
@@ -115,20 +127,20 @@
   });
   webui.fileChoice.wireFilePaste(isShown, ANY_TYPE, takeFiles);
   byId('home-file-cancel').addEventListener('click', function () {
-    setChosen(null, '');
+    setChosen([], '');
   });
   toolButtons.forEach(function (button) {
     button.addEventListener('click', function () {
       var hash = button.getAttribute('data-file-target');
       var target = webui.fileTargets[hash];
-      var file = chosenFile;
+      var files = chosenFiles;
       var busyText = target.busyText();
       showStatus(busyText);
       if (!busyText) {
         // Cleared first, so that a double click hands the file over once.
-        setChosen(null, '');
+        setChosen([], '');
         webui.openScreen(hash, function () {
-          target.choose(file);
+          target.choose(files[0], files);
         });
       }
     });

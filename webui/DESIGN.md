@@ -57,6 +57,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/group-rows.js` | The Group Rows screen; see "Group Rows" |
 | `client/js/unusual-rows.js` | The Find Unusual Rows screen; see "Find Unusual Rows" |
 | `client/js/similar-photos.js` | The Find Similar Photos screen; see "Find Similar Photos" |
+| `client/js/animated-gif.js` | The Make an Animated GIF screen; see "Make an Animated GIF" |
 | `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, two each for Match Two Tables and Label Texts from Examples; see `docs/CLIENT.md` "Table file" |
 | `client/js/typed-table.js` | A CSV or Excel file of a form with a type per column, for Predict a Column, Group Rows and Find Unusual Rows; see `docs/CLIENT.md` "Typed table" |
 | `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
@@ -95,7 +96,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-sound-check`, `#screen-sound-loudness` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-animated-gif`, `#screen-sound-check`, `#screen-sound-loudness` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -134,7 +135,7 @@ The item id goes in the attribute named in the table.
 | `tpl-reuse-undo` | After `#speak-reuse-note`, `#music-reuse-note` and `#image-reuse-note` | none |
 | `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
-| `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery`, `#detect-gallery`, `#erase-gallery`, `#describe-gallery` | `data-image-id` |
+| `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery`, `#detect-gallery`, `#erase-gallery`, `#describe-gallery`, `#animated-gif-gallery` | `data-image-id` |
 | `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list`, `#blur-several-list`, `#detect-several-list`, `#describe-several-list`, `#transcribe-several-list` | none (`data-state`: `chosen`, `refused`) |
 | `tpl-transcript-row` | `#transcribe-list`, `#translate-list`, `#subtitle-video-list`, `#sound-check-list` | `data-transcript-id` on Transcribe |
 | `tpl-sort-category` | `#sort-texts-categories` | none |
@@ -162,7 +163,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#search-texts-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#unusual-rows-submit-reason`, `#similar-photos-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#search-texts-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#unusual-rows-submit-reason`, `#similar-photos-submit-reason`, `#animated-gif-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -304,13 +305,14 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 ## Home (`#screen-home`)
 
-`#home-file`, above the tiles, takes one file by `#home-file-choose` "Choose a
+`#home-file`, above the tiles, takes one file, or several images, by `#home-file-choose` "Choose a
 file", a drop anywhere on Home or a paste. `data-state="chosen"` shows the file
 name, the tools that take it and `#home-file-cancel` "Cancel":
 
 | File | Tools |
 | --- | --- |
 | Image | "Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Erase", "Describe Pictures" and, while a model on the server edits images, "Edit in Image" |
+| Several images | "Animated GIF"; the status line names the screens that take several images |
 | MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Hide faces in video", "Transcribe" |
 | Sound or WebM | "Transcribe", "Check a Sound" |
 | CSV, TSV, XLSX or XLSM | "Sort Texts", "Label Texts", "Make a Table", "Search by Meaning", "Predict a Column", "Forecast", "Find Duplicates", "Match Tables", "Group Rows", "Find Unusual Rows" |
@@ -325,7 +327,7 @@ empty table, else in the one last used.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
 `#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-search-texts`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-group-rows`, `#home-tile-unusual-rows`,
-`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-similar-photos`, `#home-tile-sound-check`, `#home-tile-classifiers`,
+`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-similar-photos`, `#home-tile-animated-gif`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
 the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
@@ -368,7 +370,7 @@ uses `data-state="bundled"` for trained classifiers and folder imports.
 
 `#home-results` ("Recent results"), below the tiles, lists the 6 newest results
 of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
-Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table, Check a Sound and Set the loudness, newest first. It is hidden while there are none. Each item is one
+Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table, Make an Animated GIF, Check a Sound and Set the loudness, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
 
 | Part | Shows |
@@ -1688,6 +1690,27 @@ keeps nothing.
 | `#similar-photos-tick-others`, `#similar-photos-clear` | "Tick all but the suggested ones" also takes the ticks off these; "Clear all ticks" |
 | `#similar-photos-ticked`, `#similar-photos-whole-groups` | "4 of 12 photos are ticked to drop." (of the photos in groups); "In 1 group every photo is ticked." Both are announced |
 | `#similar-photos-save`, `-save-excel` | `similar-photos.csv` or `.xlsx` without a user's name: a row per photo of a group with Group, File, Width, Height, Bytes, Alike (%), Suggested (Keep or empty) and Drop (Yes or No). A save from Results has no column Drop. "The ticks are only in the file you save on this screen; a reload loses them." Each saved result has its own ticks |
+
+## Make an Animated GIF (`#screen-animated-gif`)
+
+Turns 2 to 50 pictures into one GIF ([`docs/API.md`](docs/API.md#make-an-animated-gif)). It needs no model from Models. Navigation
+link "GIF" after "Similar", group "Pictures and video"; Home tile `#home-tile-animated-gif`, always "Ready"; several pictures
+chosen on Home open it. Progress, Stop, the error and Keep work as on the other [task screens](#screen-states-shared-by-chat-speak-music-image).
+
+| Element | Shows / sends |
+| --- | --- |
+| `#animated-gif-drop` | "Drop pictures here, or paste them: 2 to 50." and "Choose pictures"; then "Reading picture 3 of 12…" or "12 pictures" and "Add pictures", which adds to the list. Pictures chosen together go in the order of their names |
+| `#animated-gif-file-error` | "1 file could not be read and is left out: a.heic." (5 names, then "and 12 more"); "Up to 50 pictures. You chose 812. Choose fewer." when the list would pass 100, and none of these is added |
+| `#animated-gif-list` | "Order": per picture its number, a small copy, the name (two lines, the whole as a tooltip), "Move earlier", "Move later" and "Remove". The focus stays on the moved row, on its other button at an end of the list; "Picture 3 is now 2 of 8." is announced. `#animated-gif-clear` "Remove all" |
+| `#animated-gif-seconds`, `#animated-gif-width` | "Time per picture" (0.1 to 10 seconds, at first 0.5); "Width" (240, 320, 480 or 640 pixels, at first 480) |
+| `#animated-gif-repeat`, `#animated-gif-back` | Switches "Repeat for ever" (on at first) and "Back and forth" (off at first). The four settings are remembered |
+| `#animated-gif-plan` | "The GIF will be 480 × 320 pixels and 6 s long."; for a tall first picture "It is narrower than you chose, because it can be at most 960 pixels high." |
+| `#animated-gif-submit`, `-submit-reason` | "Make GIF"; "Choose at least 2 pictures.", "Up to 50 pictures. Remove 3.", "Wait until the pictures have been read.", "Time per picture must be 0.1 to 10 seconds." The pictures stay after a result, so that the settings can be changed and run again |
+| `#animated-gif-progress-text` | "Picture 3 of 12", "Picture 11 of 12, on the way back" |
+| `#animated-gif-result-image`, `#animated-gif-motion` | The GIF; "Show still picture" shows its first picture in the same place, "Play" the GIF from its start. With reduced motion the still shows first |
+| `#animated-gif-result-detail` | "480 × 320 · 12 pictures · back and forth · 11 s · plays once · 3.1 MB" |
+| `#animated-gif-download`, `-delete` | "Save GIF" (`beach.gif` after the first picture `beach.jpg`; takes the focus after a result), "Delete" |
+| `#animated-gif-gallery` | "Recent GIFs": cards with the still picture, the name, "480 × 320 · 12 pictures", Save, Keep and Delete |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 

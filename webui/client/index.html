@@ -47,6 +47,7 @@
   <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   <symbol id="icon-chevron-left" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
   <symbol id="icon-arrow-down" viewBox="0 0 24 24"><path d="M12 4v15"/><path d="M6 13l6 6 6-6"/></symbol>
+  <symbol id="icon-arrow-up" viewBox="0 0 24 24"><path d="M12 20V5"/><path d="M6 11l6-6 6 6"/></symbol>
   <symbol id="icon-enlarge" viewBox="0 0 24 24"><rect x="3" y="11" width="10" height="10" rx="1"/><path d="M14 3h7v7"/><path d="M21 3l-8 8"/></symbol>
   <symbol id="icon-actual-size" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 10l1.5-1v6"/><path d="M15 10l1.5-1v6"/><path d="M12 10v.5"/><path d="M12 14v.5"/></symbol>
   <symbol id="icon-cutout" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9"/><path d="M14.5 14.5L20 20"/><path d="M8.1 8.1L12 12"/></symbol>
@@ -74,6 +75,7 @@
   <symbol id="icon-group-rows" viewBox="0 0 24 24"><circle cx="5" cy="6.5" r="2"/><circle cx="11" cy="4.5" r="2"/><circle cx="9.5" cy="10.5" r="2"/><circle cx="19" cy="13" r="2"/><circle cx="14" cy="18.5" r="2"/><circle cx="20" cy="19.5" r="2"/></symbol>
   <symbol id="icon-unusual-rows" viewBox="0 0 24 24"><path d="M4 5h16M4 19h16"/><rect x="2.5" y="8.5" width="19" height="7" rx="1.5"/><path d="M6 12h4M14 12h4"/></symbol>
   <symbol id="icon-similar-photos" viewBox="0 0 24 24"><rect x="3" y="7.5" width="13.5" height="12.5" rx="2"/><path d="M7.5 4H19a2 2 0 0 1 2 2v10"/><circle cx="7.5" cy="11.75" r="1.25"/><path d="M16.5 17l-3.5-3.5-6.5 6.5"/></symbol>
+  <symbol id="icon-animated-gif" viewBox="0 0 24 24"><rect x="3" y="7.5" width="14" height="12.5" rx="2"/><path d="M7 4h11a3 3 0 0 1 3 3v9.5"/><path d="M8 11l5 2.75-5 2.75z"/></symbol>
   <symbol id="icon-coder" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5"/><path d="M12 18h7"/></symbol>
 </svg>
 
@@ -100,6 +102,7 @@
       <a href="#erase" data-screen-link="erase"><svg class="icon" aria-hidden="true"><use href="#icon-erase"/></svg><span>Erase</span></a>
       <a href="#describe" data-screen-link="describe"><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg><span>Describe</span></a>
       <a href="#similar-photos" data-screen-link="similar-photos"><svg class="icon" aria-hidden="true"><use href="#icon-similar-photos"/></svg><span>Similar</span></a>
+      <a href="#animated-gif" data-screen-link="animated-gif"><svg class="icon" aria-hidden="true"><use href="#icon-animated-gif"/></svg><span>GIF</span></a>
       <a href="#transcribe" data-screen-link="transcribe" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
       <a href="#translate" data-screen-link="translate"><svg class="icon" aria-hidden="true"><use href="#icon-translate"/></svg><span>Translate</span></a>
       <a href="#sort-texts" data-screen-link="sort-texts"><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg><span>Sort</span></a>
@@ -172,7 +175,7 @@
         <h1 tabindex="-1" id="home-heading" class="home-heading">What would you like to do?</h1>
         <p class="home-notice" id="home-notice"><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg><span>Under construction: expect bugs and memory leaks.</span></p>
         <div class="file-choice-drop home-file" id="home-file" data-state="empty">
-          <input type="file" id="home-file-input" accept="image/*,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.m4a,.opus,.flac,.ogg,.webm,.csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+          <input type="file" id="home-file-input" accept="image/*,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.m4a,.opus,.flac,.ogg,.webm,.csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
           <div class="home-file-row" data-show-when="empty">
             <span>Have a file? Drop or paste it here.</span>
             <button type="button" class="btn btn-outline-primary" id="home-file-choose">Choose a file</button>
@@ -187,6 +190,7 @@
               <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="detect" data-task="detect" hidden><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Find Objects<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="erase" data-task="erase" hidden><svg class="icon" aria-hidden="true"><use href="#icon-erase"/></svg> Erase<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="describe" data-task="describe" hidden><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg> Describe Pictures<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="pictures" data-file-target="animated-gif" hidden><svg class="icon" aria-hidden="true"><use href="#icon-animated-gif"/></svg> Animated GIF</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="image" hidden><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Edit in Image</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="enlarge/video" data-task="upscale" hidden><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge video<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="cutout/video" data-task="cutout" hidden><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut Out video<span class="home-file-hint" hidden> · Needs a download</span></button>
@@ -502,6 +506,16 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Find Similar Photos</span>
               <span class="home-tile-description">Find the photos that you have more than once, also in other sizes. No download needed.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-animated-gif" href="#animated-gif" data-state="ready">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-animated-gif"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Make an Animated GIF</span>
+              <span class="home-tile-description">Turn your pictures into one GIF that shows them in turn. No download needed.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
               </span>
@@ -3067,6 +3081,120 @@
                 <p class="result-note" id="similar-photos-keep-note"></p>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Make an Animated GIF ============================== -->
+    <section class="screen screen-task" id="screen-animated-gif" data-screen="animated-gif" data-screen-title="Make an Animated GIF" data-screen-state="ready" aria-labelledby="animated-gif-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="animated-gif-heading" class="screen-heading">Make an Animated GIF</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="animated-gif-form" novalidate>
+            <p class="form-text mt-0 mb-2">Turns pictures into one GIF that shows them in turn. No model is needed.</p>
+            <div class="file-choice-drop mb-3" id="animated-gif-drop" data-state="empty" role="group" aria-label="Pictures">
+              <input type="file" id="animated-gif-file" accept="image/*" multiple hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-animated-gif"/></svg>
+                <p class="file-choice-text" id="animated-gif-drop-text">Drop pictures here, or paste them.</p>
+                <button type="button" class="btn btn-outline-primary" id="animated-gif-choose">Choose pictures</button>
+              </div>
+              <div class="animated-gif-more" data-show-when="chosen">
+                <span class="result-caption" id="animated-gif-count"></span>
+                <button type="button" class="btn btn-outline-primary" id="animated-gif-add">Add pictures</button>
+              </div>
+              <div class="form-error" id="animated-gif-file-error" role="alert"></div>
+            </div>
+            <div class="mb-3" id="animated-gif-order" hidden>
+              <div class="picture-several-head">
+                <h2 class="picture-several-heading" id="animated-gif-order-heading">Order</h2>
+                <button type="button" class="text-button" id="animated-gif-clear">Remove all</button>
+              </div>
+              <ol class="picture-several-list animated-gif-list" id="animated-gif-list" aria-labelledby="animated-gif-order-heading"></ol>
+              <p class="form-text mb-0">The first picture sets the shape. The others are shown whole, on white where they do not fit.</p>
+            </div>
+            <div class="animated-gif-fields mb-3">
+              <div>
+                <label class="form-label" for="animated-gif-seconds">Time per picture</label>
+                <div class="input-group">
+                  <input type="text" inputmode="decimal" class="form-control" id="animated-gif-seconds" value="0.5" autocomplete="off" aria-describedby="animated-gif-seconds-unit animated-gif-submit-reason">
+                  <span class="input-group-text" id="animated-gif-seconds-unit">seconds</span>
+                </div>
+              </div>
+              <div>
+                <label class="form-label" for="animated-gif-width">Width</label>
+                <select class="form-select" id="animated-gif-width" autocomplete="off"></select>
+              </div>
+            </div>
+            <div class="form-check form-switch">
+              <input class="form-check-input" type="checkbox" role="switch" id="animated-gif-repeat" checked autocomplete="off">
+              <label class="form-check-label" for="animated-gif-repeat">Repeat for ever</label>
+            </div>
+            <div class="form-check form-switch mb-3">
+              <input class="form-check-input" type="checkbox" role="switch" id="animated-gif-back" autocomplete="off" aria-describedby="animated-gif-back-hint">
+              <label class="form-check-label" for="animated-gif-back">Back and forth</label>
+              <p class="form-text mt-0 mb-0" id="animated-gif-back-hint">After the last picture, it goes back to the first one.</p>
+            </div>
+            <p class="animated-gif-plan" id="animated-gif-plan"></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="animated-gif-submit" data-show-in="ready failed" disabled aria-describedby="animated-gif-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-animated-gif"/></svg> Make GIF
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="animated-gif-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="animated-gif-submit-reason"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="animated-gif-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="animated-gif-loading-name"></span></h2>
+                <ol class="phase-log" id="animated-gif-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="animated-gif-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="animated-gif-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="animated-gif-progress-text" aria-live="polite"></span><span id="animated-gif-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Progress of the GIF" aria-valuemin="0" aria-valuemax="100" id="animated-gif-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="animated-gif-error" role="alert" data-show-in="failed">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="animated-gif-error-title"></strong>
+                <span id="animated-gif-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="animated-gif-result" data-show-in="ready failed">
+              <p class="empty-hint" id="animated-gif-result-empty">Your GIF appears here.</p>
+              <figure class="picture-result" id="animated-gif-result-figure" hidden>
+                <img class="animated-gif-image" id="animated-gif-result-image" alt="">
+                <figcaption>
+                  <span class="result-caption" id="animated-gif-result-name"></span>
+                  <span class="result-detail" id="animated-gif-result-detail"></span>
+                </figcaption>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="animated-gif-download" href="#" download="animated.gif"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save GIF</a>
+                  <button type="button" class="btn btn-outline-secondary" id="animated-gif-motion"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-pause"/></svg> <span data-field="label">Show still picture</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="animated-gif-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+              </figure>
+            </div>
+
+            <section class="recent" id="animated-gif-recent" aria-labelledby="animated-gif-recent-heading" hidden>
+              <h2 class="recent-heading" id="animated-gif-recent-heading">Recent GIFs</h2>
+              <ul class="image-gallery" id="animated-gif-gallery">
+              </ul>
+              <p class="recent-note" id="animated-gif-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="animated-gif-recent-more" hidden>Show more</button>
+            </section>
           </div>
         </div>
       </div>
@@ -6884,6 +7012,17 @@ end.</code></pre>
   </li>
 </template>
 
+<template id="tpl-animated-gif-row">
+  <li class="animated-gif-row">
+    <span class="animated-gif-number" data-field="number"></span>
+    <img alt="">
+    <span class="animated-gif-name" data-field="name"></span>
+    <button type="button" class="icon-button" data-action="earlier" title="Move earlier"><svg class="icon" aria-hidden="true"><use href="#icon-arrow-up"/></svg></button>
+    <button type="button" class="icon-button" data-action="later" title="Move later"><svg class="icon" aria-hidden="true"><use href="#icon-arrow-down"/></svg></button>
+    <button type="button" class="icon-button" data-action="remove" title="Remove"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+  </li>
+</template>
+
 <template id="tpl-picture-card">
   <li class="image-card" data-image-id="">
     <button type="button" class="image-card-open" data-action="open" aria-label="Show this image large"><img data-field="thumbnail" alt="" loading="lazy"></button>
@@ -7816,6 +7955,7 @@ end.</code></pre>
 <script src="js/group-rows.js"></script>
 <script src="js/unusual-rows.js"></script>
 <script src="js/similar-photos.js"></script>
+<script src="js/animated-gif.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/subtitle-video.js"></script>
 <script src="js/sound-choice.js"></script>

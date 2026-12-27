@@ -15,6 +15,8 @@
   var PREVIEW_SIDE_MAX = 1024;
   var THUMBNAIL_SIDE_MAX = 96;
   var THUMBNAIL_QUALITY = 0.8;
+  var JPEG_URL_START = 'data:image/jpeg;base64,';
+  var MAX_LISTED_NAMES = 5;
   var SAVED_JPEG_QUALITY = 0.92;
   // Bytes read from the start of a PNG or JPEG to find its Exif orientation.
   var EXIF_SEARCH_BYTES = 64 * 1024;
@@ -45,6 +47,21 @@
 
   function sizeText(width, height) {
     return width + ' × ' + height;
+  }
+
+  // "3.2 MB" on one line, with a decimal for a few MB, so that the sizes of pictures can be compared.
+  function fileSizeText(bytes) {
+    var megabytes = bytes / 1024 / 1024;
+    var text = megabytes >= 0.95 && megabytes < 9.95 ? megabytes.toFixed(1) + ' MB' : webui.formatFileBytes(bytes);
+    return text.replace(' ', '\u00a0');
+  }
+
+  // "2 files could not be read and are left out: a.heic, b.heic."
+  function leftOutText(names) {
+    var unlistedCount = names.length - MAX_LISTED_NAMES;
+    return webui.textList.count(names.length, 'file') + ' could not be read and ' + (names.length === 1 ? 'is' : 'are') + ' left out: ' +
+      names.slice(0, MAX_LISTED_NAMES).map(function (name) { return webui.taskScreen.excerpt(name, 60); }).join(', ') +
+      (unlistedCount > 0 ? ' and ' + unlistedCount.toLocaleString('en-US') + ' more.' : '.');
   }
 
   // The refusal for an image above limits {side_max, pixels_max, taker}, in pixels; '' when it fits.
@@ -236,6 +253,13 @@
   // A thumbnail small enough to keep in localStorage: a JPEG data: URL of a few KB.
   function thumbnailUrl(bitmap) {
     return scaledCanvas(bitmap, THUMBNAIL_SIDE_MAX, '#fff').toDataURL('image/jpeg', THUMBNAIL_QUALITY);
+  }
+
+  // canvas as a JPEG in base64, or '' when it is larger than maxBytes.
+  function jpegBase64(canvas, quality, maxBytes) {
+    var url = canvas.toDataURL('image/jpeg', quality);
+    return url.indexOf(JPEG_URL_START) === 0 && (url.length - JPEG_URL_START.length) * 3 / 4 <= maxBytes
+      ? url.slice(JPEG_URL_START.length) : '';
   }
 
   // Opens a picture file: a promise of {isSentAsIs, bitmap} (upright), rejected when the browser cannot;
@@ -879,7 +903,11 @@
   webui.createImageChoice = createImageChoice;
   webui.createCompareView = createCompareView;
   webui.imageChoice = {
+    JPEG_URL_START: JPEG_URL_START,
     sizeText: sizeText,
+    fileSizeText: fileSizeText,
+    leftOutText: leftOutText,
+    jpegBase64: jpegBase64,
     tooLargeText: tooLargeText,
     tooManyBytesText: tooManyBytesText,
     readPicture: readPicture,

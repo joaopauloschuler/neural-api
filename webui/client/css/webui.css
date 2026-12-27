@@ -3659,6 +3659,105 @@ h4[tabindex="-1"]:focus {
   font-weight: 600;
 }
 
+/* ---------- Make an Animated GIF ---------- */
+
+.animated-gif-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+#animated-gif-file-error {
+  overflow-wrap: anywhere;
+}
+
+.animated-gif-list {
+  max-height: 22rem;
+}
+
+.animated-gif-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.25rem 0.375rem 0.5rem;
+}
+
+.animated-gif-row + .animated-gif-row {
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.animated-gif-row:focus-within {
+  background: var(--bs-tertiary-bg);
+}
+
+.animated-gif-number {
+  flex: none;
+  min-width: 1.25rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.animated-gif-row img {
+  flex: none;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 0.25rem;
+  background: var(--bs-tertiary-bg);
+  object-fit: contain;
+}
+
+.animated-gif-name {
+  display: -webkit-box;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.animated-gif-row .icon-button {
+  width: 2.25rem;
+}
+
+.animated-gif-row .icon-button:disabled {
+  opacity: 0.35;
+}
+
+.animated-gif-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.animated-gif-plan {
+  margin-bottom: 0.75rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.animated-gif-plan:empty {
+  margin: 0;
+}
+
+/* The GIF and its smaller still picture take the same room: animated-gif.js sets the size of the GIF. */
+.animated-gif-image {
+  display: block;
+  width: min(100%, var(--gif-width) * 1px, 70vh * var(--gif-width) / var(--gif-height));
+  height: auto;
+  aspect-ratio: var(--gif-width) / var(--gif-height);
+  margin-bottom: 0.5rem;
+  border-radius: var(--webui-radius);
+  /* Its white edges would be lost on a light page. */
+  box-shadow: 0 0 0 1px var(--bs-border-color);
+}
+
 /* ---------- Forecast a Column ---------- */
 
 /* A date stays on one line on a phone. */

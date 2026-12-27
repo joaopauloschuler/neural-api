@@ -139,6 +139,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   it also offers a see-through WebM to save (Safari does not show its
   transparency, from documentation). An odd width or height loses one pixel.
 - **Find Similar Photos**: finds the photos of a folder (up to 500 at once) that you have more than once, also in other sizes and qualities, or that are very similar. It shows them side by side and suggests the one to keep; tick the ones to drop and save the list as CSV or Excel. The photos stay in your browser, only small copies go to the program, and it deletes nothing. Turned or mirrored copies are not found. It needs no download; the results, with small pictures, stay on the server.
+- **Make an Animated GIF**: turns 2 to 50 pictures, in the order you choose, into one GIF up to 640 pixels wide. You set the time per picture and the width, whether it repeats for ever, and whether it runs back and forth. Pictures of another shape than the first one are shown whole, on white. It needs no download.
 - **Colorize**: gives a black-and-white photo colours with DDColor. The colours
   are a guess, not the real ones, and a colour photo is coloured again. The
   result keeps the photo's size and detail. Up to 20 pictures chosen at once are

@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Find Similar Photos, Check a Sound, Set the loudness, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -56,6 +56,7 @@ folder.
 - [Group Rows](#group-rows)
 - [Find Unusual Rows](#find-unusual-rows)
 - [Find Similar Photos](#find-similar-photos)
+- [Make an Animated GIF](#make-an-animated-gif)
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
@@ -226,7 +227,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#similar-photos/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -255,9 +256,9 @@ also moves the ages on. A row is kept by its address
 videos and sounds apart by MIME type, or by extension when the browser gives no
 type. `kindOf` tests the extension of a table first, because Windows can give a `.csv` file the MIME
 type of an old Excel file. The tool buttons are in `index.html`: `data-file-kind` names the kinds the
-tool takes and `data-file-target` the address of the screen. That screen registers itself in
+tool takes (`pictures`: several pictures) and `data-file-target` the address of the screen. That screen registers itself in
 `webui.fileTargets[<address>]`: `busyText()` says why it takes no file now (`''`
-when it does), `choose(file)` runs once the screen shows, and the optional
+when it does), `choose(file, files)` runs once the screen shows (`files`: all of them, for Make an Animated GIF), and the optional
 `isOffered()` hides the button (Image, without a model that edits). A table screen registers with
 `acceptTables` of its [table job](#table-job).
 
@@ -441,7 +442,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Check a Sound and Set the loudness screens. Element ids follow
+Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Make an Animated GIF, Check a Sound and Set the loudness screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -453,6 +454,7 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Obje
 | `readForm()`, `writeForm(values)`, `validate(values)` | The form as a plain object; set it back (remembered values, Reuse settings); the reason sentence that blocks submit, or `''` |
 | `requestBody(values)` | The POST body or a promise of it. Image Enlarge uploads the image first and shows any rejection in the error area. For tasks that use a model, the component adds the selected checkpoint id as `model`. |
 | Optional: `formFocus()` | The form's element for the focus after Stop, a failure or a delete when the form has no text box (Image Enlarge: "Choose an image" or "Choose another image") |
+| Optional: `sendTimeoutMs` | How long the POST may take, for a large body (Make an Animated GIF); 10 s without it |
 | `renderResult(output, isNew)`, `renderItem(output)` | Fill the result area; return one list element. In the element the component wires `data-action="delete"`, `reuse-settings`, `open` (shows it in the result area), `play` (with `playerId`) and `download` (an `<a>`: `href`, `download`), each when present |
 | Optional: `playerId` | The `<audio>` element on Speak, Music, Synth Sound or Set the loudness. The component sets its source to the current output, plays a row's clip on `data-action="play"` and clears a deleted source. |
 | Optional: `isNewResultSilent` | A new result does not start to play in `playerId` (Set the loudness) |
@@ -2032,6 +2034,22 @@ choice of photos, the groups and the ticks on the [table job](#table-job).
 - **Ticks**: `ticksByOutput` holds the ticked photos of each output, so they stay when another result shows. `savedRows` leaves the
   column Drop out when Results saves, because the ticks do not show there.
 - All groups are drawn at once, since a result has at most 500 photos. The thumbnails are `data:` addresses.
+
+## Make an Animated GIF
+
+`client/js/animated-gif.js` ([`DESIGN.md`](../DESIGN.md) "Make an Animated GIF", [`API.md`](API.md#make-an-animated-gif)) has the list
+of pictures and its order on the shared [task screen](#task-screens-clientjstaskscreenjs) (`task` null, output `kind`
+`animated_gif`). The limits come from `GET /api/animated-gif` when the screen first shows; files chosen before wait for them.
+
+- **Reading**: `readWaiting` opens one file at a time with `webui.imageChoice.readPicture`, which turns a photo by its Exif data,
+  and keeps only a canvas no larger than the largest GIF. The list can hold twice as many pictures as a GIF, so that
+  the user decides which to remove. A reading that "Remove all" overtook is dropped (`clearSerial`).
+- **Request**: `gifSize` gives the size from the width and the first picture. `frameCanvas` puts each picture whole on white, and
+  `jpegOf` lowers the quality until the JPEG is within the limit.
+- **Still picture**: `showStill` draws the GIF on a canvas, which always takes its first picture. The server's poster, at most 320
+  pixels a side, shows until the GIF is loaded. A hidden screen loads no GIF (`showMotion`).
+- `settings.source.name` can come from another program: `sourceName` leaves out a name with text-direction characters, and
+  `webui.taskScreen.cleanFileBase` makes the file name.
 
 ## Label Texts from Examples
 

@@ -9,7 +9,8 @@
     { title: 'Texts', screens: ['translate', 'sort-texts', 'label-texts', 'text-table', 'search-texts'] },
     { title: 'Tables', screens: ['predict-column', 'forecast', 'find-duplicates', 'match-tables', 'group-rows', 'unusual-rows'] },
     { title: 'Speech and sound', screens: ['speak', 'transcribe', 'music', 'synth-music', 'synth-sound', 'sound-check'] },
-    { title: 'Pictures and video', screens: ['image', 'enlarge', 'cutout', 'colorize', 'blur', 'detect', 'erase', 'describe', 'similar-photos'] },
+    { title: 'Pictures and video', screens: ['image', 'enlarge', 'cutout', 'colorize', 'blur', 'detect', 'erase', 'describe', 'similar-photos',
+      'animated-gif'] },
     { title: 'Training and models', screens: ['classifiers', 'datasets', 'checkpoints', 'dependencies'] }
   ];
   var wideWindow = window.matchMedia('(min-width: 992px)');

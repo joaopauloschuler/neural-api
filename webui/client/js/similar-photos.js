@@ -18,10 +18,9 @@
   var THUMBNAIL_SIDE = 160;
   // The first copy within the server's limit goes.
   var THUMBNAIL_TRIES = [{ side: THUMBNAIL_SIDE, quality: 0.7 }, { side: THUMBNAIL_SIDE, quality: 0.5 }, { side: 120, quality: 0.5 }];
-  var JPEG_URL_START = 'data:image/jpeg;base64,';
+  var JPEG_URL_START = imageChoice.JPEG_URL_START;
   // For the files of a folder: a system may not know the type of a picture that the page then reports as not readable.
   var PICTURE_NAME = /\.(avif|bmp|gif|heic|heif|jpe?g|jfif|png|tiff?|webp)$/i;
-  var MAX_LISTED_NAMES = 5;
   var MATCH_NAMES = { same: 'same picture', similar: 'very similar' };
 
   var drop = byId('similar-photos-drop');
@@ -150,10 +149,10 @@
   // A JPEG in base64 of at most maxBytes, or ''.
   function thumbnailOf(canvas, maxBytes) {
     for (var tryPos = 0; tryPos < THUMBNAIL_TRIES.length; tryPos++) {
-      var url = imageChoice.scaledCanvas(canvas, THUMBNAIL_TRIES[tryPos].side, '#fff')
-        .toDataURL('image/jpeg', THUMBNAIL_TRIES[tryPos].quality);
-      if (url.indexOf(JPEG_URL_START) === 0 && (url.length - JPEG_URL_START.length) * 3 / 4 <= maxBytes) {
-        return url.slice(JPEG_URL_START.length);
+      var jpeg = imageChoice.jpegBase64(imageChoice.scaledCanvas(canvas, THUMBNAIL_TRIES[tryPos].side, '#fff'),
+        THUMBNAIL_TRIES[tryPos].quality, maxBytes);
+      if (jpeg) {
+        return jpeg;
       }
     }
     return '';
@@ -172,13 +171,6 @@
         bitmap.close();
       }
     });
-  }
-
-  function unreadText(names) {
-    var leftCount = names.length - MAX_LISTED_NAMES;
-    return count(names.length, 'file') + ' could not be read and ' + (names.length === 1 ? 'is' : 'are') + ' left out: ' +
-      names.slice(0, MAX_LISTED_NAMES).map(function (name) { return webui.taskScreen.excerpt(name, 60); }).join(', ') +
-      (leftCount > 0 ? ' and ' + leftCount.toLocaleString('en-US') + ' more.' : '.');
   }
 
   // One photo at a time, because an open one takes 4 bytes per pixel.
@@ -205,7 +197,7 @@
     renderChoice();
     webui.announce(count(own.pictures.length, 'photo') + ' ' + (own.pictures.length === 1 ? 'was' : 'were') + ' read.');
     if (own.unread.length > 0) {
-      showFileError(unreadText(own.unread));
+      showFileError(imageChoice.leftOutText(own.unread));
     }
   }
 
@@ -255,19 +247,12 @@
     if (nameStart > 0) {
       words.append(newElement('p', 'result-detail similar-photos-place', shownName.slice(0, nameStart)));
     }
-    words.append(newElement('p', 'result-detail mb-0', imageChoice.sizeText(picture.width, picture.height) + ' · ' + bytesText(picture.bytes)),
+    words.append(newElement('p', 'result-detail mb-0', imageChoice.sizeText(picture.width, picture.height) + ' · ' + imageChoice.fileSizeText(picture.bytes)),
       memberPos === 0 ? newElement('p', 'similar-photos-keep', 'Suggested to keep')
         : newElement('p', 'result-detail mb-0', webui.csvTable.alikeText(member.similarity)));
     card.append(thumbnailElement(picture), words,
       webui.csvTable.createTick(id, 'Drop', member.picture, shown.ticks.has(member.picture), shownName.slice(nameStart)));
     return card;
-  }
-
-  // "3.2 MB" on one line; the sizes of a group are compared, so a few MB have a decimal.
-  function bytesText(bytes) {
-    var megabytes = bytes / 1024 / 1024;
-    var text = megabytes >= 0.95 && megabytes < 9.95 ? megabytes.toFixed(1) + ' MB' : webui.formatFileBytes(bytes);
-    return text.replace(' ', '\u00a0');
   }
 
   function groupElement(group, groupPos) {

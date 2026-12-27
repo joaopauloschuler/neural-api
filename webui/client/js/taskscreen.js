@@ -961,7 +961,8 @@
     // ------------------------------------------------------------ submit / stop
 
     function postBody(body) {
-      return webui.api.post(typeof config.endpoint === 'function' ? config.endpoint(body) : config.endpoint, body);
+      return webui.api.post(typeof config.endpoint === 'function' ? config.endpoint(body) : config.endpoint, body,
+        { timeoutMs: config.sendTimeoutMs });
     }
 
     function submit(event) {
@@ -2618,10 +2619,15 @@
     return output.name_by_user ? output.name_by_user + sectionText(output) : automaticName;
   }
 
-  // shownName as a file name without extension: "Ana 1/2" -> "Ana 1-2", nothing left -> automaticBase.
+  // name without the characters that a file name cannot have: "Ana 1/2" -> "Ana 1-2".
+  function cleanFileBase(name) {
+    return name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/g, '-').replace(/[. ]+$/, '');
+  }
+
+  // shownName as a file name without extension, nothing left -> automaticBase.
   // isWhole: the file holds the whole recording, so the name has no section.
   function savedBase(output, automaticBase, isWhole) {
-    var name = (output.name_by_user || '').replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/g, '-').replace(/[. ]+$/, '');
+    var name = cleanFileBase(output.name_by_user || '');
     return name ? name + (isWhole ? '' : sectionText(output)) : automaticBase;
   }
 
@@ -2762,6 +2768,7 @@
     outputSource: outputSource,
     recordingOf: recordingOf,
     shownName: shownName,
+    cleanFileBase: cleanFileBase,
     savedBase: savedBase,
     namedDetail: namedDetail,
     outputSearchText: outputSearchText,

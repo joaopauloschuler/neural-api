@@ -43,6 +43,7 @@
     group_rows: { name: 'Group Rows', icon: 'group-rows' },
     unusual_rows: { name: 'Find Unusual Rows', icon: 'unusual-rows' },
     similar_photos: { name: 'Find Similar Photos', icon: 'similar-photos' },
+    animated_gif: { name: 'Animated GIF', icon: 'animated-gif' },
     sound_check: { name: 'Check a Sound', icon: 'sound-check' },
     sound_loudness: { name: 'Set the loudness', icon: 'speak' }
   };
