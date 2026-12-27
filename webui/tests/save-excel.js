@@ -14,7 +14,8 @@ const { chromium } = require('playwright');
 
 const MAX_BLOCK_MS = 700;
 const MANY_ROWS = 20000;
-const SCREENS = ['sort-texts', 'label-texts', 'text-table', 'predict-column', 'forecast', 'find-duplicates', 'match-tables', 'group-rows'];
+const SCREENS = ['sort-texts', 'label-texts', 'text-table', 'predict-column', 'forecast', 'find-duplicates', 'match-tables', 'group-rows',
+  'unusual-rows'];
 
 const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Buffer.from(lines.join('\r\n') + '\r\n') });
 

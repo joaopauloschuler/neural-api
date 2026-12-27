@@ -1,5 +1,5 @@
 /*
- * use-table.js -- checks in a browser that a table chosen on Home opens in each of the nine table screens without starting a
+ * use-table.js -- checks in a browser that a table chosen on Home opens in each of the ten table screens without starting a
  * job, how Home tells the kinds of files apart, that a picture and a sound open in their screens, that a busy screen keeps its
  * own file, and that an open panel for another file does not take the table. Then "Use in…" on table results: its screens, the
  * cells that arrive with ticks and corrections, a table that is not on the server, and what it refuses. Run:
@@ -26,7 +26,8 @@ const TOOLS = {
   Forecast: { screen: 'forecast', jobKind: 'forecast' },
   'Find Duplicates': { screen: 'find-duplicates', jobKind: 'find_duplicates' },
   'Match Tables': { screen: 'match-tables', prefix: 'match-tables-first', jobKind: 'match_tables' },
-  'Group Rows': { screen: 'group-rows', jobKind: 'group_rows' }
+  'Group Rows': { screen: 'group-rows', jobKind: 'group_rows' },
+  'Find Unusual Rows': { screen: 'unusual-rows', jobKind: 'unusual_rows' }
 };
 const WORDS = { Delivery: ['parcel', 'courier', 'late'], Payment: ['invoice', 'refund', 'card'] };
 const EXAMPLE_ROWS = 90;

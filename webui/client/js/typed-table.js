@@ -1,7 +1,8 @@
 /*
  * typed-table.js -- one CSV or Excel file of a form with a type for each of its columns (webui.typedTable): the sheet, the
- * column names, the decimal mark, Number / Category / Leave out per column, and the reasons why the table cannot be sent.
- * Used by Predict a Column and Group Rows. See docs/CLIENT.md "Typed table".
+ * column names, the decimal mark, Number / Category / Leave out per column, and the reasons why the table cannot be sent. Also
+ * the rows of a saved table with typed columns. Used by Predict a Column, Group Rows and Find Unusual Rows. See
+ * docs/CLIENT.md "Typed table".
  *
  * Options of create: limits(), null until they are read; onReading(), a file is on its way; onChange(), after each render().
  * Optional: onTable(isNewFile), the columns were read again but are not drawn yet, isNewFile for another file or sheet;
@@ -20,6 +21,7 @@
   var excerpt = webui.taskScreen.excerpt;
 
   var EXAMPLES = 3;
+  var EMPTY_CELL = '–';
   // Until the limits of the server are read, and for one it does not name.
   var DEFAULT_LIMITS = { max_columns: 50, max_values: 50 };
 
@@ -284,6 +286,26 @@
         }, 0);
         return inputCount <= limits.max_inputs ? '' : 'The categories have too many different values together. Leave out a column with many values.';
       },
+      // Why the rows are too few for the columns in use, or ''; counts what the server counts (RowsWithUsedCell, HasDifferentRows).
+      // tooFewText(differentCount) is the sentence for fewer than minDifferent rows that differ.
+      rowsProblem: function (limits, minDifferent, tooFewText) {
+        var used = columnPositions().filter(function (columnPos) { return typeOf(columnPos) !== 'ignore'; });
+        if (used.length === 0) {
+          return 'Every column is left out. Choose Number or Category for at least one.';
+        }
+        var rows = table.rows.filter(function (row) {
+          return used.some(function (columnPos) { return row[columnPos]; });
+        });
+        if (rows.length < limits.min_rows) {
+          return 'At least ' + limits.min_rows + ' rows with a filled cell in the columns that count are needed. This table has ' +
+            rows.length + '.';
+        }
+        var different = new Set();
+        for (var rowPos = 0; rowPos < rows.length && different.size < minDifferent; rowPos++) {
+          different.add(JSON.stringify(used.map(function (columnPos) { return rows[rowPos][columnPos]; })));
+        }
+        return different.size === minDifferent ? '' : tooFewText(different.size);
+      },
       // The table as the request has it.
       body: function () {
         return { name: webui.fileChoice.displayName(file.name), decimal: mark,
@@ -292,5 +314,61 @@
     };
   }
 
-  webui.typedTable = { create: create, refuseManyColumns: refuseManyColumns, sizeProblem: sizeProblem, numberProblem: numberProblem };
+  // Promises what webui.tableJob posts; rejects with the sentence when the table in body is too large to send.
+  function request(path, body, limits) {
+    return webui.tableJob.sizedRequest(path, body, limits.max_body_bytes, function (maxText) {
+      return 'The table is larger than ' + maxText + '. Remove columns or rows in the file, then choose it again.';
+    });
+  }
+
+  // ---------------------------------------------------------------- a saved table, {decimal, columns: [{name, type}], rows}
+
+  // Fills the thead head: leading, [{name, isNumber}], then the columns of saved.
+  function drawHead(head, leading, saved) {
+    var row = document.createElement('tr');
+    leading.concat(saved.columns.map(function (column) {
+      return { name: column.name, isNumber: column.type === 'number' };
+    })).forEach(function (column) { csvTable.addCell(row, 'th', column.name, column.isNumber).scope = 'col'; });
+    head.replaceChildren(row);
+  }
+
+  // Appends the cells of a row of saved to the tr row.
+  function addCells(row, saved, rowPos) {
+    saved.columns.forEach(function (column, columnPos) {
+      csvTable.addCell(row, 'td', saved.rows[rowPos][columnPos] || EMPTY_CELL, column.type === 'number');
+    });
+  }
+
+  // names of columns to add to saved, with a number behind one that is taken.
+  function addedNames(saved, names) {
+    var taken = new Set(saved.columns.map(function (column) { return column.name; }));
+    return names.map(function (name) {
+      var free = csvTable.uniqueName(name, taken);
+      taken.add(free);
+      return free;
+    });
+  }
+
+  // Every row in the order of the file, then addedCells(rowPos), one cell to save for each of names; for savedRows of webui.keptTable.
+  function savedRows(saved, names, addedCells) {
+    return [saved.columns.map(function (column) { return column.name; }).concat(addedNames(saved, names)).map(webui.csvFile.textCell)]
+      .concat(saved.rows.map(function (row, rowPos) {
+        return row.map(function (cell) { return csvTable.fileCell(cell, saved.decimal); }).concat(addedCells(rowPos));
+      }));
+  }
+
+  // addedText: "Group with the name of the group".
+  function saveNote(output, addedText) {
+    return 'The saved file has every row and column of ' + (webui.taskScreen.outputSource(output).name || 'the table') + ', then ' + addedText +
+      '. In the CSV file, a text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula.';
+  }
+
+  // "Age, City · customers.csv"
+  function detailText(output) {
+    return [excerpt(output.info.preview, 60), webui.taskScreen.outputSource(output).name].filter(Boolean).join(' · ');
+  }
+
+  webui.typedTable = { create: create, refuseManyColumns: refuseManyColumns, sizeProblem: sizeProblem, numberProblem: numberProblem,
+    request: request, drawHead: drawHead, addCells: addCells, addedNames: addedNames, savedRows: savedRows, saveNote: saveNote,
+    detailText: detailText };
 })();

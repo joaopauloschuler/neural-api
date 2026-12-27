@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Similar Photos, Check a Sound, Set the loudness, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Find Similar Photos, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -54,6 +54,7 @@ folder.
 - [Find Duplicates](#find-duplicates)
 - [Match Two Tables](#match-two-tables)
 - [Group Rows](#group-rows)
+- [Find Unusual Rows](#find-unusual-rows)
 - [Find Similar Photos](#find-similar-photos)
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Subtitles into a video](#subtitles-into-a-video)
@@ -225,7 +226,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#similar-photos/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#similar-photos/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1601,7 +1602,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Similar Photos and Search by Meaning use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Find Similar Photos and Search by Meaning use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1929,11 +1930,14 @@ column names, the decimal mark and a type per column (template `tpl-typed-column
 - It draws itself after each change, then calls `onChange`. Before the columns of a new table are drawn, `onTable` lets the owner
   choose what depends on them. After a change of its own, such as `setType`, the owner calls `render()`.
 - The owner builds the submit reason from `fileProblem()`, `tableProblem(limits)` and `inputProblem(limits, columnLeftOut)`, with its own
-  reasons between them. Without `max_values` in the limits, a category can have 50 values.
+  reasons between them. `rowsProblem(limits, minDifferent, tooFewText)` counts the rows and the different rows as the server does,
+  for Group Rows and Find Unusual Rows. Without `max_values` in the limits, a category can have 50 values.
 - `body()` has `name`, `decimal`, `columns` with their types, and `rows` of the request.
 - A file read before the last choice is dropped. A file or sheet that is refused leaves the one before.
 - The form takes a table pasted, or a file dropped, anywhere on its screen, unless `takePasted` or `isAcceptingDrop` of the owner says otherwise:
   Predict a Column sends both to the panel for another file while that panel is open. `takeFiles(files)` always fills the form.
+- For a saved table with typed columns, `webui.typedTable` also has `drawHead` and `addCells`, which draw it, `savedRows`, `addedNames`
+  and `saveNote` for the columns that Save CSV adds, and `detailText`. `request` promises what the [table job](#table-job) posts.
 - `refuseManyColumns`, `sizeProblem` and `numberProblem` of `webui.typedTable` also check a file without the form, as `fill` of Predict a Column.
 
 ### Table file
@@ -1995,11 +1999,19 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
 `client/js/group-rows.js` ([`DESIGN.md`](../DESIGN.md) "Group Rows", [`API.md`](API.md#group-rows)) has a
 [typed table](#typed-table) and the cards of the groups on the [table job](#table-job).
 
-- `rowsProblem` counts the rows and the different rows as the server does, so that a table is not sent in vain.
 - `columnParts` gives the words for one column of a card from `whole` and `groups[].columns` of the table.
 - `saveName` posts the names of all groups with `sendChange` of the [kept table](#kept-tables), one request after the other. Only
   names change on the server, so `drawTable` leaves the cards of a table that is read again and draws the names only (`drawNames`);
   a name that is being typed stays.
+
+## Find Unusual Rows
+
+`client/js/unusual-rows.js` ([`DESIGN.md`](../DESIGN.md) "Find Unusual Rows", [`API.md`](API.md#find-unusual-rows)) has a
+[typed table](#typed-table) and the ranked rows on the [table job](#table-job).
+
+- `drawRows` draws the first 10 or 50 rows of `order`; `markCell` frames the cells of `standing_out`.
+- `.unusual-rows-cell` is positioned, so that its hidden words scroll with the table and do not widen the page.
+- `savedRows` adds the rank, the score and the cells that stand out to every row of the file.
 
 ## Find Similar Photos
 

@@ -216,9 +216,7 @@
 
   // {path, body} for webui.tableJob; rejects with the sentence when the table is too large to send.
   function requestOf(path, body) {
-    return webui.tableJob.sizedRequest(path, body, limits().max_body_bytes, function (maxText) {
-      return 'The table is larger than ' + maxText + '. Remove columns or rows in the file, then choose it again.';
-    });
+    return webui.typedTable.request(path, body, limits());
   }
 
   function trainingRequest() {

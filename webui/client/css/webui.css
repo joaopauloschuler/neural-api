@@ -3350,6 +3350,7 @@ h4[tabindex="-1"]:focus {
 
 /* The frame shows that a row at its edge goes on. */
 #find-duplicates-box,
+#unusual-rows-box,
 .match-tables-box {
   padding-inline: 0.5rem;
   border: 1px solid var(--bs-border-color);
@@ -3510,6 +3511,61 @@ h4[tabindex="-1"]:focus {
 
 .group-card [data-field="show-all"] {
   margin-top: 0.5rem;
+}
+
+/* ---------- Find Unusual Rows ---------- */
+
+.unusual-rows-show {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.unusual-rows-show .form-select {
+  width: auto;
+}
+
+#unusual-rows-box {
+  max-height: 75vh;
+}
+
+/* A short word in a frame stays whole. */
+.unusual-rows-table td:not(.text-end):has(.unusual-rows-cell) {
+  min-width: 8rem;
+}
+
+/* The rank, the row and the score leave room for the names of the cells that stand out. */
+.unusual-rows-table :is(th, td):nth-child(-n + 3) {
+  min-width: 3rem;
+}
+
+.unusual-rows-table :is(th, td):nth-child(4) {
+  min-width: 8rem;
+}
+
+.classifiers-table.unusual-rows-table td:nth-child(4) {
+  overflow-wrap: break-word;
+}
+
+.classifiers-table.unusual-rows-table .text-end {
+  white-space: nowrap;
+}
+
+/* A cell that stands out. The frame also shows in a contrast theme. Its hidden words scroll with the table. */
+.unusual-rows-cell {
+  position: relative;
+  display: inline-block;
+  padding: 0 0.375rem;
+  border: 2px solid var(--bs-warning-text-emphasis);
+  border-radius: 0.25rem;
+  font-weight: 700;
+}
+
+.unusual-rows-expected {
+  display: block;
+  color: var(--bs-secondary-color);
+  font-size: 0.75rem;
 }
 
 /* ---------- Find Similar Photos ---------- */

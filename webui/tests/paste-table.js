@@ -1,7 +1,7 @@
 /*
  * paste-table.js -- checks in a browser that cells copied in a spreadsheet and pasted outside a text box become the table of
- * Predict a Column, Forecast a Column, Group Rows, Label Texts, Match Two Tables, Find Duplicates, Sort Texts and Make a Table
- * from Texts, and when a paste is left alone. Run: node webui/tests/paste-table.js http://127.0.0.1:PORT/  (a server of its own
+ * Predict a Column, Forecast a Column, Group Rows, Find Unusual Rows, Label Texts, Match Two Tables, Find Duplicates, Sort Texts
+ * and Make a Table from Texts, and when a paste is left alone. Run: node webui/tests/paste-table.js http://127.0.0.1:PORT/  (a server of its own
  * with a throwaway --data-dir)
  */
 'use strict';
@@ -10,7 +10,7 @@ const assert = require('assert');
 const { chromium } = require('playwright');
 
 const SCREENS = {
-  'predict-column': 'predict-column', forecast: 'forecast', 'group-rows': 'group-rows', 'label-texts': 'label-texts',
+  'predict-column': 'predict-column', forecast: 'forecast', 'group-rows': 'group-rows', 'unusual-rows': 'unusual-rows', 'label-texts': 'label-texts',
   'match-tables': 'match-tables-first', 'find-duplicates': 'find-duplicates', 'sort-texts': 'sort-texts', 'text-table': 'text-table'
 };
 const TEXT_LISTS = ['find-duplicates', 'sort-texts', 'text-table'];
