@@ -11,10 +11,14 @@
   var webui = window.webui;
 
   var MARKS = ['.', ','];
-  // As the server reads a number (ParsePredictNumber): no thousands separators.
+  // As the server reads a number (ParsePredictNumber), without and with thousands separators.
   var NUMBER_PATTERNS = {
     '.': /^[+-]?(\d+(\.\d*)?|\.\d+)(e[+-]?\d{1,3})?$/i,
     ',': /^[+-]?(\d+(,\d*)?|,\d+)(e[+-]?\d{1,3})?$/i
+  };
+  var GROUPED_PATTERNS = {
+    '.': /^[+-]?[1-9]\d{0,2}([, \u00a0\u202f\u2009'\u2019])\d{3}(\1\d{3})*(\.\d+)?$/,
+    ',': /^[+-]?[1-9]\d{0,2}([. \u00a0\u202f\u2009'\u2019])\d{3}(\1\d{3})*(,\d+)?$/
   };
   var MAX_NUMBER = 1e30;
   // Excel keeps so many digits, and no smaller number.
@@ -22,9 +26,9 @@
   var MIN_SPREADSHEET_NUMBER = 2.3e-308;
   // 1,234 is 1234 for some people and 1.234 for others.
   var UNCLEAR_PATTERN = /^[+-]?[1-9]\d{0,2}[.,]\d{3}$/;
-  // 1.234,5 shows the mark although it is not a number for the server.
-  var GROUPED_PATTERNS = { '.': /^[+-]?\d{1,3}(,\d{3})+\.\d+$/, ',': /^[+-]?\d{1,3}(\.\d{3})+,\d+$/ };
-  var NUMBERLIKE_PATTERN = /^[+-]?[.,]?\d[\d.,'\s]*%?$/;
+  var NUMBERLIKE_PATTERN = /^[+-]?[.,]?\d[\d.,'\u2019\s]*%?$/;
+  // 555 123 may be a phone number or another code.
+  var SPACED_CODE_PATTERN = /^\d{1,3}(['\u2019\s]\d{3})+$/;
   // A whole number written so is a code, such as a postal code.
   var LEADING_ZERO_PATTERN = /^0\d+$/;
   // The column that Save CSV of Predict a Column adds; its name can have a number.
@@ -43,28 +47,34 @@
   var MAX_OTHER_CELLS_CHARS = 300;
 
   function isNumber(text, mark) {
-    return NUMBER_PATTERNS[mark].test(text) && Math.abs(numberOf(text, mark)) <= MAX_NUMBER;
+    return (NUMBER_PATTERNS[mark].test(text) || GROUPED_PATTERNS[mark].test(text)) && Math.abs(numberOf(text, mark)) <= MAX_NUMBER;
+  }
+
+  // Whether text is a number without thousands separators, the only one that a saved file has as a number.
+  function isPlainNumber(text, mark) {
+    return NUMBER_PATTERNS[mark].test(text) && isNumber(text, mark);
   }
 
   function numberOf(text, mark) {
-    return Number(mark === ',' ? text.replace(',', '.') : text);
+    var plain = GROUPED_PATTERNS[mark].test(text) ? text.replace(mark === ',' ? /[^\d,+-]/g : /[^\d.+-]/g, '') : text;
+    return Number(mark === ',' ? plain.replace(',', '.') : plain);
   }
 
-  // cell as a field of a CSV file: a number for mark stays a number for a spreadsheet, also "-5". Without mark, a number
+  // cell as a field of a CSV file: a plain number for mark stays a number for a spreadsheet, also "-5". Without mark, a number
   // with either mark counts.
   function csvField(cell, mark) {
-    return (mark ? [mark] : MARKS).some(function (tried) { return isNumber(cell, tried); })
+    return (mark ? [mark] : MARKS).some(function (tried) { return isPlainNumber(cell, tried); })
       ? webui.csvFile.numberField(cell) : webui.csvFile.quotedText(cell);
   }
 
   // The number a spreadsheet can hold for cell without a change of its digits, or null: no code such as 007, no "+5", at most
   // 15 digits, and 12E3 may be a code too. mark '': unknown, so only a cell without one can be a number.
   function spreadsheetNumber(cell, mark) {
-    if (!isNumber(cell, mark || '.') || (!mark && cell.indexOf('.') >= 0) || /^(\+|-?0\d)/.test(cell) || /^[^.,]*e\+?\d/i.test(cell)) {
+    if (!isPlainNumber(cell, mark || '.') || (!mark && cell.indexOf('.') >= 0) || /^(\+|-?0\d)/.test(cell) || /^[^.,]*e\+?\d/i.test(cell)) {
       return null;
     }
     var digits = cell.replace(/e.*$/i, '').replace(/\D/g, '').replace(/^0+/, '');
-    var number = numberOf(cell, mark);
+    var number = numberOf(cell, mark || '.');
     // 1e-400 and -0 would become 0.
     return digits.length > MAX_SPREADSHEET_DIGITS || (digits && Math.abs(number) < MIN_SPREADSHEET_NUMBER) || Object.is(number, -0)
       ? null : number;
@@ -156,7 +166,7 @@
   }
 
   // {mark, isCertain, example, isFixed}: the decimal mark that fits the columns columnPositions of the whole table of file.
-  // isCertain: a cell such as 3.5 shows it; else a file with ";" between its fields has the comma. example: the first cell
+  // isCertain: a cell such as 3.5 or 1,234,567 shows it; else a file with ";" between its fields has the comma. example: the first cell
   // such as 1,234. isFixed: the file, an Excel file, has one mark, so there is nothing to choose.
   function decimalOf(table, columnPositions, file) {
     if (file.decimalMark) {
@@ -178,7 +188,8 @@
         MARKS.forEach(function (mark) {
           var isRead = isNumber(cell, mark);
           isFitting[mark] = isFitting[mark] && isRead;
-          clearHere[mark] += (isRead && !isUnclear && cell.indexOf(mark) >= 0) || GROUPED_PATTERNS[mark].test(cell) ? 1 : 0;
+          // With . or , in it, only 1,234 is a number for both marks.
+          clearHere[mark] += isRead && !isUnclear && /[.,]/.test(cell) ? 1 : 0;
         });
       });
       MARKS.forEach(function (mark) {
@@ -193,19 +204,19 @@
   // What the user must know about a number such as 1,234 when mark is the decimal mark; '' when it is clear.
   function decimalNote(decimal, mark) {
     var example = decimal.example;
-    if (!example || (example.indexOf(mark) >= 0 && decimal.isCertain)) {
+    if (!example || (decimal.isCertain && decimal.mark === mark)) {
       return '';
     }
-    var plain = example.replace(/[.,]/, '');
-    return example.indexOf(mark) >= 0
-      ? 'Numbers such as ' + example + ' are read as ' + example.replace(',', '.') + ', not as ' + plain + '. If this is wrong, choose the other mark.'
-      : example + ' is not read as a number. If it means ' + example.replace(',', '.') +
-        ', choose the other mark. If it means ' + plain + ', remove such separators in the file.';
+    var readings = [example.replace(',', '.'), example.replace(/[.,]/, '')];
+    if (example.indexOf(mark) < 0) {
+      readings.reverse();
+    }
+    return 'Numbers such as ' + example + ' are read as ' + readings[0] + ', not as ' + readings[1] + '. If this is wrong, choose the other mark.';
   }
 
   // Whole numbers that go up or down by the same step from row to row.
-  function isRowNumber(cells) {
-    var numbers = cells.map(Number);
+  function isRowNumber(cells, mark) {
+    var numbers = cells.map(function (cell) { return numberOf(cell, mark); });
     var step = numbers[1] - numbers[0];
     return cells.length >= MIN_ROW_NUMBERS && step !== 0 && numbers.every(function (number, cellPos) {
       return Number.isInteger(number) && (cellPos === 0 || number - numbers[cellPos - 1] === step);
@@ -246,11 +257,12 @@
         Array.from(column.counts.keys()).every(function (value) { return value === 'Yes' || value === 'No'; })) {
       column.note = 'Tells which cells were predicted before';
     } else if (column.isNumber) {
-      if (isRowNumber(column.cells)) {
+      if (isRowNumber(column.cells, mark)) {
         column.note = 'Looks like a row number or name';
       } else {
         column.type = 'number';
         column.note = column.cells.some(function (cell) { return LEADING_ZERO_PATTERN.test(cell); }) ||
+          column.cells.every(function (cell) { return SPACED_CODE_PATTERN.test(cell); }) ||
           (valueCount <= FEW_NUMBERS && filledCount >= 5 * valueCount && /^\d+$/.test(column.cells[0]))
           ? 'If these numbers are codes, choose Category' : '';
       }
@@ -625,7 +637,9 @@
   function hasMarks(table, columnPositions) {
     return table.rows.some(function (row) {
       return columnPositions.some(function (columnPos) {
-        return /^[+-]?[\d.,]*[.,][\d.,]*(e[+-]?\d+)?$/i.test(row[columnPos]);
+        var cell = row[columnPos];
+        return /^[+-]?[\d.,]*[.,][\d.,]*(e[+-]?\d+)?$/i.test(cell) ||
+          MARKS.some(function (mark) { return cell.indexOf(mark) >= 0 && GROUPED_PATTERNS[mark].test(cell); });
       });
     });
   }

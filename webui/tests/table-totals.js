@@ -1,7 +1,7 @@
 /*
  * table-totals.js -- checks the Totals of a Table screen in a browser: the ways to read dates (webui.csvTable.dateReadingsOf),
  * the suggested columns, the question how dates are written, the reasons that keep "Make totals" off, count, sum and average by
- * category, day, month and year, cells that are no numbers, an Excel file, the saved CSV file, "Use in…" Forecast, reload,
+ * category, day, month and year, cells that are no numbers, thousands separators, an Excel file, the saved CSV file, "Use in…" Forecast, reload,
  * Results, Stop, 400 px, dark and many rows. Run:
  * node webui/tests/table-totals.js http://127.0.0.1:PORT/ [FOLDER]  (a server of its own with a throwaway --data-dir; FOLDER
  * gets screenshots)
@@ -131,15 +131,59 @@ const isoDay = (pos) => new Date(Date.UTC(2025, 0, 1 + pos)).toISOString().slice
     assert.deepStrictEqual([await chosenName('value'), await el('value').locator('option:disabled').allTextContents()], ['Amount', ['Date']]);
 
     // A decimal mark counts for the column it was chosen for: 3.5 of another column stays a number.
-    await choose(csvFile('marks.csv', ['City;Weight;Price', 'Rome;1,234;3.5', 'Rome;2,345;4.25']));
+    await choose(csvFile('marks.csv', ['City;Weight;Price;Size', 'Rome;1,234;3.5;1,5', 'Rome;2,345;4.25;2,5']));
     await el('value').selectOption({ label: 'Weight' });
+    assert.deepStrictEqual([await el('decimal').inputValue(), await shownText('decimal-note')],
+      [',', 'Numbers such as 1,234 are read as 1.234, not as 1234. If this is wrong, choose the other mark.']);
+    await run();
+    assert.deepStrictEqual(await tableRows(), [['Rome', '3,579', '2']]);
     await el('decimal').selectOption('.');
-    assert.strictEqual(await reason(), 'No row with a cell in "City" has a number in "Weight". Choose another column with the numbers or the other decimal mark.');
+    assert.strictEqual(await shownText('decimal-note'), 'Numbers such as 1,234 are read as 1234, not as 1.234. If this is wrong, choose the other mark.');
+    await run();
+    assert.deepStrictEqual(await tableRows(), [['Rome', '3579', '2']]);
+    await el('value').selectOption({ label: 'Size' });
+    await el('decimal').selectOption('.');
+    assert.strictEqual(await reason(), 'No row with a cell in "City" has a number in "Size". Choose another column with the numbers or the other decimal mark.');
     await el('decimal').selectOption(',');
     await el('value').selectOption({ label: 'Price' });
     assert.strictEqual(await el('decimal').inputValue(), '.');
     await run();
     assert.deepStrictEqual(await tableRows(), [['Rome', '7.75', '2']]);
+
+    // Thousands separators: the file shows its decimal mark, and the request has the cells of the user.
+    for (const [name, separator, amounts, mark, sum] of [
+      ['grouped', ',', ['"1,234.50"', '500.00', '"2,100.00"'], '.', '3834.50'],
+      ['german', ';', ['1.234,50', '500,00', '2.100,00'], ',', '3834,50'],
+      ['spaces', ';', ['1 234,50', '500,00', '2\u202f100,00'], ',', '3834,50'],
+      ['swiss', ',', ['1\'234.50', '500.00', '2\u2019100.00'], '.', '3834.50'],
+      ['millions', ';', ['"1,234,567"', '"1,234"', '5'], '.', '1235806']
+    ]) {
+      await choose(csvFile(name + '.csv', ['Shop' + separator + 'Amount'].concat(amounts.map((amount) => 'North' + separator + amount))));
+      await el('measure').selectOption('sum');
+      assert.deepStrictEqual([await chosenName('value'), await el('decimal').inputValue(), await shownText('decimal-note'),
+        await el('decimal-box').isVisible()], ['Amount', mark, '', true], name);
+      assert.deepStrictEqual((await run()).rows, amounts.map((amount) => ['North', amount.replace(/"/g, '')]));
+      assert.deepStrictEqual(await tableRows(), [['North', sum, '3']], name);
+      assert(!(await shownText('found')).includes('not a number'), name);
+    }
+
+    // What is a number with thousands separators, for both marks, and what the page says about codes.
+    const swapped = (text) => text.replace(/[.,]/g, (mark) => mark === '.' ? ',' : '.');
+    const numbersOf = (mark, cells) => page.evaluate(([shownMark, texts]) => texts.map((text) =>
+      window.webui.csvTable.isNumber(text, shownMark) ? window.webui.csvTable.numberOf(text, shownMark) : null), [mark, cells]);
+    const grouped = ['1,234', '-12,345,678', '+123 456.7', '1\u00a0234.5', '1\u2009234', '1\u2019234\u2019567.25'];
+    const wrong = ['1,23.5', '12,34,567', '1,234,56', '0,123.5', '1,234 567', '$1,234', '1,234 EUR', '(1,234)', '1,234%', '1,234.', '1,234e3'];
+    for (const [mark, textOf] of [['.', (text) => text], [',', swapped]]) {
+      assert.deepStrictEqual(await numbersOf(mark, grouped.map(textOf)), [1234, -12345678, 123456.7, 1234.5, 1234, 1234567.25]);
+      assert.deepStrictEqual(await numbersOf(mark, wrong.map(textOf)), wrong.map(() => null));
+    }
+    const describe = (cells) => page.evaluate((texts) => {
+      const column = window.webui.csvTable.describeColumn({ names: ['A'], rows: texts.map((text) => [text]) }, 0, '.', 20);
+      return [column.type, column.note];
+    }, cells);
+    assert.deepStrictEqual(await describe(['555 123', '555 777', '555 124']), ['number', 'If these numbers are codes, choose Category']);
+    assert.deepStrictEqual(await describe(['555 123', '555 777.5', '555 124']), ['number', '']);
+    assert.deepStrictEqual(await describe(['1,001', '1,002', '1,003']), ['ignore', 'Looks like a row number or name']);
 
     // Dates that can be read in two ways; the answer stays for another period, and goes with another file.
     const unclear = ['Date,Amount', '01/01/2025,1', '03/04/2025,2', '05/04/2025,4'];

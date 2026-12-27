@@ -3365,7 +3365,9 @@ result says how the predictions compare with one constant answer on rows the net
 
 `target` is the position of the column to predict, from 0. `name` (the file name, for the result) and `decimal` (`"."`,
 the default, or `","`) are optional. Every cell is a text; one that is empty without the spaces around it is missing.
-A number is an optional sign, digits with at most one decimal mark, and an optional exponent, up to 1e30; it has no
+A number is an optional sign, digits with at most one decimal mark, and an optional exponent, up to 1e30. Without an
+exponent it can have thousands separators, as in `1,234.50` or, with `","` as the decimal mark, `1.234,50`: the same one before
+every group of three digits, either the other mark, a space (also U+00A0, U+202F or U+2009), `'` or `’`. Results have no
 thousands separators. Upper and lower case are different, in names as in categories.
 
 Answer: `{"now_ms", "job"}`, a compute job of kind `column_prediction` titled "Predict · Stayed". A message about a

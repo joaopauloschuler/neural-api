@@ -1927,8 +1927,10 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
 - **Too many columns**: `takeFiles` of the typed table and of Forecast a Column, and `takeFillFiles`, refuse a file by its `columnCount` before `create`: above
   `max_columns` of the server (50 until it is read) in a typed table, above 1,000 in Forecast a Column. The file chosen before stays.
   A fill file also keeps an empty column at its end that the predictor needs as "Column 3".
-- `decimalOf(table, columnPositions, file)`: the mark for the whole file. An Excel file has its `decimalMark`, `isFixed`, and `renderDecimal` hides the choice. Columns, then cells, such as 3.5 or 1.234,5 decide;
+- `decimalOf(table, columnPositions, file)`: the mark for the whole file. An Excel file has its `decimalMark`, `isFixed`, and `renderDecimal` hides the choice. Columns, then cells, such as 3.5, 1.234,5 or 1,234,567 decide;
   1,234 alone decides nothing, and then a file with ";" between its fields has the comma. `decimalNote` is the sentence about it.
+- `isNumber(text, mark)` and `numberOf(text, mark)` read what the server reads as a [number](API.md#post-apipredict-column), also with
+  thousands separators. The cells go to the server as the user wrote them.
 - `describeColumn`: the suggested type and note of a column for one mark.
 - `datesOf(cells)`: null for cells that are not all dates in one format of `DATE_FORMATS`, and when they leave open which row is the
   newest; else their order and, with an equal step in time or months or one row per working day (Monday to Friday),
@@ -1940,7 +1942,8 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
   or the two different dates that `datesOf` needs. `keyAt(rowPos, by)` gives the day, month or year as written, whatever its time zone.
 - `readCsv`, `wireFileInput`, `fileNote`, `renderDecimal`, `amountText` and `addCell` are parts that the screens share.
 
-In the CSV file `csvField(cell, mark)` writes a cell that is a number without the apostrophe of `webui.csvFile.quotedText`.
+In the CSV file `csvField(cell, mark)` writes a cell that is a number without the apostrophe of `webui.csvFile.quotedText`. A number with
+thousands separators is a text in both files.
 `fileCell(cell, mark)` is such a cell for both files of a [kept table](#kept-tables). In the Excel file it is a number when it has at most 15 digits, no leading zero
 or "+", and an exponent only behind a decimal mark or with a minus. `fileCellMaker(rows)` is for a table whose mark nobody chose:
 `decimalOf` finds it, and when it is not certain, a cell with a mark such as `1,234` stays a text.

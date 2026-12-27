@@ -32658,8 +32658,21 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     csNumbers: array[0..13] of string = ('5', '-5', '+5', '.5', '5.', '-1.25e2',
       '1E-3', '1e30', '007', '0.30000000000000004', '-0', '5e+01', '12.0', '3');
     csNoNumbers: array[0..16] of string = ('', '-', '.', 'e5', '5e', '5e+', '1,5',
-      '1.2.3', '1 000', '0x1F', 'nan', 'inf', '$5', '1e31', '1e999', '1e9999',
+      '1.2.3', '1,000 ', '0x1F', 'nan', 'inf', '$5', '1e31', '1e999', '1e9999',
       '5 ');
+    // With the decimal mark "."; the test swaps "." and "," for the other mark.
+    csGroupedNumbers: array[0..11, 0..1] of string = (('1 000', '1000'),
+      ('1,234', '1234'), ('1,234.50', '1234.5'), ('-12,345,678', '-12345678'),
+      ('+123 456.7', '123456.7'), ('1''234.5', '1234.5'),
+      ('1’234’567.25', '1234567.25'), ('1'#$C2#$A0'234', '1234'),
+      ('1'#$E2#$80#$AF'234.5', '1234.5'), ('1'#$E2#$80#$89'234', '1234'),
+      ('1,000,000,000,000,000,000,000,000,000,000', '1e30'),
+      ('999,999.0', '999999'));
+    csWrongGroups: array[0..20] of string = ('1,23.5', '12,34,567', '1,234,56',
+      '0,123.5', '1,234 567', '$1,234', '1,234 EUR', '(1,234)', '1,234%',
+      '1234,567', '1,2345', '1,,234', ',234', '1,234,', '1,234.', '1,234.5e3',
+      '1,234e3', '1.234,567', '1  234', '1'#$C2'234',
+      '2,000,000,000,000,000,000,000,000,000,000');
   var
     Table: TWebUIPredictTable;
     Predictor, Reloaded: TWebUIColumnPredictor;
@@ -32668,8 +32681,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     TrainingRows, NewRows: TIntegerDynArray;
     Samples, ReloadedSamples: TWebUIEncodedSamples;
     Text, Problems: string;
-    Value: double;
-    RowPos: integer;
+    Value, Expected: double;
+    RowPos, TextPos: integer;
+
+    function WithSwappedMarks(const Grouped: string): string;
+    begin
+      Result := StringReplace(StringReplace(StringReplace(Grouped, '.', '#',
+        [rfReplaceAll]), ',', '.', [rfReplaceAll]), '#', ',', [rfReplaceAll]);
+    end;
+
   begin
     Problems := '';
     for Text in csNumbers do
@@ -32681,6 +32701,19 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     if not ParsePredictNumber('-1,5', ',', Value) or (Value <> -1.5) or
       ParsePredictNumber('1.5', ',', Value) then
       Problems := Problems + ' decimal comma';
+    for TextPos := 0 to High(csGroupedNumbers) do
+    begin
+      Text := csGroupedNumbers[TextPos, 0];
+      if not ParsePredictNumber(csGroupedNumbers[TextPos, 1], '.', Expected) or
+        not ParsePredictNumber(Text, '.', Value) or (Value <> Expected) or
+        not ParsePredictNumber(WithSwappedMarks(Text), ',', Value) or
+        (Value <> Expected) then
+        Problems := Problems + ' ' + Text;
+    end;
+    for Text in csWrongGroups do
+      if ParsePredictNumber(Text, '.', Value) or
+        ParsePredictNumber(WithSwappedMarks(Text), ',', Value) then
+        Problems := Problems + ' ' + Text;
     Check(Problems = '', 'predict-column: only numbers are read as numbers:' +
       Problems);
 
@@ -35768,6 +35801,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'é=10.0/1/1 b=2.3/3/3 d=2.3/1/1 B=2.0/1/1 c=-5.0/1/1 a=/1/0');
       CheckTotals('exponents are read', TotalsRequest('value', 'sum',
         '["x", "1e3"], ["x", "2.5E-1"]'), 'x=1000.25/2/2');
+      CheckTotals('thousands separators are read', TotalsRequest('value', 'sum',
+        '["x", "1,234.50"], ["x", "500.00"], ["x", "2,100.00"]'),
+        'x=3834.50/3/3');
+      CheckTotals('thousands separators beside a decimal comma', TotalsRequest(
+        'value', 'sum', '["x", "1.234,50"], ["x", "500,00"], ["x", "2.100,00"]',
+        ','), 'x=3834,50/3/3');
       CheckTotals('a large number hides no small one', TotalsRequest('value',
         'sum', '["x", "1e16"], ["x", "1"], ["x", "1"], ["x", "-1e16"]'),
         'x=2/4/4');

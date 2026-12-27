@@ -1,7 +1,7 @@
 /*
  * group-rows.js -- checks the Group Rows screen in a browser: a CSV file and a sheet of an Excel file with three clear groups, the
  * suggested types, the reasons that keep "Make groups" off, a run with its tries, the cards, names of groups also from two pages,
- * the rows of a group, the saved CSV file, Stop, reload, Results, an old address, texts with HTML, only the keyboard, 400 px, dark
+ * the rows of a group, thousands separators, the saved CSV file, Stop, reload, Results, an old address, texts with HTML, only the keyboard, 400 px, dark
  * and 20,000 rows. Run: node webui/tests/group-rows.js http://127.0.0.1:PORT/ [FOLDER]  (a server of its own with a throwaway
  * --data-dir; FOLDER gets screenshots)
  */
@@ -286,6 +286,17 @@ function customer(row) {
     assert.strictEqual(await cardPart(0, 'columns').locator('li').count(), 7);
     assert.strictEqual(await cardPart(0, 'show-all').textContent(), 'Show fewer columns');
     assert((await facts(0)).some((text) => /^Extra: .* · filled in \d+ of \d+ rows$/.test(text)));
+    // Numbers with thousands separators go to the server and into the saved file as the user wrote them.
+    const incomes = Array.from({ length: 20 }, (unused, row) => (row % 2 ? '52,' : '1,') + (100 + row * 37) + '.50');
+    await choose(csvFile('incomes.csv', ['Income,City'].concat(incomes.map((income, row) => '"' + income + '",' + (row % 3 ? 'Rome' : 'Oslo')))));
+    assert.deepStrictEqual([await types(), await el('decimal').inputValue()], [['number', 'category'], '.']);
+    await el('columns').locator('select').nth(1).selectOption('number');
+    assert.strictEqual(await shownText('submit-reason'), 'Row 1 of the column "City" is not a number: "Oslo". The decimal mark is ".". ' +
+      'Write numbers such as 1234.5 or 1,234.5, without units.');
+    await el('columns').locator('select').nth(1).selectOption('category');
+    const [incomeRequest] = await Promise.all([page.waitForRequest((sent) => sent.method() === 'POST' && sent.url().endsWith('/api/group-rows')), start()]);
+    assert.deepStrictEqual(incomeRequest.postDataJSON().rows.map((cells) => cells[0]), incomes);
+    assert.deepStrictEqual((await savedCsv()).lines.slice(1).map((line) => line.split('",')[0]), incomes.map((income) => '"' + income));
     await choose(csvFile('few.csv', ['Size'].concat(Array.from({ length: 20 }, (unused, row) => ['1', '1.0', '2'][row % 3]))));
     await start();
     assert.match(await shownText('found'), /^20 rows in 2 groups\. You asked for 3, but too few rows are different\. /);

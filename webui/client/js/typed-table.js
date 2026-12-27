@@ -87,7 +87,8 @@
   // The sentence about a cell of a number column that is no number.
   function numberProblem(table, rowPos, columnPos, mark) {
     return cellText(table, rowPos, columnPos) + ' is not a number: "' + excerpt(table.rows[rowPos][columnPos], 30) +
-      '". The decimal mark is "' + mark + '", and a number has no other separators or units.';
+      '". The decimal mark is "' + mark + '". Write numbers such as ' + (mark === ',' ? '1234,5 or 1.234,5' : '1234.5 or 1,234.5') +
+      ', without units.';
   }
 
   // The form whose elements have ids that start with prefix, on #screen-<prefix>: -file, -drop, -sheet, -header, -decimal,

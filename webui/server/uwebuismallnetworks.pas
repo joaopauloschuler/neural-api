@@ -155,8 +155,8 @@ type
     destructor Destroy; override;
   end;
 
-// Reads an optional sign, digits with at most one DecimalMark, and an optional
-// exponent; false for any other text and beyond +-1e30.
+// Reads an optional sign, digits with at most one DecimalMark, and either an
+// exponent or thousands separators (1,234.5); false for others and beyond +-1e30.
 function ParsePredictNumber(const Text: string; DecimalMark: char;
   out Value: double): boolean;
 // The digits after the decimal mark of a number text; its exponent moves it.
@@ -199,6 +199,9 @@ const
   csBatchSize = 32;
   csPatienceEpochs = 15;
   csMaxDecimals = 15;
+  // Also the no-break space, its narrow form, the thin space and U+2019.
+  csThousandsSeparators: array[0..7] of string = (',', '.', ' ', '''',
+    #$C2#$A0, #$E2#$80#$AF, #$E2#$80#$89, #$E2#$80#$99);
   csBodyTimeMs = 120 * 1000;
   csMaxBodies = 2;
   csNetworkCompanion = 'network';
@@ -246,11 +249,47 @@ var
     if Result then Inc(CharPos);
   end;
 
+  // The thousands separator at CharPos, or ''.
+  function SeparatorHere(): string;
+  begin
+    if (CharPos <= Length(Plain)) and
+      not (Plain[CharPos] in [DecimalMark, 'e', 'E']) then
+      for Result in csThousandsSeparators do
+        if Copy(Plain, CharPos, Length(Result)) = Result then exit;
+    Result := '';
+  end;
+
+  // Takes the thousands separators after CharPos out of Plain; false when the
+  // digits between them are not groups of three.
+  function RemoveSeparators(): boolean;
+  var
+    StartPos, FirstCount: integer;
+    Separator: string;
+  begin
+    StartPos := CharPos;
+    FirstCount := CountDigits();
+    Separator := SeparatorHere();
+    Result := Separator = '';
+    if not Result then
+    begin
+      if not (FirstCount in [1..3]) or (Plain[StartPos] = '0') then exit;
+      repeat
+        Delete(Plain, CharPos, Length(Separator));
+        if CountDigits() <> 3 then exit;
+      until SeparatorHere() <> Separator;
+      // Only a decimal mark with digits may follow, no exponent.
+      Result := (CharPos > Length(Plain)) or ((Plain[CharPos] = DecimalMark) and
+        (CharPos < Length(Plain)) and (Pos('e', LowerCase(Plain)) = 0));
+    end;
+    CharPos := StartPos;
+  end;
+
 begin
   Value := 0;
   Plain := Text;
   CharPos := 1;
   SkipOneOf(['+', '-']);
+  if not RemoveSeparators() then Exit(false);
   DigitCount := CountDigits();
   if SkipOneOf([DecimalMark]) then
   begin
