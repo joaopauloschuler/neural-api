@@ -30,7 +30,7 @@
   var optionsTable = null;    // the table whose names valueSelects have
   var isValueByUser = false;
   var isKindByUser = false;
-  var userMarks = {};         // the decimal mark that the user chose, by the columns with the numbers
+  var userMarks = {};         // the decimal mark that the user chose for a column, by its position
   var areLabelsOrdered = false;
   var chart = webui.tableChart.create(byId('chart-table-chart'));
 
@@ -136,7 +136,8 @@
     var positions = chosen.filter(function (columnPos) { return columnPos !== NO_COLUMN; });
     var table = { rows: file.table().rows.map(function (row) { return positions.map(function (columnPos) { return row[columnPos].trim(); }); }) };
     var decimal = csvTable.decimalOf(table, Array.from(positions.keys()), file.file());
-    var mark = userMarks[positions.join()] || decimal.mark;
+    // A choice for one column stays when another column joins it.
+    var mark = userMarks[positions.find(function (columnPos) { return userMarks[columnPos]; })] || decimal.mark;
     return {
       positions: positions, table: table, decimal: decimal, mark: mark,
       series: positions.map(function (columnPos, place) {
@@ -195,11 +196,11 @@
     }).join(' ');
   }
 
-  // An empty label is the number of the row in the file.
+  // An empty label is the number of the row in the file, as in leftOutText.
   function rowLabels() {
     var rowNumbers = file.table().rowNumbers;
     return hasLabels() ? trimmedCells(file.columnPos()).map(function (cell, rowPos) { return cell || 'Row ' + rowNumbers[rowPos]; })
-      : rowNumbers.map(function (unused, rowPos) { return String(rowPos + 1); });
+      : rowNumbers.map(String);
   }
 
   function render() {
@@ -225,7 +226,7 @@
       var title = titleInput.value.trim() || titleOf(numbers.series);
       byId('chart-table-left-out').textContent = leftOutText(numbers.series);
       chart.draw({ kind: kindSelect.value, title: title, labels: labels, areLabelsOrdered: areLabelsOrdered || !hasLabels(),
-        areRowNumbers: !hasLabels(), series: numbers.series, mark: numbers.mark, label: chartLabel(numbers.series, labels, title) });
+        firstRowNumber: hasLabels() ? 0 : file.table().rowNumbers[0], series: numbers.series, mark: numbers.mark, label: chartLabel(numbers.series, labels, title) });
     }
   }
 
@@ -236,7 +237,7 @@
     });
   });
   markSelect.addEventListener('change', function () {
-    userMarks[chosenValues().filter(function (columnPos) { return columnPos !== NO_COLUMN; }).join()] = markSelect.value;
+    chosenValues().forEach(function (columnPos) { userMarks[columnPos] = markSelect.value; });
     render();
   });
   kindSelect.addEventListener('change', function () {

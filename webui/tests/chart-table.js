@@ -162,6 +162,12 @@ const LONG_NAMES = ['Research, development and testing of new products', 'Sales 
     assert.strictEqual(await problem(), 'No cell of "Weight" is a number. Choose another column or the other decimal mark.');
     await el('decimal').selectOption(',');
     assert(await isDrawn());
+    // The mark that the user chose stays when a second column is added.
+    await choose(csvFile('unclear.csv', ['City,Weight,Size', 'Rome,"1,234","2,345"', 'Oslo,"2,500","3,456"']));
+    assert.strictEqual(await el('decimal').inputValue(), '.');
+    await el('decimal').selectOption(',');
+    await el('value-2').selectOption({ label: 'Size' });
+    assert.strictEqual(await el('decimal').inputValue(), ',');
     await choose(csvFile('words.csv', ['City,Country', 'Rome,Italy', 'Oslo,Norway']));
     assert.strictEqual(await problem(), 'No cell of "Country" is a number. Choose another column.');
 
@@ -237,7 +243,7 @@ const LONG_NAMES = ['Research, development and testing of new products', 'Sales 
     await page.waitForFunction(() => document.getElementById('chart-table-file-name').textContent === 'Pasted table');
     assert.deepStrictEqual([await texts('.table-chart-title'), await texts('.table-chart-value'), await el('column-box').isHidden(), await el('value-2-box').isHidden()],
       [['Size'], ['5', '8', '-2'], true, true]);
-    assert((await texts()).includes('3'), 'the rows have numbers');
+    assert.deepStrictEqual(await texts('text[text-anchor="middle"]:not([class])'), ['2', '3', '4'], 'the labels are the rows of the file');
     await lookAtKinds('column');
 
     // A file that cannot be read leaves the chart of the one before.

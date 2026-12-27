@@ -1743,9 +1743,9 @@ up to 200 columns.
 
 | Element | Shows |
 | --- | --- |
-| `#chart-table-column` | "Labels", at first the first column whose texts all differ, else dates, other texts or years. An empty label shows as "Row 4", its row in the file. Hidden for a file with one column, whose rows get numbers |
+| `#chart-table-column` | "Labels", at first the first column whose texts all differ, else dates, other texts or years. An empty label shows as "Row 4", its row in the file. Hidden for a file with one column, whose labels are the rows of the file |
 | `#chart-table-value-1` to `-4` | "Numbers", at first the first column of numbers, then "Second column of numbers" and so on, at first "None"; the third and fourth show when the one before is chosen. The place of a choice gives its colour, dashes and point shape, so a column keeps them when another one is taken away |
-| `#chart-table-decimal` | "Decimal mark", for all chosen columns together; a mark that the user chooses counts for these columns only |
+| `#chart-table-decimal` | "Decimal mark", for all chosen columns together; a mark that the user chooses stays when another column is added |
 | `#chart-table-kind` | "Bars", "Horizontal bars", "Line", "Points". At first a line for dates or more than 60 rows, else bars |
 | `#chart-table-title` | "Title (optional)"; without one the chart has the names of the columns, "Sales, Costs by Month", which are also the placeholder |
 | `#chart-table-problem` | In place of the chart: "Bars show up to 60 rows. This table has 340. Choose Line, or add up the rows with Totals of a Table.", "Line shows up to 2,000 rows. …", '"Sales" is chosen twice. Choose another column.', 'No cell of "City" is a number. Choose another column or the other decimal mark.' |

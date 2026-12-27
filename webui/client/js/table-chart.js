@@ -267,10 +267,12 @@
       }
       var labelStep = largest(labelWidths) + LABEL_GAP <= rowRoom ? 1
         : Math.max(Math.ceil((largest(labelWidths) + ROW_LABEL_GAP) / rowRoom), Math.ceil(rowCount / ORDERED_LABELS_MAX));
-      if (data.areRowNumbers) {
+      var firstLabelPos = 0;
+      if (data.firstRowNumber) {
         labelStep = lineChart.roundStep(labelStep);
+        firstLabelPos = (labelStep - data.firstRowNumber % labelStep) % labelStep;
       }
-      for (var labelPos = 0; labelPos < rowCount; labelPos += labelStep) {
+      for (var labelPos = firstLabelPos; labelPos < rowCount; labelPos += labelStep) {
         // The first and the last label stay inside the chart.
         var half = labelWidths[labelPos] / 2;
         append('text', { x: rounded(Math.max(EDGE + half, Math.min(width - EDGE - half, middleOf(labelPos)))), y: rounded(labelTop + 17),
@@ -355,7 +357,7 @@
   }
 
   // The chart in frame, an element of class table-chart. draw(data) shows data: {kind ('bars', 'horizontal', 'line' or 'points'),
-  // title, labels of the rows, areLabelsOrdered (dates or numbers, so some can be left out), areRowNumbers, series [{slot, its colour and
+  // title, labels of the rows, areLabelsOrdered (dates or numbers, so some can be left out), firstRowNumber when they are row numbers, series [{slot, its colour and
   // shape, 1 to 4, name, values (null: missing), texts, the numbers as written}], mark, label for a screen reader}. The pointer
   // and the arrow keys show the numbers of a row.
   function create(frame) {
