@@ -363,6 +363,10 @@ function ReadPNGSize(const FileName: string; out Width, Height: int64;
 // Checks a JPEG or BMP as for DecodeUploadedImage, without allocating pixels.
 function CheckJPEGOrBMPSize(Data: TMemoryStream; out Width, Height: int64):
   TWebUIImageFormat;
+// A stream with Bytes, for the caller to free.
+function MemoryStreamOf(const Bytes: string): TMemoryStream;
+// The size of the JPEG in Bytes, without decoding it; false for no usable one.
+function ReadJPEGSize(const Bytes: string; out Width, Height: int64): boolean;
 
 const
   // "name" of an upload source (display only), in characters.
@@ -1033,6 +1037,30 @@ begin
   if ReadLE32(Bytes, 10) <> PixelStart then RefuseFormat(csBMPKindText);
   RowBytes := ((Width * BitCount + 31) div 32) * 4;
   if PixelStart + RowBytes * Height > ByteCount then RefuseDamaged();
+end;
+
+function MemoryStreamOf(const Bytes: string): TMemoryStream;
+begin
+  Result := TMemoryStream.Create;
+  Result.Write(PChar(Bytes)^, Length(Bytes));
+end;
+
+function ReadJPEGSize(const Bytes: string; out Width, Height: int64): boolean;
+var
+  Data: TMemoryStream;
+begin
+  Width := 0;
+  Height := 0;
+  Data := MemoryStreamOf(Bytes);
+  try
+    try
+      Result := CheckJPEGOrBMPSize(Data, Width, Height) = wifJPEG;
+    except
+      on E: EWebUIUploadRefused do Result := false;
+    end;
+  finally
+    Data.Free;
+  end;
 end;
 
 function CheckJPEGOrBMPSize(Data: TMemoryStream; out Width, Height: int64):

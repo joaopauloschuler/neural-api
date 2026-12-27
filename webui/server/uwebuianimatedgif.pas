@@ -109,13 +109,6 @@ begin
   Result := Format('Picture %d could not be read. Leave it out.', [PicturePos + 1]);
 end;
 
-// A stream with Bytes, for the caller to free.
-function StreamOf(const Bytes: string): TMemoryStream;
-begin
-  Result := TMemoryStream.Create;
-  Result.Write(PChar(Bytes)^, Length(Bytes));
-end;
-
 { TWebUIAnimatedGIFJob }
 
 constructor TWebUIAnimatedGIFJob.Create(AStore: TWebUIOutputStore;
@@ -163,7 +156,7 @@ var
   Data: TMemoryStream;
   ImageFormat: TWebUIImageFormat;
 begin
-  Data := StreamOf(FRequest.Pictures[PicturePos]);
+  Data := MemoryStreamOf(FRequest.Pictures[PicturePos]);
   try
     try
       ReadDatasetPicture(Data, Picture, ImageFormat);
@@ -257,24 +250,6 @@ function PicturesProblem(Node: TJSONData; out Pictures: TStringArray): string;
 var
   PicturePos: integer;
   Width, Height, FirstWidth, FirstHeight: int64;
-
-  // The size of picture PicturePos; false when it is no usable JPEG.
-  function ReadSize(): boolean;
-  var
-    Data: TMemoryStream;
-  begin
-    Data := StreamOf(Pictures[PicturePos]);
-    try
-      try
-        Result := CheckJPEGOrBMPSize(Data, Width, Height) = wifJPEG;
-      except
-        on E: EWebUIUploadRefused do Result := false;
-      end;
-    finally
-      Data.Free;
-    end;
-  end;
-
 begin
   Pictures := nil;
   if not (Node is TJSONArray) or (Node.Count < csWebUIAnimatedGIFMinPictures) or
@@ -282,8 +257,6 @@ begin
     Exit(Format('Choose %d to %d pictures.', [csWebUIAnimatedGIFMinPictures,
       csWebUIAnimatedGIFMaxPictures]));
   SetLength(Pictures, Node.Count);
-  Width := 0;
-  Height := 0;
   FirstWidth := 0;
   FirstHeight := 0;
   for PicturePos := 0 to High(Pictures) do
@@ -293,7 +266,8 @@ begin
     if Length(Pictures[PicturePos]) > csWebUIAnimatedGIFMaxPictureBytes then
       Exit(Format('Picture %d is larger than %d KB. Choose a smaller width.',
         [PicturePos + 1, csWebUIAnimatedGIFMaxPictureBytes div 1024]));
-    if not ReadSize() then Exit(UnreadablePictureText(PicturePos));
+    if not ReadJPEGSize(Pictures[PicturePos], Width, Height) then
+      Exit(UnreadablePictureText(PicturePos));
     if (Width > csWebUIAnimatedGIFMaxWidth) or (Height > csWebUIAnimatedGIFMaxSide) then
       Exit(Format('Picture %d is %d × %d pixels. A picture can be up to %d' +
         ' pixels wide and %d pixels high.', [PicturePos + 1, Width, Height,

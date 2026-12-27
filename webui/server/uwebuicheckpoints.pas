@@ -48,13 +48,13 @@ uses
 
 const
   // Also the task folders of the catalogue folder, read in this order.
-  csWebUITaskNames: array[0..14] of string = ('chat', 'speech', 'music', 'image',
+  csWebUITaskNames: array[0..15] of string = ('chat', 'speech', 'music', 'image',
     'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'detect', 'erase',
-    'translate', 'search', 'describe', 'classify');
+    'translate', 'search', 'photo-search', 'describe', 'classify');
   // Per task: true when the catalogue may have no entry of it.
   csWebUITaskIsOptional: array[0..High(csWebUITaskNames)] of boolean = (false,
     false, false, false, true, true, true, true, true, true, true, true, true,
-    true, true);
+    true, true, true);
   // The task of the Describe Pictures feature (uwebuidescribe), also the kind of
   // its outputs and jobs, and its catalogue "family".
   csWebUIDescribeTask = 'describe';
@@ -62,6 +62,9 @@ const
   // The task and catalogue "family" of Search by Meaning (uwebuisearchtexts).
   csWebUISearchTask = 'search';
   csWebUIBertEmbeddingFamily = 'bert-embedding';
+  // The task and catalogue "family" of the photo search (uwebuifindphotos).
+  csWebUIPhotoSearchTask = 'photo-search';
+  csWebUIClipFamily = 'clip';
   // The task and catalogue "family" of the Translate feature (uwebuitranslate).
   csWebUITranslateTask = 'translate';
   csWebUIMarianFamily = 'marian';
@@ -1094,7 +1097,7 @@ const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, csTrainedSourceField,
   // or '' for Hub sources.
-  csWebUITaskFamilies: array[0..19, 0..2] of string = (
+  csWebUITaskFamilies: array[0..20, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
@@ -1110,6 +1113,7 @@ const
     ('erase', csWebUILaMaFamily, ''),
     (csWebUITranslateTask, csWebUIMarianFamily, ''),
     (csWebUISearchTask, csWebUIBertEmbeddingFamily, ''),
+    (csWebUIPhotoSearchTask, csWebUIClipFamily, ''),
     (csWebUIDescribeTask, csWebUIBlipFamily, ''),
     (csWebUIClassifyTask, csWebUIImageClassifierFamily, csTrainedSourceField));
 
@@ -1271,7 +1275,7 @@ end;
 function IsWebUIWordsEntry(Entry: TWebUICheckpointEntry): boolean;
 begin
   Result := (Entry <> nil) and ((Entry.Family = csWebUICLIPSegFamily) or
-    (Entry.Family = csWebUIOwlViTFamily));
+    (Entry.Family = csWebUIOwlViTFamily) or (Entry.Family = csWebUIClipFamily));
 end;
 
 function ImageConfigFacts(Entry: TWebUICheckpointEntry): TWebUIImageConfigFacts;

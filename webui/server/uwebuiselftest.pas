@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuimovingphoto, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuistacktables, uwebuilabeltexts, uwebuisimilarphotos, uwebuianimatedgif, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuitabletotals, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuistacktables, uwebuilabeltexts, uwebuisimilarphotos, uwebuianimatedgif, uwebuisearchtexts, uwebuifindphotos, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPReadGif, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -36885,6 +36885,24 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // The weights of every tensor become NaN.
+  procedure SpoilWeights(const FileName: string);
+  var
+    Stream: TFileStream;
+    HeaderBytes: int64;
+    Bytes: string;
+  begin
+    Stream := TFileStream.Create(FileName, fmOpenReadWrite);
+    try
+      Stream.ReadBuffer(HeaderBytes, SizeOf(HeaderBytes));
+      Stream.Position := SizeOf(HeaderBytes) + HeaderBytes;
+      Bytes := StringOfChar(#255, Stream.Size - Stream.Position);
+      Stream.WriteBuffer(Bytes[1], Length(Bytes));
+    finally
+      Stream.Free;
+    end;
+  end;
+
   // Search by Meaning with a tiny BERT of 16 positions: the vectors, the
   // passages, then the routes.
   procedure SearchTextsChecks(const ClientDir: string);
@@ -36980,24 +36998,6 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := 0;
       for ValuePos := 0 to High(First) do
         Result := Result + First[ValuePos] * Second[ValuePos];
-    end;
-
-    // The weights of every tensor become NaN.
-    procedure SpoilWeights(const FileName: string);
-    var
-      Stream: TFileStream;
-      HeaderBytes: int64;
-      Bytes: string;
-    begin
-      Stream := TFileStream.Create(FileName, fmOpenReadWrite);
-      try
-        Stream.ReadBuffer(HeaderBytes, SizeOf(HeaderBytes));
-        Stream.Position := SizeOf(HeaderBytes) + HeaderBytes;
-        Bytes := StringOfChar(#255, Stream.Size - Stream.Position);
-        Stream.WriteBuffer(Bytes[1], Length(Bytes));
-      finally
-        Stream.Free;
-      end;
     end;
 
     procedure EmbedderChecks();
@@ -37682,6 +37682,360 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     finally
       Server.Free;
       Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // The photo search with a tiny CLIP of 16 x 16 pixels and 12 tokens that knows
+  // the letters a to n.
+  procedure FindPhotosChecks(const ClientDir: string);
+  const
+    csKind = csWebUIFindPhotosKind;
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csStartToken = 31;
+    csEndToken = 32;
+    csPhotoEntry = ', {"id": "%0:s", "name": "%1:s", "task": "photo-search",' +
+      ' "family": "clip", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "preprocessor_config.json",' +
+      ' "vocab.json", "merges.txt", "model.safetensors"]}]}';
+    csColourCount = 5;
+    // Changes of a good request, the code and a part of the sentence.
+    csRefusals: array[0..15, 0..3] of string = (
+      ('"words"', '"top": 1, "words"', '400 unknown_field', '"top" is not a field'),
+      ('" a b "', '" "', '400 words_missing', 'Type what to find.'),
+      ('" a b "', '5', '400 words_invalid', 'must be a text'),
+      ('"name": "Rome\n2026"', '"name": 5', '400 name_invalid', 'name of the folder'),
+      ('"words"', '"model": "fake-c", "words"', '400 wrong_model', ''),
+      ('"words"', '"model": "nope", "words"', '404 unknown_model', ''),
+      ('"words"', '"model": "missing-clip", "words"', '409 model_not_downloaded', ''),
+      ('"0.jpg"', '""', '400 pictures_invalid', 'Picture 1 needs a "name"'),
+      ('"0.jpg", "width"', '"0.jpg", "side"', '400 pictures_invalid',
+        'Picture 1 has the field "side"'),
+      ('"width": 400', '"width": 0', '400 pictures_invalid',
+        'Picture 1 needs a "width"'),
+      ('"width": 400', '"width": 1e999', '400 pictures_invalid', 'too large'),
+      ('"bytes": 900', '"bytes": -1', '400 pictures_invalid',
+        'Picture 1 needs "bytes"'),
+      ('"jpeg": "', '"jpeg": "*', '400 pictures_invalid',
+        'Picture 1 needs a "jpeg": its middle square as a JPEG of 224 x 224'),
+      ('"jpeg": "', '"grey": "', '400 pictures_invalid',
+        'Picture 1 has the field "grey"'),
+      ('"pictures"', '"photos"', '400 unknown_field', '"photos" is not a field'),
+      ('"pictures": [', '"pictures": [7, ', '400 pictures_invalid',
+        'Picture 1 must be an object'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    FixturesDir, TempRoot, OldCacheDir, Body, Good, Stopped, Phases, Files,
+      Answer: string;
+    Squares: array[0..csColourCount - 1] of string;   // JPEG files
+    Expected: array[0..csColourCount - 1] of double;  // scores for "a b"
+    Item, Table, Hit: TJSONObject;
+    JobId, JobCount, RefusalPos, PhotoPos, HitPos, PollCount: integer;
+    IsRight: boolean;
+
+    procedure PlaceModel(const Repo, WeightsFixture: string; CropSide: integer);
+    var
+      Folder, Vocabulary: string;
+      Letter: char;
+    begin
+      Folder := ExtractFilePath(HubLocalPath(Repo, csWebUIClipConfigFile,
+        csRevision));
+      ForceDirectories(Folder);
+      CopyFixture(FixturesDir + 'tiny_clip_config.json', Folder +
+        csWebUIClipConfigFile);
+      CopyFixture(FixturesDir + WeightsFixture, Folder +
+        csWebUIClipWeightsFiles[0]);
+      Vocabulary := '';
+      for Letter := 'a' to 'n' do
+        Vocabulary := Vocabulary + Format('"%s": %d, "%0:s</w>": %2:d, ',
+          [Letter, Ord(Letter) - Ord('a'), Ord(Letter) - Ord('a') + 14]);
+      WriteTextFile(Folder + csWebUIClipVocabularyFile, '{' + Vocabulary +
+        Format('"<|startoftext|>": %d, "<|endoftext|>": %d}', [csStartToken,
+        csEndToken]));
+      WriteTextFile(Folder + csWebUIClipMergesFile, '#version: 0.2');
+      WriteTextFile(Folder + csWebUIClipProcessorFile, Format(
+        '{"image_processor_type": "CLIPImageProcessor", "do_resize": true,' +
+        ' "size": {"shortest_edge": %d}, "do_center_crop": true, "crop_size":' +
+        ' {"height": %0:d, "width": %0:d}, "do_normalize": true}', [CropSide]));
+    end;
+
+    // The library's own cosines of "a b" and each square.
+    procedure ComputeExpected();
+    var
+      Folder: string;
+      Config: TClipConfig;
+      Processor: TClipImageProcessorConfig;
+      TextNet, VisionNet: TNNet;
+      Picture, Pixels, WordsEmbedding, PictureEmbedding: TNNetVolume;
+      Data: TMemoryStream;
+      ImageFormat: TWebUIImageFormat;
+      SquarePos: integer;
+    begin
+      Folder := ExtractFilePath(HubLocalPath('test/pico-clip',
+        csWebUIClipConfigFile, csRevision));
+      Processor := ReadClipImageProcessorConfig(Folder + csWebUIClipProcessorFile);
+      BuildClipFromSafeTensors(Folder + csWebUIClipWeightsFiles[0], TextNet,
+        VisionNet, Config);
+      Picture := TNNetVolume.Create;
+      Pixels := TNNetVolume.Create;
+      WordsEmbedding := TNNetVolume.Create;
+      PictureEmbedding := TNNetVolume.Create;
+      try
+        ClipEncodeText(TextNet, Config, [14, 15], csStartToken, csEndToken,
+          WordsEmbedding);
+        for SquarePos := 0 to csColourCount - 1 do
+        begin
+          Data := MemoryStreamOf(Squares[SquarePos]);
+          try
+            ReadDatasetPicture(Data, Picture, ImageFormat);
+          finally
+            Data.Free;
+          end;
+          ClipPreprocessImage(Picture, Pixels, Processor);
+          VisionNet.Compute(Pixels);
+          ClipExtractEmbedding(VisionNet.GetLastLayer().Output, 0,
+            PictureEmbedding);
+          Expected[SquarePos] := ClipSimilarity(WordsEmbedding, PictureEmbedding);
+        end;
+      finally
+        PictureEmbedding.Free;
+        WordsEmbedding.Free;
+        Pixels.Free;
+        Picture.Free;
+        VisionNet.Free;
+        TextNet.Free;
+      end;
+    end;
+
+    function Picture(const Name, Square: string): string;
+    begin
+      Result := Format('{"name": "%s", "width": 400, "height": 300, "bytes":' +
+        ' 900, "jpeg": "%s"}', [Name, EncodeStringBase64(Square)]);
+    end;
+
+    function RequestOf(const Pictures: string): string;
+    begin
+      Result := '{"words": " a b ", "name": "Rome\n2026", "pictures": [' +
+        Pictures + ']}';
+    end;
+
+    procedure CheckRefusal(const Request, ExpectedCode, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUIFindPhotosPath, Request);
+      ErrorText := Server.Call('POST', csWebUIFindPhotosPath, Request);
+      Check((Refused = ExpectedCode) and ((Sentence = '') or
+        (Pos(StringToJSONString(Sentence), ErrorText) > 0)),
+        'find-photos: refused with ' + ExpectedCode + ', "' + Sentence + '": ' +
+        Refused + ' ' + Copy(ErrorText, 1, 300));
+    end;
+
+    // Runs Request; Table is the saved file, owned by the caller.
+    function RunFind(const Request: string): boolean;
+    begin
+      FreeAndNil(Table);
+      Result := Server.RunJob(csWebUIFindPhotosPath, Request, 'done', JobId, Item,
+        Phases);
+      if not Result then exit;
+      Body := Server.Call('GET', Item.Get('url', ''), '');
+      Table := GetJSON(Body) as TJSONObject;
+    end;
+
+    // Runs Request and tells whether it computed EncodedCount vectors.
+    procedure CheckEncoded(const Request, Name: string; EncodedCount: integer);
+    begin
+      IsRight := RunFind(Request) and (Item.Objects['info'].Get('encoded_count',
+        0) = EncodedCount);
+      Check(IsRight, Format('find-photos: %s computes %d vectors: %s', [Name,
+        EncodedCount, Phases]));
+    end;
+
+    procedure CheckFailure(const Request, Sentence, Name: string);
+    begin
+      IsRight := Server.RunJob(csWebUIFindPhotosPath, Request, 'failed', JobId,
+        Item, Phases);
+      Check(IsRight and (Pos(Sentence, Phases) > 0) and
+        (OutputFileNames(Server.Store, csKind) = Files), 'find-photos: ' + Name +
+        ': ' + Phases);
+    end;
+
+    function WithModel(const Id: string): string;
+    begin
+      Result := StringReplace(Good, '"words"', '"model": "' + Id + '", "words"',
+        []);
+    end;
+
+  begin
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-find-photos-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir();
+    UseTestCacheDir(TempRoot);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    Table := nil;
+    try
+      PlaceModel('test/pico-clip', 'tiny_clip.safetensors', 16);
+      PlaceModel('test/other-clip', 'tiny_clip.safetensors', 16);
+      PlaceModel('test/crop-clip', 'tiny_clip.safetensors', 8);
+      PlaceModel('test/wrong-clip', 'tiny_blip.safetensors', 16);
+      PlaceModel('test/nan-clip', 'tiny_clip.safetensors', 16);
+      SpoilWeights(HubLocalPath('test/nan-clip', csWebUIClipWeightsFiles[0],
+        csRevision));
+      Catalogue.LoadFromJSONText(TestCatalogueText(
+        Format(csPhotoEntry, ['pico-clip', 'Pico Clip', 'true']) +
+        Format(csPhotoEntry, ['other-clip', 'Other Clip', 'false']) +
+        Format(csPhotoEntry, ['crop-clip', 'Crop Clip', 'false']) +
+        Format(csPhotoEntry, ['wrong-clip', 'Wrong Clip', 'false']) +
+        Format(csPhotoEntry, ['nan-clip', 'NaN Clip', 'false']) +
+        Format(csPhotoEntry, ['missing-clip', 'Missing Clip', 'false']), '', ''),
+        'find-photos-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIFindPhotosFeature.Create(Catalogue,
+        Server.Store));
+      Server.Start(csKind);
+      Body := Server.Call('GET', csWebUIFindPhotosPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_pictures" : 1,' +
+        ' "max_pictures" : 500, "side" : 224, "max_jpeg_bytes" : 40960,' +
+        ' "max_name_chars" : 300, "max_words_chars" : 200, "max_hits" : 50,' +
+        ' "max_body_bytes" : 33554432 }', Body) > 0),
+        'find-photos: GET gives the limits: ' + Body);
+      Squares[0] := ColourJpeg(224, 224, FPColor($FFFF, 0, 0));
+      Squares[1] := ColourJpeg(224, 224, FPColor(0, $FFFF, 0));
+      Squares[2] := ColourJpeg(224, 224, FPColor(0, 0, $FFFF));
+      Squares[3] := ColourJpeg(224, 224, FPColor($FFFF, $FFFF, $FFFF));
+      Squares[4] := ColourJpeg(224, 224, FPColor(0, 0, 0));
+      Good := '';
+      for PhotoPos := 0 to csColourCount - 1 do
+        Good := Good + IfThen(PhotoPos > 0, ', ', '') + Picture(
+          IntToStr(PhotoPos) + '.jpg', Squares[PhotoPos]);
+      Good := RequestOf(Good);
+      // The refusals.
+      JobCount := Server.JobSystem.Jobs.Count();
+      for RefusalPos := 0 to High(csRefusals) do
+        CheckRefusal(StringReplace(Good, csRefusals[RefusalPos, 0],
+          csRefusals[RefusalPos, 1], []), csRefusals[RefusalPos, 2],
+          csRefusals[RefusalPos, 3]);
+      CheckRefusal(StringReplace(Good, 'a b', StringOfChar('a', 201), []),
+        '400 words_invalid', '201 characters; the limit is 200');
+      CheckRefusal(RequestOf(''), '400 pictures_invalid', 'Find Photos by Words' +
+        ' needs 1 to 500 photos; this request has 0.');
+      CheckRefusal(RequestOf('1' + DupeString(',1', 500)), '400 pictures_invalid',
+        'this request has 501.');
+      CheckRefusal(RequestOf(Picture('a.jpg', ColourJpeg(224, 223,
+        FPColor(0, 0, 0)))), '400 pictures_invalid', '224 x 224');
+      // A comment segment after the start marker makes the file larger.
+      Body := Squares[0];
+      Insert(#$FF#$FE#$A0#$00 + StringOfChar('x', 40958), Body, 3);
+      CheckRefusal(RequestOf(Picture('a.jpg', Body)), '400 pictures_invalid',
+        'Picture 1 has a "jpeg" above 40 KB.');
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'find-photos: a refused request makes no job');
+
+      // The order and the scores of the library's own calls.
+      ComputeExpected();
+      IsRight := RunFind(Good) and (Table.Arrays['hits'].Count = csColourCount);
+      Answer := '';
+      if IsRight then
+        for HitPos := 0 to csColourCount - 1 do
+        begin
+          Hit := Table.Arrays['hits'].Objects[HitPos];
+          PhotoPos := Hit.Get('picture', 0);
+          Answer := Answer + Format('%d %.4f %.4f ', [PhotoPos,
+            Hit.Get('score', 0.0), Expected[PhotoPos]]);
+          IsRight := IsRight and (Abs(Hit.Get('score', 0.0) - Expected[PhotoPos]) <
+            2e-4) and (Hit.Get('name', '') = IntToStr(PhotoPos) + '.jpg') and
+            (Hit.Get('thumbnail', '') = EncodeStringBase64(Squares[PhotoPos])) and
+            ((HitPos = 0) or (Hit.Get('score', 0.0) <=
+            Table.Arrays['hits'].Objects[HitPos - 1].Get('score', 0.0)));
+        end;
+      Check(IsRight and (MaxValue(Expected) - MinValue(Expected) > 0.01),
+        'find-photos: the scores of the library, the best first: ' + Answer +
+        Phases);
+      if not IsRight then exit;
+      Check((Pos('{ "version" : 1, "name" : "Rome 2026", "words" : "a b",' +
+        ' "picture_count" : 5, "hits" : [{ "picture" : ', Body) = 1) and
+        (Pos('"width" : 400, "height" : 300, "bytes" : 900, "thumbnail" : "',
+        Body) > 0) and (Item.Objects['settings'].AsJSON = '{ "words" : "a b",' +
+        ' "source" : { "kind" : "upload", "name" : "Rome 2026" } }') and
+        (Pos('{ "picture_count" : 5, "hit_count" : 5, "encoded_count" : 6,' +
+        ' "preview" : "a b", "elapsed_seconds" : ',
+        Item.Objects['info'].AsJSON) = 1) and
+        (Item.Objects['checkpoint'].Get('id', '') = 'pico-clip') and
+        (Pos('Find photos · a b', Phases) > 0),
+        'find-photos: the saved table, the settings and the info: ' +
+        Copy(Body, 1, 200) + Item.AsJSON + Phases);
+      // The vectors that a loaded model keeps.
+      CheckEncoded(StringReplace(Good, 'a b', 'c d', []),
+        'other words for the same photos', 1);
+      CheckEncoded(StringReplace(Good, '"0.jpg"', '"renamed.jpg"', []),
+        'another name', 1);
+      Check(IsRight and (Pos('"renamed.jpg"', Body) > 0),
+        'find-photos: the result has the new name');
+      CheckEncoded(RequestOf(Picture('0.jpg', Squares[1]) + ', ' + Picture('1.jpg',
+        Squares[0])), 'a list in another order', 3);
+      CheckEncoded(Good, 'the first list again', 6);
+      CheckEncoded(WithModel('other-clip'), 'another model', 6);
+      CheckEncoded(Good, 'the first model after another one', 6);
+      // Of 60 photos the best 50 are saved.
+      Body := '';
+      for PhotoPos := 1 to 60 do
+        Body := Body + IfThen(PhotoPos > 1, ', ', '') + Picture(IntToStr(PhotoPos),
+          Squares[PhotoPos mod csColourCount]);
+      IsRight := RunFind(RequestOf(Body)) and (Table.Arrays['hits'].Count = 50) and
+        (Item.Objects['info'].Get('picture_count', 0) = 60);
+      Check(IsRight, 'find-photos: the best 50 photos are saved: ' + Phases);
+
+      Files := OutputFileNames(Server.Store, csKind);
+      CheckFailure(StringReplace(Good, 'a b', 'a b c d e f g h i j k', []),
+        'Too many words for this model. Use fewer.', 'more tokens than the model' +
+        ' takes');
+      // Without its Huffman tables a picture passes the size check only.
+      CheckFailure(RequestOf(Picture('good.jpg', Squares[0]) + ', ' +
+        Picture('bad.jpg', StringReplace(Squares[1], #$FF#$C4, #$FF#$FE,
+        [rfReplaceAll]))), 'The photo "bad.jpg" could not be read. Leave it out.',
+        'a photo that fails in the job is named');
+      CheckFailure(WithModel('crop-clip'), 'Crop Clip', 'a processor of another' +
+        ' size fails the load');
+      CheckFailure(WithModel('wrong-clip'), 'Wrong Clip', 'the file of another' +
+        ' model fails the load');
+      CheckFailure(WithModel('nan-clip'), 'The photos could not be searched (',
+        'a model without numbers');
+      Check(FilesIn(Server.Store.KindDir(csKind), '.tmp') = '',
+        'find-photos: no temporary file stays');
+      // Stop and the limit of one job.
+      IsRight := RunFind(Good);
+      Files := OutputFileNames(Server.Store, csKind);
+      Server.Handler.Options.TestStepDelayMs := 200;
+      Stopped := RequestOf(Picture('new.jpg', Squares[4]) + DupeString(', ' +
+        Picture('x.jpg', Squares[3]), 19));
+      JobId := Server.Submit(csWebUIFindPhotosPath, Stopped);
+      for PollCount := 1 to 400 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Photo 3 of 20', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check(Pos('Photo 3 of 20', Answer) > 0,
+        'find-photos: the job reports its photos: ' + Answer);
+      CheckRefusal(Good, '429 find_photos_jobs_busy', 'Other photos');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'find-photos: Stop leaves no file: ' + Answer);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      CheckEncoded(Good, 'the list before the stopped one', 1);
+      CheckEncoded(Stopped, 'the stopped list', 21);
+    finally
+      Table.Free;
+      Server.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
       RemoveFolderTree(TempRoot);
     end;
   end;
@@ -38476,6 +38830,7 @@ begin
     if IsAsked('similar-photos') then SimilarPhotoFinderChecks();
     if (ClientDir <> '') and IsAsked('similar-photos') then SimilarPhotosChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('search-texts') then SearchTextsChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('find-photos') then FindPhotosChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('animated-gif') then AnimatedGIFChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('table-totals') then TableTotalsChecks(ClientDir);
     if IsAsked('stack-tables') then StackedCellChecks();

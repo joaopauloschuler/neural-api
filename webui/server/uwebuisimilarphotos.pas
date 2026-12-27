@@ -130,6 +130,16 @@ const
 // The positions of the photos, the best one to keep first: most pixels, then
 // most file bytes, then the order of the request.
 function KeepOrderOf(const Photos: TWebUISimilarPhotoArray): TIntegerDynArray;
+// Checks the fields of a request about photos, its "name" and the count of its
+// "pictures"; false with the refusal. HasMathError: HasPendingMathError was true.
+function CheckPhotosRequest(RequestObject: TJSONObject;
+  const Fields: array of string; HasMathError: boolean; const ToolName: string;
+  MinPhotos, MaxPhotos: integer; out SourceName: string; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+// Reads the facts of the original from an item of "pictures"; '' or what is
+// wrong with the item, as the end of a sentence that starts with its position.
+function PhotoFactsProblem(Node: TJSONData; const Fields: array of string;
+  out Name: string; out Width, Height: integer; out FileBytes: int64): string;
 
 implementation
 
@@ -442,13 +452,12 @@ end;
 
 { The request }
 
-// Reads one item of "pictures"; '' or what is wrong with it, as the end of a
-// sentence that starts with its position.
-function PhotoProblem(Node: TJSONData; out Photo: TWebUISimilarPhoto): string;
+function PhotoFactsProblem(Node: TJSONData; const Fields: array of string;
+  out Name: string; out Width, Height: integer; out FileBytes: int64): string;
 var
   Item: TJSONObject;
-  NameNode, ThumbnailNode: TJSONData;
-  UnknownField, ThumbnailBytes: string;
+  NameNode: TJSONData;
+  UnknownField: string;
 
   function IsSide(const Field: string; out Side: integer): boolean;
   begin
@@ -459,26 +468,43 @@ var
   end;
 
 begin
-  Photo := Default(TWebUISimilarPhoto);
+  Name := '';
+  Width := 0;
+  Height := 0;
+  FileBytes := 0;
   if not (Node is TJSONObject) then Exit('must be an object.');
   Item := TJSONObject(Node);
-  UnknownField := FirstUnknownField(Item, csPictureFields);
+  UnknownField := FirstUnknownField(Item, Fields);
   if UnknownField <> '' then
     Exit(Format('has the field "%s", which is not one of a picture. Leave it' +
       ' out.', [UnknownField]));
   NameNode := FindRequestValue(Item, 'name');
-  if NameNode is TJSONString then Photo.Name := NameNode.AsString;
-  if (Photo.Name = '') or (CodePointCount(Photo.Name) >
-    csWebUISimilarPhotosMaxNameChars) then
+  if NameNode is TJSONString then Name := NameNode.AsString;
+  if (Name = '') or (CodePointCount(Name) > csWebUISimilarPhotosMaxNameChars) then
     Exit(Format('needs a "name", a text of 1 to %d characters.',
       [csWebUISimilarPhotosMaxNameChars]));
-  if not IsSide('width', Photo.Width) or not IsSide('height', Photo.Height) then
+  if not IsSide('width', Width) or not IsSide('height', Height) then
     Exit(Format('needs a "width" and a "height", whole numbers from 1 to %s.',
       [CountText(csMaxPhotoSide)]));
   if not IsWebUINumberIn(FindRequestValue(Item, 'bytes'), 0, csMaxPhotoBytes,
     true) then
     Exit('needs "bytes", the size of its file.');
-  Photo.FileBytes := FindRequestValue(Item, 'bytes').AsInt64;
+  FileBytes := FindRequestValue(Item, 'bytes').AsInt64;
+  Result := '';
+end;
+
+// Reads one item of "pictures"; '' or what is wrong, as PhotoFactsProblem.
+function PhotoProblem(Node: TJSONData; out Photo: TWebUISimilarPhoto): string;
+var
+  Item: TJSONObject;
+  ThumbnailNode: TJSONData;
+  ThumbnailBytes: string;
+begin
+  Photo := Default(TWebUISimilarPhoto);
+  Result := PhotoFactsProblem(Node, csPictureFields, Photo.Name, Photo.Width,
+    Photo.Height, Photo.FileBytes);
+  if Result <> '' then exit;
+  Item := TJSONObject(Node);
   if not DecodeBase64Node(FindRequestValue(Item, 'grey'), Photo.Grey) or
     (Length(Photo.Grey) <> csGreyBytes) then
     Exit(Format('needs a "grey" copy: %d x %0:d pixels of one byte each, in' +
@@ -494,8 +520,46 @@ begin
   Result := '';
 end;
 
-// Reads the request; false with the refusal. HasMathError: HasPendingMathError
-// was true, so a number of the request is too large to read.
+function CheckPhotosRequest(RequestObject: TJSONObject;
+  const Fields: array of string; HasMathError: boolean; const ToolName: string;
+  MinPhotos, MaxPhotos: integer; out SourceName: string; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Node: TJSONData;
+  UnknownField: string;
+
+  function Refuse(const Code, Text: string): boolean;
+  begin
+    Result := WebUIRefuse(400, Code, Text, Status, ErrorCode, ErrorText);
+  end;
+
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  SourceName := '';
+  UnknownField := FirstUnknownField(RequestObject, Fields);
+  if UnknownField <> '' then
+    Exit(Refuse('unknown_field', Format('"%s" is not a field of this request.' +
+      ' Leave it out.', [UnknownField])));
+  Node := FindRequestValue(RequestObject, 'name');
+  if (Node <> nil) and not (Node is TJSONString) then
+    Exit(Refuse('name_invalid', '"name" must be the name of the folder.'));
+  if Node <> nil then
+    SourceName := WebUIOneLineStart(Node.AsString, csWebUISavedTablePreviewBytes);
+  Node := FindRequestValue(RequestObject, 'pictures');
+  if not (Node is TJSONArray) then
+    Exit(Refuse('pictures_invalid', '"pictures" must be a list of pictures.'));
+  if (Node.Count < MinPhotos) or (Node.Count > MaxPhotos) then
+    Exit(Refuse('pictures_invalid', Format('%s needs %d to %d photos; this' +
+      ' request has %s.', [ToolName, MinPhotos, MaxPhotos,
+      CountText(Node.Count)])));
+  if HasMathError then
+    Exit(Refuse('pictures_invalid', 'A number in "pictures" is too large.'));
+  Result := true;
+end;
+
+// Reads the request; false with the refusal. HasMathError as CheckPhotosRequest.
 function CheckRequest(RequestObject: TJSONObject; HasMathError: boolean;
   out Match: TWebUIPhotoMatch; out SourceName: string;
   out Photos: TWebUISimilarPhotoArray; out Status: integer;
@@ -511,16 +575,11 @@ var
   end;
 
 begin
-  Status := 200;
-  ErrorCode := '';
-  ErrorText := '';
   Match := wpmSame;
-  SourceName := '';
   Photos := nil;
-  Problem := FirstUnknownField(RequestObject, csRequestFields);
-  if Problem <> '' then
-    Exit(Refuse('unknown_field', Format('"%s" is not a field of this request.' +
-      ' Leave it out.', [Problem])));
+  if not CheckPhotosRequest(RequestObject, csRequestFields, HasMathError,
+    'Find Similar Photos', csWebUISimilarPhotosMin, csWebUISimilarPhotosMax,
+    SourceName, Status, ErrorCode, ErrorText) then Exit(false);
   Node := FindRequestValue(RequestObject, 'match');
   MatchPos := -1;
   if Node is TJSONString then
@@ -528,21 +587,7 @@ begin
   if MatchPos < 0 then
     Exit(Refuse('match_invalid', '"match" must be "same" or "similar".'));
   Match := TWebUIPhotoMatch(MatchPos);
-  Node := FindRequestValue(RequestObject, 'name');
-  if (Node <> nil) and not (Node is TJSONString) then
-    Exit(Refuse('name_invalid', '"name" must be the name of the folder.'));
-  if Node <> nil then
-    SourceName := WebUIOneLineStart(Node.AsString, csWebUISavedTablePreviewBytes);
   Node := FindRequestValue(RequestObject, 'pictures');
-  if not (Node is TJSONArray) then
-    Exit(Refuse('pictures_invalid', '"pictures" must be a list of pictures.'));
-  if (Node.Count < csWebUISimilarPhotosMin) or
-    (Node.Count > csWebUISimilarPhotosMax) then
-    Exit(Refuse('pictures_invalid', Format('Find Similar Photos needs %d to %d' +
-      ' photos; this request has %s.', [csWebUISimilarPhotosMin,
-      csWebUISimilarPhotosMax, CountText(Node.Count)])));
-  if HasMathError then
-    Exit(Refuse('pictures_invalid', 'A number in "pictures" is too large.'));
   SetLength(Photos, Node.Count);
   for PhotoPos := 0 to Node.Count - 1 do
   begin

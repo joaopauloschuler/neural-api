@@ -31,7 +31,8 @@ Coded by Claude (AI).
 //   TWebUISmallNetworkFeature  the body rule and the submit of their routes,
 //                              and of those of Find Duplicates, Match Two
 //                              Tables, Put Tables Together, Group Rows, Totals of
-//                              a Table, Find Similar Photos and Make an Animated GIF.
+//                              a Table, Find Similar Photos, Make an Animated GIF,
+//                              Search by Meaning and Find Photos by Words.
 
 {$mode objfpc}{$H+}
 

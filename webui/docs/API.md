@@ -42,6 +42,7 @@ them too. The request checks every route passes are in
 - [Totals of a Table](#totals-of-a-table)
 - [Find Similar Photos](#find-similar-photos)
 - [Search by Meaning](#search-by-meaning)
+- [Find Photos by Words](#find-photos-by-words)
 - [Make an Animated GIF](#make-an-animated-gif)
 - [Moving 3D Photo](#moving-3d-photo)
 - [Datasets](#datasets)
@@ -231,7 +232,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `animated_gif`, `moving_photo`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `photo_search`, `animated_gif`, `moving_photo`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -310,7 +311,7 @@ changes a picture by an instruction ([`POST /api/image-edit`](#image-edit)).
 /api/upscale/video`, `POST /api/cutout/video` or `POST /api/detect/video` takes: the
 Image Enlarge models, Robust Video Matting and RetinaFace. `takes_words`
 (`IsWebUIWordsEntry`) is true for a model that needs `words`: CLIPSeg (`POST
-/api/cutout`) and OWL-ViT (`POST /api/detect`).
+/api/cutout`), OWL-ViT (`POST /api/detect`) and CLIP (`POST /api/find-photos`).
 
 ### `GET /api/checkpoint-states`
 
@@ -1005,7 +1006,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `sound_noise` (`POST /api/sound-noise`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `stack_tables` (`POST /api/stack-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`), `moving_photo` (`POST /api/moving-photo`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `sound_noise` (`POST /api/sound-noise`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `stack_tables` (`POST /api/stack-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `photo_search` (`POST /api/find-photos`), `animated_gif` (`POST /api/animated-gif`), `moving_photo` (`POST /api/moving-photo`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
 `checkpoint`.
 
 ```json
@@ -4207,6 +4208,69 @@ texts, the best first and equally good ones in the order of the table:
 ### `GET /api/search-texts`
 
 `{"now_ms", "limits": {"min_texts": 1, "max_texts": 20000, "max_text_chars": 20000, "max_total_chars": 1000000, "max_source_columns": 50, "max_source_rows": 20000, "max_source_cells": 500000, "max_source_chars": 5000000, "max_body_bytes": 16777216, "max_question_chars": 300, "max_hits": 100}}`
+
+## Find Photos by Words
+
+Ranks photos by how well they fit words such as "a dog on a beach". It needs a model of task `photo-search`. The model
+list has none and no screen uses the route yet; a catalogue passed with `--catalogue` can have one.
+
+### `POST /api/find-photos`
+
+```json
+{"words": "a dog on a beach", "name": "Rome",
+ "pictures": [{"name": "a.jpg", "width": 4000, "height": 3000, "bytes": 3200000, "jpeg": "/9j/…"}]}
+```
+
+`jpeg` is the middle square of the photo, 224 x 224 pixels, as a JPEG in base64; the model sees nothing else of it.
+`width`, `height` and `bytes` are those of the original. `name` (the name of the folder) and `model` are optional;
+without `model` the recommended one of the task is used.
+
+The score of a photo is the cosine of its vector and that of the words. With `openai/clip-vit-base-patch32` a fitting
+photo has about 0.23 to 0.35 and another one up to about 0.26, so only the order tells something. Every photo gets a
+score, also when none fits.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `photo_search` titled "Find photos · a dog on a beach".
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid` | another field; not a text |
+| 400 | `words_missing`, `words_invalid` | no words; not a text, or more than 200 characters |
+| 400, 404, 409 | `invalid_model`, `wrong_model`, `unknown_model`, `model_not_downloaded` | as in [Translate](#translate) |
+| 400 | `pictures_invalid` | not 1 to 500 pictures. "Picture 3 …", counted from 1: `name`, `width`, `height` or `bytes` as in [Find Similar Photos](#find-similar-photos); `jpeg` not base64 of a JPEG of 224 x 224 pixels, or above 40,960 bytes |
+| 413 | `request_too_large` | a body above 32 MiB |
+| 429 | `find_photos_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other requests of this route are being sent |
+
+The job reports "Photo 120 of 500" in `detail`, `step` and `step_count`. It fails with "Too many words for this model. Use
+fewer." (CLIP takes 77 tokens, start and end included) and, for a picture that turns out to be damaged only when its
+pixels are read, with 'The photo "b.jpg" could not be read. Leave it out.' Stop keeps nothing. On 4 CPU cores with AVX2,
+`openai/clip-vit-base-patch32` takes about 0.35 seconds per photo and less than 1 GB of memory.
+
+The loaded model keeps the vectors of the last photos. To search them again, send the same `pictures` with other `words`:
+only the words are computed, in about 0.3 seconds (`info.encoded_count` is then 1). The names may differ; other photos or
+another order are computed again. The vectors go when the model is unloaded.
+
+A finished job has its [output](#outputs) in `result.output`. Its main file is `<id>.table.json`, with the best 50 photos,
+the best first and equally good ones in the order of the request:
+
+```json
+{"version": 1, "name": "Rome", "words": "a dog on a beach", "picture_count": 340,
+ "hits": [{"picture": 12, "score": 0.3121, "name": "a.jpg", "width": 4000, "height": 3000, "bytes": 3200000,
+  "thumbnail": "/9j/…"}, …]}
+```
+
+`picture` is the position in the request, from 0. `thumbnail` is the `jpeg` of the request.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `words`, `source` (`{"kind": "upload", "name"}`) |
+| `info.picture_count`, `info.hit_count` | All photos; those in the file |
+| `info.encoded_count` | The photos and words this job computed |
+| `info.preview`, `info.elapsed_seconds` | The words; the time without loading the model |
+
+### `GET /api/find-photos`
+
+`{"now_ms", "limits": {"min_pictures": 1, "max_pictures": 500, "side": 224, "max_jpeg_bytes": 40960, "max_name_chars": 300, "max_words_chars": 200, "max_hits": 50, "max_body_bytes": 33554432}}`
 
 ## Make an Animated GIF
 

@@ -37,7 +37,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast, find_duplicates, match_tables, stack_tables, text_labels, group_rows, unusual_rows, table_totals, similar_photos, text_search, animated_gif, moving_photo, sound_check, sound_loudness, sound_mix, sound_noise) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast, find_duplicates, match_tables, stack_tables, text_labels, group_rows, unusual_rows, table_totals, similar_photos, text_search, photo_search, animated_gif, moving_photo, sound_check, sound_loudness, sound_mix, sound_noise) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves, `ChangePicture`'s record writes and rename, and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing, finishing or changing, first).
@@ -1220,6 +1220,14 @@ many passages there are up to 8 nets, one per CPU thread, which take the next pa
 first (`TNNet.LinkWeightsFrom`); this is about twice as fast as one net with `Parallel`. One net stays loaded for the
 next question. The embedder keeps the vectors of the last list with a hash of its passages. The passages come from
 `SplitIntoSentences` and `MiddleBreakPos` of `uwebuitranslate`, the checks of the table from `uwebuifindduplicates`.
+
+**Find Photos by Words (`server/uwebuifindphotos.pas`)**: the [route](API.md#find-photos-by-words) submits a
+`TWebUIFindPhotosJob`. `TWebUIPhotoEmbedder` is the loaded model, on the CPU: the text net and the vision net of CLIP
+(`BuildClipFromSafeTensors`), one of each, computed with `Parallel`. The job computes the words first, so too many of them
+fail before the photos are computed. The embedder keeps the vectors of the last photos with a hash of their JPEG files;
+`KeepList` takes only a whole list, so a stopped job leaves the last one. The checks of the request come from
+`uwebuisimilarphotos` (`CheckPhotosRequest`, `PhotoFactsProblem`), the ranking from `uwebuisearchtexts`
+(`AddRankedHit`).
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the

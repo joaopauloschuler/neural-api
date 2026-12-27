@@ -164,6 +164,15 @@ type
     procedure RegisterRoutes(); override;
   end;
 
+// Enters ItemPos at its rank in Hits (positions, best first, at most MaxHits),
+// after those of the same score. Scores has the scores of Hits.
+procedure AddRankedHit(ItemPos: integer; Score: double; MaxHits: integer;
+  var Hits: TIntegerDynArray; var Scores: TDoubleDynArray);
+// A cosine for a saved table, with 4 decimals.
+function CosineJSON(Score: double): TJSONData;
+// Also tells lists apart whose texts are equal once joined.
+function MD5OfList(const Texts: TStringArray): string;
+
 implementation
 
 uses
@@ -179,6 +188,44 @@ const
   // Building a net takes as long as computing several short passages.
   csPassagesPerNet = 8;
   csMaxNets = 8;
+
+procedure AddRankedHit(ItemPos: integer; Score: double; MaxHits: integer;
+  var Hits: TIntegerDynArray; var Scores: TDoubleDynArray);
+var
+  HitPos: integer;
+begin
+  HitPos := Length(Hits);
+  while (HitPos > 0) and (Scores[HitPos - 1] < Score) do Dec(HitPos);
+  if HitPos >= MaxHits then exit;
+  Insert(ItemPos, Hits, HitPos);
+  Insert(Score, Scores, HitPos);
+  if Length(Hits) <= MaxHits then exit;
+  SetLength(Hits, MaxHits);
+  SetLength(Scores, MaxHits);
+end;
+
+function CosineJSON(Score: double): TJSONData;
+begin
+  Result := TWebUIPlainNumber.Create(RoundTo(EnsureRange(Score, -1, 1), -4));
+end;
+
+function MD5OfList(const Texts: TStringArray): string;
+var
+  Context: TMDContext;
+  Digest: TMDDigest;
+  Text: string;
+  ByteCount: integer;
+begin
+  MDInit(Context, MD_VERSION_5);
+  for Text in Texts do
+  begin
+    ByteCount := Length(Text);
+    MDUpdate(Context, ByteCount, SizeOf(ByteCount));
+    MDUpdate(Context, PChar(Text)^, ByteCount);
+  end;
+  MDFinal(Context, Digest);
+  Result := MDPrint(Digest);
+end;
 
 { TWebUITextEmbedder }
 
@@ -549,8 +596,7 @@ begin
     begin
       RowPos := Passages[Hits[HitPos]].Row;
       HitList.Add(TJSONObject.Create(['row', RowPos, 'cells',
-        Rows.Items[RowPos].Clone, 'score', TWebUIPlainNumber.Create(RoundTo(
-        EnsureRange(Scores[HitPos], -1, 1), -4)), 'passage',
+        Rows.Items[RowPos].Clone, 'score', CosineJSON(Scores[HitPos]), 'passage',
         Passages[Hits[HitPos]].Text]));
     end;
     CheckCancelled();
@@ -574,37 +620,16 @@ var
   SearchedCount, EncodedCount: integer;
   StartTick: QWord;
 
-  // Tells the passages apart also when other ends give the same text together.
   function KeyOfList(): string;
   var
-    Context: TMDContext;
-    Digest: TMDDigest;
-    PassagePos, ByteCount: integer;
+    Texts: TStringArray;
+    PassagePos: integer;
   begin
-    MDInit(Context, MD_VERSION_5);
+    Texts := nil;
+    SetLength(Texts, Length(Passages));
     for PassagePos := 0 to High(Passages) do
-    begin
-      ByteCount := Length(Passages[PassagePos].Text);
-      MDUpdate(Context, ByteCount, SizeOf(ByteCount));
-      MDUpdate(Context, Passages[PassagePos].Text[1], ByteCount);
-    end;
-    MDFinal(Context, Digest);
-    Result := MDPrint(Digest);
-  end;
-
-  // Enters a text at its rank, after those of the same score.
-  procedure AddHit(PassagePos: integer; Score: double);
-  var
-    HitPos: integer;
-  begin
-    HitPos := Length(Hits);
-    while (HitPos > 0) and (Scores[HitPos - 1] < Score) do Dec(HitPos);
-    if HitPos >= csWebUISearchMaxHits then exit;
-    Insert(PassagePos, Hits, HitPos);
-    Insert(Score, Scores, HitPos);
-    if Length(Hits) <= csWebUISearchMaxHits then exit;
-    SetLength(Hits, csWebUISearchMaxHits);
-    SetLength(Scores, csWebUISearchMaxHits);
+      Texts[PassagePos] := Passages[PassagePos].Text;
+    Result := MD5OfList(Texts);
   end;
 
   procedure RankTexts();
@@ -627,7 +652,7 @@ var
       if (PassagePos < High(Passages)) and
         (Passages[PassagePos + 1].Row = Passages[PassagePos].Row) then continue;
       Inc(SearchedCount);
-      AddHit(BestPos, BestScore);
+      AddRankedHit(BestPos, BestScore, csWebUISearchMaxHits, Hits, Scores);
       BestScore := -Infinity;
     end;
   end;

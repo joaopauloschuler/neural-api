@@ -26,7 +26,7 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translate`, `search`, `describe` and `classify` (whose
+`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translate`, `search`, `photo-search`, `describe` and `classify` (whose
 entries come only from training, so its folder can hold no valid entry);
 another folder, or a `.json` file outside a
 task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
@@ -70,12 +70,12 @@ Rules over every file: an unknown field is an error naming the file and the
 field (a typing mistake is not silently ignored); a file that is not valid
 JSON names itself; an `id` in two files is an error naming both files; a
 group in two task folders likewise; chat, speech, music and image each have
-exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur, detect, erase, translate, search and describe
+exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur, detect, erase, translate, search, photo-search and describe
 when they have entries (the error lists the files of the ones marked; upscale,
-transcribe, cutout, colorize, blur, detect, erase, translate, search and describe are the optional tasks: without entries their feature refuses with
+transcribe, cutout, colorize, blur, detect, erase, translate, search, photo-search and describe are the optional tasks: without entries their feature refuses with
 `unknown_model`). The
 order of the entries, which every list reply keeps: the task folders in the
-order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect, erase, translate, search, describe; within a folder the files by name in byte order
+order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect, erase, translate, search, photo-search, describe; within a folder the files by name in byte order
 (`CompareStr`); within a file the variants as written.
 
 `--catalogue` also takes one file of version 1, the format before the
@@ -84,7 +84,7 @@ with the entry fields below and without `variant`, `maker` and
 `licence_kind`; each entry is then its own group (`group` = `id`,
 `group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
 replies). It must hold one recommended entry per task (upscale, transcribe,
-cutout, colorize, blur, detect, erase, translate, search and describe: none, or one when they have entries). A version 1 file
+cutout, colorize, blur, detect, erase, translate, search, photo-search and describe: none, or one when they have entries). A version 1 file
 inside the folder is an error, and so is a version 2 file given alone: one
 group is one task, so it is read only inside a folder.
 
@@ -230,6 +230,7 @@ the program at start with a sentence that names the allowed ones:
 | `erase` | `lama` | `server/uwebuierase.pas` (`TWebUILaMaEraser`); one source with the one file `big-lama.safetensors` of `anyisalin/big-lama`, read by `BuildLaMaFromSafeTensors` |
 | `translate` | `marian` | `server/uwebuitranslate.pas` (`TWebUITranslator`); one source with `config.json`, `pytorch_model.bin`, `source.spm` and `vocab.json` of an OPUS-MT repository (`Helsinki-NLP/opus-mt-*`), read by `TNeuralMarianTokenizer` and `BuildMarianFromSafeTensors`. `defaults` must name `source_language` and `target_language` (`en`, `de`) |
 | `search` | `bert-embedding` | `server/uwebuisearchtexts.pas` (`TWebUITextEmbedder`); one source with `config.json`, `model.safetensors` and `tokenizer.json` of a BERT sentence embedding repository with mean pooling and no prefix words (`sentence-transformers/all-MiniLM-L6-v2`), read by `BuildBertFromSafeTensorsWithConfig` |
+| `photo-search` | `clip` | `server/uwebuifindphotos.pas` (`TWebUIPhotoEmbedder`); one source with `config.json`, `preprocessor_config.json`, `vocab.json`, `merges.txt` and `model.safetensors` or `pytorch_model.bin` of a CLIP repository (`openai/clip-vit-base-patch32`), read by `BuildClipFromSafeTensors`. The request names what to find (`takes_words`) |
 | `describe` | `blip` | `server/uwebuidescribe.pas` (`TWebUIBlipCaptioner`); one source with `config.json`, `preprocessor_config.json`, `pytorch_model.bin` and `tokenizer.json` of a BLIP captioning repository (`Salesforce/blip-image-captioning-base`), read by `BuildBlipForCaptioningFromSafeTensorsWithConfig` |
 | `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
