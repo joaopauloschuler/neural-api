@@ -242,6 +242,13 @@ grey chat list), `.btn-outline-danger` (`--bs-danger-text-emphasis`, "Reset chat
 storage" inside a red alert), the pixel size on the chosen image size button
 (not faded), and highlight.js comments (`#9198a1` on the code background).
 
+In a contrast theme of the system (forced colours) the browser replaces these
+colours. The `@media (forced-colors: active)` block at the end of `webui.css`
+gives sliders and progress bars system colours (`Highlight`, `ButtonText`,
+`CanvasText`, `GrayText`), leaves checkboxes and radio buttons to the browser,
+and makes the line of the compare view white with a black edge.
+`tests/contrast-theme.js` checks the pixels.
+
 ### Activity panel (`#jobs-panel`)
 
 The panel's heading is "Activity"; the visible text never says "job".

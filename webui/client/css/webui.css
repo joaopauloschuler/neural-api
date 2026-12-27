@@ -6569,3 +6569,69 @@ button.transcript-cue .transcript-cue-time {
 .classify-gallery .image-card-open img {
   object-fit: contain;
 }
+
+/* A contrast theme of the system replaces the colours of Bootstrap, which leaves these controls invisible: they
+   take system colours here. This block stays at the end, to win over the rules above. */
+@media (forced-colors: active) {
+  .form-range:focus-visible {
+    outline: 2px solid Highlight;
+  }
+
+  /* A browser drops a rule with a part it does not know, so each browser has its own rules. */
+  .form-range::-webkit-slider-runnable-track {
+    border: 1px solid ButtonText;
+  }
+
+  .form-range::-moz-range-track {
+    border: 1px solid ButtonText;
+  }
+
+  .form-range::-webkit-slider-thumb,
+  .form-range::-webkit-slider-thumb:active {
+    background: Highlight;
+  }
+
+  .form-range::-moz-range-thumb,
+  .form-range::-moz-range-thumb:active {
+    background: Highlight;
+  }
+
+  .form-range:disabled::-webkit-slider-runnable-track {
+    border-color: GrayText;
+  }
+
+  .form-range:disabled::-moz-range-track {
+    border-color: GrayText;
+  }
+
+  .form-range:disabled::-webkit-slider-thumb {
+    background: GrayText;
+  }
+
+  .form-range:disabled::-moz-range-thumb {
+    background: GrayText;
+  }
+
+  .progress {
+    border: 1px solid CanvasText;
+  }
+
+  .progress-bar,
+  .classify-class:not(:first-child) .progress-bar {
+    background-color: Highlight;
+    forced-color-adjust: none;
+  }
+
+  /* White with a black edge, as .detect-mark: shows on any picture. */
+  .compare-line {
+    background: #fff;
+    box-shadow: 0 0 0 1px #000;
+    forced-color-adjust: none;
+  }
+
+  /* The browser's own box and mark have the colours of the contrast theme in every state. */
+  :not(.form-switch) > .form-check-input {
+    appearance: auto;
+    opacity: 1;
+  }
+}
