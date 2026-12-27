@@ -36,7 +36,7 @@
 
   var optionsTable = null;    // the table whose names valueSelect has
   var isValueByUser = false;
-  var userMark = '';          // of the file; '' until the user chooses one
+  var userMarks = {};         // the decimal mark that the user chose for a column, by its position
   // The column with the categories or dates: {table, columnPos, cells, readings of csvTable.dateReadingsOf, keysOf(by), the keys
   // of the rows in each reading, answer, the readings the user chose, null before}.
   var group = null;
@@ -125,7 +125,7 @@
     var columns = describeSample(table);
     if (isNewFile) {
       isValueByUser = false;
-      userMark = '';
+      userMarks = {};
     }
     if (table !== optionsTable) {
       var valuePos = valueSelect.value;
@@ -189,14 +189,19 @@
     }
     var cells = cellsOf(group.table, columnPos);
     var decimal = decimalOfCells(cells);
-    var mark = userMark || decimal.mark;
+    var mark = userMarks[columnPos] || decimal.mark;
     numbers = {
       cells: cells,
       decimal: decimal,
       mark: mark,
-      hasNumber: cells.some(function (cell, rowPos) { return group.cells[rowPos] && csvTable.isNumber(cell, mark); }),
+      hasNumber: hasNumberFor(cells, mark),
       longRow: cells.findIndex(function (cell) { return webui.textList.charCount(cell) > maxChars; })
     };
+  }
+
+  // Whether a row of a group has a number in cells.
+  function hasNumberFor(cells, mark) {
+    return cells.some(function (cell, rowPos) { return group.cells[rowPos] && csvTable.isNumber(cell, mark); });
   }
 
   function decimalOfCells(cells) {
@@ -316,7 +321,8 @@
         max.max_text_chars.toLocaleString('en-US') + ' characters. Shorten it, or choose another column with the numbers.';
     }
     return numbers.hasNumber ? '' : 'No row with a cell in "' + excerpt(group.table.names[group.columnPos], 40) + '" has a number in "' +
-      excerpt(group.table.names[Number(valueSelect.value)], 40) + '". Choose another column with the numbers.';
+      excerpt(group.table.names[Number(valueSelect.value)], 40) + '". Choose another column with the numbers' +
+      (!numbers.decimal.isFixed && hasNumberFor(numbers.cells, numbers.mark === ',' ? '.' : ',') ? ' or the other decimal mark.' : '.');
   }
 
   // The first reason why the job cannot start, or ''. max: null until the limits are read.
@@ -425,7 +431,7 @@
     onChoice();
   });
   markSelect.addEventListener('change', function () {
-    userMark = markSelect.value;
+    userMarks[valueSelect.value] = markSelect.value;
     onChoice();
   });
   datesBox.addEventListener('change', function (event) {

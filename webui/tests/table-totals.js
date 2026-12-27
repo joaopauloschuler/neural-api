@@ -130,6 +130,17 @@ const isoDay = (pos) => new Date(Date.UTC(2025, 0, 1 + pos)).toISOString().slice
     await el('column').selectOption({ label: 'Date' });
     assert.deepStrictEqual([await chosenName('value'), await el('value').locator('option:disabled').allTextContents()], ['Amount', ['Date']]);
 
+    // A decimal mark counts for the column it was chosen for: 3.5 of another column stays a number.
+    await choose(csvFile('marks.csv', ['City;Weight;Price', 'Rome;1,234;3.5', 'Rome;2,345;4.25']));
+    await el('value').selectOption({ label: 'Weight' });
+    await el('decimal').selectOption('.');
+    assert.strictEqual(await reason(), 'No row with a cell in "City" has a number in "Weight". Choose another column with the numbers or the other decimal mark.');
+    await el('decimal').selectOption(',');
+    await el('value').selectOption({ label: 'Price' });
+    assert.strictEqual(await el('decimal').inputValue(), '.');
+    await run();
+    assert.deepStrictEqual(await tableRows(), [['Rome', '7.75', '2']]);
+
     // Dates that can be read in two ways; the answer stays for another period, and goes with another file.
     const unclear = ['Date,Amount', '01/01/2025,1', '03/04/2025,2', '05/04/2025,4'];
     await choose(csvFile('unclear.csv', unclear));

@@ -1684,7 +1684,7 @@ Counts the rows of a table, or adds up or averages a column, for each category, 
 | `#table-totals-by` | "One row for each": "Value of the column", "Day", "Month", "Year". "Month" at first for dates, but not for numbers such as 20251101. A period that the dates do not give is disabled: 'The cells of "Date" are not all dates written in the same way.', 'The dates of "Date" have no day.', 'The dates of "Year" have only a year.' |
 | `#table-totals-dates` | "How are the dates written?", only when the dates can be read in ways that give different periods: "03/04/2025 is 3 April 2025", "03/04/2025 is 4 March 2025"; for years "05/05/25 is in 2025". Nothing is selected at first. The answer stays for another period that it also decides |
 | `#table-totals-measure` | "Show": "Number of rows", "Sum", "Average" |
-| `#table-totals-value` | "Column with the numbers", with the decimal mark; hidden for the number of rows |
+| `#table-totals-value` | "Column with the numbers", with its decimal mark; a mark that the user chooses counts for this column only. Hidden for the number of rows |
 | `#table-totals-submit`, `-submit-reason` | "Make totals"; "Choose how the dates are written.", 'No row with a cell in "Region" has a number in "Date". Choose another column with the numbers.' |
 | `#table-totals-found` | '1,201 of 1,204 rows in 24 months. 3 rows have no date and are left out. 5 cells of "Amount" are empty. 2 cells of "Amount" are not numbers and are not counted, for example "n/a".'; only what is true |
 | `#table-totals-rows` | The value or period, the sum or average ("–" without a number) and "Rows". Periods in time order, one without rows has no row; values with the largest result first. `#table-totals-more`: 100 more rows |
