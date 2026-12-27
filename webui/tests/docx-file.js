@@ -66,6 +66,9 @@ async function checkText(page) {
     ['deleted row', table([lines('a')]) + '<w:tbl><w:tr><w:trPr><w:del/></w:trPr><w:tc>' + paragraph('<w:del>' + run('SKIP') + '</w:del>') + '</w:tc></w:tr></w:tbl>' + lines('b'), 'a\nb'],
     ['text box', paragraph(run('Title'), textBox, run('goes on')), 'Title\nIn a box\ngoes on'],
     ['text box in a cell', table([paragraph(run('Cell'), textBox), lines('x')]), 'Cell In a box\tx'],
+    ['emoji', paragraph(run('Hi '), '<w:r><mc:AlternateContent><mc:Choice Requires="w16se"><w16se:symEx w16se:font="Segoe UI Emoji" w16se:char="1F60A"/></mc:Choice>' +
+      '<mc:Fallback><w:t>\u{1F60A}</w:t></mc:Fallback></mc:AlternateContent></w:r>', run('!')), 'Hi \u{1F60A}!'],
+    ['aligned tab', paragraph(run('a'), '<w:r><w:ptab w:alignment="right"/><w:t>b</w:t></w:r>'), 'a\tb'],
     ['pronunciation', paragraph('<w:r><w:ruby><w:rt>' + run('SKIP') + '</w:rt><w:rubyBase>' + run('漢字') + '</w:rubyBase></w:ruby></w:r>'), '漢字']
   ];
   for (const [label, body, text] of cases) {

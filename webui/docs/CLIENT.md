@@ -1826,7 +1826,7 @@ sentence for `.doc`, `.pdf`, `.odt` and `.rtf`, else ''.
 
 - **Read**: the main part of the document. A paragraph ends with a line break; three or more in a row become two. A table row is one line, with a tab between
   the cells and spaces inside a cell, also for a table in a cell; a row without text is left out. A text box is a block of its own.
-- **Skipped**: text deleted or moved away in tracked changes, the second copy of a text box (`Fallback`), pronunciation (`rt`), field codes, headers, footers,
+- **Skipped**: text deleted or moved away in tracked changes, the second copy of a text box or emoji (`Fallback`), pronunciation (`rt`), field codes, headers, footers,
   footnotes, comments, list numbers, pictures and all formatting.
 - **Refused**: more than 2,000,000 characters, a document without text, and what [`zip-xml.js`](#zip-and-xml) refuses. The sentences are at the top of the script.
 

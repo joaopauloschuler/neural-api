@@ -10,7 +10,7 @@
   var zipXml = webui.zipXml;
 
   var MAX_CHARS = 2000000;
-  // Skipped with everything in them: text deleted or moved away in tracked changes, the second copy of a text box, and
+  // Skipped with everything in them: text deleted or moved away in tracked changes, the second copy of a text box or emoji, and
   // how to pronounce a text.
   var SKIPPED = ['del', 'moveFrom', 'Fallback', 'rt'];
 
@@ -122,8 +122,13 @@
       var skippedDepth = 0;     // the open elements from a skipped one on
       var isText = false;
       var startActions = { noBreakHyphen: function () { writer.add('\u2011'); }, br: writer.breakLine, cr: writer.breakLine,
-        txbxContent: writer.startBlock, tbl: writer.startTable, tc: writer.startCell };
+        ptab: writer.addTab, txbxContent: writer.startBlock, tbl: writer.startTable, tc: writer.startCell };
       var endActions = { p: writer.breakLine, tbl: writer.endTable, tc: writer.endCell, tr: writer.endRow };
+
+      // An emoji of Word, whose copy as text is in the skipped Fallback.
+      function addSymbol(attributes) {
+        writer.add(String.fromCodePoint(parseInt(attributes.char, 16)).replace(/\u0000/g, ''));
+      }
 
       function run(actions, name) {
         if (Object.prototype.hasOwnProperty.call(actions, name)) {
@@ -131,7 +136,7 @@
         }
       }
 
-      await parts.scanPart(documentName, false, function (name, parent) {
+      await parts.scanPart(documentName, false, function (name, parent, attributesText) {
         zipXml.check(parent !== undefined || name === 'document');
         if (skippedDepth > 0 || SKIPPED.indexOf(name) >= 0) {
           skippedDepth++;
@@ -141,6 +146,8 @@
         if (name === 'tab' && parent === 'r') {
           // The tab stops in "tabs" have this name too.
           writer.addTab();
+        } else if (name === 'symEx') {
+          addSymbol(zipXml.attributesOf(attributesText));
         }
         run(startActions, name);
       }, function (part) {
