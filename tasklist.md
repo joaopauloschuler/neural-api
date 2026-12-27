@@ -1884,13 +1884,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       unconditional logits. Confirmed by reading; predates the web UI. The web
       UI keeps the KV cache on and never reaches it; `MusicGenText --no-cache`
       does.
-- [ ] `TMusicGenModel.EnsureStepDecoder` (neuralpretrained.pas, about
-      41142-41150; the unconditional twin likewise) assigns `FStepDecoder`
-      before `CopyWeights`. An exception there (out of memory) leaves a twin
-      with zero weights that later calls reuse silently.
-      `TMusicGenSession.LoadTextEncoder` (neuralmusicgensession.pas, about
-      462-466) sets `FTextEncoderTokenCount` before `EnableOpenCL`. Fix: build
-      into a local variable and assign last.
+- [ ] `TMusicGenSession.LoadTextEncoder` (neuralmusicgensession.pas) keeps
+      `FTextEncoder` and its token count when `EnableOpenCL` raises, so a later
+      call reuses a half-enabled network. The web UI unloads the model after a
+      failure. Fix: build into a local variable and assign last.
 - [ ] `THubFetcher` (neuralhfhub.pas) does not detect a truncated body when
       the server sends no `Content-Length`. Predates the web UI.
 - [ ] Image dataset downloads do not resume: their job deletes its `.partial`
