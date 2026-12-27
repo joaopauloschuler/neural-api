@@ -34,10 +34,34 @@
     return entries;
   }
 
+  // The numbers of the parts of the recording, 1 to partCount, without a text.
+  function missingParts(outputs, recordingId, partCount) {
+    var madeParts = outputs.map(function (output) {
+      return (output.settings || {}).recording || {};
+    }).filter(function (recording) {
+      return recording.id === recordingId;
+    }).map(function (recording) {
+      return recording.part;
+    });
+    return Array.from({ length: partCount }, function (unused, partPos) {
+      return partPos + 1;
+    }).filter(function (part) {
+      return madeParts.indexOf(part) < 0;
+    });
+  }
+
   // "20:00 to 29:41", the end rounded up.
   function rangeText(entry) {
     return webui.formatClock(Math.round(entry.startSeconds * 1000)) + ' to ' +
       webui.soundFile.lengthText(Math.round(entry.endSeconds * 1000) / 1000);
+  }
+
+  // "No text for 10:00 to 20:00, 40:00 to 50:00."; '' when no section is missing.
+  function missingText(entries) {
+    var ranges = entries.filter(function (entry) {
+      return !entry.output;
+    }).map(rangeText).join(', ');
+    return ranges && 'No text for ' + ranges + '.';
   }
 
   // files[i] is the .txt of entries[i], '' without speech or without an output.
@@ -73,5 +97,6 @@
     }).join('');
   }
 
-  webui.transcriptJoin = { entriesOf: entriesOf, rangeText: rangeText, joinTexts: joinTexts, joinSubtitles: joinSubtitles };
+  webui.transcriptJoin = { entriesOf: entriesOf, missingParts: missingParts, rangeText: rangeText,
+    missingText: missingText, joinTexts: joinTexts, joinSubtitles: joinSubtitles };
 })();

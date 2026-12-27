@@ -2397,13 +2397,13 @@
         return isFormRestored;
       },
       showError: showError,
-      // Starts a job with this body, not from the form (Enlarge again); the
+      // Starts a job with this body, or the one this function returns or promises, not from the form (Enlarge again); the
       // focus goes to Stop, since the pressed button goes away. Nothing while a send runs.
       sendBody: function (body, isWithoutModel) {
         if (isSending) {
           return Promise.resolve(null);
         }
-        return send(function () {
+        return send(typeof body === 'function' ? body : function () {
           return body;
         }, true, isWithoutModel === true);
       },

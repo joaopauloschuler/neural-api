@@ -47,6 +47,8 @@
   var wholeError = byId('transcribe-whole-error');
   var wholeNote = byId('transcribe-whole-note');
   var keepNote = byId('transcribe-keep-note');
+  var missingBox = byId('transcribe-missing');
+  var missingButton = byId('transcribe-missing-send');
   var limits = null;              // "limits" of the chosen model
   var wantedLanguage = '';        // remembered or reused, until the model's languages are here
   var languagesKey = null;        // the language list the select holds
@@ -59,6 +61,8 @@
   var sentItem = null;            // the chosen sound of the last Transcribe
   var sentPart = null;            // the samples its first upload holds, as chosenPart() gives them
   var sentEntries = null;         // the sections of the last Transcribe as a named run; null: one job
+  var sectionedRun = null;        // {sound, settings, model, item, missing, missingText} of the last Transcribe of a recording in sections
+  var isResending = false;        // from a press on its button for the missing sections until they are on their way
   var isListRun = false;          // the last named run came from the list of several sound files
   var startedSound = null;        // {jobId, item} of the last job this page started
   var itemsByOutput = {};         // the sound of each text made from the sound still chosen, by output or recording id
@@ -117,6 +121,7 @@
   document.addEventListener('webui:outputs', function (event) {
     if (event.detail.kind === 'transcript' && taskScreen) {
       renderKeepNote();
+      updateMissing();
     }
   });
 
@@ -383,6 +388,7 @@
     forget: function (item) {
       item.samples = null;
       itemsByOutput = {};
+      setSectionedRun(null);
       player.forget();
     },
     unreadableText: function () {
@@ -626,6 +632,7 @@
     stopRecordingButton.hidden = isAsking;
     recordButton.hidden = isBusy;
     recordOtherButton.hidden = isBusy;
+    renderMissing();
     [chooseButton, chooseOtherButton, playButton].forEach(function (button) {
       webui.setDisabledReason(button, 'recording', isBusy ? true : null);
     });
@@ -853,11 +860,21 @@
     return completeBody({ upload: reply.upload.id }, sound, part, settings);
   }
 
+  // The entries of a named run that sends these sections of the sound.
+  function sectionEntries(sound, sections, settings) {
+    return sections.map(function (section) {
+      return { name: sectionName(sound, section), makeBody: function () {
+        return partBody(sound, section, settings);
+      }, onEnd: function () {}, onStopped: function () {} };
+    });
+  }
+
   // The upload, then POST /api/transcribe. Of several sections or files only the first is sent here: the task
   // screen sends the others from the entries, also when another sound is chosen by then.
   function requestBody(values) {
     var settings = { language: values.language, task: limits.can_translate ? values.task : null };
     sentEntries = null;
+    setSectionedRun(null);
     if (several.isOpen()) {
       sentItem = null;
       return several.firstBody(Object.assign(settings, { secondsMax: limits.seconds_max, textCount: 0, sound: null }));
@@ -868,18 +885,130 @@
     var sound = newSound(item.name, item, sentPart.isWhole ? limits.seconds_max : Infinity);
     if (sound.sections) {
       sentPart = sound.sections[0];
+      setSectionedRun({ sound: sound, settings: settings, model: webui.checkpoints.selected('transcribe'), item: item,
+        missing: [], missingText: '' });
     }
     return choice.sourceBody().then(function (body) {
       reuseNote.hidden = true;
       itemsByOutput[sound.recordingId] = item;
-      sentEntries = sound.sections && sound.sections.map(function (section) {
-        return { name: sectionName(sound, section), makeBody: function () {
-          return partBody(sound, section, settings);
-        }, onEnd: function () {}, onStopped: function () {} };
-      });
+      sentEntries = sound.sections && sectionEntries(sound, sound.sections, settings);
       return completeBody(body, sound, sentPart, settings);
     });
   }
+
+  // ------------------------------------------------------------ the missing sections
+
+  function setSectionedRun(run) {
+    sectionedRun = run;
+    renderMissing();
+  }
+
+  // Why the missing sections cannot be sent now, or ''.
+  function missingReason() {
+    var selected = webui.checkpoints.selected('transcribe');
+    return isRecorderBusy() ? STOP_FIRST_TEXT : selected && selected.id === sectionedRun.model.id ? ''
+      : 'This recording was started with ' + sectionedRun.model.name + '. Choose that model to add its missing sections.';
+  }
+
+  function renderMissing() {
+    var count = sectionedRun ? sectionedRun.missing.length : 0;
+    missingBox.hidden = count === 0;
+    if (count > 0) {
+      webui.setTextIfChanged(byId('transcribe-missing-text'), sectionedRun.missingText);
+      webui.setTextIfChanged(byId('transcribe-missing-label'),
+        count === 1 ? 'Transcribe the missing section' : 'Transcribe the ' + count + ' missing sections');
+      webui.setDisabledReason(missingButton, 'missing', isResending ? true : missingReason());
+    }
+  }
+
+  // Reads which parts of the run have no text and shows them; null when another run or a later read took its place.
+  // The list of the task screen can be too short for it.
+  async function readMissing(run) {
+    var request = {};
+    run.request = request;
+    var outputs = (await webui.api.get('/api/outputs/transcript?limit=200')).outputs;
+    if (run !== sectionedRun || run.request !== request) {
+      return null;
+    }
+    var partCount = run.sound.sections.length;
+    var missing = webui.transcriptJoin.missingParts(outputs, run.sound.recordingId, partCount);
+    // Without any text a new Transcribe does the same.
+    run.missing = missing.length < partCount ? missing : [];
+    run.missingText = webui.transcriptJoin.missingText(webui.transcriptJoin.entriesOf(outputs, run.sound.recordingId));
+    renderMissing();
+    return missing;
+  }
+
+  function updateMissing() {
+    if (sectionedRun && !isResending && !taskScreen.isBusy()) {
+      readMissing(sectionedRun).catch(function (error) {
+        window.console.error('Transcribe: the missing sections could not be read', error);
+      });
+    }
+  }
+
+  // The body of the first missing section; the others follow through batchBodies.
+  async function missingBody(run) {
+    var sendStatus = byId('transcribe-send-status');
+    var entries = sectionEntries(run.sound, run.missing.map(function (part) {
+      return run.sound.sections[part - 1];
+    }), run.settings);
+    webui.setTextIfChanged(sendStatus, 'Sending the sound…');
+    try {
+      var body = await entries[0].makeBody();
+      sentItem = run.item;
+      sentEntries = entries;
+      return body;
+    } finally {
+      webui.setTextIfChanged(sendStatus, '');
+    }
+  }
+
+  // Reads the list again first: another page may have changed it.
+  async function sendMissing() {
+    var run = sectionedRun;
+    if (isResending || taskScreen.isBusy() || taskScreen.isSending()) {
+      return;
+    }
+    isResending = true;
+    renderMissing();
+    try {
+      var missing = await readMissing(run);
+      if (!missing) {
+        return;
+      }
+      if (missing.length === 0) {
+        if (screen.getAttribute('data-screen-state') === 'failed') {
+          webui.setScreenState(screen, 'ready'); // the alert named the sections that were missing
+        }
+        webui.announce('Every section has its text now.');
+        taskScreen.refreshRecent();
+        textBox.focus({ preventScroll: true });
+      } else if (run.missing.length === 0) {
+        taskScreen.showError('The sound was not transcribed.', 'The texts of this recording are no longer on the server. ' +
+          'Press Transcribe to send the whole recording again.');
+      } else if (!taskScreen.isBusy() && !missingReason()) {
+        await taskScreen.sendBody(function () {
+          return missingBody(run);
+        });
+      }
+    } catch (error) {
+      window.console.error('Transcribe: the missing sections could not be read', error);
+      if (run === sectionedRun) {
+        taskScreen.showError('The sound was not transcribed.', 'The texts of this recording could not be read. Try again.');
+      }
+    } finally {
+      isResending = false;
+      renderMissing();
+      // The button lost the focus while it was disabled.
+      if (!screen.hidden && (document.activeElement === document.body || document.activeElement === missingButton)) {
+        missingButton.focus();
+      }
+    }
+  }
+
+  missingButton.addEventListener('click', sendMissing);
+  webui.checkpoints.subscribe(renderMissing);
 
   // ------------------------------------------------------------ results
 
@@ -1178,10 +1307,8 @@
         refuse('The texts of this recording are no longer on the server.');
         return;
       }
-      var missing = entries.filter(function (entry) {
-        return !entry.output;
-      }).map(join.rangeText).join(', ');
-      var missingText = missing && ' No text for ' + missing + '.';
+      var missingText = join.missingText(entries);
+      missingText = missingText && ' ' + missingText;
       var spoken = entries.filter(function (entry) {
         return entry.output && entry.output.info.preview;
       });

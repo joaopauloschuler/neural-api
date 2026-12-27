@@ -2144,8 +2144,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Transcribe, subtitles (`GroupSubtitleCues`, `uwebuitranscribe.pas`): a
       full stop after an abbreviation ("Mr. Smith") ends a cue, a cue can be as
       short as 1 ms, and text without spaces can wrap before a closing quote.
-- [ ] Transcribe: a failed or stopped section cannot be sent again into its
-      recording; the user must transcribe that part by itself.
 - [ ] Transcribe, "Show times" on a phone: the player is above the text, so
       pausing after a press on a line needs a scroll back to it.
 - [ ] Results: leaving with the browser's Back and returning with Forward keeps

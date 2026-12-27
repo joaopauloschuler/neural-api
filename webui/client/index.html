@@ -3324,6 +3324,12 @@
               </div>
             </div>
 
+            <div class="mb-4" id="transcribe-missing" data-show-in="ready failed" hidden>
+              <p class="mb-2" id="transcribe-missing-text"></p>
+              <button type="button" class="btn btn-outline-primary" id="transcribe-missing-send" aria-describedby="transcribe-missing-reason"><svg class="icon" aria-hidden="true"><use href="#icon-regenerate"/></svg> <span id="transcribe-missing-label"></span></button>
+              <div class="disabled-reason text-start" id="transcribe-missing-reason"></div>
+            </div>
+
             <div class="result-panel" id="transcribe-result" data-show-in="ready failed missing downloading unusable">
               <p class="empty-hint" id="transcribe-result-empty" data-show-in="ready failed">Your text appears here.</p>
               <div id="transcribe-result-body" hidden>

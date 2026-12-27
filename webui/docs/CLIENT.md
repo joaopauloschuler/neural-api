@@ -485,10 +485,10 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Obje
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle` (stands before the server's reason in the alert line of a failed single delete), `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
 `createTaskScreen` returns `{validate, rememberForm, wasFormRestored() (saved values were found), showError(title, text),
-sendBody(body), showResult(output, isNew, seekTime), applySettings(values), reuseSettings(output), forgetReuse(),
+sendBody(body, isWithoutModel), showResult(output, isNew, seekTime), applySettings(values), reuseSettings(output), forgetReuse(),
 deleteOutput(output, button, errorLine), refreshRecent(showMore), replaceOutputs(changed) (as in `resultLists` below), currentOutput(), outputs(), findOutput(id), maxKeptByUser(),
-shownIds() (the rows a search leaves visible, and the result shown large), isBusy(), isBatchRunning(), isBatchPosting()}` (the last two: a named run, below, exists, or still sends). `sendBody` starts a job with that body, not from the form (Enlarge
-again); a job the screen shows gives way to the new one, and its result is
+shownIds() (the rows a search leaves visible, and the result shown large), isBusy(), isBatchRunning(), isBatchPosting()}` (the last two: a named run, below, exists, or still sends). `sendBody` starts a job with that body, or with the one that a function in its place returns or promises (called after the
+question about memory, so an upload can wait for it), not from the form (Enlarge again); a job the screen shows gives way to the new one, and its result is
 listed when it ends.
 
 Each screen, and each [kept table](#kept-tables), also adds `{kind, outputs(), firstRead, resultName(output), thumbnailUrl(output),
@@ -1670,6 +1670,12 @@ the entries keep the samples, so another sound can be chosen meanwhile, and buil
 at its turn. Each request has the fields of a part and `recording` with a new id. A failed
 or refused section does not stop the others, and the end names it; Stop keeps the
 finished texts.
+
+`sectionedRun` keeps the last such run (sound, settings, model) until another Transcribe or another choice. At each
+`webui:outputs` while no job is shown, `readMissing` reads the list of texts and `transcriptJoin.missingParts` gives the parts
+without one, for `#transcribe-missing`. A press (`sendMissing`) reads the list again and sends those sections through `sendBody` as
+a named run with the same `recording.id`, so "Save whole recording" joins old and new texts.
+`tests/transcribe-missing.js` checks this.
 
 Several sound files (`webui.createFileSeveral`, see [Picture screens](#picture-screens-clientjspicture-screenjs)): each file is
 decoded after the choice for its length alone, because the CSP lets no media element open a chosen file, and
