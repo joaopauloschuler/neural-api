@@ -56,6 +56,7 @@ them too. The request checks every route passes are in
 - [Sound check](#sound-check)
 - [Sound loudness](#sound-loudness)
 - [Sound mix](#sound-mix)
+- [Sound noise](#sound-noise)
 - [Coder](#coder)
 - [Debug](#debug)
 
@@ -229,7 +230,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `animated_gif`, `moving_photo`, `sound_check`, `sound_loudness`, `sound_mix` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `animated_gif`, `moving_photo`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -1003,7 +1004,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`), `moving_photo` (`POST /api/moving-photo`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `sound_noise` (`POST /api/sound-noise`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `animated_gif` (`POST /api/animated-gif`), `moving_photo` (`POST /api/moving-photo`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
 `checkpoint`.
 
 ```json
@@ -7106,6 +7107,45 @@ Failures: "The voice is silent. Choose another file.", "The voice is too short o
 quiet to measure its loudness. Choose another file.", the same two for "The music",
 "The server ran out of memory while mixing the sounds. Choose shorter sounds.", "The
 sounds could not be mixed (<reason>). Choose other sound files, or save these again."
+
+## Sound noise
+
+`server/uwebuisoundcheck.pas` lowers the steady noise of one sound (a fan, hiss, hum)
+and writes it as a WAV file with its own sample rate, channels and length. It needs no
+model.
+
+### `POST /api/sound-noise`
+
+Body `{"upload": "<id>", "name": "talk.wav", "level_db": 0, "strength": "medium"}`:
+`upload`, `name` and `level_db` as in `POST /api/sound-check`; `strength` (required) is
+`light`, `medium` or `strong`: a frequency that holds only noise is lowered by 8, 14 or
+22 dB. The answer is `{"now_ms", "job"}`: a compute job of kind `sound_noise`, title
+`Noise reduction · <name>`, details `Listening for the noise` and `Removing the noise`.
+The upload is deleted when the job ends.
+
+The noise is what the quietest moments of the sound hold. Digital silence does not count
+as one, and a fade does not hide the noise. Both channels get the same gains, so the
+stereo image stays.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `strength_invalid` | `strength` is missing or another value |
+| other | the refusals of `POST /api/sound-check` |
+
+The output is a 16-bit WAV with `settings` `{"strength", "level_db", "source": {"kind":
+"upload", "name"}}` and `info`:
+
+| Field | Meaning |
+| --- | --- |
+| `noise_before_db`, `noise_after_db` | RMS level of those moments in the sound as sent and in the output, in dBFS. `level_db` is not undone: the output is as quiet as the upload |
+| `has_quiet_part` | false when the sound has no clear pause (moments of steady level, at least 4% of it, with 6 dB more elsewhere): parts of the sound itself may be lowered too |
+| `duration_seconds`, `sample_rate`, `channels` | Of the WAV file as sent, and of the output |
+
+Failures: "This sound is silent, so there is no noise to remove. Choose another file.",
+"This sound is shorter than one second, too short to find its noise. Choose a longer
+one.", "The server ran out of memory while removing the noise. Choose a shorter sound.",
+"The noise could not be removed (<reason>). Choose another sound file, or save this one
+again."
 
 ## Subtitles into a video
 

@@ -2248,6 +2248,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       before the slide-in ends, and its count of hidden links is already true before the page rearranges.
 - [ ] `webui/tests/match-tables.js` fails, and `label-texts.js` now and then, at the check of the marked link in the
       header: right after the screen opens, the visible link is still "Home".
+- [ ] `--selftest=sound-mix` fails now and then: `SoundMixChecks` (`webui/server/uwebuiselftest.pas`) puts the text `"18"`
+      in place of the first 18 of the request, which can be inside the random id of an upload.
 
 ### Features to add in `webui/`
 

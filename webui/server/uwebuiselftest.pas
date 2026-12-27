@@ -17752,6 +17752,170 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // POST /api/sound-noise: refusals, figures, the WAV written, silence and Stop.
+  procedure SoundNoiseChecks(const ClientDir: string);
+  const
+    csPath = '/api/sound-noise';
+    csRate = 24000;
+    csSamples = 6 * csRate + 123;
+    csToneHz = 997;
+    csStrengthFallDb: array[TNNetNoiseReductionStrength] of double = (8, 14, 22);
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Output, Info: TJSONObject;
+    Reduced: TSynthChannels;
+    TempRoot, Texts, Phases, UploadId, Body, NoisyWav: string;
+    JobId, ReducedRate: integer;
+    StartTick: QWord;
+    IsDone: boolean;
+    Strength: TNNetNoiseReductionStrength;
+
+    // Stereo: a tone in every even second (left only), noise of -40 dBFS in both channels.
+    function NoisyTone(): string;
+    var
+      Samples: PSmallInt;
+      SamplePos: integer;
+    begin
+      Result := SampleWav(csRate, 2, csSamples, csToneHz, 8000);
+      UniqueString(Result);
+      Samples := PSmallInt(@Result[45]);   // SampleWav's header is 44 bytes
+      RandSeed := 7;
+      for SamplePos := 0 to csSamples - 1 do
+      begin
+        if Odd(SamplePos div csRate) then Samples[2 * SamplePos] := 0;
+        Samples[2 * SamplePos] := Samples[2 * SamplePos] + Round(RandG(0, 327.68));
+        Samples[2 * SamplePos + 1] := Round(RandG(0, 327.68));
+      end;
+    end;
+
+    function RunSound(const Wav, Fields, State: string): boolean;
+    begin
+      UploadId := Server.PostUpload(Wav, csWebUIAudioUploadsPath);
+      Result := Server.RunJob(csPath, '{"upload": "' + UploadId + '"' + Fields +
+        '}', State, JobId, Output, Phases) and (Uploads.WaitingCount() = 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav');
+      Texts := Phases;
+      Info := nil;
+      Reduced := nil;
+      if not Result or (Output = nil) then exit;
+      Texts := Output.AsJSON;
+      Info := Output.Objects['info'];
+      Reduced := SynthReadWav(Server.Store.KindDir('sound_noise') +
+        Output.Get('file', ''), ReducedRate);
+    end;
+
+    // The level in dBFS of Reduced[Channel] in the middle half of the second from Second on.
+    function LevelDb(Channel, Second: integer): double;
+    var
+      SamplePos: integer;
+      Sum: double;
+    begin
+      Sum := 1e-20;
+      for SamplePos := Second * csRate + csRate div 4 to
+        Second * csRate + csRate * 3 div 4 - 1 do
+        Sum := Sum + Sqr(Reduced[Channel][SamplePos]);
+      Result := 10 * Log10(Sum / (csRate div 2));
+    end;
+
+    function FailureText(const Wav: string): string;
+    begin
+      Result := 'not failed';
+      if RunSound(Wav, ', "strength": "medium"', 'failed') then
+        Result := Server.JobObject.Get('error', '');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-sound-noise-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/uploads');
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    try
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUISoundNoiseFeature.Create(Server.Store, Uploads));
+      Server.Start('sound_noise');
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 8000), csWebUIAudioUploadsPath);
+      Body := '{"upload": "' + UploadId + '"';
+      Texts := Server.Refusal(csPath, Body + '}') + ', ' +
+        Server.Refusal(csPath, Body + ', "strength": "Medium"}') + ', ' +
+        Server.Refusal(csPath, Body + ', "strength": 2}') + ', ' +
+        Server.Refusal(csPath, Body + ', "strength": "light", "level_db": 41}') + ', ' +
+        Server.Refusal(csPath, '{"strength": "light"}') + ', ' +
+        Server.Refusal(csPath, '{"strength": "light", "upload": "gone"}');
+      Check((Texts = '400 strength_invalid, 400 strength_invalid, 400' +
+        ' strength_invalid, 400 level_db_out_of_range, 400 source_missing, 404' +
+        ' upload_unknown') and (Uploads.WaitingCount() = 1), 'sound noise: refuses' +
+        ' a missing or wrong strength, a level_db out of range and a missing or' +
+        ' unknown upload, and leaves the upload waiting: ' + Texts);
+      Uploads.Discard(UploadId);
+
+      NoisyWav := NoisyTone();
+      for Strength := Low(TNNetNoiseReductionStrength) to High(TNNetNoiseReductionStrength) do
+      begin
+        IsDone := RunSound(NoisyWav, ', "name": "talk.wav", "level_db": 6,' +
+          ' "strength": "' + csWebUISoundNoiseStrengthNames[Strength] + '"', 'done');
+        Check(IsDone and (Length(Reduced) = 2) and (ReducedRate = csRate) and
+          (Length(Reduced[0]) = csSamples) and
+          (Abs(LevelDb(0, 3) + 40 + csStrengthFallDb[Strength]) < 1.5) and
+          (Abs(LevelDb(1, 3) + 40 + csStrengthFallDb[Strength]) < 1.5) and
+          (Abs(LevelDb(0, 2) - 20 * Log10(8000 / 32768 / Sqrt(2))) < 0.2) and
+          (Abs(Info.Floats['noise_before_db'] + 40) < 0.5) and
+          (Abs(Info.Floats['noise_after_db'] + 40 + csStrengthFallDb[Strength]) < 1.5) and
+          Info.Get('has_quiet_part', false), Format('sound noise: "%s" lowers the' +
+          ' noise in the pauses of a stereo sound by %.0f dB (%s) and neither its' +
+          ' tone nor its rate, channels and length: %s',
+          [csWebUISoundNoiseStrengthNames[Strength], csStrengthFallDb[Strength],
+          IfThen(IsDone, FloatToStr(Info.Get('noise_after_db', 0.0)), 'none'), Texts]));
+      end;
+      Check(IsDone and (Output.Get('kind', '') = 'sound_noise') and
+        (Output.Find('checkpoint') = nil) and
+        (Output.Objects['settings'].Count = 3) and
+        (Output.Objects['settings'].Get('strength', '') = 'strong') and
+        (Output.Objects['settings'].Get('level_db', 0.0) = 6) and
+        (Output.Objects['settings'].Objects['source'].AsJSON =
+        '{ "kind" : "upload", "name" : "talk.wav" }') and
+        (Pos('talk.wav', Phases) > 0) and
+        (Abs(Info.Get('duration_seconds', 0.0) - 6.005) < 1e-6) and
+        (Info.Get('sample_rate', 0) = csRate) and (Info.Get('channels', 0) = 2),
+        'sound noise: the settings and the facts of the sound: ' + Texts + Phases);
+
+      IsDone := RunSound(SampleWav(8000, 1, 16000), ', "strength": "light"', 'done');
+      Check(IsDone and (Length(Reduced) = 1) and
+        not Info.Get('has_quiet_part', true), 'sound noise: a steady tone has no' +
+        ' quiet part: ' + Texts);
+
+      Texts := FailureText(SampleWav(48000, 1, 48000, csToneHz, 0)) + '|' +
+        FailureText(SampleWav(48000, 1, 47999));
+      Check(Texts = 'This sound is silent, so there is no noise to remove. Choose' +
+        ' another file.|This sound is shorter than one second, too short to find' +
+        ' its noise. Choose a longer one.', 'sound noise: silence and less than a' +
+        ' second fail with a sentence: ' + Texts);
+
+      Server.Handler.Options.TestStepDelayMs := 300;
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 8000 * 60), csWebUIAudioUploadsPath);
+      JobId := Server.Submit(csPath, '{"upload": "' + UploadId +
+        '", "strength": "light"}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+      until (Pos('Removing the noise', Body) > 0) or (GetTickCount64() - StartTick > 15000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Check(Server.WaitJob(JobId, 'cancelled', 10000) and
+        (Pos('Removing the noise', Body) > 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav') and
+        (Server.Store.RemoveStaleTempFiles() = 0), 'sound noise: Stop while the' +
+        ' noise is removed deletes the upload and leaves no part file');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure TranscribeChecks(const ClientDir: string);
   var
     Catalogue: TWebUICheckpointCatalogue;
@@ -37868,6 +38032,7 @@ begin
     if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-check') then SoundCheckChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-mix') then SoundMixChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('sound-noise') then SoundNoiseChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('moving-photo') then MovingPhotoChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
