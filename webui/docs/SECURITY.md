@@ -427,11 +427,13 @@ answers, can make the server do:
   later viewer answer (look-up or download page) with another commit or
   none stops with a sentence, so a download never mixes two versions.
 - **Clean-up.** The download writes into a receiving dataset of the store;
-  Stop and every failure delete it while it is still receiving
-  (`Delete(Id, true)`: a dataset another request finished meanwhile is not
-  the download's to delete; its next `AddPicture` is refused and the task
-  fails), and a server stopped meanwhile leaves it receiving, which the next
-  start deletes (as under "Datasets").
+  after Stop or a failure the task finishes it with the pictures saved so
+  far. If the store refuses that, or the server is stopping, the task deletes
+  it while it is still receiving (`Delete(Id, true)`: a dataset another
+  request finished meanwhile is not the download's to delete); if finishing
+  fails part-way, the task deletes it in any state. A server that exited
+  meanwhile leaves it receiving, and the next start deletes it (as under
+  "Datasets").
 
 ## Model files
 

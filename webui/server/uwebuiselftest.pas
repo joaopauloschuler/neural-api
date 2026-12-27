@@ -30205,6 +30205,17 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' nil -1 | nil -1 | nil | gone', 'hub datasets: a stop in the first class' +
         ' deletes the dataset: ' + Kept);
 
+      // Another request finishes the dataset during the pause: it stays.
+      StartUntilPause('slow');
+      Store.Finish(Id, 1);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Server.WaitJob(JobId, 'cancelled', 10000);
+      Kept := KeptText();
+      Check(Kept = 'cancelled false | Stopped; another request finished the' +
+        ' dataset with the pictures saved so far. | nil | nil -1 | nil -1 | nil |' +
+        ' ready red 1+1 blue 1+1', 'hub datasets: a stop leaves a dataset' +
+        ' another request finished: ' + Kept);
+
       // A page of another revision fails the download after the training part.
       State := DownloadState('{"dataset": "hubdata/shifty"}');
       Id := JobDatasetId();

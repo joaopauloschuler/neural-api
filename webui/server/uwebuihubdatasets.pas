@@ -1752,6 +1752,10 @@ begin
         Result := Result + Format(' deleted: a dataset needs %d classes with 2' +
           ' or more pictures.', [csWebUIMinDatasetCategories]);
       end
+      else if (E is EWebUIDatasetRefused) and
+        (EWebUIDatasetRefused(E).Code = 'dataset_not_receiving') then
+        Result := 'another request finished the dataset with the pictures' +
+          ' saved so far.'
       else Result := 'the pictures saved so far could not be kept.';
   end;
 end;
