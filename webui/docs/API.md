@@ -4959,8 +4959,9 @@ Download as for models: it is a download from the Hub). The task:
    rows replace skipped pictures. Such failures in a row point to an outage or
    a broken dataset: at the fifth, a 404, 410 or picture above 4 MiB fails the
    job. A 5xx makes the job go back to the first of them on this page and ask
-   again with 12 retries. If no picture of that batch arrives, or five in a
-   row still fail, the job fails. Any other status fails the job at once. If
+   again with 12 retries. The job fails if a picture of that batch is still
+   answered 5xx and none arrives, or if five in a row fail again. Any other
+   status fails the job at once. If
    pending pictures could fill a class, the job waits for them before deciding
    whether to fetch the next picture of that class.
 7. finishes the dataset (`Finish`, seed from `CreateGUID`). Without a saved

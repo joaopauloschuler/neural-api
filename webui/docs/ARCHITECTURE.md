@@ -1285,8 +1285,8 @@ a batch, including after a 403 or Stop. It owns the per-class counts and duplica
 and reuses the first reader for pages between batches. A pending picture
 can fill a class only if the decoder accepts it. The download lane revisits
 the next row for that class after the batch when the cap depends on that
-outcome. `SkipFailedPicture` decides which failed pictures the job skips. At
-the fifth 5xx in a row `RewindFailureRun` returns to the first failed row of the
+outcome. `SkipFailedPicture` decides which failed pictures the job skips. If
+the fifth failure in a row is a 5xx, `RewindFailureRun` returns to the first failed row of the
 page, and `FetchPicture` asks with `csMaxOutageRetries` until a picture
 arrives. `TWebUIHubDatasetClient` checks page revisions and shares the
 request and byte limits and the retry deadline across readers.
