@@ -102,6 +102,7 @@ type
   TWebUIChatHTTPHandler = class(TChatHTTPHandler)
   protected
     procedure AddModelEntries(Models: TJSONArray); override;
+    function FailureText(E: Exception): string; override;
   public
     Catalogue: TWebUICheckpointCatalogue;   // not owned
   end;
@@ -295,6 +296,8 @@ const
   // A cancel from the jobs list or the program stopping; also before the reply started.
   csCancelledReplyText = 'The answer was stopped before it was finished.' +
     ' Send the message again to get a whole answer.';
+  csReplyOutOfMemoryText = 'The server ran out of memory while writing the' +
+    ' answer. Start a new conversation or choose a smaller model.';
   csChatModelNotLoaded = 'chat_model_not_loaded';
   csChatModelNotLoadedText = 'The requested model is not loaded with the' +
     ' current settings. Load it in Chat, then try again.';
@@ -917,6 +920,12 @@ end;
 
 { TWebUIChatHTTPHandler }
 
+function TWebUIChatHTTPHandler.FailureText(E: Exception): string;
+begin
+  if E is EOutOfMemory then Result := csReplyOutOfMemoryText
+  else Result := inherited FailureText(E);
+end;
+
 procedure TWebUIChatHTTPHandler.AddModelEntries(Models: TJSONArray);
 var
   Entry: TWebUICheckpointEntry;
@@ -1278,12 +1287,18 @@ begin
         // The grammar holds from the first token, so there is no room to reason.
         Engine.Opt.ReasoningEffort := reOff;
       end;
-      if Length(FAttachments) > 0 then
-        AnswerWithAttachments(ChatHandler, Engine)
-      else if FChatMode then
-        ChatHandler.HandleChatCompletions(FRequestObject, FResponse)
-      else
-        ChatHandler.HandleCompletions(FRequestObject, FResponse);
+      try
+        if Length(FAttachments) > 0 then
+          AnswerWithAttachments(ChatHandler, Engine)
+        else if FChatMode then
+          ChatHandler.HandleChatCompletions(FRequestObject, FResponse)
+        else
+          ChatHandler.HandleCompletions(FRequestObject, FResponse);
+      except
+        // Nothing is sent yet: a started stream reports its failure itself.
+        on E: EOutOfMemory do
+          raise Exception.Create(ChatHandler.FailureText(E));
+      end;
     finally
       // The engine outlives the job, and Coder borrows it too.
       Engine.OnPrefillStep := nil;

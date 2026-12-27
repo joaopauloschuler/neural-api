@@ -12,6 +12,7 @@
   var field = webui.field;
   var count = webui.textList.count;
   var csvTable = webui.csvTable;
+  var typedTable = webui.typedTable;
   var newElement = csvTable.newElement;
   var excerpt = webui.taskScreen.excerpt;
   var outputSource = webui.taskScreen.outputSource;
@@ -21,7 +22,6 @@
   var CARD_COLUMNS = 5;
   var NO_GROUP = -1;
   var NO_GROUP_NAME = 'No group';
-  var EMPTY_CELL = '–';
   // The column that Save CSV adds; its name can have a number.
   var GROUP_COLUMN = 'Group';
   var GROUP_COLUMN_PATTERN = /^Group( \(\d+\))?$/;
@@ -36,7 +36,7 @@
   var shown = null;
   var lastRename = Promise.resolve();   // names are sent one after the other, each with the revision before it
 
-  var groupedTable = webui.typedTable.create('group-rows', {
+  var groupedTable = typedTable.create('group-rows', {
     limits: function () { return job.limits(); },
     leftOutNote: function (name) {
       return GROUP_COLUMN_PATTERN.test(name) ? 'May be the groups of an earlier run. If it should count, choose Category' : '';
@@ -84,32 +84,13 @@
 
   // ---------------------------------------------------------------- the form
 
-  function usedPositions() {
-    return groupedTable.table().names.map(function (unused, columnPos) { return columnPos; }).filter(function (columnPos) {
-      return groupedTable.typeOf(columnPos) !== 'ignore';
-    });
-  }
-
-  // Why the rows cannot make groups, or ''; counts what the server counts (RowsToGroup, HasDifferentRows).
+  // Why the rows cannot make groups, or ''.
   function rowsProblem(max) {
-    var used = usedPositions();
     var groupCount = Number(groupsSelect.value);
-    if (used.length === 0) {
-      return 'Every column is left out. Choose Number or Category for at least one.';
-    }
-    var rows = groupedTable.table().rows.filter(function (row) {
-      return used.some(function (columnPos) { return row[columnPos]; });
+    return groupedTable.rowsProblem(max, groupCount, function (differentCount) {
+      return 'Only ' + count(differentCount, 'row') + (differentCount === 1 ? ' is' : ' are') + ' different in the columns that count, so they' +
+        ' cannot make ' + groupCount + ' groups. Choose fewer groups or use more columns.';
     });
-    if (rows.length < max.min_rows) {
-      return 'At least ' + max.min_rows + ' rows with a filled cell in the columns that count are needed. This table has ' +
-        rows.length + '.';
-    }
-    var different = new Set();
-    for (var rowPos = 0; rowPos < rows.length && different.size < groupCount; rowPos++) {
-      different.add(JSON.stringify(used.map(function (columnPos) { return rows[rowPos][columnPos]; })));
-    }
-    return different.size === groupCount ? '' : 'Only ' + count(different.size, 'row') + (different.size === 1 ? ' is' : ' are') +
-      ' different in the columns that count, so they cannot make ' + groupCount + ' groups. Choose fewer groups or use more columns.';
   }
 
   // The first reason why the button is off, or ''. max: the limits of the server, null until they are read.
@@ -119,10 +100,7 @@
   }
 
   function groupRequest() {
-    return webui.tableJob.sizedRequest(PATH, Object.assign(groupedTable.body(), { groups: Number(groupsSelect.value) }),
-      job.limits().max_body_bytes, function (maxText) {
-        return 'The table is larger than ' + maxText + '. Remove columns or rows in the file, then choose it again.';
-      });
+    return typedTable.request(PATH, Object.assign(groupedTable.body(), { groups: Number(groupsSelect.value) }), job.limits());
   }
 
   // ---------------------------------------------------------------- the groups in words
@@ -276,7 +254,7 @@
         take: function (table) {
           table.groups[groupPos].name = name;
           drawNames();
-          return detailText(job.keptTable.drawnOutput());
+          return typedTable.detailText(job.keptTable.drawnOutput());
         },
         hasChange: function (table) { return table.groups[groupPos].name === name; }
       });
@@ -293,9 +271,7 @@
     rowList.append.apply(rowList, positions.slice(firstPlace, firstPlace + ROWS_PER_STEP).map(function (rowPos) {
       var row = document.createElement('tr');
       csvTable.addCell(row, 'td', (rowPos + 1).toLocaleString('en-US'), true);
-      shown.table.columns.forEach(function (column, columnPos) {
-        csvTable.addCell(row, 'td', shown.table.rows[rowPos][columnPos] || EMPTY_CELL, column.type === 'number');
-      });
+      typedTable.addCells(row, shown.table, rowPos);
       return row;
     }));
     var rowCount = rowList.children.length;
@@ -311,26 +287,14 @@
     byId('group-rows-box').scrollTo(0, 0);
   }
 
-  function drawListHead(table) {
-    var head = document.createElement('tr');
-    csvTable.addCell(head, 'th', 'Row', true);
-    table.columns.forEach(function (column) { csvTable.addCell(head, 'th', column.name, column.type === 'number'); });
-    head.childNodes.forEach(function (cell) { cell.scope = 'col'; });
-    byId('group-rows-list-head').replaceChildren(head);
-  }
-
   // ---------------------------------------------------------------- the table
-
-  function detailText(output) {
-    return [excerpt(output.info.preview, 60), outputSource(output).name].filter(Boolean).join(' · ');
-  }
 
   function drawTable(table, canCorrect, isReread, output) {
     // Only names change on the server, so a card that is being renamed stays.
     if (isReread) {
       shown.table = table;
       drawNames();
-      return detailText(output);
+      return typedTable.detailText(output);
     }
     if (shown && shown.cards.some(function (card) { return card.nameBox.renamingId() !== null; })) {
       webui.announce('The renaming ended because another result is shown.');
@@ -347,31 +311,19 @@
       return new Option('', groupPos);
     }));
     drawNames();
-    drawListHead(table);
+    typedTable.drawHead(byId('group-rows-list-head'), [{ name: 'Row', isNumber: true }], table);
     showGroup();
     byId('group-rows-found').textContent = foundText(output);
-    byId('group-rows-save-note').textContent = 'The saved file has every row and column of ' + (outputSource(output).name || 'the table') +
-      ', then ' + groupColumnName(table) + ' with the name of the group. In the CSV file, a text that starts with =, +, - or @ gets an apostrophe' +
-      ' in front, so that a spreadsheet does not run it as a formula.';
-    return detailText(output);
+    byId('group-rows-save-note').textContent = typedTable.saveNote(output,
+      typedTable.addedNames(table, [GROUP_COLUMN])[0] + ' with the name of the group');
+    return typedTable.detailText(output);
   }
 
-  function columnNames(table) {
-    return table.columns.map(function (column) { return column.name; });
-  }
-
-  // "Group", with a number when the file has such a column.
-  function groupColumnName(table) {
-    return csvTable.uniqueName(GROUP_COLUMN, new Set(columnNames(table)));
-  }
-
-  // Every row in the order of the file; the last cell is empty for a row without a group.
+  // The last cell is empty for a row without a group.
   function savedRows(table) {
-    return [columnNames(table).concat(groupColumnName(table)).map(webui.csvFile.textCell)]
-      .concat(table.rows.map(function (row, rowPos) {
-        return row.map(function (cell) { return csvTable.fileCell(cell, table.decimal); })
-          .concat(webui.csvFile.textCell(groupName(table, table.row_groups[rowPos])));
-      }));
+    return typedTable.savedRows(table, [GROUP_COLUMN], function (rowPos) {
+      return webui.csvFile.textCell(groupName(table, table.row_groups[rowPos]));
+    });
   }
 
   // ---------------------------------------------------------------- start

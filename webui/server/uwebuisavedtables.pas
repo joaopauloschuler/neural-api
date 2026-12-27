@@ -354,6 +354,8 @@ function StoreChangedTable(Store: TWebUIOutputStore; const Kind, Id: string;
   out ErrorCode, ErrorText: string): boolean;
 var
   Files: TWebUICorrectedFiles;
+  InfoFields: TJSONObject;
+  Outcome: TWebUICorrectionResult;
 begin
   Status := 200;
   ErrorCode := '';
@@ -366,8 +368,14 @@ begin
     Files[0].Extension := csWebUISavedTableExtension;
     Files[0].Text := Table.AsJSON;
   end;
-  case Store.ReplaceItemFiles(Kind, Id, Revision, Files, Preview, Item,
-    IsKeepLimitReached) of
+  InfoFields := TJSONObject.Create(['preview', Preview]);
+  try
+    Outcome := Store.ReplaceItemFiles(Kind, Id, Revision, Files, InfoFields, Item,
+      IsKeepLimitReached);
+  finally
+    InfoFields.Free;
+  end;
+  case Outcome of
     wcrDone: Result := true;
     wcrUnknownOutput: Result := RefuseUnknownOutput(Status, ErrorCode, ErrorText);
     wcrNotSaved: Result := WebUIRefuse(500, 'table_not_saved', Format('The' +

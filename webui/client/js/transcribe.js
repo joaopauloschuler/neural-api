@@ -80,6 +80,12 @@
   var WAIT_SENT_TEXT = 'Wait until the sound has been sent.';
 
   var textEdit = webui.createTranscriptEdit({
+    pathOf: function (output) {
+      return '/api/transcribe/' + encodeURIComponent(output.id) + '/lines';
+    },
+    staleCode: 'transcript_changed',
+    noun: 'transcript',
+    restoredText: 'The original text is back.',
     refresh: function () {
       return taskScreen.refreshRecent();
     },
@@ -90,8 +96,8 @@
     pause: function () {
       player.pause();
     },
-    onKeepLimit: function (output) {
-      unprotectedId = output.id;
+    onKeepLimit: function (reply) {
+      unprotectedId = reply.output.id;
       keepNote.textContent = 'The corrections were saved, but this transcript is not protected: too few of the ' +
         taskScreen.maxKeptByUser() + ' places for kept transcripts are free. Turn off Keep on others, then press Keep here.';
       renderKeepNote();

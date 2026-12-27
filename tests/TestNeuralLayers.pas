@@ -23,6 +23,20 @@ type
     procedure ComputeOnPool(pPool: TNeuralThreadList);
   end;
 
+  // The step of a parallel forward at which TFailingFullConnect raises.
+  TFailingStep = (fsNone, fsWholeLayer, fsChunkPrep, fsChunk, fsEveryChunk);
+
+  // Raises EOutOfMemory at FailingStep; IsWhole keeps it off the chunk path.
+  TFailingFullConnect = class(TNNetFullConnectLinear)
+  public
+    FailingStep: TFailingStep;
+    IsWhole: boolean;
+    procedure Compute(); override;
+    procedure PrepareChunkedForward(); override;
+    procedure ComputeRange(StartRange, FinRange: integer); override;
+    function ChunkEligible(): boolean; override;
+  end;
+
   // Builds round-trip net pKind; pTrainable=False adds every layer inference-only.
   TRoundTripNetBuilder = function(pKind: integer;
     pTrainable, pLowMemory: boolean): TNNet of object;
@@ -48,6 +62,7 @@ type
     procedure TestFullyConnectedForward;
     procedure TestFullConnectThreadingParity;
     procedure TestWillThreadParallelPassParity;
+    procedure TestParallelPassRaisesLayerFailure;
     procedure TestComputeEndLayerIdx;
     procedure TestConvolutionWillThreadParity;
     procedure TestConvolutionColdParallelParity;
@@ -204,6 +219,33 @@ type
   end;
 
 implementation
+
+procedure TFailingFullConnect.Compute();
+begin
+  if FailingStep = fsWholeLayer then
+    raise EOutOfMemory.Create('failing layer');
+  inherited Compute();
+end;
+
+procedure TFailingFullConnect.PrepareChunkedForward();
+begin
+  if FailingStep = fsChunkPrep then
+    raise EOutOfMemory.Create('failing layer');
+  inherited PrepareChunkedForward();
+end;
+
+procedure TFailingFullConnect.ComputeRange(StartRange, FinRange: integer);
+begin
+  if (FailingStep = fsEveryChunk) or
+    ((FailingStep = fsChunk) and (StartRange > 0)) then
+    raise EOutOfMemory.Create('failing layer');
+  inherited ComputeRange(StartRange, FinRange);
+end;
+
+function TFailingFullConnect.ChunkEligible(): boolean;
+begin
+  Result := not IsWhole and inherited ChunkEligible();
+end;
 
 procedure TDeconvChunkProbe.ComputeRangeWorker(index, threadnum: integer);
 var
@@ -454,6 +496,103 @@ begin
     Input.Free;
     SerialOut.Free;
     NN.Free;
+  end;
+end;
+
+// A layer that raises on a worker, or on the caller while the pass is seeded,
+// ends the parallel pass with its own exception class; the next pass of the same
+// net equals the serial one. Each step fails often, to meet many schedules.
+procedure TTestNeuralLayers.TestParallelPassRaisesLayerFailure;
+const
+  csInputSize = 256;
+  csBranchCount = 6;
+  csFailingBranch = 2;
+  csRepeats = 40;
+var
+  NN: TNNet;
+  Input, SerialOut: TNNetVolume;
+  InputLayer: TNNetLayer;
+  Branches: array[0..csBranchCount - 1] of TNNetLayer;
+  Failing: TFailingFullConnect;
+  BranchPos, RepeatPos, FromLayerIdx: integer;
+  Step: TFailingStep;
+  CaseName, RaisedClass: string;
+
+  procedure CheckNextPass();
+  var
+    OutPos: integer;
+  begin
+    Failing.FailingStep := fsNone;
+    NN.GetLastLayer().Output.Fill(77);
+    NN.Compute(Input, 0, {Parallel=}true);
+    for OutPos := 0 to SerialOut.Size - 1 do
+      if SerialOut.FData[OutPos] <> NN.GetLastLayer().Output.FData[OutPos] then
+        Fail(CaseName + ': the next pass differs at ' + IntToStr(OutPos));
+  end;
+
+  procedure CheckFailingPass();
+  begin
+    Failing.FailingStep := Step;
+    Failing.IsWhole := Step = fsWholeLayer;
+    NN.ResetSchedulerStats();
+    RaisedClass := '';
+    try
+      NN.ComputeParallel(FromLayerIdx);
+    except
+      on E: Exception do RaisedClass := E.ClassName + ' ' + E.Message;
+    end;
+    AssertEquals(CaseName, 'EOutOfMemory failing layer', RaisedClass);
+    AssertEquals(CaseName + ': the pass ran parallel', 0,
+      Pos(' 0 parallel', NN.SchedulerStatsReport()));
+    AssertFalse(CaseName + ': no pass is active', Failing.WillThread());
+  end;
+
+begin
+  if NeuralDefaultThreadCount() < 2 then exit; // every pass is serial there
+  NN := TNNet.Create();
+  Input := TNNetVolume.Create(csInputSize, 1, 1);
+  SerialOut := TNNetVolume.Create();
+  try
+    InputLayer := NN.AddLayer(TNNetInput.Create(csInputSize));
+    Failing := TFailingFullConnect.Create(1, 1, 512);
+    for BranchPos := 0 to csBranchCount - 1 do
+      if BranchPos = csFailingBranch then
+        Branches[BranchPos] := NN.AddLayerAfter(Failing, InputLayer)
+      else Branches[BranchPos] := NN.AddLayerAfter(
+        TNNetFullConnectReLU.Create(1, 1, 64 * (BranchPos + 1)), InputLayer);
+    NN.AddLayer(TNNetDeepConcat.Create(Branches));
+    NN.AddLayer(TNNetFullConnectLinear.Create(512));
+    NN.SetTrainable(false);
+    for BranchPos := 0 to csInputSize - 1 do
+      Input.FData[BranchPos] := Sin(BranchPos * 0.05) - 0.3;
+    NN.Compute(Input);
+    SerialOut.Copy(NN.GetLastLayer().Output);
+    AssertTrue('the reference is not all zero', SerialOut.GetSumAbs() > 0);
+    // From layer 1 the branches are seeded, so the chunk prep runs on the caller.
+    for FromLayerIdx := 0 to 1 do
+      for Step := fsWholeLayer to High(TFailingStep) do
+        for RepeatPos := 1 to csRepeats do
+        begin
+          CaseName := 'failing step ' + IntToStr(Ord(Step)) + ' from layer ' +
+            IntToStr(FromLayerIdx) + ' pass ' + IntToStr(RepeatPos);
+          CheckFailingPass();
+          // Also a second failure in a row.
+          if Odd(RepeatPos) then CheckFailingPass();
+          CheckNextPass();
+        end;
+    // A pool asked to stop after the pass stops after a failed one too.
+    CaseName := 'stop on finish';
+    FromLayerIdx := 0;
+    Step := fsChunk;
+    NN.StartThreadWorkers({StopOnFinish=}true);
+    CheckFailingPass();
+    AssertEquals('the pool stops after the failed pass', 0,
+      NN.SchedulerWorkerCount());
+    CheckNextPass();
+  finally
+    NN.Free;
+    Input.Free;
+    SerialOut.Free;
   end;
 end;
 

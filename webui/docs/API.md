@@ -37,6 +37,7 @@ them too. The request checks every route passes are in
 - [Match Two Tables](#match-two-tables)
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Group Rows](#group-rows)
+- [Find Unusual Rows](#find-unusual-rows)
 - [Find Similar Photos](#find-similar-photos)
 - [Search by Meaning](#search-by-meaning)
 - [Datasets](#datasets)
@@ -224,7 +225,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `similar_photos`, `text_search`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `similar_photos`, `text_search`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -833,6 +834,7 @@ The server returns `null` for a measurement it lacks.
 | --- | --- |
 | Cancelled while queued, loading, reading the prompt or generating a non-streamed reply | 409 `{"error": {"message": "The answer was stopped before it was finished. Send the message again to get a whole answer."}}`. A job cancelled while queued never runs. |
 | Failed before the reply started (load failure) | 500 with the job's sentence |
+| Out of memory while reading the prompt or writing the reply | "The server ran out of memory while writing the answer. Start a new conversation or choose a smaller model.": 500, or once the stream started its last frame `data: {"error": {"message": ..., "type": "server_error"}}` with no `[DONE]` |
 | Cancelled from Activity (`POST /api/jobs/<id>/cancel`) or `POST /api/chat/stop`, or the program stops (Ctrl+C cancels every job), while streaming | The engine stops at the next token; the stream ends with `data: {"error": {"message": "EWebUIJobCancelled: The answer was stopped before it was finished. Send the message again to get a whole answer.", "type": "server_error"}}` and no `[DONE]`; the job ends `cancelled` |
 | The client closes the connection, also before the first token | The next write fails (the headers count), generation stops and the job ends `done` |
 | The client keeps the connection open but takes no data for 30 s | The same, and the server closes the connection: the stream ends without an error frame and without `[DONE]` |
@@ -997,7 +999,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `similar_photos`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `similar_photos`) has no
 `checkpoint`.
 
 ```json
@@ -1281,7 +1283,8 @@ cannot read its weights, the job fails with the load sentence
 running out of memory says "The server ran out of memory while making the
 music. Choose a shorter length or a smaller model."; another failure while
 generating says "The music could not be made (...). Change the description
-or choose a shorter length, then press Generate again."
+or choose a shorter length, then press Generate again." Any failure while
+generating, except Stop, also unloads the model, so the next job loads it again.
 
 All three generation features share these failure rules in
 `TWebUIGenerateJob`: `EOutOfMemory` is tested first and always gives "The
@@ -2998,7 +3001,8 @@ The output also has `<id>.srt` and `<id>.vtt` (`srt_url`, `vtt_url`, as for a tr
 `settings` adds `"source": {"kind": "transcript", "id", "name"}` (the user's name of the
 transcript, else its sound file's; absent when it has neither) and the transcript's
 `part_start_seconds` when it has one: the subtitle times count from there. `info` adds
-`cue_count`.
+`cue_count`. `<id>.source.vtt` (`source_vtt_url`) holds the untranslated cues; an output of an
+earlier version has none.
 
 **Subtitle files.** The client reads the file and sends its cues, sorted by start. Times are
 whole milliseconds below 100 hours. The server makes each cue text one line of at most 500
@@ -3025,6 +3029,42 @@ over speech, and is not translated as part of the same sentence.
 A job without a translation fails: "The model gave no translation of this text. Change the
 text and try again." Any other failure: "The text could not be translated (<reason>).
 Change the text, then press Translate again."
+
+### `GET /api/translate/<id>/text`, `POST /api/translate/<id>/text`
+
+A stored translation beside its original, and its correction. `GET` answers for a typed text,
+then for a transcript or a subtitle file:
+
+```json
+{"now_ms": ..., "revision": 0, "is_corrected": false,
+ "original_text": "The cat sleeps.", "text": "Die Katze schläft."}
+{"now_ms": ..., "revision": 0, "is_corrected": false, "original_text": "The cat\nsleeps.\n",
+ "lines": [{"start_seconds": 0.5, "text": "Die Katze schläft.", "original": "The cat sleeps."}]}
+```
+
+`revision`, `start_seconds` and `text` of a line are as in
+[`GET /api/transcribe/<id>/lines`](#get-apitranscribeidlines-post-apitranscribeidlines).
+`original` joins the untranslated cues that start within the line's time, each cue in one line
+only; it can be empty, and is null when the output has no `<id>.source.vtt`. `original_text` is
+always there.
+
+`POST` takes `{"revision", "text"}` for a typed text, at most 20000 characters with their line
+breaks (as LF), or `{"revision", "lines": ["...", "..."]}`, one text for each line of `GET`; an
+empty text removes its line. `{"revision", "restore": true}` brings the original translation back.
+The answer, Keep and the files are as for a transcript. `info.translation` and `info.cue_count`
+follow, and `correction.original` holds their old values; `sentence_count`, `cut_sentence_count`
+and `token_count` stay those of the job. Refusals:
+
+| Status, `error.code` | When |
+| --- | --- |
+| 404 `unknown_output` | No such translation |
+| 409 `translation_changed` | `revision` is not the current one: read the translation again |
+| 409 `translation_not_editable` | The subtitles are missing or do not match the text; `GET` too |
+| 400 `revision_invalid` | `revision` is missing or not a whole number of 0 or more |
+| 400 `lines_invalid` | Not a list with as many texts as there are lines, or a line with a control character or over 500 characters; a longer line of the model may stay unchanged. The sentence names the line |
+| 400 `text_invalid` | `text` is not a text, or is over 20000 characters |
+| 400 `text_empty` | Nothing is left: "The translation is empty. Keep some text, or delete the translation." |
+| 500 `translation_not_saved` | The files could not be written, or the original text to restore is missing; the translation stays as it was |
 
 ## Describe Pictures
 
@@ -3818,6 +3858,65 @@ place. The table is stored as the next revision, which the item's `url` then nam
 | 404 | `unknown_output` | no such output |
 | 409 | `table_changed` | `revision` is not the current one; read the output again |
 | 500 | `table_not_saved` | the file could not be written |
+
+## Find Unusual Rows
+
+Ranks the rows of a table by how far their cells are from what the other cells of the row let expect. It needs no model
+from the Models screen. Unusual does not mean wrong, and every table has a first row, also one without any error.
+
+### `POST /api/unusual-rows`
+
+```json
+{"name": "orders.csv", "decimal": ".",
+ "columns": [{"name": "Id", "type": "ignore"}, {"name": "Price", "type": "number"}, {"name": "Quantity", "type": "number"}, {"name": "Total", "type": "number"}],
+ "rows": [["1", "10", "4", "40"], ["2", "12", "5", "600"], ["3", "", "2", "18"]]}
+```
+
+`name`, `decimal`, `columns` and `rows` are those of [Predict a Column](#post-apipredict-column); one column is enough. An
+empty cell is not unusual. The values of a category after its 50 commonest count as one, and a column of unique texts
+makes no row unusual.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `unusual_rows` titled "Unusual rows · orders.csv", or "Unusual rows ·
+340 rows" without a `name`.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid`, `decimal_invalid`, `number_invalid`, `columns_invalid`, `rows_invalid`, `too_many_inputs` | as in [Group Rows](#post-apigroup-rows) |
+| 400 | `too_few_rows` | fewer than 20 rows with a filled cell in a column that is not `ignore` |
+| 400 | `too_few_different_rows` | all these rows are the same, without the `ignore` columns |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `unusual_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other tables are being sent |
+
+The job reports "Training round 12, at most 1500" in `detail`, `step` and `step_count`, over its three networks. Then only
+`detail` has a text, "Ranking the rows". Stop keeps nothing. The same table gives the same ranking. A finished job has its
+[output](#outputs) in `result.output`. Its main file is `<id>.table.json`; here for a larger table:
+
+```json
+{"version": 1, "decimal": ".", "columns": [{"name": "Id", "type": "ignore"}, …], "rows": [["1", "10", "4", "40"], …],
+ "order": [1, 0, …],
+ "scores": [0.8113, 6.2071, …],
+ "standing_out": [[], [{"column": 3, "expected": "61"}, {"column": 1, "expected": "38"}], …]}
+```
+
+| Field | Holds |
+| --- | --- |
+| `rows` | Every row and column, each cell without the spaces around it |
+| `order` | The positions of the scored rows, from 0, the most unusual first, equals in file order |
+| `scores` | One entry per row: 0 when every cell is as expected, larger for a more unusual row; `null` for a row whose cells are all empty, without the `ignore` columns. Compare scores only within one table |
+| `standing_out` | One list per row: up to 3 cells that are at least 3 times as far from the expected value as is typical in their column, the farthest first; often empty. `column` is a position in `columns`. `expected` is a text of the table: a number with at most the decimals of its column, or the likeliest value of a category |
+
+When cells of a row contradict each other, each of them can stand out: a wrong total also makes the price unexpected.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `columns`, `source` (`{"kind": "upload", "name"}`) |
+| `info.row_count`, `info.scored_count` | All rows; the rows with a score |
+| `info.preview` | The names of the used columns |
+
+### `GET /api/unusual-rows`
+
+`{"now_ms", "limits": {"min_rows": 20, "max_rows": 20000, "min_columns": 1, "max_columns": 50, "max_cells": 500000, "max_cell_chars": 1000, "max_name_chars": 200, "max_inputs": 500, "max_body_bytes": 16777216}}`
 
 ## Find Similar Photos
 

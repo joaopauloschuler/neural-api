@@ -6314,6 +6314,9 @@ type
     FGpuPlatform: cl_platform_id;
     FGpuDevice: cl_device_id;
     {$ENDIF}
+    // A width-1 twin of FDecoder with its weights, on OpenCL when FDecoder is;
+    // the caller owns it.
+    function BuildStepDecoder(): TNNet;
     // Builds FStepDecoder (the width-1 twin) on first use and copies weights
     // from FDecoder. No-op once built. Coded by Claude (AI).
     procedure EnsureStepDecoder;
@@ -41985,45 +41988,52 @@ begin
 end;
 {$ENDIF}
 
-procedure TMusicGenModel.EnsureStepDecoder;
+// The width-1 twin of Decoder: the same topology with DecSeqLen = 1, run
+// forward only, its weights copied from Decoder. Shared with TParlerTTSModel.
+function BuildMusicGenStepDecoder(const Config: TMusicGenConfig;
+  EncSeqLen: integer; Decoder: TNNet): TNNet;
 var
   StepBlocks: TMarianBlockArray;
   StepHeads: array of TNNetLayer;
   StepFinalLN: TNNetLayer;
 begin
-  if Assigned(FStepDecoder) then exit;
-  // Same structure as FDecoder but with a width-1 decoder input (DecSeqLen=1).
-  // The cross-attention encoder-states input keeps the full FEncSeqLen width.
-  // pTrainable=false: the twin is only ever run forward.
-  SetLength(StepHeads, FConfig.NumCodebooks);
-  FStepDecoder := BuildMusicGenDecoderNet(FConfig, FEncSeqLen, 1,
+  SetLength(StepHeads, Config.NumCodebooks);
+  Result := BuildMusicGenDecoderNet(Config, EncSeqLen, 1,
     {pTrainable=}false, StepBlocks, StepHeads, StepFinalLN);
-  // Layer-by-layer weight copy: the two nets have identical layer topology
-  // (only the input SizeX differs), so every neuron weight transfers exactly.
-  FStepDecoder.CopyWeights(FDecoder);
+  try
+    // Layer-by-layer weight copy: the two nets have identical layer topology
+    // (only the input SizeX differs), so every neuron weight transfers exactly.
+    Result.CopyWeights(Decoder);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function TMusicGenModel.BuildStepDecoder(): TNNet;
+begin
+  Result := BuildMusicGenStepDecoder(FConfig, FEncSeqLen, FDecoder);
   {$IFDEF OpenCL}
   // The per-token cached decode loop runs on this twin, so it must be offloaded
   // too when the model was GPU-enabled before the twin existed.
-  if FGpuEnabled then FStepDecoder.EnableOpenCL(FGpuPlatform, FGpuDevice);
+  try
+    if FGpuEnabled then Result.EnableOpenCL(FGpuPlatform, FGpuDevice);
+  except
+    Result.Free;
+    raise;
+  end;
   {$ENDIF}
 end;
 
-procedure TMusicGenModel.EnsureStepDecoderUncond;
-var
-  StepBlocks: TMarianBlockArray;
-  StepHeads: array of TNNetLayer;
-  StepFinalLN: TNNetLayer;
+procedure TMusicGenModel.EnsureStepDecoder;
 begin
-  if Assigned(FStepDecoderUncond) then exit;
-  // A second width-1 twin, identical to FStepDecoder, so the cached CFG path can
-  // run the unconditional pass with its own self-attention KV-cache.
-  SetLength(StepHeads, FConfig.NumCodebooks);
-  FStepDecoderUncond := BuildMusicGenDecoderNet(FConfig, FEncSeqLen, 1,
-    {pTrainable=}false, StepBlocks, StepHeads, StepFinalLN);
-  FStepDecoderUncond.CopyWeights(FDecoder);
-  {$IFDEF OpenCL}
-  if FGpuEnabled then FStepDecoderUncond.EnableOpenCL(FGpuPlatform, FGpuDevice);
-  {$ENDIF}
+  if not Assigned(FStepDecoder) then FStepDecoder := BuildStepDecoder();
+end;
+
+procedure TMusicGenModel.EnsureStepDecoderUncond;
+begin
+  if not Assigned(FStepDecoderUncond) then
+    FStepDecoderUncond := BuildStepDecoder();
 end;
 
 {$IFDEF OpenCL}
@@ -42746,30 +42756,35 @@ var
   k_i, NumCbM1: integer;
 begin
   Dec := TNNet.Create();
-  DecInput := Dec.AddLayer( TNNetInput.Create(DecSeqLen, 1, Config.Hidden) );
-  EncStates := Dec.AddLayerAfter(
-    TNNetInput.Create(EncSeqLen, 1, Config.Hidden, 1), 0);
-  // Keep the embedding stream as the active layer for the block builder.
-  Dec.AddLayerAfter( TNNetIdentity.Create(), DecInput );
-  // MusicGen decoder blocks are PRE-norm (LN, sublayer, add raw) with exact-
-  // erf GELU and cross-attention - the Pegasus block skeleton exactly. The
-  // shim only carries DModel into the loader.
-  PegShim.DModel := Config.Hidden;
-  PegShim.VocabSize := Config.VocabSize;
-  BuildPegasusStackBlocks(Dec, PegShim, Config.NumLayers, Config.NumHeads,
-    Config.FFNDim, {IsDecoder=}true, EncStates, Blocks, pTrainable,
-    {pQuantizeInt8=}false, {UseReluFFN=}false);
-  // Final decoder LayerNorm (closes the pre-norm stack).
-  FinalLN := Dec.AddLayer(
-    TNNetTokenLayerNorm.Create(PegasusLayerNormEps).SetTrainable(pTrainable) );
-  // K LM heads over the final hidden, depth-concatenated into K*vocab.
-  NumCbM1 := Config.NumCodebooks - 1;
-  for k_i := 0 to NumCbM1 do
-    HeadLayers[k_i] := Dec.AddLayerAfter(
-      TNNetPointwiseConvLinear.Create(Config.VocabSize).SetTrainable(pTrainable),
-      FinalLN);
-  Dec.AddLayer( TNNetDeepConcat.Create(HeadLayers) );
-  if not pTrainable then Dec.SetTrainable();
+  try
+    DecInput := Dec.AddLayer( TNNetInput.Create(DecSeqLen, 1, Config.Hidden) );
+    EncStates := Dec.AddLayerAfter(
+      TNNetInput.Create(EncSeqLen, 1, Config.Hidden, 1), 0);
+    // Keep the embedding stream as the active layer for the block builder.
+    Dec.AddLayerAfter( TNNetIdentity.Create(), DecInput );
+    // MusicGen decoder blocks are PRE-norm (LN, sublayer, add raw) with exact-
+    // erf GELU and cross-attention - the Pegasus block skeleton exactly. The
+    // shim only carries DModel into the loader.
+    PegShim.DModel := Config.Hidden;
+    PegShim.VocabSize := Config.VocabSize;
+    BuildPegasusStackBlocks(Dec, PegShim, Config.NumLayers, Config.NumHeads,
+      Config.FFNDim, {IsDecoder=}true, EncStates, Blocks, pTrainable,
+      {pQuantizeInt8=}false, {UseReluFFN=}false);
+    // Final decoder LayerNorm (closes the pre-norm stack).
+    FinalLN := Dec.AddLayer(
+      TNNetTokenLayerNorm.Create(PegasusLayerNormEps).SetTrainable(pTrainable) );
+    // K LM heads over the final hidden, depth-concatenated into K*vocab.
+    NumCbM1 := Config.NumCodebooks - 1;
+    for k_i := 0 to NumCbM1 do
+      HeadLayers[k_i] := Dec.AddLayerAfter(
+        TNNetPointwiseConvLinear.Create(Config.VocabSize).SetTrainable(pTrainable),
+        FinalLN);
+    Dec.AddLayer( TNNetDeepConcat.Create(HeadLayers) );
+    if not pTrainable then Dec.SetTrainable();
+  except
+    Dec.Free;
+    raise;
+  end;
   Result := Dec;
 end;
 
@@ -43140,18 +43155,10 @@ begin
 end;
 
 procedure TParlerTTSModel.EnsureStepDecoder;
-var
-  ShimCfg: TMusicGenConfig;
-  StepBlocks: TMarianBlockArray;
-  StepHeads: array of TNNetLayer;
-  StepFinalLN: TNNetLayer;
 begin
-  if Assigned(FStepDecoder) then exit;
-  ShimCfg := ParlerToMusicGenConfig(FConfig);
-  SetLength(StepHeads, FConfig.NumCodebooks);
-  FStepDecoder := BuildMusicGenDecoderNet(ShimCfg, FEncSeqLen, 1,
-    {pTrainable=}false, StepBlocks, StepHeads, StepFinalLN);
-  FStepDecoder.CopyWeights(FDecoder);
+  if not Assigned(FStepDecoder) then
+    FStepDecoder := BuildMusicGenStepDecoder(ParlerToMusicGenConfig(FConfig),
+      FEncSeqLen, FDecoder);
 end;
 
 procedure TParlerTTSModel.ProjectEncoderStates(EncStates, Dst: TNNetVolume);

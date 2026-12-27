@@ -55,18 +55,19 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
 | `client/js/match-tables.js` | The Match Two Tables screen; see "Match Two Tables" |
 | `client/js/group-rows.js` | The Group Rows screen; see "Group Rows" |
+| `client/js/unusual-rows.js` | The Find Unusual Rows screen; see "Find Unusual Rows" |
 | `client/js/similar-photos.js` | The Find Similar Photos screen; see "Find Similar Photos" |
 | `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, two each for Match Two Tables and Label Texts from Examples; see `docs/CLIENT.md` "Table file" |
-| `client/js/typed-table.js` | A CSV or Excel file of a form with a type per column, for Predict a Column and Group Rows; see `docs/CLIENT.md` "Typed table" |
+| `client/js/typed-table.js` | A CSV or Excel file of a form with a type per column, for Predict a Column, Group Rows and Find Unusual Rows; see `docs/CLIENT.md` "Typed table" |
 | `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
-| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Similar Photos and Search by Meaning; see `docs/CLIENT.md` "Table job" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Find Similar Photos and Search by Meaning; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates and Search by Meaning, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Save as Excel, Use in…, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
-| `client/js/xlsx-file.js` | Excel files read in the page, for the nine screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
+| `client/js/xlsx-file.js` | Excel files read in the page, for the ten screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
 | `client/js/xlsx-write.js` | The Excel file of "Save as Excel" on these screens and Find Similar Photos; see `docs/CLIENT.md` "Excel files written" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Similar Photos and Search by Meaning, and read in the page, for all of these but Describe Pictures, Classify and Find Similar Photos; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Find Similar Photos and Search by Meaning, and read in the page, for all of these but Describe Pictures, Classify and Find Similar Photos; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), KaTeX, and `VENDORED.md` (versions, sources, sha256) |
@@ -139,7 +140,7 @@ The item id goes in the attribute named in the table.
 | `tpl-sort-category` | `#sort-texts-categories` | none |
 | `tpl-cell-edit` | In the pressed cell of `#sort-texts-rows` and `#text-table-rows` | none |
 | `tpl-table-column` | `#text-table-columns` | none |
-| `tpl-typed-column` | `#predict-column-columns`, `#group-rows-columns` | none |
+| `tpl-typed-column` | `#predict-column-columns`, `#group-rows-columns`, `#unusual-rows-columns` | none |
 | `tpl-group-card` | `#group-rows-rows` | `data-state` (`idle`, `renaming`) on its name |
 | `tpl-predict-column-try` | `#predict-column-try-fields` | none |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
@@ -161,7 +162,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#search-texts-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#similar-photos-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#search-texts-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#unusual-rows-submit-reason`, `#similar-photos-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -242,6 +243,14 @@ grey chat list), `.btn-outline-danger` (`--bs-danger-text-emphasis`, "Reset chat
 storage" inside a red alert), the pixel size on the chosen image size button
 (not faded), and highlight.js comments (`#9198a1` on the code background).
 
+In a contrast theme of the system (forced colours) the browser replaces these
+colours. The `@media (forced-colors: active)` block at the end of `webui.css`
+gives sliders and progress bars system colours (`Highlight`, `ButtonText`,
+`CanvasText`, `GrayText`), leaves checkboxes and radio buttons to the browser,
+makes the line of the compare view white with a black edge, and draws the
+keyboard focus as an outline, because the theme removes Bootstrap's shadow.
+`tests/contrast-theme.js` checks the pixels.
+
 ### Activity panel (`#jobs-panel`)
 
 The panel's heading is "Activity"; the visible text never says "job".
@@ -304,7 +313,7 @@ name, the tools that take it and `#home-file-cancel` "Cancel":
 | Image | "Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Erase", "Describe Pictures" and, while a model on the server edits images, "Edit in Image" |
 | MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Hide faces in video", "Transcribe" |
 | Sound or WebM | "Transcribe", "Check a Sound" |
-| CSV, TSV, XLSX or XLSM | "Sort Texts", "Label Texts", "Make a Table", "Search by Meaning", "Predict a Column", "Forecast", "Find Duplicates", "Match Tables", "Group Rows" |
+| CSV, TSV, XLSX or XLSM | "Sort Texts", "Label Texts", "Make a Table", "Search by Meaning", "Predict a Column", "Forecast", "Find Duplicates", "Match Tables", "Group Rows", "Find Unusual Rows" |
 
 A tool whose model is missing adds "· Needs a download". The first tool takes
 the focus after a choice; "Choose a file" takes it after Cancel. A tool opens its
@@ -315,7 +324,7 @@ while a panel for another file is open there; Match Two Tables puts it in its
 empty table, else in the one last used.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-search-texts`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-group-rows`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-search-texts`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-group-rows`, `#home-tile-unusual-rows`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-similar-photos`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -1392,10 +1401,18 @@ and the model in memory are as on the other task screens.
 | `#translate-result-empty` | "Your translation appears here." |
 | `#translate-result-original`, `#translate-result-translation` | Two focusable regions with the `lang` of their text, headed "Original · English" and "Translation · German"; side by side, on a phone one above the other. The translation takes the focus after a result |
 | `#translate-result-detail` | "12 sentences · OPUS-MT English to German · took 3 s"; for a text of Transcribe or a subtitle file "interview.m4a · 12 sentences · 24 lines of subtitles · ...". `#translate-result-part-note`: "Times in the saved subtitles count from the start of the part." for a part of a recording |
-| `#translate-result-note` | "2 sentences were cut because their translation became too long." ("1 sentence was cut because its translation became too long."); else `hidden` |
+| `#translate-result-note` | "2 sentences were cut because their translation became too long." ("1 sentence was cut because its translation became too long."); else, and while the text is corrected, `hidden` |
+| `#translate-edit` | "Correct text": opens the dialog below |
 | `#translate-copy`, `#translate-download`, `#translate-delete` | "Copy" (the translation), "Save" (`translation-<id>.txt`, or the user's name; for a text of Transcribe or a subtitle file "interview (German).txt"), "Delete" |
 | `#translate-subtitles`, `#translate-add-to-video` | Only with subtitles: "Save subtitles" with the menu of Transcribe ("interview (German).srt", `.vtt`), and "Add to a video…" |
 | `#translate-list` | "Recent translations": the start of the original, or the name of the text of Transcribe or the file, the start of the translation, "English to German" |
+
+**Correct text** is the dialog of [Transcribe](#transcribe-screen-transcribe) without Play. Subtitles: the time, the original line
+("–" when there is none) and the box; below 768 px the original stands above its box. A translation of an earlier version has the whole
+original above the lines, with "The original lines are not available for this translation. The whole original text is above." A typed text is
+one box ("Translation · German", Enter makes a line break) below its original; Save waits with "Change the text first."
+Announced: "The corrections were saved.", with "This translation is now marked Keep.", and "The original translation is back." Without a place
+for the Keep mark, the line under the buttons says "The correction was saved, but this result is not protected: ...".
 
 ## Sort Texts (`#screen-sort-texts`)
 
@@ -1424,8 +1441,8 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | `#sort-texts-unsure` | "Show only unsure rows (below 50%)" with "23 of 340"; too long rows count as unsure, corrected ones do not. A row corrected under this filter stays until the filter changes |
 | `#sort-texts-saved` | "Saved tables": the user's name or "340 texts" ("40 of 340 texts" after Stop), and the date, newest first. A finished run shows its table; `#sort-texts/<id>` opens one, and `#sort-texts-link-notice` says "This table is no longer on the server." or "Wait until the running task ends, then open this table again." |
 | `#sort-texts-save` | "Save CSV": always every row, with the columns Text, Category, Confidence (%), Unsure and Corrected (Yes or No); a corrected row has the user's category and no confidence; the file has the user's name, else `sorted-texts.csv`. With the other columns kept: the columns and rows of the file, then the new columns without Text; a name the file already has becomes "Category (2)" |
-| `#<prefix>-save-excel` | On all nine table screens, after "Save CSV": "Save as Excel" saves the same rows as `.xlsx`, with a bold first row that stays in view; announces "Excel file saved." A cell becomes a number when it loses nothing but zeros after the decimal mark ("1.10" becomes 1.1): "007", "+5", "12E3", a number of more than 15 digits and "1,234" with an unclear decimal mark stay texts. In the error line of the table: "Row 12, column "Notes" has more than 32,767 characters, the most an Excel cell can hold. Save CSV instead." or "This table has more rows than an Excel sheet can hold (1,048,576). Save CSV instead." |
-| `#<prefix>-use-in` | On the nine table screens, after "Save as Excel": "Use in…" ("Put this table in another screen"), a menu with Sort Texts, Label Texts, Make a Table, Search by Meaning, Predict a Column, Forecast, Find Duplicates, Match Tables and Group Rows, without the screen's own. An item opens its screen with the rows that "Save CSV" saves, as a file named after the table; no job starts. Cells arrive as they are in the table: "1.10" and "3,50" stay so, and no text gets the apostrophe of the CSV file. An open correction must be saved or cancelled first. In the error line of the table: "This table has no rows to use." or "Wait until the job on that screen has ended, or stop it there."; the focus then returns to "Use in…". Find Similar Photos has no such menu |
+| `#<prefix>-save-excel` | On all ten table screens, after "Save CSV": "Save as Excel" saves the same rows as `.xlsx`, with a bold first row that stays in view; announces "Excel file saved." A cell becomes a number when it loses nothing but zeros after the decimal mark ("1.10" becomes 1.1): "007", "+5", "12E3", a number of more than 15 digits and "1,234" with an unclear decimal mark stay texts. In the error line of the table: "Row 12, column "Notes" has more than 32,767 characters, the most an Excel cell can hold. Save CSV instead." or "This table has more rows than an Excel sheet can hold (1,048,576). Save CSV instead." |
+| `#<prefix>-use-in` | On the ten table screens, after "Save as Excel": "Use in…" ("Put this table in another screen"), a menu with Sort Texts, Label Texts, Make a Table, Search by Meaning, Predict a Column, Forecast, Find Duplicates, Match Tables, Group Rows and Find Unusual Rows, without the screen's own. An item opens its screen with the rows that "Save CSV" saves, as a file named after the table; no job starts. Cells arrive as they are in the table: "1.10" and "3,50" stay so, and no text gets the apostrophe of the CSV file. An open correction must be saved or cancelled first. In the error line of the table: "This table has no rows to use." or "Wait until the job on that screen has ended, or stop it there."; the focus then returns to "Use in…". Find Similar Photos has no such menu |
 | `#sort-texts-source-note` | Only with the other columns kept: "The saved file also has the 4 other columns of your file. Rows without a text, or after a Stop, have empty cells in the new columns." |
 | `#sort-texts-reuse` | "Use these categories": puts the categories, their descriptions and "More careful" of the table into the form; the texts and the model stay. When the form has other categories: "Replace the categories in the form?" |
 | `#sort-texts-rename`, `#sort-texts-keep`, `#sort-texts-delete` | As on the task screens. "Delete this table?" "The table and its texts are deleted from the server.", or "The table, its texts and the other columns of the file are deleted from the server." A failure shows in `#sort-texts-action-error` |
@@ -1629,6 +1646,25 @@ navigation link "Group" after "Match". The file, its sheet, its header line, its
 | "Rename" on a card | A field in its place, at most 60 characters: Enter saves, Escape cancels, the focus returns. Empty restores "Group 2". Two groups cannot have the same name. After a change from another page: "The groups were renamed somewhere else. The names were read again; save this one once more."; the typed name stays. The first name marks the table Keep |
 | `#group-rows-group`, `#group-rows-list-rows` | "Rows of the group": a group, or "No group", and its rows with every column. `#group-rows-more`: 100 more rows |
 | `#group-rows-save` | "Save CSV": every row and column in the order of the file, then "Group", with a number behind it when the file has that name, with the name of the group; empty without one. `customers-groups.csv` without a user's name |
+
+## Find Unusual Rows (`#screen-unusual-rows`)
+
+Ranks the rows of a table by how badly their cells fit together and marks the cells that stand out
+([`docs/API.md`](docs/API.md#find-unusual-rows)). It needs no model from Models. Home tile `#home-tile-unusual-rows`, always
+"Ready"; navigation link "Unusual" after "Group". The form works as in [Group Rows](#group-rows-screen-group-rows), without
+the number of groups; Stop, the error and the saved tables as in [Sort Texts](#sort-texts-screen-sort-texts), with the prefix
+`unusual-rows`. Stop keeps nothing.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#unusual-rows-columns` | As in Group Rows. The columns that "Save CSV" adds start as "Leave out": "May be from an earlier run. If it should count, choose Number or Category" |
+| `#unusual-rows-submit`, `-submit-reason` | "Find unusual rows"; "At least 20 rows with a filled cell in the columns that count are needed. This table has 19.", "All rows are the same in the columns that count, so none is unusual. Use more columns." |
+| `#unusual-rows-progress-text` | "Preparing the table…", "Training round 12, at most 1500", "Ranking the rows" |
+| `#unusual-rows-found` | "336 of 340 rows were compared. 4 rows have no score, because every cell that counts is empty. In 12 rows at least one cell stands out.", or "No cell stands out." Below it, always, that unusual does not mean wrong, that the list always has a first row, and that any of several marked cells can be the wrong one |
+| `#unusual-rows-few` | With fewer than 100 rows compared: "With fewer than 100 rows, the program can miss unusual rows." |
+| `#unusual-rows-show` | "Show": 10 rows (at first) or 50; hidden when 10 rows or fewer have a score |
+| `#unusual-rows-rows` | The most unusual row first: "Rank", "Row", "Score", "Stands out" (the names of its marked columns, or "No single cell"), then every column. A marked cell has a frame, bold text and "expected 41" below it, and the hidden words "Stands out:". The frame does not depend on a colour, so it also shows in a contrast theme |
+| `#unusual-rows-save` | "Save CSV": every row and column in the order of the file, then "Unusual rank", "Unusual score" and "Stands out" ("Total (expected 61); Price (expected 38)"), with a number behind a name that is taken; all three are empty for a row without a score. `orders-unusual.csv` without a user's name |
 
 ## Find Similar Photos (`#screen-similar-photos`)
 

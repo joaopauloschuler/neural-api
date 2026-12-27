@@ -98,6 +98,8 @@ type
     procedure AddModelEntries(Models: TJSONArray); virtual;
     // The endpoints a 404 reply names.
     function EndpointListText(): string; virtual;
+    // The message of the error frame of a stream that failed after its start.
+    function FailureText(E: Exception): string; virtual;
     function UsageObject(): TJSONObject;
   private
     // Live only while a streaming request is being served.
@@ -807,6 +809,11 @@ begin
   SSEResp := nil;
 end;
 
+function TChatHTTPHandler.FailureText(E: Exception): string;
+begin
+  Result := E.ClassName + ': ' + E.Message;
+end;
+
 // Serves one streaming generation: ChatMode picks ChatReply(Msgs, Atts), else
 // GenerateFromIds(PromptIds); the unused arguments are nil.
 procedure TChatHTTPHandler.RunStreaming(ChatMode: boolean;
@@ -870,7 +877,7 @@ begin
         raise; // the HandleRequest catch-all turns it into a JSON 500
       end;
       Err := TJSONObject.Create(['error', TJSONObject.Create([
-        'message', E.ClassName + ': ' + E.Message,
+        'message', FailureText(E),
         'type', 'server_error'])]);
       try
         try

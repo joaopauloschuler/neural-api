@@ -21514,8 +21514,8 @@ type
       // When True, anomaly detection scans each layer's Output (forward) and
       // OutputError (backward) for NaN/Inf and raises on the first offender.
       // Declared here because ComputeParallel falls back to the serial
-      // loop while it is set (worker exceptions would not carry the anomaly
-      // report); the scans themselves live in TNNet.
+      // loop while it is set (the first offender in layer order is reported);
+      // the scans themselves live in TNNet.
       FDetectAnomaly: boolean;
       // Forwards run each layer through TNNetLayer.RunProfiled
       // (TNNet.LayerProfiling).
@@ -21613,7 +21613,6 @@ type
       FSchedThreadCount: integer;
       FSchedFrom: integer;
       FSchedLast: integer;
-      FSchedErrorMsg: string;   // written only by the FSchedFailed CAS winner
       // Scheduler run statistics (see SchedulerStatsReport; reset via
       // ResetSchedulerStats). Coded by Claude (AI).
       FSchedParallelPassCnt: int64; // forward passes run by the scheduler
@@ -21717,11 +21716,12 @@ type
       // over the layer dependency graph - each claims any pending layer whose
       // input layers (AppendInputLayers) have all been computed, so sibling
       // branches (multi-head attention, MoE experts, inception-style forks)
-      // run concurrently. Bit-identical to the serial pass: every layer's own
+      // run concurrently. A layer's exception ends the pass and is raised here.
+      // Bit-identical to the serial pass: every layer's own
       // computation is unchanged, only the cross-layer order differs (and
       // only between independent layers). Falls back to the serial loop for
-      // straight-line nets, single-core hosts, FDetectAnomaly (worker
-      // exceptions would not carry the anomaly report) and OpenCL-enabled
+      // straight-line nets, single-core hosts, FDetectAnomaly (it reports the
+      // first offender in layer order) and OpenCL-enabled
       // nets (a single device command queue serializes anyway).
       // EndLayerIdx (inclusive) stops the pass early: layers past it are
       // neither scheduled nor waited on; -1 = the last layer.
@@ -130297,7 +130297,7 @@ begin
   // the threads alive so they persist across Compute calls.
   if (FSchedPool = nil) or (FSchedPool.Count <> ThreadCount) then
   begin
-    if FSchedPool <> nil then FSchedPool.Free;
+    FreeAndNil(FSchedPool); // stays nil when the new pool cannot be created
     FSchedPool := TNeuralThreadList.Create(ThreadCount);
   end;
   FSchedPool.StartEngine();
@@ -151670,6 +151670,7 @@ var
   ChunkStart: TDateTime;    // chunk-0 timing (wall-clock forward time)
   ChunkTime: TDateTime;
   RunLayersProfiled: boolean;
+  IsFirstFailure: boolean;
 begin
   IdleSweeps := 0;
   RunLayersProfiled := FLayerProfiling;
@@ -151678,7 +151679,7 @@ begin
   HotTimeoutDays := FHotThreadTimeout / (24.0 * 60.0 * 60.0);
   IdleStartTick := 0;
   // One exception frame per worker per pass: a failure sets FSchedFailed so
-  // the other workers stop, and is reported through FErrorProc.
+  // the other workers stop, and the first one leaves through the pool.
   try
   while (NeuralAtomicRead(FSchedRemaining) > 0) and
     (NeuralAtomicRead(FSchedFailed) = 0) do
@@ -151799,24 +151800,14 @@ begin
     NeuralAtomicDecrement(FSchedInFlight);
   end;
   except
-    on E: Exception do
-    begin
-      // Stop the pass: the claimed layer never reaches state 2, so without
-      // this flag every other worker would spin forever waiting for it.
-      // The CAS winner records the message.
-      if NeuralAtomicCmpExchange(FSchedFailed, 1, 0) = 0
-        then FSchedErrorMsg := E.Message;
-      // Wake napping workers so they observe FSchedFailed promptly.
-      FSchedWake.SetEvent;
-      // Report at the failure site. Guarded: a caller-assigned ErrorProc
-      // that RAISES (test-style handlers) would otherwise escape and kill
-      // the thread before it signals completion - the exact hang this
-      // outer frame exists to prevent.
-      try
-        FErrorProc('Parallel inference worker failed: ' + E.Message);
-      except
-      end;
-    end;
+    // Stop the pass, whatever class was raised: the claimed layer never reaches
+    // state 2, so without this flag the other workers would wait for it forever.
+    IsFirstFailure := NeuralAtomicCmpExchange(FSchedFailed, 1, 0) = 0;
+    // Wake napping workers so they observe FSchedFailed promptly.
+    FSchedWake.SetEvent;
+    // TNeuralThreadList.WaitForProc raises it on the caller's thread once every
+    // worker has stopped. A later failure in the same pass is dropped.
+    if IsFirstFailure then raise;
   end;
 end;
 
@@ -151865,6 +151856,8 @@ begin
   // chunk-eligible layer's WillThread() returns True. Set BEFORE the ready
   // queue is seeded (SchedEnqueueReady consults WillThread). Coded by Claude (AI).
   FParallelActive := true;
+  // Seeding may raise too (PrepareChunkedForward), so it is inside the frame.
+  try
   ClearComputedFlag();
   // Layers before the entry point were computed by an earlier pass (or are
   // fed externally); mark them done so dependency accounting below sees
@@ -151880,7 +151873,6 @@ begin
   FSchedLast := LastLayer; // the pass ends here: RunEpilogue wakes no layer past it
   FSchedRemaining := LastLayer - FromLayerIdx + 1;
   FSchedFailed := 0;
-  FSchedErrorMsg := '';
   FSchedInFlight := 0;
   FSchedThreadCount := ThreadCount; // pool size = per-layer chunk count
   // Ready-queue reset. FSchedWork holds wkLayer items AND every wkChunk item,
@@ -151937,25 +151929,20 @@ begin
   // shared queue (SchedEnqueueReady) and drained by these same pool workers -
   // there is no separate intra-layer pool anymore, so no oversubscription.
   // Only OpenCL-device layers stay pinned to worker 0. Coded by Claude (AI).
-  {$IFDEF OpenCL}
-  try
-  {$ENDIF}
   FSchedPool.StartProc({$IFDEF FPC}@RunInferenceSchedulerWorker{$ELSE}RunInferenceSchedulerWorker{$ENDIF});
-  {$IFDEF OpenCL}
   finally
+    // StartProc joins every worker before it returns or raises, so no worker
+    // runs here: drop back to the serial-visible state where WillThread() is
+    // False.
+    FParallelActive := false;
+    FSchedWakeOnEnqueue := false;
+    // Transient warm-up mode (StartThreadWorkers(StopOnFinish:=True)): tear the
+    // pool down now that this burst finished.
+    if FHotStopOnFinish then StopThreadWorkers();
+    {$IFDEF OpenCL}
     FinishForwardPass(FromLayerIdx, LastLayer);
+    {$ENDIF}
   end;
-  {$ENDIF}
-  // StartProc joins (waits for every worker), so the pass is complete here:
-  // drop back to the serial-visible state where WillThread() is False.
-  FParallelActive := false;
-  FSchedWakeOnEnqueue := false;
-  // A worker exception was already reported via FErrorProc at the failure
-  // site (see RunInferenceSchedulerWorker's outer except); FSchedFailed and
-  // FSchedErrorMsg keep the last pass's outcome for inspection.
-  // Transient warm-up mode (StartThreadWorkers(StopOnFinish:=True)): tear the
-  // pool down now that this burst finished.
-  if FHotStopOnFinish then StopThreadWorkers();
 end;
 
 function TNNetExecutionPlanner.SchedulerStatsReport(): string;

@@ -135,6 +135,12 @@ type
   end;
   TWebUITimedTexts = array of TWebUITimedText;
 
+  // Saves the correction in a request, or restores the original; true with the item
+  // JSON (caller frees), else false with the refusal.
+  TWebUISaveCorrection = function(const Id: string; RequestObject: TJSONObject;
+    out Item: TJSONObject; out IsKeepLimitReached: boolean; out Status: integer;
+    out ErrorCode, ErrorText: string): boolean of object;
+
   // A loaded Whisper checkpoint: the encoder and decoder nets of
   // BuildWhisperFromSafeTensorsWithConfig, its config and its tokenizer.
   TWebUIWhisperModel = class(TWebUIOpenCLSession)
@@ -215,8 +221,7 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleSaveLines(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
-    // Checks and saves the request's lines, or restores the original ones; true
-    // with the item JSON (caller frees), else false with the refusal.
+    // The TWebUISaveCorrection of the lines.
     function SaveLines(const Id: string; RequestObject: TJSONObject;
       out Item: TJSONObject; out IsKeepLimitReached: boolean; out Status: integer;
       out ErrorCode, ErrorText: string): boolean;
@@ -298,6 +303,33 @@ function TranscriptTextLanguage(Item: TJSONObject): string;
 // with an empty line and wraps the others for SrtText and VttText.
 function JoinCueLines(var Cues: TWebUITimedTexts;
   const Separators: TStringArray): string;
+
+// The parts of a correction that a transcript and a translation share. Kind is the
+// output kind, the word for it in a sentence and the start of its error codes.
+// The request's revision, which GET Path gave. Call it before other checks.
+function ReadCorrectionRevision(RequestObject: TJSONObject; const Path: string;
+  out Revision: integer; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+function IsRestoreRequest(RequestObject: TJSONObject): boolean;
+// Puts the request's "lines" into Cues; false with the refusal. IsLongOldLineTaken:
+// an unchanged line may have more than csWebUITranscriptLineMaxChars.
+function TakeCorrectedLines(RequestObject: TJSONObject; const Kind: string;
+  IsLongOldLineTaken: boolean; var Cues: TWebUITimedTexts; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+procedure AddCorrectedFile(var Files: TWebUICorrectedFiles;
+  const Name, Extension, Text: string);
+// Adds the .srt and the .vtt file of Cues.
+procedure AddCorrectedSubtitles(var Files: TWebUICorrectedFiles;
+  const Cues: TWebUITimedTexts);
+// Store.ReplaceItemFiles; false with the refusal, StaleText for another revision.
+function SaveCorrection(Store: TWebUIOutputStore; const Kind, Id: string;
+  Revision: integer; const Files: TWebUICorrectedFiles; InfoFields: TJSONObject;
+  const StaleText: string; out Item: TJSONObject; out IsKeepLimitReached: boolean;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// Answers POST .../<id>/<LastPart> with what Save gives.
+procedure HandleCorrection(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest, LastPart: string;
+  Save: TWebUISaveCorrection);
 
 var
   // Set only by the self test: SaveSubtitleFiles then fails between the two files.
@@ -850,6 +882,132 @@ begin
   end;
   SetLength(Cues, KeptCount);
   if Result <> '' then Result := Result + #10;
+end;
+
+function ReadCorrectionRevision(RequestObject: TJSONObject; const Path: string;
+  out Revision: integer; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  RevisionNode: TJSONData;
+begin
+  Revision := 0;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  RevisionNode := FindRequestValue(RequestObject, 'revision');
+  if HasPendingMathError() or not IsWebUINumberIn(RevisionNode, 0, MaxInt, true) then
+    Exit(WebUIRefuse(400, 'revision_invalid', Format('"revision" must be the' +
+      ' number that GET %s gave.', [Path]), Status, ErrorCode, ErrorText));
+  Revision := RevisionNode.AsInteger;
+  Result := true;
+end;
+
+function IsRestoreRequest(RequestObject: TJSONObject): boolean;
+var
+  Node: TJSONData;
+begin
+  Node := FindRequestValue(RequestObject, 'restore');
+  Result := (Node is TJSONBoolean) and Node.AsBoolean;
+end;
+
+function TakeCorrectedLines(RequestObject: TJSONObject; const Kind: string;
+  IsLongOldLineTaken: boolean; var Cues: TWebUITimedTexts; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  LinesNode: TJSONData;
+  LinePos: integer;
+  LineText: string;
+
+  function RefuseLines(const Problem: string): boolean;
+  begin
+    Result := WebUIRefuse(400, 'lines_invalid', Problem, Status, ErrorCode,
+      ErrorText);
+  end;
+
+begin
+  LinesNode := FindRequestValue(RequestObject, 'lines');
+  if not (LinesNode is TJSONArray) or (LinesNode.Count <> Length(Cues)) then
+    Exit(RefuseLines(Format('"lines" must be a list of %d texts, one for' +
+      ' each line of the %s; an empty text removes its line.',
+      [Length(Cues), Kind])));
+  for LinePos := 0 to High(Cues) do
+  begin
+    if not (LinesNode.Items[LinePos] is TJSONString) then
+      Exit(RefuseLines(Format('Line %d is not a text.', [LinePos + 1])));
+    LineText := Trim(LinesNode.Items[LinePos].AsString);
+    if WebUIOneLineStart(LineText, MaxInt) <> LineText then
+      Exit(RefuseLines(Format('Line %d holds a line break or another control' +
+        ' character. Remove it, then save again.', [LinePos + 1])));
+    if (CodePointCount(LineText) > csWebUITranscriptLineMaxChars) and
+      not (IsLongOldLineTaken and (LineText = Cues[LinePos].Text)) then
+      Exit(RefuseLines(Format('Line %d has %d characters; the limit is %d.' +
+        ' Shorten it, then save again.', [LinePos + 1,
+        CodePointCount(LineText), csWebUITranscriptLineMaxChars])));
+    Cues[LinePos].Text := LineText;
+  end;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Result := true;
+end;
+
+procedure AddCorrectedFile(var Files: TWebUICorrectedFiles;
+  const Name, Extension, Text: string);
+begin
+  SetLength(Files, Length(Files) + 1);
+  Files[High(Files)].Name := Name;
+  Files[High(Files)].Extension := Extension;
+  Files[High(Files)].Text := Text;
+end;
+
+procedure AddCorrectedSubtitles(var Files: TWebUICorrectedFiles;
+  const Cues: TWebUITimedTexts);
+begin
+  AddCorrectedFile(Files, 'srt', 'srt', SrtText(Cues));
+  AddCorrectedFile(Files, 'vtt', 'vtt', VttText(Cues));
+end;
+
+function SaveCorrection(Store: TWebUIOutputStore; const Kind, Id: string;
+  Revision: integer; const Files: TWebUICorrectedFiles; InfoFields: TJSONObject;
+  const StaleText: string; out Item: TJSONObject; out IsKeepLimitReached: boolean;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  case Store.ReplaceItemFiles(Kind, Id, Revision, Files, InfoFields, Item,
+    IsKeepLimitReached) of
+    wcrDone: Result := true;
+    wcrUnknownOutput: Result := RefuseUnknownOutput(Status, ErrorCode, ErrorText);
+    wcrNotSaved: Result := WebUIRefuse(500, Kind + '_not_saved', Format('The' +
+      ' correction could not be saved in %s. Free some disk space or check' +
+      ' the folder''s rights, then try again.', [ExcludeTrailingPathDelimiter(
+      Store.KindDir(Kind))]), Status, ErrorCode, ErrorText);
+  else
+    Result := WebUIRefuse(409, Kind + '_changed', StaleText, Status, ErrorCode,
+      ErrorText);
+  end;
+end;
+
+procedure HandleCorrection(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest, LastPart: string;
+  Save: TWebUISaveCorrection);
+var
+  RequestObject, Item: TJSONObject;
+  Id, ErrorCode, ErrorText: string;
+  Status: integer;
+  IsSaved, IsKeepLimitReached: boolean;
+begin
+  if not ParseOutputPartPath(ARequest, AResponse, PathRest, LastPart, Id) or
+    not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  try
+    IsSaved := Save(Id, RequestObject, Item, IsKeepLimitReached, Status,
+      ErrorCode, ErrorText);
+  finally
+    RequestObject.Free;
+  end;
+  if IsSaved then SendChangedOutput(AResponse, Item, IsKeepLimitReached)
+  else SendError(AResponse, Status, ErrorText, ErrorCode);
 end;
 
 { TWebUIWhisperModel }
@@ -1534,120 +1692,59 @@ function TWebUITranscribeFeature.SaveLines(const Id: string;
   RequestObject: TJSONObject; out Item: TJSONObject;
   out IsKeepLimitReached: boolean; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
+const
+  csStaleText = 'This transcript was corrected somewhere else since its lines' +
+    ' were read. Read them again, then make your corrections.';
 var
   Text, SubtitleText: string;
-  RevisionNode, Node: TJSONData;
   Revision: integer;
   Cues: TWebUITimedTexts;
   Separators: TStringArray;
   Files: TWebUICorrectedFiles;
+  InfoFields: TJSONObject;
   IsCorrected, IsStale: boolean;
-
-  procedure AddFile(const Name, Extension, FileText: string);
-  begin
-    SetLength(Files, Length(Files) + 1);
-    Files[High(Files)].Name := Name;
-    Files[High(Files)].Extension := Extension;
-    Files[High(Files)].Text := FileText;
-  end;
-
-  function RefuseLines(const Problem: string): boolean;
-  begin
-    Result := WebUIRefuse(400, 'lines_invalid', Problem, Status, ErrorCode,
-      ErrorText);
-  end;
-
-  // Puts the lines of the request into Cues.
-  function TakeLines(LinesNode: TJSONData): boolean;
-  var
-    LinePos: integer;
-    LineText: string;
-  begin
-    if not (LinesNode is TJSONArray) or (LinesNode.Count <> Length(Cues)) then
-      Exit(RefuseLines(Format('"lines" must be a list of %d texts, one for' +
-        ' each line of the transcript; an empty text removes its line.',
-        [Length(Cues)])));
-    for LinePos := 0 to High(Cues) do
-    begin
-      if not (LinesNode.Items[LinePos] is TJSONString) then
-        Exit(RefuseLines(Format('Line %d is not a text.', [LinePos + 1])));
-      LineText := Trim(LinesNode.Items[LinePos].AsString);
-      if WebUIOneLineStart(LineText, MaxInt) <> LineText then
-        Exit(RefuseLines(Format('Line %d holds a line break or another control' +
-          ' character. Remove it, then save again.', [LinePos + 1])));
-      if CodePointCount(LineText) > csWebUITranscriptLineMaxChars then
-        Exit(RefuseLines(Format('Line %d has %d characters; the limit is %d.' +
-          ' Shorten it, then save again.', [LinePos + 1,
-          CodePointCount(LineText), csWebUITranscriptLineMaxChars])));
-      Cues[LinePos].Text := LineText;
-    end;
-    Result := true;
-  end;
-
 begin
   Item := nil;
   IsKeepLimitReached := false;
   Files := nil;
   // First: later code could raise the pending error.
-  RevisionNode := FindRequestValue(RequestObject, 'revision');
-  if HasPendingMathError() or not IsWebUINumberIn(RevisionNode, 0, MaxInt, true) then
-    Exit(WebUIRefuse(400, 'revision_invalid', Format('"revision" must be the' +
-      ' number that GET %s/<id>/lines gave.', [csWebUITranscribePath]), Status,
-      ErrorCode, ErrorText));
-  Revision := RevisionNode.AsInteger;
+  if not ReadCorrectionRevision(RequestObject, csWebUITranscribePath + '/<id>/lines',
+    Revision, Status, ErrorCode, ErrorText) then Exit(false);
   Item := FStore.ItemWithTexts('transcript', Id, 'vtt', Text, SubtitleText);
   if Item = nil then Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
   // Before the lines: those of another revision may differ in number.
   IsStale := OutputRevision(Item, IsCorrected) <> Revision;
   FreeAndNil(Item);
-  Node := FindRequestValue(RequestObject, 'restore');
-  if not IsStale and not ((Node is TJSONBoolean) and Node.AsBoolean) then
+  if IsStale then
+    Exit(WebUIRefuse(409, 'transcript_changed', csStaleText, Status, ErrorCode,
+      ErrorText));
+  if not IsRestoreRequest(RequestObject) then
   begin
     if not FindTranscriptLines(Text, SubtitleText, Cues, Separators, Status,
-      ErrorCode, ErrorText) or not TakeLines(FindRequestValue(RequestObject,
-      'lines')) then Exit(false);
+      ErrorCode, ErrorText) or not TakeCorrectedLines(RequestObject, 'transcript',
+      false, Cues, Status, ErrorCode, ErrorText) then Exit(false);
     Text := JoinCueLines(Cues, Separators);
     if Text = '' then
       Exit(WebUIRefuse(400, 'text_empty', 'Every line is empty. Keep the text' +
         ' of at least one line, or delete the transcript.', Status, ErrorCode,
         ErrorText));
-    AddFile('', 'txt', Text);
-    AddFile('srt', 'srt', SrtText(Cues));
-    AddFile('vtt', 'vtt', VttText(Cues));
+    AddCorrectedFile(Files, '', 'txt', Text);
+    AddCorrectedSubtitles(Files, Cues);
   end;
-  if not IsStale then
-    case FStore.ReplaceItemFiles('transcript', Id, Revision, Files,
-      WebUIOneLineStart(Text, csWebUITranscriptPreviewBytes), Item, IsKeepLimitReached) of
-      wcrDone: Exit(true);
-      wcrUnknownOutput: Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
-      wcrNotSaved: Exit(WebUIRefuse(500, 'transcript_not_saved', Format('The' +
-        ' correction could not be saved in %s. Free some disk space or check' +
-        ' the folder''s rights, then try again.', [ExcludeTrailingPathDelimiter(
-        FStore.KindDir('transcript'))]), Status, ErrorCode, ErrorText));
-    end;
-  Result := WebUIRefuse(409, 'transcript_changed', 'This transcript was' +
-    ' corrected somewhere else since its lines were read. Read them again,' +
-    ' then make your corrections.', Status, ErrorCode, ErrorText);
+  InfoFields := TJSONObject.Create(['preview', WebUIOneLineStart(Text,
+    csWebUITranscriptPreviewBytes)]);
+  try
+    Result := SaveCorrection(FStore, 'transcript', Id, Revision, Files, InfoFields,
+      csStaleText, Item, IsKeepLimitReached, Status, ErrorCode, ErrorText);
+  finally
+    InfoFields.Free;
+  end;
 end;
 
 procedure TWebUITranscribeFeature.HandleSaveLines(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
-var
-  RequestObject, Item: TJSONObject;
-  Id, ErrorCode, ErrorText: string;
-  Status: integer;
-  IsSaved, IsKeepLimitReached: boolean;
 begin
-  if not ParseOutputPartPath(ARequest, AResponse, PathRest, 'lines', Id) or
-    not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
-  try
-    IsSaved := SaveLines(Id, RequestObject, Item, IsKeepLimitReached, Status,
-      ErrorCode, ErrorText);
-  finally
-    RequestObject.Free;
-  end;
-  if IsSaved then SendChangedOutput(AResponse, Item, IsKeepLimitReached)
-  else SendError(AResponse, Status, ErrorText, ErrorCode);
+  HandleCorrection(ARequest, AResponse, PathRest, 'lines', @SaveLines);
 end;
 
 initialization

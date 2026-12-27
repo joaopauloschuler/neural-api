@@ -1884,13 +1884,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       unconditional logits. Confirmed by reading; predates the web UI. The web
       UI keeps the KV cache on and never reaches it; `MusicGenText --no-cache`
       does.
-- [ ] `TMusicGenModel.EnsureStepDecoder` (neuralpretrained.pas, about
-      41142-41150; the unconditional twin likewise) assigns `FStepDecoder`
-      before `CopyWeights`. An exception there (out of memory) leaves a twin
-      with zero weights that later calls reuse silently.
-      `TMusicGenSession.LoadTextEncoder` (neuralmusicgensession.pas, about
-      462-466) sets `FTextEncoderTokenCount` before `EnableOpenCL`. Fix: build
-      into a local variable and assign last.
+- [ ] `TMusicGenSession.LoadTextEncoder` (neuralmusicgensession.pas) keeps
+      `FTextEncoder` and its token count when `EnableOpenCL` raises, so a later
+      call reuses a half-enabled network. The web UI unloads the model after a
+      failure. Fix: build into a local variable and assign last.
 - [ ] `THubFetcher` (neuralhfhub.pas) does not detect a truncated body when
       the server sends no `Content-Length`. Predates the web UI.
 - [ ] Image dataset downloads do not resume: their job deletes its `.partial`
@@ -2084,11 +2081,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] "Free up space…" at a disk warning also shows when the only other model
       is downloading; the dialog then has nothing to tick (`hasModels`,
       `webui/client/js/checkpoints-space.js`).
-- [ ] In a system contrast theme (forced colours) every range slider, the
-      "Compare with the original" line (Image Enlarge, Cut Out) and every
-      progress bar (Classify and Activity included) are invisible; in a light contrast theme a checked radio
-      button or checkbox looks like an unchecked one. Cause of the last:
-      Bootstrap draws the mark in white.
+- [ ] In a system contrast theme (forced colours) the chosen button of a
+      filter or mode row (`btn-check`: Models, Datasets, Label Texts) looks
+      like the others: the theme replaces the fill that marks it.
+- [ ] In a light contrast theme of the system with the page's dark colours the
+      close button (X) of the dialogs is white on white (`.btn-close`,
+      `webui/client/css/webui.css`).
 - [ ] `WebUIServer --selftest` built without `-dOpenCL` fails the check
       "settings: a flag wins over the file at start": it expects the graphics
       card state `off`, and such a build reports `not_built`
@@ -2190,8 +2188,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       count, so its first and last frames are covered from one side only.
 - [ ] Results: "Save selected" saves videos with hidden faces without the advice to
       check them first.
-- [ ] Add subtitles to a video: when another text is opened while the video is being
-      sent again, the old video stays chosen. Read in the code.
+- [ ] Video choice (`dropUpload`, `webui/client/js/video-choice.js`): another video chosen while the start request waits for
+      its answer deletes the upload that this request names. Read in the code.
 - [ ] Find Objects: on a large picture with small objects, the drawn labels
       cover the neighbouring objects.
 
@@ -2249,8 +2247,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Proposal: counts per category, word search and sortable headings on the tables of Sort Texts and Make a Table.
       `drawRow` in both screens finds a row by its position, so sorting needs the stored row number.
 - [ ] Proposal: "Use in…" for several selected pictures in Results (`wireSelection`, `takeFiles`).
-- [ ] Proposal: "Find unusual rows" of a CSV file with a small autoencoder (`examples/AnomalyAutoencoder`, the encoder of
-      `webui/server/uwebuipredictcolumn.pas`).
 - [ ] Proposal: "Pronunciation" in Speak: show the words whose sound is guessed and let the user respell them
       (`TNeuralEnglishG2P`, `SpeakPhonemesToWav`).
 - [ ] Proposal: Synth Music downloads its separate tracks as a ZIP file (`SynthMixTrackStems`).

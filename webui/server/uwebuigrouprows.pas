@@ -60,8 +60,6 @@ type
     FGroupOfRow: TIntegerDynArray;
     FGroupCount: integer;
     FTotalDistance, FTableDistance: double;
-    // The next number of a private generator, from 0 to below 1.
-    function NextFraction(): double;
     // k-means++; true when every row is equal to the centre of a cluster.
     function PlaceStartClusters(): boolean;
     // Moves each empty cluster to the row farthest from its centre; whether one
@@ -126,8 +124,6 @@ type
     procedure RegisterRoutes(); override;
   end;
 
-// The rows with a filled cell in a column that is not ignored.
-function RowsToGroup(const Table: TWebUITypedTable): TIntegerDynArray;
 // Describes the groups; GroupOfRow has -1 for a row without one. OnStep (nil:
 // none) is called for each column. The caller owns the result.
 function GroupedTableJSON(const Table: TWebUITypedTable;
@@ -144,29 +140,9 @@ const
   csRequestFields: array[0..4] of string = ('name', 'decimal', 'columns',
     'rows', 'groups');
   csNamesFields: array[0..1] of string = ('revision', 'names');
-  csColumnsInvalid = 'columns_invalid';
   csNamesInvalid = 'names_invalid';
   csMaxSteps = 100;                    // of one try
   csShownValues = 3;                   // of a category, per group
-
-function RowsToGroup(const Table: TWebUITypedTable): TIntegerDynArray;
-var
-  RowPos, ColumnPos, RowCount: integer;
-begin
-  Result := nil;
-  SetLength(Result, Length(Table.Rows));
-  RowCount := 0;
-  for RowPos := 0 to High(Table.Rows) do
-    for ColumnPos := 0 to High(Table.Columns) do
-      if (Table.Columns[ColumnPos].ColumnType <> wtyIgnore) and
-        (Table.Rows[RowPos][ColumnPos] <> '') then
-      begin
-        Result[RowCount] := RowPos;
-        Inc(RowCount);
-        break;
-      end;
-  SetLength(Result, RowCount);
-end;
 
 { TWebUIRowGrouper }
 
@@ -204,14 +180,6 @@ begin
   inherited Destroy;
 end;
 
-function TWebUIRowGrouper.NextFraction(): double;
-begin
-  // Not Random: the threads of other requests draw from it too.
-  Inc(FDrawCount);
-  Result := (SplitMix64(SplitMix64(csWebUISmallNetworkSeed) xor FDrawCount)
-    shr 11) / (UInt64(1) shl 53);
-end;
-
 function TWebUIRowGrouper.PlaceStartClusters(): boolean;
 var
   ClusterPos, RowPos, ChosenRow: integer;
@@ -221,7 +189,7 @@ begin
   Result := false;
   Distances := nil;
   SetLength(Distances, FMeans.Sample.Count);
-  ChosenRow := Trunc(NextFraction() * Length(Distances));
+  ChosenRow := Trunc(NextFraction(FDrawCount) * Length(Distances));
   for ClusterPos := 0 to FMeans.Clusters.Count - 1 do
   begin
     // Without a different row left, it is equal to an earlier one.
@@ -242,7 +210,7 @@ begin
     Result := Total <= 0;
     if Result then continue;
     // A row is chosen with a chance in proportion to its distance.
-    Remaining := NextFraction() * Total;
+    Remaining := NextFraction(FDrawCount) * Total;
     for RowPos := 0 to High(Distances) do
     begin
       if Distances[RowPos] <= 0 then continue;
@@ -396,12 +364,7 @@ var
   Numbers: array of double;
 begin
   Encoding := LearnColumnScale(Table, ColumnPos, RowLists[0]);
-  Decimals := 0;
-  for RowPos in RowLists[0] do
-    if Table.Rows[RowPos][ColumnPos] <> '' then
-      Decimals := Max(Decimals, DecimalsOf(Table.Rows[RowPos][ColumnPos],
-        Table.DecimalMark));
-  Decimals := LimitedDecimals(Decimals, 0);
+  Decimals := LimitedDecimals(ColumnDecimals(Table, ColumnPos, RowLists[0]), 0);
   for ListPos := 0 to High(RowLists) do
   begin
     Numbers := nil;
@@ -617,7 +580,7 @@ var
   TryNumber, RowPos: integer;
   ExplainedShare: double;
 begin
-  UsedRows := RowsToGroup(FTable);
+  UsedRows := RowsWithUsedCell(FTable);
   UsedNames := nil;
   for Column in FTable.Columns do
     if Column.ColumnType <> wtyIgnore then
@@ -707,51 +670,13 @@ begin
     'max_body_bytes', csWebUIGroupRowsMaxBodyBytes]));
 end;
 
-// Whether Count of the rows RowPositions differ in a used column.
-function HasDifferentRows(const Table: TWebUITypedTable;
-  const RowPositions: TIntegerDynArray; Count: integer): boolean;
-var
-  Different: TIntegerDynArray;
-  RowPos, OtherRow: integer;
-  IsNew: boolean;
-
-  function IsEqualRow(): boolean;
-  var
-    ColumnPos: integer;
-  begin
-    for ColumnPos := 0 to High(Table.Columns) do
-      if (Table.Columns[ColumnPos].ColumnType <> wtyIgnore) and
-        (Table.Rows[RowPos][ColumnPos] <> Table.Rows[OtherRow][ColumnPos]) then
-        Exit(false);
-    Result := true;
-  end;
-
-begin
-  Different := nil;
-  for RowPos in RowPositions do
-  begin
-    IsNew := true;
-    for OtherRow in Different do
-      if IsEqualRow() then
-      begin
-        IsNew := false;
-        break;
-      end;
-    if IsNew then Insert(RowPos, Different, Length(Different));
-    if Length(Different) >= Count then Exit(true);
-  end;
-  Result := false;
-end;
-
 function TWebUIGroupRowsFeature.CreateGroupJob(RequestObject: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): TWebUIJob;
 var
   Table: TWebUITypedTable;
-  Column: TWebUITypedColumn;
   Node: TJSONData;
   UsedRows: TIntegerDynArray;
-  Problem: string;
-  GroupCount, UsedColumnCount, InputCount: integer;
+  GroupCount: integer;
   HasMathError: boolean;
 
   procedure Refuse(const Code, Text: string);
@@ -766,19 +691,8 @@ begin
   HasMathError := HasPendingMathError();
   if not CheckTableFields(RequestObject, csRequestFields, Table.SourceName,
     Table.DecimalMark, Status, ErrorCode, ErrorText) then exit;
-  Problem := TypedColumnsProblem(FindRequestValue(RequestObject, 'columns'), 1,
-    Table);
-  UsedColumnCount := 0;
-  for Column in Table.Columns do
-    if Column.ColumnType <> wtyIgnore then Inc(UsedColumnCount);
-  if (Problem = '') and (UsedColumnCount = 0) then
-    Problem := 'Every column is left out. Use at least one column as a number or' +
-      ' a category.';
-  if Problem <> '' then
-  begin
-    Refuse(csColumnsInvalid, Problem);
-    exit;
-  end;
+  if not CheckUsedColumns(FindRequestValue(RequestObject, 'columns'), Table,
+    Status, ErrorCode, ErrorText) then exit;
   Node := FindRequestValue(RequestObject, 'groups');
   if HasMathError or not IsWebUINumberIn(Node, csWebUIGroupRowsMinGroups,
     csWebUIGroupRowsMaxGroups, true) then
@@ -790,15 +704,9 @@ begin
   GroupCount := Node.AsInteger;
   if not CheckTypedRows(FindRequestValue(RequestObject, 'rows'),
     Length(Table.Columns), csWebUIGroupRowsMaxRows, Table, Status, ErrorCode,
-    ErrorText) then exit;
-  UsedRows := RowsToGroup(Table);
-  if Length(UsedRows) < csWebUIGroupRowsMinRows then
-  begin
-    Refuse('too_few_rows', Format('Only %d rows have a filled cell in the columns' +
-      ' that count; at least %d are needed.', [Length(UsedRows),
-      csWebUIGroupRowsMinRows]));
-    exit;
-  end;
+    ErrorText) or
+    not CheckUsedRowCount(Table, csWebUIGroupRowsMinRows, UsedRows, Status,
+    ErrorCode, ErrorText) then exit;
   if not HasDifferentRows(Table, UsedRows, GroupCount) then
   begin
     Refuse('too_few_different_rows', Format('Fewer than %d rows differ in the' +
@@ -806,14 +714,8 @@ begin
       ' or use more columns.', [GroupCount, GroupCount]));
     exit;
   end;
-  InputCount := MaxInputCount(Table, -1);
-  if InputCount > csWebUIGroupRowsMaxInputs then
-  begin
-    Refuse('too_many_inputs', Format('The categories have too many different' +
-      ' values together: a row would need %d inputs, and the limit is %d. Leave' +
-      ' out a column with many values.', [InputCount, csWebUIGroupRowsMaxInputs]));
-    exit;
-  end;
+  if not CheckInputCount(Table, csWebUIGroupRowsMaxInputs, Status, ErrorCode,
+    ErrorText) then exit;
   Result := TWebUIGroupRowsJob.Create(FStore, Table, GroupCount,
     Handler.Options.TestStepDelayMs);
 end;

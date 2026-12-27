@@ -34,6 +34,8 @@
   // null until read, output null when it is no longer there.
   var text = null;
   var hasReadFailed = false;
+  // The chosen video of another recording, cleared once its request was answered: {video, text (its text)}, or null.
+  var leaving = null;
 
   // ------------------------------------------------------------ the text
 
@@ -150,22 +152,38 @@
       : source.kind !== 'upload' ? source.id : source.name ? 'upload:' + source.name : output.id;
   }
 
-  // Whether output comes from the same recording as the text on the screen.
-  function isSameSound(output) {
+  // Whether output comes from the same recording as knownText, a text as in the variable text.
+  function isSameSound(output, knownText) {
     var recording = recordingOf(output);
-    var known = text && text.output && recordingOf(text.output);
-    return Boolean(text && text.output) && ((recording && known && recording.id === known.id) ||
-      [text].concat(text.entries).some(function (entry) {
+    var known = knownText && knownText.output && recordingOf(knownText.output);
+    return Boolean(knownText && knownText.output) && ((recording && known && recording.id === known.id) ||
+      [knownText].concat(knownText.entries).some(function (entry) {
         return entry.output && originOf(entry.output) === originOf(output);
       }));
   }
 
-  // Opens the screen with this text of Transcribe or Translate. A video chosen for another recording goes.
+  // The video goes unless another one took its place.
+  function clearLeavingVideo() {
+    var hadFocus = document.activeElement === chooseOtherButton;
+    if (leaving && choice.chosen() === leaving.video) {
+      choice.clear();
+      if (hadFocus) {
+        chooseButton.focus();
+      }
+    }
+    leaving = null;
+  }
+
+  // Opens the screen with this text of Transcribe or Translate. A video chosen for another recording goes,
+  // after the answer to the request that is sending it; it stays when its own recording is opened again before that.
   function openText(output) {
     if (output.id !== textId || output.kind !== textKind) {
       wholeRadio.checked = true;
-      if (!isSameSound(output)) {
-        choice.clear();
+      var video = choice.chosen();
+      var videoText = leaving && leaving.video === video ? leaving.text : text;
+      leaving = video && !isSameSound(output, videoText) ? { video: video, text: videoText } : null;
+      if (!taskScreen.isSending()) {
+        clearLeavingVideo();
       }
     }
     setText(output.kind, output.id);
@@ -225,18 +243,23 @@
     return textReason() || (choice.chosen() ? choice.reason() : 'Choose a video first.');
   }
 
-  // The texts are read again first, so that the request names those the server has now.
+  // The texts are read again first, so that the request names those the server has now. Another text can be opened
+  // while the video is sent: the request keeps the text it started with.
   function requestBody() {
+    var askedId = textId;
+    var askedKind = textKind;
     return readText().then(function () {
-      var reason = validate();
+      var reason = askedId !== textId || askedKind !== textKind
+        ? 'Another text was opened meanwhile. Check what is chosen, then press ' + SUBMIT_LABEL + ' again.' : validate();
       if (reason) {
         throw new Error(reason);
       }
       var ids = chosenTexts().map(function (output) {
         return output.id;
       });
+      var textFields = isTranslation() ? { translation: ids[0] } : { transcripts: ids };
       return choice.sourceBody().then(function (source) {
-        return Object.assign(source, isTranslation() ? { translation: ids[0] } : { transcripts: ids });
+        return Object.assign(source, textFields);
       });
     });
   }
@@ -346,6 +369,7 @@
       }
       return sentence;
     },
+    onSendingEnd: clearLeavingVideo,
     formFocus: function () {
       return choice.chosen() ? chooseOtherButton : chooseButton;
     },

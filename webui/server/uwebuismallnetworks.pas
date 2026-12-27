@@ -21,8 +21,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 Coded by Claude (AI).
 *)
 
-// uwebuismallnetworks -- what Predict a Column, Forecast a Column and Label Texts
-// from Examples share: a small network that a compute job trains on a user's table.
+// uwebuismallnetworks -- what Predict a Column, Forecast a Column, Label Texts from
+// Examples and Find Unusual Rows share: a small network that a compute job trains
+// on a user's table.
 //   ParsePredictNumber ... FormatTableNumber  the number texts of a table;
 //   TWebUIStoredPredictor      a network that an output keeps for later use;
 //   TWebUISmallNetworkFit      the fit, on samples a subclass loads;
@@ -115,10 +116,11 @@ type
   protected
     // Calls BuildNetwork so that its first weights are always the same.
     procedure BuildWithFixedSeed(BuildNetwork: TThreadMethod);
-    // Leaves Network with the weights that did best on the stopping samples, and
-    // ends when 15 epochs lower the loss by no more than LeastGain. Frees Fit.
+    // Leaves the best weights on the stopping samples and ends when 15 epochs gain
+    // at most LeastGain; without such samples, the last of MaxEpochs. Frees Fit.
     procedure Train(Fit: TWebUISmallNetworkFit; Network: TNNet;
-      TrainingCount, StoppingCount, MaxEpochs: integer; LeastGain: double = 0);
+      TrainingCount, StoppingCount, MaxEpochs: integer; LeastGain: double = 0;
+      PartPos: integer = 0; PartCount: integer = 1);   // which network of the job
     // Writes the network and the encoder as companions of the output. Predictor
     // then has the network of the stored text.
     procedure StorePredictor(Predictor: TWebUIStoredPredictor);
@@ -163,6 +165,9 @@ function LimitedDecimals(ColumnDecimals: integer; Scale: double): integer;
 // Value with Decimals digits after DecimalMark; never "-0".
 function FormatTableNumber(Value: double; Decimals: integer;
   DecimalMark: char): string;
+// The next number of a private generator, from 0 to below 1; DrawCount starts at
+// 0. Not Random: the threads of other requests draw from it too.
+function NextFraction(var DrawCount: UInt64): double;
 // Reads "name" and "decimal" of a request with a table and refuses a field that
 // is not one of Fields.
 function CheckTableFields(RequestObject: TJSONObject;
@@ -209,10 +214,10 @@ type
   TWebUISmallNetworkCallback = class(TNeuralFitCallback)
   private
     FJob: TWebUISmallNetworkJob;
-    FTrainingCount, FMaxEpochs: integer;
+    FTrainingCount, FMaxEpochs, FPartPos, FPartCount: integer;
   public
     constructor Create(AJob: TWebUISmallNetworkJob; ATrainingCount,
-      AMaxEpochs: integer);
+      AMaxEpochs, APartPos, APartCount: integer);
     procedure OnEpochBegin(Sender: TNeuralFitBase; Epoch: integer); override;
     procedure OnStepEnd(Sender: TNeuralFitBase; GlobalStep: integer); override;
   end;
@@ -295,6 +300,13 @@ begin
   // "-0.00"
   if (Result[1] = '-') and (Result.Trim(['-', DecimalMark, '0']) = '') then
     System.Delete(Result, 1, 1);
+end;
+
+function NextFraction(var DrawCount: UInt64): double;
+begin
+  Inc(DrawCount);
+  Result := (SplitMix64(SplitMix64(csWebUISmallNetworkSeed) xor DrawCount)
+    shr 11) / (UInt64(1) shl 53);
 end;
 
 function CheckTableFields(RequestObject: TJSONObject;
@@ -532,21 +544,27 @@ end;
 { TWebUISmallNetworkCallback }
 
 constructor TWebUISmallNetworkCallback.Create(AJob: TWebUISmallNetworkJob;
-  ATrainingCount, AMaxEpochs: integer);
+  ATrainingCount, AMaxEpochs, APartPos, APartCount: integer);
 begin
   inherited Create;
   FJob := AJob;
   FTrainingCount := ATrainingCount;
   FMaxEpochs := AMaxEpochs;
+  FPartPos := APartPos;
+  FPartCount := APartCount;
 end;
 
 procedure TWebUISmallNetworkCallback.OnEpochBegin(Sender: TNeuralFitBase;
   Epoch: integer);
+var
+  RoundPos, RoundCount: integer;         // over all networks of the job
 begin
   TWebUISmallNetworkFit(Sender).ShuffleTraining(Epoch, FTrainingCount);
   // Raises on a Stop, which ends the fit; so does CheckCancelled below.
-  FJob.ReportStep(Epoch / FMaxEpochs, Epoch + 1, FMaxEpochs,
-    Format('Training round %d, at most %d', [Epoch + 1, FMaxEpochs]));
+  RoundPos := FPartPos * FMaxEpochs + Epoch;
+  RoundCount := FPartCount * FMaxEpochs;
+  FJob.ReportStep(RoundPos / RoundCount, RoundPos + 1, RoundCount,
+    Format('Training round %d, at most %d', [RoundPos + 1, RoundCount]));
 end;
 
 procedure TWebUISmallNetworkCallback.OnStepEnd(Sender: TNeuralFitBase;
@@ -570,7 +588,7 @@ end;
 
 procedure TWebUISmallNetworkJob.Train(Fit: TWebUISmallNetworkFit;
   Network: TNNet; TrainingCount, StoppingCount, MaxEpochs: integer;
-  LeastGain: double);
+  LeastGain: double; PartPos, PartCount: integer);
 var
   Optimizer: TNeuralOptimizerAdam;
   Callback: TWebUISmallNetworkCallback;
@@ -581,7 +599,8 @@ begin
   EarlyStopping := nil;
   try
     Optimizer := TNeuralOptimizerAdam.Create();
-    Callback := TWebUISmallNetworkCallback.Create(Self, TrainingCount, MaxEpochs);
+    Callback := TWebUISmallNetworkCallback.Create(Self, TrainingCount, MaxEpochs,
+      PartPos, PartCount);
     EarlyStopping := TNeuralFitEarlyStopping.Create(csPatienceEpochs,
       LeastGain);
     Fit.HideMessages();

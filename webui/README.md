@@ -87,7 +87,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   (up to 20,000 characters) keeps the times of its subtitles: save them as SRT or VTT, or add them to a video.
   So does a subtitle file (SRT or VTT) that you choose or drop, with the same limit; most films are longer, so split their files.
   A TXT file fills the text box. The translation can be wrong, so check
-  it. A long text can take more than a minute on the CPU; the page shows the sentence it is at, and Stop ends it.
+  it; **Correct text** changes the text and its subtitles beside the original, and can restore the translation.
+  A long text can take more than a minute on the CPU; the page shows the sentence it is at, and Stop ends it.
 - **Sort Texts**: a chat model puts each text of a list (up to 500, typed, pasted or from a CSV, Excel or text file) into one
   of your 2 to 26 categories, for example customer messages into praise, complaint and question. The table shows how
   clearly the model preferred the category, can show only the unsure rows, and is saved as a CSV or Excel (.xlsx) file. The answers are
@@ -117,6 +118,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Find Duplicates**: shows the rows of a list, or of a CSV or Excel (.xlsx) file (up to 20,000), whose texts are the same, nearly the same or differ by a typing error; tick the ones to remove and save the rest as CSV or Excel. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Match Two Tables**: adds the columns of one CSV or Excel (.xlsx) file to the rows of another (up to 20,000 each), by a key column such as a name or a code. The keys can be the same, nearly the same or differ by a typing error; look at the similar ones, reject the wrong ones and save the result as CSV or Excel, with how each row matched. The rows of the second file that no row used can be saved too, as CSV. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Group Rows**: puts the rows of a CSV or Excel (.xlsx) file (up to 20,000), such as customers or products, into 2 to 12 groups of similar ones, by the columns you choose. Each group has a card that tells what its rows have in common, compared with the whole table; give the groups names and save the file as CSV or Excel with the group of each row. It always makes groups, so look whether they make sense. It needs no download; the tables stay on the server, as those of Sort Texts do.
+- **Find Unusual Rows**: lists the rows of a CSV or Excel (.xlsx) file (20 to 20,000 rows) that fit the others least, such as an order whose total does not match its price and quantity. It marks the cells that stand out and shows what it expected there. Unusual does not mean wrong, and the list always has a first row, so look at the rows and decide yourself; with fewer than 100 rows it can miss some. Save the file as CSV or Excel with the rank of each row. It needs no download; the tables stay on the server, as those of Sort Texts do.
   Every tool from Sort Texts to here also takes cells that you copy in Excel or Google Sheets and paste with Ctrl+V, outside a text box, instead of a file.
   "Use in…" under a result puts its table in another of these tools, for example the rows without duplicates in Group Rows.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud

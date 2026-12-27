@@ -60,13 +60,13 @@ const
   csWebUISynthRenderKind = 'synth_render';
   // The kind of the Translate feature (uwebuitranslate).
   csWebUITranslationKind = 'translation';
-  csWebUIOutputKinds: array[0..31] of string = ('speech', 'music', 'image',
+  csWebUIOutputKinds: array[0..32] of string = ('speech', 'music', 'image',
     'upscale', 'transcript', 'cutout', 'colorize', 'blur', 'detect', 'erase',
     csWebUIDescribeTask, 'classify', 'video_upscale', 'video_cutout', 'video_detect', 'video_subtitle', 'synth', 'synth_sound', csWebUISynthRenderKind,
     'sound_check', 'sound_loudness', csWebUITranslationKind, 'sort_texts', 'text_table',
     'column_prediction', 'forecast', 'find_duplicates', 'match_tables',
-    'text_labels', 'group_rows', 'similar_photos',
-    'text_search');
+    'text_labels', 'group_rows', 'unusual_rows',
+    'similar_photos', 'text_search');
   // Publish keeps the newest this many outputs per kind, except studio previews (byte limit).
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
@@ -205,14 +205,17 @@ type
     // The item with the texts of the main file and of its companion CompanionName ('' when it has none), all
     // of one revision. Its Keep mark and name are only those in its own sidecar.
     function ItemWithTexts(const Kind, Id, CompanionName: string;
-      out MainText, CompanionText: string): TJSONObject;
+      out MainText, CompanionText: string): TJSONObject; overload;
+    // The same for several companions, CompanionTexts in the order of CompanionNames.
+    function ItemWithTexts(const Kind, Id: string; const CompanionNames: array of string;
+      out MainText: string; out CompanionTexts: TStringArray): TJSONObject; overload;
     // Adds "text", the main file, to the listed Outputs of Kind, up to MaxBytes in total; drops deleted ones.
     // Returns how many got none: over MaxBytes, or not readable.
     function AddMainTexts(const Kind: string; Outputs: TJSONArray; MaxBytes: int64): integer;
-    // Makes Files (all of the item) and Preview the item's, its original ones when Files is empty; wcrDone with Item
-    // (caller frees). A correction also marks it Keep, see SectionIdsForEdit.
+    // Makes Files (all of the item) and InfoFields the item's; without Files its original ones, also of the fields
+    // InfoFields names. wcrDone with Item (caller frees). A correction also marks it Keep, see SectionIdsForEdit.
     function ReplaceItemFiles(const Kind, Id: string; Revision: integer;
-      const Files: TWebUICorrectedFiles; const Preview: string;
+      const Files: TWebUICorrectedFiles; InfoFields: TJSONObject;
       out Item: TJSONObject; out IsKeepLimitReached: boolean): TWebUICorrectionResult;
     // The most items of one kind the user can mark Keep: half the cap. Each section counts.
     function MaxKeptByUser(): integer;
@@ -676,8 +679,8 @@ const
   csTempExtension = '.tmp';
   csKeptByUserField = 'kept_by_user';
   csDescriptionByUserField = 'description_by_user';
-  // {"revision", "original": {"file", "companions", "bytes", "preview"}};
-  // "original" is absent while the original files are the item's files.
+  // {"revision", "original": {"file", "companions", "bytes"} and the corrected
+  // fields of "info"}; "original" is absent while the item has its original files.
   csCorrectionField = 'correction';
 
 function IsWebUIOutputKind(const Kind: string): boolean;
@@ -1769,9 +1772,22 @@ end;
 
 function TWebUIOutputStore.ItemWithTexts(const Kind, Id, CompanionName: string;
   out MainText, CompanionText: string): TJSONObject;
+var
+  CompanionTexts: TStringArray;
+begin
+  Result := ItemWithTexts(Kind, Id, [CompanionName], MainText, CompanionTexts);
+  CompanionText := CompanionTexts[0];
+end;
+
+function TWebUIOutputStore.ItemWithTexts(const Kind, Id: string;
+  const CompanionNames: array of string; out MainText: string;
+  out CompanionTexts: TStringArray): TJSONObject;
+var
+  CompanionPos: integer;
 begin
   MainText := '';
-  CompanionText := '';
+  CompanionTexts := nil;
+  SetLength(CompanionTexts, Length(CompanionNames));
   Result := nil;
   if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) then exit;
   FLock.Enter;
@@ -1782,9 +1798,10 @@ begin
     try
       MainText := ReadFileBytes(KindDir(Kind) + Result.Get('file', ''));
       // The URL is there only for a present file of this item.
-      if Result.Find(CompanionName + '_url') <> nil then
-        CompanionText := ReadFileBytes(KindDir(Kind) +
-          Result.Objects['companions'].Get(CompanionName, ''));
+      for CompanionPos := 0 to High(CompanionNames) do
+        if Result.Find(CompanionNames[CompanionPos] + '_url') <> nil then
+          CompanionTexts[CompanionPos] := ReadFileBytes(KindDir(Kind) +
+            Result.Objects['companions'].Get(CompanionNames[CompanionPos], ''));
     except
       Result.Free;
       raise;
@@ -1863,14 +1880,22 @@ begin
 end;
 
 function TWebUIOutputStore.ReplaceItemFiles(const Kind, Id: string;
-  Revision: integer; const Files: TWebUICorrectedFiles; const Preview: string;
+  Revision: integer; const Files: TWebUICorrectedFiles; InfoFields: TJSONObject;
   out Item: TJSONObject; out IsKeepLimitReached: boolean): TWebUICorrectionResult;
 var
   Sidecar, Original, ItemInfo, Correction, Companions: TJSONObject;
   OldNames, NewNames: TStringList;
   SectionIds: TStringArray;
-  FilePos: integer;
+  FilePos, FieldPos: integer;
   IsCorrected, IsToMark, IsWithoutKeep: boolean;
+
+  procedure CopyInfoFields(Source, Target: TJSONObject);
+  var
+    FieldPos: integer;
+  begin
+    for FieldPos := 0 to InfoFields.Count - 1 do
+      CopyField(Source, Target, InfoFields.Names[FieldPos]);
+  end;
 
   procedure DeleteNamed(Names: TStringList);
   var
@@ -1916,7 +1941,7 @@ begin
           CopyField(Sidecar, Original, 'file');
           CopyField(Sidecar, Original, 'companions');
           CopyField(Sidecar, Original, 'bytes');
-          CopyField(ItemInfo, Original, 'preview');
+          CopyInfoFields(ItemInfo, Original);
         end;
         Correction := TJSONObject.Create(['revision', Revision + 1]);
         Sidecar.Delete(csCorrectionField);
@@ -1930,7 +1955,7 @@ begin
             CopyField(Original, Sidecar, 'file');
             CopyField(Original, Sidecar, 'companions');
             CopyField(Original, Sidecar, 'bytes');
-            CopyField(Original, ItemInfo, 'preview');
+            CopyInfoFields(Original, ItemInfo);
           end
           else
           begin
@@ -1953,7 +1978,9 @@ begin
                 Sidecar.Integers['bytes'] := Length(Files[FilePos].Text);
               end;
             end;
-            ItemInfo.Strings['preview'] := Preview;
+            for FieldPos := 0 to InfoFields.Count - 1 do
+              ItemInfo.Elements[InfoFields.Names[FieldPos]] :=
+                InfoFields.Items[FieldPos].Clone;
             if not IsKeptByUser(Sidecar) then
               SectionIds := SectionIdsForEdit(Kind, Id, IsToMark, IsWithoutKeep);
             if IsToMark then

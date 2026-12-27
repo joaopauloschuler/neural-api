@@ -3350,6 +3350,7 @@ h4[tabindex="-1"]:focus {
 
 /* The frame shows that a row at its edge goes on. */
 #find-duplicates-box,
+#unusual-rows-box,
 .match-tables-box {
   padding-inline: 0.5rem;
   border: 1px solid var(--bs-border-color);
@@ -3510,6 +3511,61 @@ h4[tabindex="-1"]:focus {
 
 .group-card [data-field="show-all"] {
   margin-top: 0.5rem;
+}
+
+/* ---------- Find Unusual Rows ---------- */
+
+.unusual-rows-show {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.unusual-rows-show .form-select {
+  width: auto;
+}
+
+#unusual-rows-box {
+  max-height: 75vh;
+}
+
+/* A short word in a frame stays whole. */
+.unusual-rows-table td:not(.text-end):has(.unusual-rows-cell) {
+  min-width: 8rem;
+}
+
+/* The rank, the row and the score leave room for the names of the cells that stand out. */
+.unusual-rows-table :is(th, td):nth-child(-n + 3) {
+  min-width: 3rem;
+}
+
+.unusual-rows-table :is(th, td):nth-child(4) {
+  min-width: 8rem;
+}
+
+.classifiers-table.unusual-rows-table td:nth-child(4) {
+  overflow-wrap: break-word;
+}
+
+.classifiers-table.unusual-rows-table .text-end {
+  white-space: nowrap;
+}
+
+/* A cell that stands out. The frame also shows in a contrast theme. Its hidden words scroll with the table. */
+.unusual-rows-cell {
+  position: relative;
+  display: inline-block;
+  padding: 0 0.375rem;
+  border: 2px solid var(--bs-warning-text-emphasis);
+  border-radius: 0.25rem;
+  font-weight: 700;
+}
+
+.unusual-rows-expected {
+  display: block;
+  color: var(--bs-secondary-color);
+  font-size: 0.75rem;
 }
 
 /* ---------- Find Similar Photos ---------- */
@@ -3763,11 +3819,44 @@ button.transcript-cue .transcript-cue-time {
   margin-bottom: 0.5rem;
 }
 
+.transcript-edit-texts {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.transcript-edit-original {
+  overflow-wrap: anywhere;
+}
+
+.transcript-edit-original,
 .transcript-edit-line textarea {
   flex: 1;
   min-width: 0;
+}
+
+.transcript-edit-line textarea {
   field-sizing: content; /* else the two lines of its rows attribute */
   resize: none;
+}
+
+#transcript-edit-original {
+  max-height: 12rem;
+}
+
+@media (max-width: 767.98px) {
+  .transcript-edit-line:has(.transcript-edit-original:not([hidden])) {
+    align-items: flex-start;
+    margin-bottom: 1rem;
+  }
+
+  .transcript-edit-line:has(.transcript-edit-original:not([hidden])) .transcript-edit-texts {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.25rem;
+  }
 }
 
 /* A line of its own above the buttons. */
@@ -6568,4 +6657,83 @@ button.transcript-cue .transcript-cue-time {
 .classify-picture img,
 .classify-gallery .image-card-open img {
   object-fit: contain;
+}
+
+/* A contrast theme of the system replaces the colours of Bootstrap, which leaves these controls invisible: they
+   take system colours here. This block stays at the end, to win over the rules above. */
+@media (forced-colors: active) {
+  /* Bootstrap and Studio draw the focus ring as a shadow, which a contrast theme removes. */
+  .btn:focus-visible,
+  .btn-check:focus-visible + .btn,
+  .btn-close:focus-visible,
+  .nav-link:focus-visible,
+  .form-control:focus-visible,
+  .form-select:focus-visible,
+  .form-check-input:focus-visible,
+  .form-range:focus-visible,
+  :root .studio :is(.field, .code-input):focus-visible {
+    outline: 2px solid Highlight;
+  }
+
+  /* A browser drops a rule with a part it does not know, so each browser has its own rules. */
+  .form-range::-webkit-slider-runnable-track {
+    border: 1px solid ButtonText;
+  }
+
+  .form-range::-moz-range-track {
+    border: 1px solid ButtonText;
+  }
+
+  .form-range::-webkit-slider-thumb,
+  .form-range::-webkit-slider-thumb:active {
+    background: Highlight;
+  }
+
+  .form-range::-moz-range-thumb {
+    background: Highlight;
+  }
+
+  .form-range::-moz-range-thumb:active {
+    background: Highlight;
+  }
+
+  .form-range:disabled::-webkit-slider-runnable-track {
+    border-color: GrayText;
+  }
+
+  .form-range:disabled::-moz-range-track {
+    border-color: GrayText;
+  }
+
+  .form-range:disabled::-webkit-slider-thumb {
+    background: GrayText;
+  }
+
+  .form-range:disabled::-moz-range-thumb {
+    background: GrayText;
+  }
+
+  .progress {
+    border: 1px solid CanvasText;
+  }
+
+  .progress-bar,
+  .classify-class:not(:first-child) .progress-bar,
+  .job-indicator-bar > span {
+    background-color: Highlight;
+    forced-color-adjust: none;
+  }
+
+  /* White with a black edge, as .detect-mark: shows on any picture. */
+  .compare-line {
+    background: #fff;
+    box-shadow: 0 0 0 1px #000;
+    forced-color-adjust: none;
+  }
+
+  /* The browser's own box and mark have the colours of the contrast theme in every state. */
+  :not(.form-switch) > .form-check-input {
+    appearance: auto;
+    opacity: 1;
+  }
 }
