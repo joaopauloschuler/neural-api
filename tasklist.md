@@ -2235,6 +2235,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`TWebUISoundMixJob`, `webui/server/uwebuisoundcheck.pas`).
 - [ ] `webui/tests/navigation.js` fails now and then although the page is right: it compares the panel's position with 0
       before the slide-in ends, and its count of hidden links is already true before the page rearranges.
+- [ ] `webui/tests/match-tables.js` fails, and `label-texts.js` now and then, at the check of the marked link in the
+      header: right after the screen opens, the visible link is still "Home".
 
 ### Features to add in `webui/`
 
