@@ -2,8 +2,8 @@
  * csv-table.js -- the rows of a CSV or Excel file as a table with named columns (webui.csvTable): names the server takes, the
  * decimal mark of the whole file, what each column looks like, and its dates. Used by Predict a Column, Forecast a
  * Column, typed-table.js and table-file.js; Sort Texts and Make a Table from Texts use its fileCellMaker and uniqueName, Find Duplicates
- * its fileCellMaker and its parts of a row, Label Texts from Examples, Group Rows and Find Unusual Rows its cells and
- * addCell. See docs/CLIENT.md "CSV tables".
+ * its fileCellMaker and its parts of a row, Label Texts from Examples its cells, uniqueName and addCell, Group Rows and Find
+ * Unusual Rows its addCell. See docs/CLIENT.md "CSV tables".
  */
 (function () {
   'use strict';

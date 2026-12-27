@@ -105,6 +105,8 @@ function customer(row) {
 
     await page.goto(new URL('#home', process.argv[2]).href);
     await page.locator('#home-tile-group-rows').click();
+    // The page follows the new address a moment after the click.
+    await hasFocus('#group-rows-heading');
     assert.strictEqual(await page.locator('#screen-nav a[aria-current="page"]:visible').textContent(), 'Group');
     assert.strictEqual(await page.locator('#screens-list a[aria-current="page"]').textContent(), 'Group Rows');
     assert.strictEqual(await el('groups').inputValue(), '3');
