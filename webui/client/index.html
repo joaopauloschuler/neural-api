@@ -23,6 +23,7 @@
   <symbol id="icon-synth-music" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5v8"/><path d="M12 5v8"/><path d="M16 5v8"/><path d="M3 13h18"/></symbol>
   <symbol id="icon-synth-sound" viewBox="0 0 24 24"><path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 8v8"/><path d="M20 11v2"/></symbol>
   <symbol id="icon-sound-check" viewBox="0 0 24 24"><path d="M5 18a9 9 0 1 1 14 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1"/></symbol>
+  <symbol id="icon-sound-cut" viewBox="0 0 24 24"><path d="M3 10v4"/><path d="M6.5 7v10"/><path d="M17.5 7v10"/><path d="M21 10v4"/><path d="M12 3v3"/><path d="M12 10.5v3"/><path d="M12 18v3"/></symbol>
   <symbol id="icon-sound-noise" viewBox="0 0 24 24"><path d="M3 12l1.5-6 2 13 2-15 2 14 1.5-8 1.5 4 1-2H21"/></symbol>
   <symbol id="icon-sound-mix" viewBox="0 0 24 24"><path d="M3 10v4"/><path d="M7 6v12"/><path d="M11 9v6"/><path d="M16 18V6l5-1v11"/><circle cx="14.5" cy="18" r="1.5"/><circle cx="19.5" cy="16" r="1.5"/></symbol>
   <symbol id="icon-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/></symbol>
@@ -128,6 +129,7 @@
       <a href="#table-totals" data-screen-link="table-totals"><svg class="icon" aria-hidden="true"><use href="#icon-table-totals"/></svg><span>Totals</span></a>
       <a href="#chart-table" data-screen-link="chart-table"><svg class="icon" aria-hidden="true"><use href="#icon-chart-table"/></svg><span>Chart</span></a>
       <a href="#sound-check" data-screen-link="sound-check"><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg><span>Check</span></a>
+      <a href="#sound-cut" data-screen-link="sound-cut"><svg class="icon" aria-hidden="true"><use href="#icon-sound-cut"/></svg><span>Cut sound</span></a>
       <a href="#sound-noise" data-screen-link="sound-noise"><svg class="icon" aria-hidden="true"><use href="#icon-sound-noise"/></svg><span>Noise</span></a>
       <a href="#sound-mix" data-screen-link="sound-mix"><svg class="icon" aria-hidden="true"><use href="#icon-sound-mix"/></svg><span>Mix</span></a>
       <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
@@ -212,6 +214,7 @@
               <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="detect/video" data-task="detect" hidden><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Hide faces in video<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video sound" data-file-target="transcribe" data-task="transcribe" hidden><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Transcribe<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="sound" data-file-target="sound-check" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg> Check a Sound</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="sound" data-file-target="sound-cut" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sound-cut"/></svg> Cut a Sound</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="sound" data-file-target="sound-noise" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sound-noise"/></svg> Reduce Background Noise</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="document" data-file-target="chat" data-task="chat" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Chat<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="document subtitle" data-file-target="translate" data-task="translate" hidden><svg class="icon" aria-hidden="true"><use href="#icon-translate"/></svg> Translate<span class="home-file-hint" hidden> · Needs a download</span></button>
@@ -602,6 +605,16 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Check a Sound</span>
               <span class="home-tile-description">See how loud a sound file is and whether it is clipped. No download needed.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-sound-cut" href="#sound-cut" data-state="ready">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-sound-cut"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Cut a Sound</span>
+              <span class="home-tile-description">Keep one part of a sound file, or take one part out. No download needed.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
               </span>
@@ -5858,6 +5871,107 @@
       </div>
     </section>
 
+    <!-- ============================== Cut a Sound ============================== -->
+    <section class="screen screen-task" id="screen-sound-cut" data-screen="sound-cut" data-screen-title="Cut a Sound" data-screen-state="ready" aria-labelledby="sound-cut-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="sound-cut-heading" class="screen-heading">Cut a Sound</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="sound-cut-form">
+            <p class="form-text mt-0 mb-2" id="sound-cut-note">Keep one part of a sound, or take one part out. No model is needed, and your file is not changed.</p>
+            <div class="file-choice-drop mb-3" id="sound-cut-drop" data-state="empty" role="group" aria-label="Sound file">
+              <input type="file" id="sound-cut-file" accept="audio/*,video/webm,.m4a,.opus,.flac,.ogg,.webm" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-sound-cut"/></svg>
+                <p class="file-choice-text">Drop a sound file here, up to 30 minutes long. The result can be up to 10 minutes long.</p>
+                <button type="button" class="btn btn-outline-primary" id="sound-cut-choose" aria-describedby="sound-cut-choose-reason">Choose a sound file</button>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <span class="result-caption" id="sound-cut-choice-name"></span>
+                <span class="result-detail" id="sound-cut-choice-size"></span>
+                <div class="sound-player" id="sound-cut-player" role="group" aria-label="Player" hidden>
+                  <button type="button" class="icon-button" id="sound-cut-play" aria-label="Play" title="Play"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-play"/></svg></button>
+                  <input type="range" class="form-range" id="sound-cut-seek" min="0" step="0.1" value="0" aria-label="Position">
+                  <span class="sound-player-time" id="sound-cut-play-time"></span>
+                </div>
+                <div class="file-choice-actions">
+                  <button type="button" class="text-button" id="sound-cut-choose-other" aria-describedby="sound-cut-choose-reason">Choose another sound file</button>
+                </div>
+              </div>
+              <div class="disabled-reason" id="sound-cut-choose-reason"></div>
+            </div>
+            <fieldset class="mb-3" id="sound-cut-part" hidden>
+              <legend class="form-label">Part of the sound</legend>
+              <div class="advanced-grid">
+                <div><label class="form-label" for="sound-cut-part-start">From</label><input type="text" class="form-control" id="sound-cut-part-start" autocomplete="off" aria-describedby="sound-cut-submit-reason"><button type="button" class="text-button" id="sound-cut-part-start-player" aria-label="Use player position for From">Use player position</button></div>
+                <div><label class="form-label" for="sound-cut-part-end">To</label><input type="text" class="form-control" id="sound-cut-part-end" autocomplete="off" aria-describedby="sound-cut-submit-reason"><button type="button" class="text-button" id="sound-cut-part-end-player" aria-label="Use player position for To">Use player position</button></div>
+              </div>
+              <div class="form-check"><input class="form-check-input" type="radio" name="sound-cut-action" id="sound-cut-action-keep" value="keep" checked autocomplete="off"><label class="form-check-label" for="sound-cut-action-keep">Keep only this part</label></div>
+              <div class="form-check"><input class="form-check-input" type="radio" name="sound-cut-action" id="sound-cut-action-remove" value="remove" autocomplete="off"><label class="form-check-label" for="sound-cut-action-remove">Remove this part and join the rest</label></div>
+            </fieldset>
+            <p class="file-choice-status" id="sound-cut-send-status" role="status"></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="sound-cut-submit" data-show-in="ready failed" disabled aria-describedby="sound-cut-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-sound-cut"/></svg> Cut the sound
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="sound-cut-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="sound-cut-submit-reason"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="sound-cut-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="sound-cut-loading-name"></span></h2>
+                <ol class="phase-log" id="sound-cut-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="sound-cut-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="sound-cut-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="sound-cut-progress-text" aria-live="polite"></span><span id="sound-cut-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Progress of cutting the sound" aria-valuemin="0" aria-valuemax="100" id="sound-cut-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="sound-cut-error" role="alert" data-show-in="failed">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="sound-cut-error-title"></strong>
+                <span id="sound-cut-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="sound-cut-result" data-show-in="ready failed">
+              <p class="empty-hint" id="sound-cut-result-empty">Your cut sound appears here.</p>
+              <div id="sound-cut-result-body" hidden>
+                <p class="result-caption mb-0" id="sound-cut-result-name"></p>
+                <p class="result-detail" id="sound-cut-result-detail"></p>
+                <audio class="audio-player" id="sound-cut-result-player" controls preload="none" aria-label="Cut sound"></audio>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="sound-cut-download" href="#" download="sound.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save WAV</a>
+                  <button type="button" class="btn btn-outline-secondary" id="sound-cut-save-mp3" aria-describedby="sound-cut-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="sound-cut-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <div class="disabled-reason mp3-reason" id="sound-cut-mp3-reason"></div>
+                <div class="form-error mp3-error" id="sound-cut-mp3-error" role="alert"></div>
+              </div>
+            </div>
+
+            <section class="recent" id="sound-cut-recent" aria-labelledby="sound-cut-recent-heading" hidden>
+              <h2 class="recent-heading" id="sound-cut-recent-heading">Recent sounds</h2>
+              <ul class="clip-list" id="sound-cut-list">
+              </ul>
+              <p class="recent-note" id="sound-cut-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="sound-cut-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================== Reduce Background Noise ============================== -->
     <section class="screen screen-task" id="screen-sound-noise" data-screen="sound-noise" data-screen-title="Reduce Background Noise" data-screen-state="ready" aria-labelledby="sound-noise-heading" hidden>
       <div class="screen-wide">
@@ -8926,6 +9040,7 @@ end.</code></pre>
 <script src="js/sound-file.js"></script>
 <script src="js/sound-record.js"></script>
 <script src="js/sound-player.js"></script>
+<script src="js/sound-part.js"></script>
 <script src="js/chat.js"></script>
 <script src="js/coder.js"></script>
 <script src="js/engine-settings.js"></script>
@@ -8994,6 +9109,7 @@ end.</code></pre>
 <script src="js/sound-choice.js"></script>
 <script src="js/sound-check.js"></script>
 <script src="js/sound-loudness.js"></script>
+<script src="js/sound-cut.js"></script>
 <script src="js/sound-noise.js"></script>
 <script src="js/sound-mix.js"></script>
 <script src="js/classifiers.js"></script>

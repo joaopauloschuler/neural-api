@@ -17938,6 +17938,94 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // POST /api/sound-cut: refusals, the upload kept sample for sample, its settings and Stop.
+  procedure SoundCutChecks(const ClientDir: string);
+  const
+    csPath = '/api/sound-cut';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Output, Info: TJSONObject;
+    TempRoot, Texts, Phases, UploadId, Body, Wav: string;
+    JobId: integer;
+    IsDone: boolean;
+
+    function RefusedCut(const Fields: string): string;
+    begin
+      Result := Server.Refusal(csPath, '{' + Fields + '}') + ', ';
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-sound-cut-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/uploads');
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    try
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUISoundCutFeature.Create(Server.Store, Uploads));
+      Server.Start('sound_cut');
+      // Loud enough to clip if the server scaled it.
+      Wav := SampleWav(44100, 2, 44100 + 123, 997, 32767);
+      UploadId := Server.PostUpload(Wav, csWebUIAudioUploadsPath);
+      Body := '"upload": "' + UploadId + '"';
+      Texts := RefusedCut(Body + ', "from_seconds": 0, "to_seconds": 1') +
+        RefusedCut(Body + ', "action": "Keep", "from_seconds": 0, "to_seconds": 1') +
+        RefusedCut(Body + ', "action": "keep", "to_seconds": 1') +
+        RefusedCut(Body + ', "action": "keep", "from_seconds": -1, "to_seconds": 1') +
+        RefusedCut(Body + ', "action": "keep", "from_seconds": "0", "to_seconds": 1') +
+        RefusedCut(Body + ', "action": "remove", "from_seconds": 1, "to_seconds": 1') +
+        RefusedCut('"action": "keep", "from_seconds": 0, "to_seconds": 1') +
+        RefusedCut('"action": "keep", "from_seconds": 0, "to_seconds": 1, "upload": "gone"');
+      Check((Texts = '400 action_invalid, 400 action_invalid, 400' +
+        ' cut_times_invalid, 400 cut_times_invalid, 400 cut_times_invalid, 400' +
+        ' cut_times_invalid, 400 source_missing, 404 upload_unknown, ') and
+        (Uploads.WaitingCount() = 1), 'sound cut: refuses a wrong action, wrong' +
+        ' times and a missing or unknown upload, and leaves the upload waiting: ' +
+        Texts);
+
+      IsDone := Server.RunJob(csPath, '{' + Body + ', "name": "talk.wav",' +
+        ' "action": "remove", "from_seconds": 2.5, "to_seconds": 4, "level_db": 6}',
+        'done', JobId, Output, Phases) and (Output <> nil);
+      Texts := Phases;
+      if IsDone then
+      begin
+        Texts := Output.AsJSON;
+        Info := Output.Objects['info'];
+        IsDone := (ReadFileBytes(Server.Store.KindDir('sound_cut') +
+          Output.Get('file', '')) = Wav) and
+          (Output.Get('kind', '') = 'sound_cut') and
+          (Output.Find('checkpoint') = nil) and
+          (Output.Objects['settings'].Count = 4) and
+          (Output.Objects['settings'].Get('action', '') = 'remove') and
+          (Output.Objects['settings'].Get('from_seconds', 0.0) = 2.5) and
+          (Output.Objects['settings'].Get('to_seconds', 0.0) = 4) and
+          (Output.Objects['settings'].Objects['source'].Get('name', '') = 'talk.wav') and
+          (Abs(Info.Get('duration_seconds', 0.0) - 1.003) < 1e-6) and
+          (Info.Get('sample_rate', 0) = 44100) and (Info.Get('channels', 0) = 2);
+      end;
+      Check(IsDone and (Uploads.WaitingCount() = 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav'), 'sound cut: the' +
+        ' output is the upload byte for byte, with the cut in its settings: ' + Texts);
+
+      Server.Handler.Options.TestStepDelayMs := 300;
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 8000 * 300), csWebUIAudioUploadsPath);
+      JobId := Server.Submit(csPath, '{"upload": "' + UploadId +
+        '", "action": "keep", "from_seconds": 0, "to_seconds": 300}');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Check(Server.WaitJob(JobId, 'cancelled', 10000) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav') and
+        (Server.Store.RemoveStaleTempFiles() = 0), 'sound cut: Stop deletes the' +
+        ' upload and leaves no part file');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure TranscribeChecks(const ClientDir: string);
   var
     Catalogue: TWebUICheckpointCatalogue;
@@ -38804,6 +38892,7 @@ begin
     if (ClientDir <> '') and IsAsked('sound-check') then SoundCheckChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-mix') then SoundMixChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-noise') then SoundNoiseChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('sound-cut') then SoundCutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('moving-photo') then MovingPhotoChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);

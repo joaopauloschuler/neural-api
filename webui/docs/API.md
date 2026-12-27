@@ -59,6 +59,7 @@ them too. The request checks every route passes are in
 - [Sound loudness](#sound-loudness)
 - [Sound mix](#sound-mix)
 - [Sound noise](#sound-noise)
+- [Sound cut](#sound-cut)
 - [Coder](#coder)
 - [Debug](#debug)
 
@@ -233,7 +234,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `photo_search`, `animated_gif`, `moving_photo`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `text_search`, `photo_search`, `animated_gif`, `moving_photo`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise`, `sound_cut` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -1007,7 +1008,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `sound_noise` (`POST /api/sound-noise`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `stack_tables` (`POST /api/stack-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `photo_search` (`POST /api/find-photos`), `animated_gif` (`POST /api/animated-gif`), `moving_photo` (`POST /api/moving-photo`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `sound_mix` (`POST /api/sound-mix`), `sound_noise` (`POST /api/sound-noise`), `sound_cut` (`POST /api/sound-cut`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `stack_tables` (`POST /api/stack-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `table_totals` (`POST /api/table-totals`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`), `photo_search` (`POST /api/find-photos`), `animated_gif` (`POST /api/animated-gif`), `moving_photo` (`POST /api/moving-photo`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `sound_mix`, `sound_noise`, `sound_cut`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `stack_tables`, `text_labels`, `group_rows`, `unusual_rows`, `table_totals`, `similar_photos`, `animated_gif`) has no
 `checkpoint`.
 
 ```json
@@ -7303,6 +7304,34 @@ Failures: "This sound is silent, so there is no noise to remove. Choose another 
 one.", "The server ran out of memory while removing the noise. Choose a shorter sound.",
 "The noise could not be removed (<reason>). Choose another sound file, or save this one
 again."
+
+## Sound cut
+
+`server/uwebuisoundcheck.pas` keeps a sound that the page has cut. It needs no model.
+
+### `POST /api/sound-cut`
+
+```jsonc
+{"upload": "<id>", "name": "talk.wav",  // as in POST /api/sound-check: the finished result
+ "action": "keep",                      // required: "keep" or "remove"
+ "from_seconds": 10, "to_seconds": 70}  // required: the part of the original sound that was kept or removed
+```
+
+The server stores the last three fields for display and does not cut. The answer is `{"now_ms", "job"}`: a compute job of
+kind `sound_cut`, title `Cut · <name>`, detail `Writing the sound`. The upload is deleted when the job ends.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `action_invalid` | `action` is missing or another value |
+| 400 `cut_times_invalid` | `from_seconds` or `to_seconds` is missing or under 0, or `from_seconds` is not under `to_seconds` |
+| other | the refusals of `POST /api/sound-check`, without `level_db`, which is ignored |
+
+The output is the uploaded sound, sample for sample, as a 16-bit WAV, with `settings` `{"action", "from_seconds",
+"to_seconds", "source": {"kind": "upload", "name"}}` and `info` `{"duration_seconds", "sample_rate", "channels"}` of the
+output.
+
+Failures: "The server ran out of memory while saving the sound. Choose a shorter sound.", "The sound could not be saved
+(<reason>). Try again."
 
 ## Subtitles into a video
 

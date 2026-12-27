@@ -21,20 +21,23 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 Coded by Claude (AI).
 *)
 
-// uwebuisoundcheck -- Check a Sound, Set the Loudness, Put Music behind a Voice and
-// Reduce Background Noise of WebUIServer (no model):
+// uwebuisoundcheck -- Check a Sound, Set the Loudness, Put Music behind a Voice,
+// Reduce Background Noise and Cut a Sound of WebUIServer (no model):
 //   POST /api/sound-check     {"upload": "<id>", "name"?, "level_db"?} -> the job
 //   POST /api/sound-loudness  the same and "target_lufs" -> the job
 //   POST /api/sound-mix       "voice" and "music", each the first object, and
 //                             "music_below_db" -> the job
 //   POST /api/sound-noise     as sound-check and "strength" -> the job
+//   POST /api/sound-cut       {"upload", "name"?, "action", "from_seconds",
+//                             "to_seconds"} -> the job
 // The HTTP thread checks the request and takes the upload. A
 // TWebUISoundCheckJob (output kind "sound_check") measures it with
 // SynthCheckRecording and writes the picture (PNG); a TWebUISoundLoudnessJob
 // ("sound_loudness") writes the sound at another level (WAV); a
 // TWebUISoundMixJob ("sound_mix") writes the voice with the music behind it
 // (WAV); a TWebUISoundNoiseJob ("sound_noise") writes the sound with less steady
-// noise (WAV). The figures are the item's "info". The uploads are deleted when the
+// noise (WAV); a TWebUISoundCutJob ("sound_cut") keeps the upload, which the page
+// has cut already (WAV). The figures are the item's "info". The uploads are deleted when the
 // job ends.
 
 {$mode objfpc}{$H+}
@@ -65,6 +68,8 @@ const
   // "strength".
   csWebUISoundNoiseStrengthNames: array[TNNetNoiseReductionStrength] of string =
     ('light', 'medium', 'strong');
+  csWebUISoundCutPath = '/api/sound-cut';
+  csWebUISoundCutKind = 'sound_cut';
 
 type
   // A job that reads one uploaded WAV. Settings: source, level_db.
@@ -80,6 +85,10 @@ type
     // The upload Source, LevelDb undone; raises with a sentence when it is gone.
     function ReadSamples(const Source: TWebUISourceFile; LevelDb: double;
       const Detail: string; out SampleRate: integer): TSynthChannels;
+    // Raises with a sentence when Source's upload is gone.
+    procedure CheckUploadIsHere(const Source: TWebUISourceFile);
+    // The upload's samples times Factor into the WAV FileName, a block at a time.
+    procedure WriteScaledSound(const FileName: string; Factor: double);
     // "duration_seconds", "sample_rate" and "channels" of the upload.
     procedure AddSoundFacts(Info: TJSONObject);
   protected
@@ -109,9 +118,6 @@ type
   // Writes the sound at the loudness Settings.target_lufs, or as near as its peaks allow.
   // Coded by Claude (AI).
   TWebUISoundLoudnessJob = class(TWebUISoundFileJob)
-  private
-    // The upload's samples times Factor into the WAV FileName, a block at a time.
-    procedure WriteScaledSound(const FileName: string; Factor: double);
   protected
     procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
@@ -160,6 +166,17 @@ type
     procedure WriteSoundBlock(FirstSample, SampleCount: integer;
       const Channels: array of TNNetVolume);
     procedure ReducingStep(IsListening: boolean; Fraction: double);
+  protected
+    procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
+    function GenerateFailureText(const Reason: string): string; override;
+  public
+    constructor Create(AStore: TWebUIOutputStore; ASettings: TJSONObject;
+      const ASound: TWebUIWavInfo; AStepDelayMs: integer); override;
+  end;
+
+  // Keeps the upload, which the page has cut already, as the output.
+  // Coded by Claude (AI).
+  TWebUISoundCutJob = class(TWebUISoundFileJob)
   protected
     procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
@@ -222,6 +239,17 @@ type
     constructor Create(AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
   end;
 
+  // POST /api/sound-cut.
+  // Coded by Claude (AI).
+  TWebUISoundCutFeature = class(TWebUISoundFileFeature)
+  protected
+    // No "level_db": the stored file is the upload as it is.
+    function CheckOwnFields(RequestObject, Settings: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean; override;
+  public
+    constructor Create(AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
+  end;
+
 implementation
 
 uses
@@ -266,12 +294,17 @@ begin
   Result := 32768 / Power(10, LevelDb / 20);
 end;
 
+procedure TWebUISoundFileJob.CheckUploadIsHere(const Source: TWebUISourceFile);
+begin
+  if not FileExists(Source.FileName) then
+    raise EWebUIOutputError.Create(UploadNotHereText(wukAudio));
+end;
+
 function TWebUISoundFileJob.ReadSamples(const Source: TWebUISourceFile;
   LevelDb: double; const Detail: string; out SampleRate: integer): TSynthChannels;
 begin
   ReportStep(-1, 0, 0, Detail);
-  if not FileExists(Source.FileName) then
-    raise EWebUIOutputError.Create(UploadNotHereText(wukAudio));
+  CheckUploadIsHere(Source);
   // The upload passed CheckUploadedWav.
   Result := SynthReadWav(Source.FileName, SampleRate, FullScale(LevelDb));
 end;
@@ -282,6 +315,43 @@ begin
     FSound.SampleRate, 3));
   Info.Add('sample_rate', FSound.SampleRate);
   Info.Add('channels', FSound.ChannelCount);
+end;
+
+procedure TWebUISoundFileJob.WriteScaledSound(const FileName: string;
+  Factor: double);
+const
+  csBlockFrames = 256 * 1024;
+var
+  Source, Scaled: TFileStream;
+  Block: array of smallint;
+  ChannelCount: word;
+  SampleRate, FrameCount: longword;
+  SamplesLeft: int64;
+  BlockLength, SamplePos: integer;
+begin
+  Scaled := nil;
+  Source := TFileStream.Create(FSource.FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    ReadWav16Header(Source, 'the sound', ChannelCount, SampleRate, FrameCount);
+    Scaled := TFileStream.Create(FileName, fmCreate);
+    WriteWav16Header(Scaled, ChannelCount, SampleRate, FrameCount);
+    SetLength(Block, csBlockFrames * ChannelCount);
+    SamplesLeft := int64(FrameCount) * ChannelCount;
+    while SamplesLeft > 0 do
+    begin
+      ReportStep(-1, 0, 0, 'Writing the sound');
+      BlockLength := Min(SamplesLeft, Length(Block));
+      Source.ReadBuffer(Block[0], BlockLength * SizeOf(smallint));
+      for SamplePos := 0 to BlockLength - 1 do
+        Block[SamplePos] := Round(EnsureRange(Block[SamplePos] * Factor,
+          Low(smallint), High(smallint)));
+      Scaled.WriteBuffer(Block[0], BlockLength * SizeOf(smallint));
+      Dec(SamplesLeft, BlockLength);
+    end;
+  finally
+    Scaled.Free;
+    Source.Free;
+  end;
 end;
 
 { TWebUISoundCheckJob }
@@ -375,43 +445,6 @@ begin
   CreateForSound(csWebUISoundLoudnessKind, 'Loudness', 'wav', AStore, ASettings,
     ASound, AStepDelayMs);
   FDoingText := 'setting the loudness';
-end;
-
-procedure TWebUISoundLoudnessJob.WriteScaledSound(const FileName: string;
-  Factor: double);
-const
-  csBlockFrames = 256 * 1024;
-var
-  Source, Scaled: TFileStream;
-  Block: array of smallint;
-  ChannelCount: word;
-  SampleRate, FrameCount: longword;
-  SamplesLeft: int64;
-  BlockLength, SamplePos: integer;
-begin
-  Scaled := nil;
-  Source := TFileStream.Create(FSource.FileName, fmOpenRead or fmShareDenyWrite);
-  try
-    ReadWav16Header(Source, 'the sound', ChannelCount, SampleRate, FrameCount);
-    Scaled := TFileStream.Create(FileName, fmCreate);
-    WriteWav16Header(Scaled, ChannelCount, SampleRate, FrameCount);
-    SetLength(Block, csBlockFrames * ChannelCount);
-    SamplesLeft := int64(FrameCount) * ChannelCount;
-    while SamplesLeft > 0 do
-    begin
-      ReportStep(-1, 0, 0, 'Writing the sound');
-      BlockLength := Min(SamplesLeft, Length(Block));
-      Source.ReadBuffer(Block[0], BlockLength * SizeOf(smallint));
-      for SamplePos := 0 to BlockLength - 1 do
-        Block[SamplePos] := Round(EnsureRange(Block[SamplePos] * Factor,
-          Low(smallint), High(smallint)));
-      Scaled.WriteBuffer(Block[0], BlockLength * SizeOf(smallint));
-      Dec(SamplesLeft, BlockLength);
-    end;
-  finally
-    Scaled.Free;
-    Source.Free;
-  end;
 end;
 
 procedure TWebUISoundLoudnessJob.WriteOutput(const FileName: string;
@@ -690,8 +723,7 @@ var
   ChannelCount: word;
   SampleRate, FrameCount: longword;
 begin
-  if not FileExists(FSource.FileName) then
-    raise EWebUIOutputError.Create(UploadNotHereText(wukAudio));
+  CheckUploadIsHere(FSource);
   if FSound.FrameCount < FSound.SampleRate then
     raise EWebUIOutputError.Create('This sound is shorter than one second, too' +
       ' short to find its noise. Choose a longer one.');
@@ -729,6 +761,28 @@ function TWebUISoundNoiseJob.GenerateFailureText(const Reason: string): string;
 begin
   Result := 'The noise could not be removed (' + Reason + '). Choose another' +
     ' sound file, or save this one again.';
+end;
+
+{ TWebUISoundCutJob }
+
+constructor TWebUISoundCutJob.Create(AStore: TWebUIOutputStore;
+  ASettings: TJSONObject; const ASound: TWebUIWavInfo; AStepDelayMs: integer);
+begin
+  CreateForSound(csWebUISoundCutKind, 'Cut', 'wav', AStore, ASettings, ASound,
+    AStepDelayMs);
+  FDoingText := 'saving the sound';
+end;
+
+procedure TWebUISoundCutJob.WriteOutput(const FileName: string; Info: TJSONObject);
+begin
+  CheckUploadIsHere(FSource);
+  WriteScaledSound(FileName, 1);
+  AddSoundFacts(Info);
+end;
+
+function TWebUISoundCutJob.GenerateFailureText(const Reason: string): string;
+begin
+  Result := 'The sound could not be saved (' + Reason + '). Try again.';
 end;
 
 { TWebUISoundFileFeature }
@@ -936,6 +990,43 @@ begin
   Settings.Add('strength', StrengthNode.AsString);
   Result := inherited CheckOwnFields(RequestObject, Settings, Status, ErrorCode,
     ErrorText);
+end;
+
+{ TWebUISoundCutFeature }
+
+constructor TWebUISoundCutFeature.Create(AStore: TWebUIOutputStore;
+  AUploads: TWebUIUploadStore);
+begin
+  inherited Create(AStore, csWebUISoundCutPath);
+  FUploads := AUploads;
+  FJobClass := TWebUISoundCutJob;
+  FActionWord := 'cut';
+  FButtonName := 'Cut the sound';
+end;
+
+function TWebUISoundCutFeature.CheckOwnFields(RequestObject,
+  Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  ActionNode, FromNode, ToNode: TJSONData;
+begin
+  ActionNode := FindRequestValue(RequestObject, 'action');
+  if not (ActionNode is TJSONString) or
+    (IndexStr(ActionNode.AsString, ['keep', 'remove']) < 0) then
+    Exit(WebUIRefuse(400, 'action_invalid', '"action" must be "keep" or' +
+      ' "remove": what was done with the part.', Status, ErrorCode, ErrorText));
+  FromNode := FindRequestValue(RequestObject, 'from_seconds');
+  ToNode := FindRequestValue(RequestObject, 'to_seconds');
+  if not (IsWebUINumberIn(FromNode, 0, MaxInt, false) and
+    IsWebUINumberIn(ToNode, 0, MaxInt, false)) or
+    (FromNode.AsFloat >= ToNode.AsFloat) then
+    Exit(WebUIRefuse(400, 'cut_times_invalid', '"from_seconds" and' +
+      ' "to_seconds" must be numbers from 0 up, "to_seconds" the larger one.',
+      Status, ErrorCode, ErrorText));
+  Settings.Add('action', ActionNode.AsString);
+  Settings.Add('from_seconds', FromNode.Clone);
+  Settings.Add('to_seconds', ToNode.Clone);
+  Result := true;
 end;
 
 end.

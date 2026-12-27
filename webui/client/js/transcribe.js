@@ -31,8 +31,6 @@
   var partFieldset = byId('transcribe-part');
   var partWhole = byId('transcribe-part-whole');
   var partRange = byId('transcribe-part-range');
-  var partStart = byId('transcribe-part-start');
-  var partEnd = byId('transcribe-part-end');
   var languageSelect = byId('transcribe-language');
   var spokenRadio = byId('transcribe-task-transcribe');
   var translateRadio = byId('transcribe-task-translate');
@@ -163,23 +161,19 @@
     return Math.max(limits ? limits.seconds_max : 0, KEPT_SECONDS);
   }
 
-  // The seconds of "90", "1:30", "1:02:03" or "1:30.5" ("," works as "."); NaN for other text.
-  function parseClock(text) {
-    var match = /^(?:(?:(\d+):)?(\d+):)?(\d+(?:[.,]\d*)?|[.,]\d+)$/.exec(text);
-    if (!match) {
-      return NaN;
-    }
-    var minutes = Number(match[2] || 0);
-    var seconds = Number(match[3].replace(',', '.'));
-    return (match[2] && seconds >= 60) || (match[1] && minutes >= 60) ? NaN
-      : Number(match[1] || 0) * 3600 + minutes * 60 + seconds;
-  }
+  var partBoxes = webui.createSoundPart({
+    prefix: 'transcribe-part',
+    soundWord: 'recording',
+    position: function () {
+      return Math.min(player.position(), choice.chosen().seconds);
+    },
+    onChange: onPartChange
+  });
 
   // A new sound starts as Whole; Part starts as the longest part from its start.
   function presetPart(item) {
     partWhole.checked = true;
-    partStart.value = '0:00';
-    partEnd.value = isOverLimit(item.seconds) ? webui.videoTimeText(limits.seconds_max) : lengthText(item.seconds);
+    partBoxes.preset(item.seconds, limits ? limits.seconds_max : Infinity);
   }
 
   // The centre of the quietest half second (the latest of equals) of stepCount tenths of a second from firstSample.
@@ -250,34 +244,18 @@
       part.reason = reason;
       return part;
     }
-    var startText = partStart.value.trim();
-    var endText = partEnd.value.trim();
-    var start = startText ? parseClock(startText) : 0;
-    var end = endText ? parseClock(endText) : item.seconds;
-    if (isNaN(start)) {
-      return refuse(partStart, 'From must be a time such as 90, 1:30 or 1:02:03, or empty for the recording\'s start.');
+    var times = partBoxes.range(item.seconds);
+    if (times.reason) {
+      return refuse(times.invalidBox, times.reason);
     }
-    if (isNaN(end)) {
-      return refuse(partEnd, 'To must be a time such as 90, 1:30 or 1:02:03, or empty for the recording\'s end.');
-    }
-    if (start >= item.seconds) {
-      return refuse(partStart, 'From must be before the end of the recording (' + webui.videoTimeText(item.seconds) + ').');
-    }
-    // The shown length is rounded up, so it is taken as the end.
-    if (end > Math.ceil(item.seconds)) {
-      return refuse(partEnd, 'To is past the end of the recording (' + lengthText(item.seconds) + ').');
-    }
-    if (end <= start) {
-      return refuse(partEnd, 'Choose a To time later than From.');
-    }
-    part.firstSample = Math.round(start * soundFile.SAMPLE_RATE);
-    part.endSample = Math.min(part.endSample, Math.round(end * soundFile.SAMPLE_RATE));
+    part.firstSample = Math.round(times.start * soundFile.SAMPLE_RATE);
+    part.endSample = Math.min(part.endSample, Math.round(times.end * soundFile.SAMPLE_RATE));
     var partSeconds = (part.endSample - part.firstSample) / soundFile.SAMPLE_RATE;
     if (partSeconds < soundFile.SHORTEST_SECONDS) {
-      return refuse(partEnd, 'The part must be at least a tenth of a second long.');
+      return refuse(partBoxes.endBox, 'The part must be at least a tenth of a second long.');
     }
     if (isOverLimit(partSeconds)) {
-      return refuse(partEnd, 'The part is ' + lengthText(partSeconds) + ' long; this program takes at most ' +
+      return refuse(partBoxes.endBox, 'The part is ' + lengthText(partSeconds) + ' long; this program takes at most ' +
         lengthText(limits.seconds_max) + ' at a time. Choose a shorter part.');
     }
     return part;
@@ -293,10 +271,7 @@
     webui.setTextIfChanged(byId('transcribe-part-note'), noteText);
     byId('transcribe-part-note').hidden = noteText === '';
     byId('transcribe-part-boxes').hidden = !partRange.checked;
-    [partStart, partEnd].forEach(function (box) {
-      box.classList.toggle('is-invalid', box === invalidBox);
-      box.setAttribute('aria-invalid', String(box === invalidBox));
-    });
+    partBoxes.markInvalid(invalidBox);
   }
 
   function onPartChange() {
@@ -320,13 +295,6 @@
 
   partFieldset.addEventListener('input', onPartChange);
   partFieldset.addEventListener('change', onPartChange);
-  [partStart, partEnd].forEach(function (box) {
-    byId(box.id + '-player').addEventListener('click', function () {
-      var seconds = Math.min(player.position(), choice.chosen().seconds);
-      box.value = webui.videoTimeText(Math.round(seconds * 10) / 10);
-      onPartChange();
-    });
-  });
 
   // Why a sound of these fields cannot be taken, whatever its part; '' when it can.
   function soundProblem(sound) {

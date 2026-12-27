@@ -1,7 +1,7 @@
 /*
  * transcribe-missing.js -- checks in a browser that Transcribe sends the missing sections of a recording again: a failed and a stopped
  * section, a double press, a retry that fails, is refused or is stopped, the saved files, another model, another page, another sound,
- * a reload and a recording from the microphone. No model is needed: the test answers for the models, the uploads, the jobs and the texts. Run:
+ * a reload, a recording from the microphone and a part. No model is needed: the test answers for the models, the uploads, the jobs and the texts. Run:
  * node webui/tests/transcribe-missing.js http://127.0.0.1:PORT/ [FOLDER]
  * (a server of its own with a throwaway --data-dir; FOLDER gets screenshots)
  */
@@ -336,6 +336,31 @@ function wavFile(name, seconds) {
     await waitRequests(19);
     assert.match(requests[18].name, /^Recording .+\.webm$/);
     console.log('a recording: ok');
+
+    // ------------------------------------------------ a part, marked with From and To
+
+    Object.assign(jobs[0], { state: 'cancelled', finished_ms: Date.now() });
+    await refreshJobs();
+    await page.waitForFunction(() =>
+      document.getElementById('screen-transcribe').dataset.screenState !== 'generating');
+    await Promise.all([page.waitForEvent('download'), el('record-save').click()]);
+    await el('file').setInputFiles(wavFile('talk.wav', 15));
+    await waitText('choice-name', 'talk.wav');
+    await el('part').waitFor();
+    await el('part-range').check();
+    assert.strictEqual(await el('part-end').inputValue(), '0:15');
+    await el('part-start').fill('0:20');
+    await waitText('submit-reason', 'From must be before the end of the recording (0:15).');
+    assert.strictEqual(await el('part-start').getAttribute('aria-invalid'), 'true');
+    await el('part-start-player').click();
+    assert.strictEqual(await el('part-start').inputValue(), '0:00');
+    await el('part-start').fill('2,5');
+    await el('part-end').fill('0:10');
+    await el('submit').click();
+    await waitRequests(20);
+    assert.strictEqual(requests[19].part_start_seconds, 2.5);
+    assert.strictEqual(requests[19].name, 'talk (0m02s-0m10s).wav');
+    console.log('a part: ok');
     assert.deepStrictEqual(pageErrors, []);
   } finally {
     await browser.close();

@@ -9,8 +9,8 @@
     { title: 'Texts', screens: ['translate', 'sort-texts', 'label-texts', 'text-table', 'search-texts'] },
     { title: 'Tables', screens: ['predict-column', 'forecast', 'find-duplicates', 'match-tables', 'stack-tables', 'group-rows',
       'unusual-rows', 'table-totals', 'chart-table'] },
-    { title: 'Speech and sound', screens: ['speak', 'transcribe', 'music', 'synth-music', 'synth-sound', 'sound-check', 'sound-noise',
-      'sound-mix'] },
+    { title: 'Speech and sound', screens: ['speak', 'transcribe', 'music', 'synth-music', 'synth-sound', 'sound-check', 'sound-cut',
+      'sound-noise', 'sound-mix'] },
     { title: 'Pictures and video', screens: ['image', 'enlarge', 'cutout', 'colorize', 'blur', 'moving-photo', 'detect', 'erase', 'describe',
       'find-photos', 'similar-photos', 'animated-gif'] },
     { title: 'Training and models', screens: ['classifiers', 'datasets', 'checkpoints', 'dependencies'] }

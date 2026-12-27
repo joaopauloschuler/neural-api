@@ -1,7 +1,7 @@
 /*
- * sound-choice.js -- the sound file of Check a Sound, Set the loudness and Reduce Background Noise, and both of Put Music behind a Voice: a file
- * choice (file-choice.js) with a player (sound-player.js). The file is decoded at its own rate and written as a 16-bit WAV when it is chosen (sound-file.js),
- * and sent with POST /api/uploads/audio.
+ * sound-choice.js -- the sound file of Check a Sound, Set the loudness, Cut a Sound and Reduce Background Noise, and both of
+ * Put Music behind a Voice: a file choice (file-choice.js) with a player (sound-player.js). The file is decoded at its own rate
+ * and written as a 16-bit WAV (sound-file.js) when it is chosen, by Cut a Sound when it is sent, with POST /api/uploads/audio.
  * See docs/CLIENT.md "Sound choice".
  */
 (function () {
@@ -18,23 +18,13 @@
   var RATE_MAX = 48000;
   var LEVEL_DB_MAX = 40;
   var CHANNELS_MAX = 2;
-  // An estimate refuses a file only from this many times SECONDS_MAX on: the start of a file can be its quietest part.
+  // An estimate refuses a file only from this many times the most seconds on: the start of a file can be its quietest part.
   var ESTIMATE_FACTOR = 3;
-
-  // How far, in dB, the sound must be turned down so that no sample is above full scale; 0 when it fits.
-  function levelAboveFullScaleDb(channels) {
-    var peak = 1;
-    channels.forEach(function (channel) {
-      for (var samplePos = 0; samplePos < channel.length; samplePos += 1) {
-        peak = Math.max(peak, Math.abs(channel[samplePos]) || 0);
-      }
-    });
-    return 20 * Math.log10(peak);
-  }
 
   // The item's fields: {isFileTooLarge, seconds, isEstimated, channelCount, levelDb, wav (the Blob to send), audio (the
   // AudioBuffer to play)}; both are null for a sound that cannot go. A long file is refused before it is decoded.
-  async function readSound(file) {
+  // isWavLater: wav stays null and levelDb 0, because the screen makes the WAV when it sends.
+  async function readSound(file, secondsMax, estimateFactor, isWavLater) {
     var sound = { isFileTooLarge: file.size > soundFile.FILE_BYTES_MAX, seconds: 0, isEstimated: false, channelCount: 0, levelDb: 0,
       wav: null, audio: null };
     if (sound.isFileTooLarge) {
@@ -43,7 +33,7 @@
     var header = await soundFile.headerFields(file);
     sound.isEstimated = Number.isNaN(header.seconds);
     sound.seconds = (sound.isEstimated ? await soundFile.estimatedSeconds(file) : header.seconds) || 0;
-    if (sound.seconds > (sound.isEstimated ? ESTIMATE_FACTOR : 1) * SECONDS_MAX) {
+    if (sound.seconds > (sound.isEstimated ? estimateFactor : 1) * secondsMax) {
       return sound;
     }
     // Resampling would round off the flat tops of a clipped sound.
@@ -52,15 +42,19 @@
     sound.seconds = audio.duration;
     sound.isEstimated = false;
     sound.channelCount = audio.numberOfChannels;
-    if (soundProblem(sound)) {
+    if (soundProblem(sound, secondsMax)) {
+      return sound;
+    }
+    if (isWavLater) {
+      sound.audio = audio;
       return sound;
     }
     var channels = Array.from({ length: audio.numberOfChannels }, function (unused, channelPos) {
       return audio.getChannelData(channelPos);
     });
-    sound.levelDb = levelAboveFullScaleDb(channels);
+    sound.levelDb = soundFile.levelAboveFullScaleDb(channels);
     if (sound.levelDb <= LEVEL_DB_MAX) {
-      sound.wav = soundFile.wavFile(channels, audio.sampleRate, Math.pow(10, -sound.levelDb / 20));
+      sound.wav = soundFile.wavFileBelow(channels, audio.sampleRate, sound.levelDb);
       sound.audio = audio;
     }
     return sound;
@@ -72,13 +66,13 @@
   }
 
   // Why a sound of these fields cannot be sent, or ''.
-  function soundProblem(sound) {
+  function soundProblem(sound, secondsMax) {
     if (sound.isFileTooLarge) {
       return 'This file is larger than ' + webui.formatBytes(soundFile.FILE_BYTES_MAX) +
-        '; sounds up to ' + lengthText(SECONDS_MAX) + ' can be read here. Choose a shorter sound.';
+        '; sounds up to ' + lengthText(secondsMax) + ' can be read here. Choose a shorter sound.';
     }
-    if (sound.seconds > SECONDS_MAX) {
-      return 'This sound is ' + soundLengthText(sound) + ' long; at most ' + lengthText(SECONDS_MAX) +
+    if (sound.seconds > secondsMax) {
+      return 'This sound is ' + soundLengthText(sound) + ' long; at most ' + lengthText(secondsMax) +
         ' can be read here. Choose a shorter sound, or cut this one first.';
     }
     if (sound.channelCount > CHANNELS_MAX) {
@@ -94,6 +88,7 @@
   // config: see docs/CLIENT.md "Sound choice"; ids are those of the file choice and of the sound player.
   function createSoundChoice(config) {
     var prefix = config.prefix || config.screen;
+    var secondsMax = config.secondsMax || SECONDS_MAX;
     var screen = byId('screen-' + config.screen);
     var submitButton = byId(config.screen + '-submit');
     var waitingFile = null;       // came while the chosen sound was being sent
@@ -132,7 +127,9 @@
         preparing: 'Preparing the sound…',
         sending: 'Sending the sound…'
       },
-      read: readSound,
+      read: function (file) {
+        return readSound(file, secondsMax, config.estimateFactor || ESTIMATE_FACTOR, Boolean(config.makeWav));
+      },
       take: Object.assign,
       renderChosen: function () {
         player.render();
@@ -144,7 +141,9 @@
       unreadableText: function () {
         return soundFile.unreadableText;
       },
-      problemText: soundProblem,
+      problemText: function (item) {
+        return soundProblem(item, secondsMax);
+      },
       detailText: function (item) {
         return item.seconds > 0 ? soundLengthText(item) : '';
       },
@@ -152,9 +151,9 @@
         return (item.name ? item.name + ': ' : '') + webui.formatDuration(item.seconds * 1000) + ' of sound.';
       },
       isConverted: function () {
-        return false;
+        return Boolean(config.makeWav);
       },
-      fileToSend: function (item) {
+      fileToSend: config.makeWav || function (item) {
         return item.wav;
       },
       onChange: config.onChange,
@@ -187,6 +186,7 @@
         }
       },
       pausePlayer: player.pause,
+      playerPosition: player.position,
       // The sentence that blocks the submit button, or ''.
       validate: function () {
         return choice.chosen() ? choice.reason() : config.chooseFirstText || 'Choose a sound file first.';

@@ -50,6 +50,7 @@
     animated_gif: { name: 'Animated GIF', icon: 'animated-gif' },
     sound_check: { name: 'Check a Sound', icon: 'sound-check' },
     sound_loudness: { name: 'Set the loudness', icon: 'speak' },
+    sound_cut: { name: 'Cut a Sound', icon: 'sound-cut' },
     sound_noise: { name: 'Reduce Background Noise', icon: 'sound-noise' },
     sound_mix: { name: 'Put Music behind a Voice', icon: 'sound-mix' }
   };

@@ -160,6 +160,22 @@
     };
   }
 
+  // How far, in dB, the sound must be turned down so that no sample is above full scale; 0 when it fits.
+  function levelAboveFullScaleDb(channels) {
+    var peak = 1;
+    channels.forEach(function (channel) {
+      for (var samplePos = 0; samplePos < channel.length; samplePos += 1) {
+        peak = Math.max(peak, Math.abs(channel[samplePos]) || 0);
+      }
+    });
+    return 20 * Math.log10(peak);
+  }
+
+  // wavFile of channels turned down by levelDb.
+  function wavFileBelow(channels, sampleRate, levelDb) {
+    return wavFile(channels, sampleRate, Math.pow(10, -levelDb / 20));
+  }
+
   // A 16-bit PCM WAV file with the 44-byte header the server reads. channels: one Float32Array each, of equal
   // length; gain multiplies every sample.
   function wavFile(channels, sampleRate, gain) {
@@ -217,6 +233,8 @@
     headerFields: headerFields,
     estimatedSeconds: estimatedSeconds,
     wavFile: wavFile,
+    wavFileBelow: wavFileBelow,
+    levelAboveFullScaleDb: levelAboveFullScaleDb,
     soundFields: soundFields,
     wavBlob: wavBlob,
     lengthText: lengthText,
