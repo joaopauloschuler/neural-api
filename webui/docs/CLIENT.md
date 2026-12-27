@@ -258,7 +258,7 @@ also moves the ages on. A row is kept by its address
 
 `client/js/home-file.js` runs the file area. Its table `KINDS` tells pictures,
 videos and sounds apart by MIME type, or by extension when the browser gives no
-type. `kindOf` tests the extension of a table first, because Windows can give a `.csv` file the MIME
+type. `kindOf` tests `EXTENSION_KINDS` (tables, documents, subtitles) first, by extension alone, because Windows can give a `.csv` file the MIME
 type of an old Excel file. The tool buttons are in `index.html`: `data-file-kind` names the kinds the
 tool takes (`pictures`: several pictures) and `data-file-target` the address of the screen. That screen registers itself in
 `webui.fileTargets[<address>]`: `busyText()` says why it takes no file now (`''`
@@ -809,7 +809,8 @@ not on disk, the note says so and the voice is looked up in the current list.
 `taskScreen.applySettings` and sends nothing. It asks first when
 the box holds other text that belongs to no listed clip, not to the clip shown
 last and not to the running request (`isTextUnspoken`). A long text belongs to
-clips when each of its pieces does.
+clips when each of its pieces does. `takeFiles` gives it the text of a chosen or dropped [Word or text file](#word-files), also
+while a clip is made; `fileSerial` drops a file whose reading ends after another choice or after the user left Speak.
 
 A text over `limits.max_text_chars` is spoken as several clips. `splitText(text,
 limit)` counts code points, as the server does, and ends each piece at the last
@@ -1820,9 +1821,9 @@ the screens drop a sheet or file read before the last choice.
 
 ### Word files
 
-`webui.textList.readDocument(file, maxMegabytes)` promises the text of a file for Chat and Translate, by the extension of its name: `.docx` and `.docm`
+`webui.textList.readDocument(file, maxMegabytes)` promises the text of a file for Chat, Translate and Speak, by the extension of its name: `.docx` and `.docm`
 with `client/js/docx-file.js` (`webui.docxFile`), up to 20 MB, any other with `readText`. `documentRefusal(name)` is the
-sentence for `.doc`, `.pdf`, `.odt` and `.rtf`, else ''.
+sentence for `.doc`, `.pdf`, `.odt` and `.rtf`, else ''; Home shows it too.
 
 - **Read**: the main part of the document. A paragraph ends with a line break; three or more in a row become two. A table row is one line, with a tab between
   the cells and spaces inside a cell, also for a table in a cell; a row without text is left out. A text box is a block of its own.

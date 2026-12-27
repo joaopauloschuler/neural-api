@@ -40,7 +40,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   more than 2,000 characters is read in several clips, up to 10 at once; **Make
   one file** joins them. **Show times** shows the lines of a clip with their
   times and marks the line being spoken; pressing a line plays from there.
-  Subtitles can be saved as SRT or VTT.
+  Subtitles can be saved as SRT or VTT. A Word (.docx) or TXT file fills the text box.
 - [**Music**](#synth-sound-and-music-clips) makes 1, 2 or 4 clips of 5 to 30
   seconds from a description with MusicGen.
 - [**Synth Music**](#synth-music) lets you start from scratch, choose from
@@ -264,7 +264,7 @@ Ctrl+C ends it at once.
 1. Open http://127.0.0.1:8090/ in a browser.
 2. Choose a task on Home. Or choose, drop or paste a file there, then pick a
    tool for it: its screen opens with the file and waits for you to start. Home takes
-   pictures, videos, sounds, and CSV and Excel (.xlsx) tables. Enlarge
+   pictures, videos, sounds, Word (.docx) and TXT files, SRT and VTT subtitles, and CSV and Excel (.xlsx) tables. Enlarge
    video, Cut Out video and Hide faces in video send the video to the server when they open.
 3. If the task needs a model, press Download once. Synth Music, Synth Sound,
    Check a Sound, Put Music behind a Voice and Image Enlarge need no model download.

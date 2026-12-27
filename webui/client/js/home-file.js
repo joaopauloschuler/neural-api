@@ -9,6 +9,12 @@
   var webui = window.webui;
   var byId = webui.byId;
 
+  // Tested on ".<extension>" alone: a browser can give a .csv file the MIME type of an old Excel file.
+  var EXTENSION_KINDS = [
+    { name: 'table', pattern: /^\.(csv|tsv|xlsx|xlsm)$/i },
+    { name: 'document', pattern: /^\.(docx|docm|txt|md)$/i },
+    { name: 'subtitle', pattern: /^\.(srt|vtt)$/i }
+  ];
   // Tested on the file's MIME type, on ".<extension>" when the browser gives no type.
   // A WebM (or Ogg) video counts as a sound: Transcribe and Check a Sound read it, the Video modes do not.
   var KINDS = [
@@ -16,8 +22,6 @@
     { name: 'video', pattern: /^video\/(mp4|quicktime|x-m4v)$|^\.(mp4|m4v|mov)$/i },
     { name: 'sound', pattern: /^audio\/|^video\/(webm|ogg)$|^\.(wav|mp3|aac|m4a|opus|flac|ogg|webm)$/i }
   ];
-  // Tested on ".<extension>" alone: a browser can give a .csv file the MIME type of an old Excel file.
-  var TABLE_EXTENSION = /^\.(csv|tsv|xlsx|xlsm)$/i;
   var OLD_EXCEL_EXTENSION = /^\.xls$/i;
   var ANY_TYPE = /^/;
   var SEVERAL_TEXT = 'On their own screens, Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures take ' +
@@ -37,14 +41,21 @@
 
   // The kind's name; '' for a file no tool of Home takes.
   function kindOf(file) {
-    if (TABLE_EXTENSION.test(extensionOf(file))) {
-      return 'table';
-    }
-    var type = file.type || extensionOf(file);
-    var kind = KINDS.filter(function (candidate) {
-      return candidate.pattern.test(type);
+    var extension = extensionOf(file);
+    return kindIn(EXTENSION_KINDS, extension) || kindIn(KINDS, file.type || extension);
+  }
+
+  function kindIn(kinds, tested) {
+    var kind = kinds.filter(function (candidate) {
+      return candidate.pattern.test(tested);
     })[0];
     return kind ? kind.name : '';
+  }
+
+  function refusalOf(file) {
+    return OLD_EXCEL_EXTENSION.test(extensionOf(file)) ? webui.xlsxFile.OLD_FILE_TEXT
+      : webui.textList.documentRefusal(file.name) ||
+        'Home takes an image, an MP4 or MOV video, a sound file, a Word or text file, subtitles, or a CSV or Excel table.';
   }
 
   // A name with control or text-direction characters is not shown.
@@ -105,9 +116,7 @@
       setChosen(isTaken ? files : [], isTaken ? SEVERAL_TEXT + '.'
         : 'Choose one file here, or several images for an animated GIF. ' + SEVERAL_TEXT + ', and Transcribe takes several sound files.');
     } else if (files.length === 1) {
-      setChosen(isTaken ? files : [], isTaken ? ''
-        : OLD_EXCEL_EXTENSION.test(extensionOf(files[0])) ? webui.xlsxFile.OLD_FILE_TEXT
-          : 'Home takes an image, an MP4 or MOV video, a sound file, or a CSV or Excel table.');
+      setChosen(isTaken ? files : [], isTaken ? '' : refusalOf(files[0]));
     }
   }
 

@@ -2,7 +2,7 @@
  * speak.js -- the Speak screen: the voice list of the chosen voice model, the
  * speed slider, webui.createTaskScreen for POST /api/speech and the clips of
  * GET /api/outputs/speech, "Make one file" (POST /api/speech/join), and the times of a clip's
- * lines from the .vtt file beside it (subtitle-cues.js).
+ * lines from the .vtt file beside it (subtitle-cues.js). A Word or text file can fill the text box.
  */
 (function () {
   'use strict';
@@ -11,12 +11,16 @@
   var byId = webui.byId;
 
   var MAX_CLIPS = 10; // that one press of Speak makes
+  var FILE_MAX_MEGABYTES = 2; // of a text file
   var JOIN_TIMEOUT_MS = 60 * 1000;
   var CUE_START_TOLERANCE = 0.01; // seconds: a player may land just before the time it was set to
   var SENTENCE_ENDS = '.!?…';
   var SENTENCE_CLOSERS = '"\'”’»)]'; // may stand between the end of a sentence and the space
 
+  var screen = byId('screen-speak');
   var textBox = byId('speak-text');
+  var fileInput = byId('speak-file');
+  var fileError = byId('speak-file-error');
   var voiceSelect = byId('speak-voice');
   var speedSlider = byId('speak-speed');
   // The server's default speed until the user or the remembered form sets one.
@@ -47,7 +51,8 @@
   var joinErrorId = '';         // the one whose failure joinError tells about
   var isTimesWanted = false;    // Show times was pressed; a clip without subtitles shows its text
   var shownTimes = null;        // {url, cues} while times are shown, cues null until read; null while the text is
-  var isScreenShown = !byId('screen-speak').hidden;
+  var isScreenShown = !screen.hidden;
+  var fileSerial = 0;           // a file read before the last choice, or before the user left, is dropped
 
   function codePointCount(text) {
     return Array.from(text).length;
@@ -582,7 +587,7 @@
     });
   }
 
-  // ------------------------------------------------------------ text from another screen
+  // ------------------------------------------------------------ text from another screen or a file
 
   // Whether replacing the text of the box loses text that no clip and no running request has.
   // A long text is spoken when each of its pieces is.
@@ -611,16 +616,72 @@
       if (!isAccepted) {
         return;
       }
-      webui.openScreen('speak', function () {
-        hideReuseNote();
-        taskScreen.applySettings({ text: text });
-        textBox.setSelectionRange(0, 0);
-        textBox.scrollTop = 0;
-      });
+      if (isScreenShown) {
+        fillText(text); // the address may name a clip, which stays
+      } else {
+        webui.openScreen('speak', function () {
+          fillText(text);
+        });
+      }
     });
   }
 
+  function fillText(text) {
+    hideReuseNote();
+    taskScreen.applySettings({ text: text });
+    textBox.setSelectionRange(0, 0);
+    textBox.scrollTop = 0;
+  }
+
+  // Puts the text of a Word or text file in the box, also while a clip is made.
+  function takeFiles(files) {
+    var serial = ++fileSerial;
+    webui.setAlertText(fileError, '');
+    if (files.length === 0) {
+      return;
+    }
+    if (files.length > 1) {
+      webui.setAlertText(fileError, 'Choose one file at a time.');
+      return;
+    }
+    var name = files[0].name;
+    var refusal = webui.textList.documentRefusal(name) || (webui.textList.isWordFile(name) || /\.(txt|md)$/i.test(name) ? ''
+      : 'This file cannot be used here. Choose a Word or TXT file.');
+    if (refusal) {
+      webui.setAlertText(fileError, refusal);
+      return;
+    }
+    webui.textList.readDocument(files[0], FILE_MAX_MEGABYTES).then(function (text) {
+      if (serial === fileSerial) {
+        takeText(text.replace(/\r\n?/g, '\n')); // as a text box gives it back
+      }
+    }).catch(function (error) {
+      if (serial === fileSerial) {
+        webui.setAlertText(fileError, error.message);
+      }
+    });
+  }
+
+  byId('speak-file-choose').addEventListener('click', function () {
+    fileInput.click();
+  });
+  fileInput.addEventListener('change', function () {
+    takeFiles(Array.from(fileInput.files));
+    // The same file can be chosen again after a correction.
+    fileInput.value = '';
+  });
+  webui.fileChoice.wireFileDrop(screen, byId('speak-input'), function () { return true; }, function (event) {
+    takeFiles(Array.from(event.dataTransfer.files));
+  });
+  byId('speak-form').addEventListener('submit', function () {
+    webui.setAlertText(fileError, '');
+  });
+
   webui.speakScreen = { takeText: takeText };
+  webui.fileTargets.speak = {
+    busyText: function () { return ''; },
+    choose: function (file) { takeFiles([file]); }
+  };
 
   voiceSelect.textContent = '';
   showSpeed();
@@ -675,7 +736,7 @@
     renderItem: renderItem
   });
 
-  byId('screen-speak').addEventListener('webui:checkpoint', function (event) {
+  screen.addEventListener('webui:checkpoint', function (event) {
     fillVoices(event.detail.entry, event.detail.state === 'ready');
     taskScreen.validate();
   });
@@ -699,9 +760,10 @@
   });
   document.addEventListener('webui:route', function () {
     var wasShown = isScreenShown;
-    isScreenShown = !byId('screen-speak').hidden;
+    isScreenShown = !screen.hidden;
     if (wasShown && !isScreenShown) {
       endSeries();
+      fileSerial++;
     }
   });
 })();

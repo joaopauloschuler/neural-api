@@ -1484,7 +1484,18 @@
     });
   }
 
+  // Puts the text of a Word or text file chosen on Home in a new chat.
+  function startWithDocument(file) {
+    startFromOtherScreen(function () {
+      addFiles([file]);
+    });
+  }
+
   webui.chatScreen = { startWithText: startWithText, startWithPicture: startWithPicture };
+  webui.fileTargets.chat = {
+    busyText: function () { return ''; },
+    choose: startWithDocument
+  };
 
   // Pinning is no use of the conversation: its time stays.
   function togglePinned(conversation) {

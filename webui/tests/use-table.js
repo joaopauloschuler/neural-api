@@ -15,7 +15,7 @@ const { chromium } = require('playwright');
 const { oneSheet, rowsXml } = require('./xlsx-maker.js');
 
 const BUSY_TEXT = 'Wait until the job on that screen has ended, or stop it there.';
-const REFUSAL = 'Home takes an image, an MP4 or MOV video, a sound file, or a CSV or Excel table.';
+const REFUSAL = 'Home takes an image, an MP4 or MOV video, a sound file, a Word or text file, subtitles, or a CSV or Excel table.';
 // The prefix of the ids and the job kind of each screen, by the name of its button on Home.
 const TOOLS = {
   'Sort Texts': { screen: 'sort-texts', jobKind: 'sort_texts' },
@@ -136,7 +136,7 @@ function examplesFile() {
     await chooseOnHome(fileOf('old.xls', 'x', 'application/vnd.ms-excel'));
     assert((await textOf('home-file-status')).startsWith('This is an old Excel file (.xls).'));
     assert.deepStrictEqual(await toolNames(), []);
-    await chooseOnHome(fileOf('notes.txt', 'x', 'text/plain'));
+    await chooseOnHome(fileOf('notes.zip', 'x', 'application/zip'));
     assert.strictEqual(await textOf('home-file-status'), REFUSAL);
     await chooseOnHome(fileOf('photo.png', 'x', 'image/png'));
     assert.strictEqual((await toolNames())[0], 'Enlarge');

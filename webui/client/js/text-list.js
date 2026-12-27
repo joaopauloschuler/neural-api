@@ -1,7 +1,7 @@
 /*
  * text-list.js -- the list of texts of a screen (webui.textList): typed one per line, or read from a CSV, Excel or text
  * file of which the user chooses the column. Used by Sort Texts, Make a Table from Texts, Find Duplicates and Search by Meaning; Predict a Column, Forecast
- * a Column, typed-table.js and table-file.js use its readFile and drawSheets, Translate and Chat its readDocument. See docs/CLIENT.md "Text list".
+ * a Column, typed-table.js and table-file.js use its readFile and drawSheets, Chat, Translate and Speak its readDocument. See docs/CLIENT.md "Text list".
  */
 (function () {
   'use strict';

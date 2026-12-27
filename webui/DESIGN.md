@@ -68,7 +68,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Save as Excel, Use in…, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/zip-xml.js` | The ZIP file and XML of Excel and Word files; see `docs/CLIENT.md` "ZIP and XML" |
-| `client/js/docx-file.js` | Word files read in the page, for Chat and Translate; see `docs/CLIENT.md` "Word files" |
+| `client/js/docx-file.js` | Word files read in the page, for Chat, Translate and Speak; see `docs/CLIENT.md` "Word files" |
 | `client/js/xlsx-file.js` | Excel files read in the page, for the eleven screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
 | `client/js/xlsx-write.js` | The Excel file of "Save as Excel" on these screens, Find Similar Photos and the tables in Chat; see `docs/CLIENT.md` "Excel files written" |
 | `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning, and read in the page, for all of these but Describe Pictures, Classify and Find Similar Photos; see `docs/CLIENT.md` "Describe Pictures" |
@@ -319,12 +319,14 @@ name, the tools that take it and `#home-file-cancel` "Cancel":
 | Several images | "Animated GIF"; the status line names the screens that take several images |
 | MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Hide faces in video", "Transcribe" |
 | Sound or WebM | "Transcribe", "Check a Sound" |
+| DOCX, DOCM, TXT or MD | "Chat" (a new chat with the text in the message box), "Translate", "Speak" |
+| SRT or VTT | "Translate" |
 | CSV, TSV, XLSX or XLSM | "Sort Texts", "Label Texts", "Make a Table", "Search by Meaning", "Predict a Column", "Forecast", "Find Duplicates", "Match Tables", "Group Rows", "Find Unusual Rows", "Totals of a Table" |
 
 A tool whose model is missing adds "· Needs a download". The first tool takes
 the focus after a choice; "Choose a file" takes it after Cancel. A tool opens its
 screen with the file; no job starts. `#home-file-status` (`role="status"`) says
-why a file is refused, or why a tool's screen is busy; then Home stays open and
+why a file is refused (a DOC, PDF, ODT or RTF file with the sentences of Chat, "Text files"), or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file. The table goes to the form of its screen, also
 while a panel for another file is open there; Match Two Tables puts it in its
 empty table, else in the one last used.
@@ -970,6 +972,8 @@ The coding agent, with the header, the message column and the composer of Chat.
 | --- | --- |
 | `#speak-checkpoint-panel` | Slot for the checkpoint panel |
 | `#speak-form`, `#speak-text` | Text to speak; the placeholder ends with "(Ctrl+Enter speaks it)" |
+| `#speak-file-choose`, `#speak-file-hint` | "Choose a file…" (DOCX and DOCM up to 20 MB; TXT and MD up to 2 MB, UTF-8), or drop one on the screen: `#speak-input` gets a dashed outline. "Word or text file, or drop one here." Its text fills the text box, after "Replace the text in Speak?" when that has other text no clip has; nothing starts. Also while a clip is made |
+| `#speak-file-error` | `role="alert"`: "This file cannot be used here. Choose a Word or TXT file.", for a Word, PDF, ODT or RTF file the sentences of Chat ("Text files"), "This file is not UTF-8 text. Save it as UTF-8 text and try again.", "Choose one file at a time."; the text stays. Emptied by the next file and by Speak |
 | `#speak-voice` | One `<option>` per voice of the checkpoint; label "Name · accent, gender" |
 | `#speak-clip-count` | Under the text box when the text is over the limit of one clip: "This text is read in 4 clips."; else empty |
 | `#speak-reuse-note` | Under the text box after a reuse, also announced: "The voice model of this clip is not on the server; the voice model was left as it is." and/or 'The voice "Emma" is not available in this voice model. Check the voice before you press Speak.'; `hidden` again at the next reuse, at Speak and when the voice or the voice model changes |

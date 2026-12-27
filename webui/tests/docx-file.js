@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
 const { zip, relations, HEAD, oneSheet, rowsXml } = require('./xlsx-maker.js');
+const { WORD_TYPE, run, paragraph, lines, table, wordParts, word, oleFile } = require('./docx-maker.js');
 
 const MAX_BLOCK_MS = 400;
 const DAMAGED = 'This Word file could not be read. It may be damaged. Save it again in your word processor.';
@@ -21,17 +22,6 @@ const NO_TEXT = 'This Word file has no text.';
 const NO_UNPACK = 'This browser cannot open Word files. Update it, or save the document as plain text (UTF-8).';
 const PDF = 'PDF files cannot be read here. Copy the text from the PDF and paste it, or save it as a Word (.docx) or text file.';
 const OTHER_KIND = 'This kind of document cannot be read here. In your word processor, save it as .docx or plain text (UTF-8), then choose that file.';
-const WORD_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-
-const run = (text) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
-const paragraph = (...inner) => `<w:p>${inner.join('')}</w:p>`;
-const lines = (...texts) => texts.map((text) => paragraph(run(text))).join('');
-const table = (...rows) => '<w:tbl><w:tblPr/>' + rows.map((cells) => '<w:tr>' + cells.map((cell) => `<w:tc>${cell}</w:tc>`).join('') + '</w:tr>').join('') + '</w:tbl>';
-const documentXml = (body) => HEAD + '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
-  `<w:body>${body}<w:sectPr/></w:body></w:document>`;
-const wordParts = (body) => ({ '_rels/.rels': relations([['officeDocument', 'word/document.xml']]), 'word/document.xml': documentXml(body) });
-const word = (body, options) => zip(wordParts(body), options);
-const oleFile = (text) => Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(504), Buffer.from(text, 'utf16le'), Buffer.alloc(100)]);
 
 // The text that readDocument gives in the page, or its error.
 function readIn(page, buffer, name = 'letter.docx') {

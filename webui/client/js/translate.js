@@ -179,11 +179,17 @@
     webui.setAlertText(fileError, '');
   }
 
+  // Why the screen takes no other text now, for another screen; '' when it does.
+  function busyText() {
+    return taskScreen.isBusy() || taskScreen.isSending() ? 'Wait until Translate has finished, or press Stop on its screen.' : '';
+  }
+
   // Opens the screen with this text of Transcribe (text: the whole text, null while unread) and starts nothing.
   // Returns why it cannot, or ''.
   function takeTranscript(output, text) {
-    if (taskScreen.isBusy() || taskScreen.isSending()) {
-      return 'Wait until Translate has finished, or press Stop on its screen.';
+    var refusal = busyText();
+    if (refusal) {
+      return refusal;
     }
     dropFile();
     setTranscript(output, Array.from(text || '').length);
@@ -529,6 +535,10 @@
     webui.subtitleVideoScreen.openText(taskScreen.currentOutput());
   });
 
+  webui.fileTargets.translate = {
+    busyText: busyText,
+    choose: function (file) { takeFiles([file]); }
+  };
   webui.translateScreen = { takeTranscript: takeTranscript, languageReason: languageReason };
   document.addEventListener('webui:route', fitModel);
   store.subscribe(fitModel);

@@ -179,7 +179,7 @@
         <h1 tabindex="-1" id="home-heading" class="home-heading">What would you like to do?</h1>
         <p class="home-notice" id="home-notice"><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg><span>Under construction: expect bugs and memory leaks.</span></p>
         <div class="file-choice-drop home-file" id="home-file" data-state="empty">
-          <input type="file" id="home-file-input" accept="image/*,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.m4a,.opus,.flac,.ogg,.webm,.csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden>
+          <input type="file" id="home-file-input" accept="image/*,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.m4a,.opus,.flac,.ogg,.webm,.csv,.tsv,.xlsx,.xlsm,.xls,.docx,.docm,.txt,.md,.srt,.vtt,text/csv,text/tab-separated-values,text/plain,text/markdown,text/vtt,application/x-subrip,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden>
           <div class="home-file-row" data-show-when="empty">
             <span>Have a file? Drop or paste it here.</span>
             <button type="button" class="btn btn-outline-primary" id="home-file-choose">Choose a file</button>
@@ -201,6 +201,9 @@
               <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="detect/video" data-task="detect" hidden><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Hide faces in video<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video sound" data-file-target="transcribe" data-task="transcribe" hidden><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Transcribe<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="sound" data-file-target="sound-check" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg> Check a Sound</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="document" data-file-target="chat" data-task="chat" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Chat<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="document subtitle" data-file-target="translate" data-task="translate" hidden><svg class="icon" aria-hidden="true"><use href="#icon-translate"/></svg> Translate<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="document" data-file-target="speak" data-task="speech" hidden><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="sort-texts" data-task="chat" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg> Sort Texts<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="label-texts" hidden><svg class="icon" aria-hidden="true"><use href="#icon-label-texts"/></svg> Label Texts</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="text-table" data-task="chat" hidden><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg> Make a Table<span class="home-file-hint" hidden> · Needs a download</span></button>
@@ -883,8 +886,16 @@
         <div class="task-layout">
           <form class="task-form" id="speak-form">
             <div class="mb-3">
-              <label class="form-label" for="speak-text">Text to speak</label>
-              <textarea class="form-control" id="speak-text" rows="5" placeholder="Type or paste the text to read aloud&#10;(Ctrl+Enter speaks it)"></textarea>
+              <div class="text-list-source" id="speak-input">
+                <label class="form-label" for="speak-text">Text to speak</label>
+                <textarea class="form-control" id="speak-text" rows="5" placeholder="Type or paste the text to read aloud&#10;(Ctrl+Enter speaks it)"></textarea>
+                <div class="text-list-foot">
+                  <span class="form-text mt-0" id="speak-file-hint">Word or text file, or drop one here.</span>
+                  <button type="button" class="text-button" id="speak-file-choose" aria-describedby="speak-file-hint"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Choose a file…</button>
+                </div>
+                <input type="file" id="speak-file" accept=".txt,.md,.docx,.docm,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+                <div class="form-error" id="speak-file-error" role="alert"></div>
+              </div>
               <div class="form-text" id="speak-clip-count" role="status"></div>
               <div class="form-text" id="speak-reuse-note" hidden></div>
             </div>
