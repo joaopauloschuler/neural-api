@@ -1957,8 +1957,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
-- [ ] Hugging Face dataset download (`webui/server/uwebuihubdatasets.pas`): when a job fails or the user stops it, `Execute`
-      deletes every picture saved so far. Offer to keep the saved ones.
 - [ ] Table screens: a column in which every cell looks like 192.168.100.200 is suggested as Number when the decimal mark is
       the comma (`describeColumn`, `webui/client/js/csv-table.js`); the user can choose Category.
 - [ ] Word files (`webui/client/js/docx-file.js`): symbols stored as `w:sym`, such as the arrow Word makes from `-->`, are left

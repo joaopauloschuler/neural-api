@@ -7984,7 +7984,11 @@ end.</code></pre>
                 <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
                 <div id="classifiers-hub-error-text"></div>
               </div>
-              <p class="alert alert-secondary" id="classifiers-hub-note" role="status" hidden></p>
+              <div class="alert alert-secondary" id="classifiers-hub-note" role="status" hidden>
+                <p class="mb-0" id="classifiers-hub-note-text"></p>
+                <ul class="classifiers-left-out" id="classifiers-hub-kept-details"></ul>
+                <button type="button" class="btn btn-outline-primary mt-2" id="classifiers-hub-open" hidden>Open the dataset</button>
+              </div>
 
               <div id="classifiers-hub-facts" class="classifiers-hub-facts" hidden>
                 <h2 class="classifiers-found" id="classifiers-hub-heading" tabindex="-1"></h2>
@@ -8046,7 +8050,7 @@ end.</code></pre>
               <div class="progress-panel">
                 <div class="progress-caption"><span id="classifiers-hub-progress-text"></span><span id="classifiers-hub-progress-eta"></span></div>
                 <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-hub-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
-                <p class="result-note mt-2 mb-0">You can leave this page; the download goes on while the program runs. Stop deletes the pictures saved so far.</p>
+                <p class="result-note mt-2 mb-0">You can leave this page; the download goes on while the program runs. Stop keeps the pictures saved so far if at least 2 classes have 2 or more.</p>
                 <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-hub-stop" aria-describedby="classifiers-hub-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
                 <div class="disabled-reason" id="classifiers-hub-stop-reason"></div>
               </div>

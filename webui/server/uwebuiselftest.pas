@@ -687,6 +687,8 @@ function FakeViewerRowCount(const Dataset, Split: string; Category: integer):
 begin
   Result := 0;
   if Dataset = 'hubdata/sorted' then Result := 150
+  else if (Dataset = 'hubdata/ordered') and (Split = 'train') then
+    Result := 4 - Category mod 2 + 2 * (Category div 2)
   else if Split = 'test' then Result := 1
   else if (Split = 'train') and IsStringInList(Dataset, ['hubdata/slow',
     'hubdata/broken', 'hubdata/outage', 'hubdata/outage-alone',
@@ -701,29 +703,32 @@ begin
   Result := '{"_type":"ClassLabel","names":[' + Names + ']}';
 end;
 
-// The class of each row of Split of Dataset, in the split's order: the
-// classes in turn (hubdata/sorted: all of class 0, then all of class 1).
+function FakeViewerCategoryCount(const Dataset: string): integer;
+begin
+  if Dataset = 'hubdata/ordered' then Result := 3 else Result := 2;
+end;
+
+// The class of each row of Split of Dataset, in the split's order: the classes
+// in turn (hubdata/sorted and hubdata/ordered: all of class 0, then of class 1, ...).
 function FakeViewerLabels(const Dataset, Split: string): TIntegerDynArray;
 var
-  Counts: array[0..1] of integer;
-  Category, RowPos: integer;
+  Counts: array of integer;
+  Category: integer;
+  IsOrdered: boolean;
 begin
   Result := nil;
-  if Dataset = 'hubdata/sorted' then
-  begin
-    SetLength(Result, 300);
-    for RowPos := 0 to 299 do Result[RowPos] := Ord(RowPos >= 150);
-    exit;
-  end;
-  for Category := 0 to 1 do
+  IsOrdered := IsStringInList(Dataset, ['hubdata/sorted', 'hubdata/ordered']);
+  SetLength(Counts, FakeViewerCategoryCount(Dataset));
+  for Category := 0 to High(Counts) do
     Counts[Category] := FakeViewerRowCount(Dataset, Split, Category);
-  while Counts[0] + Counts[1] > 0 do
-    for Category := 0 to 1 do
-      if Counts[Category] > 0 then
+  while SumInt(Counts) > 0 do
+    for Category := 0 to High(Counts) do
+      while Counts[Category] > 0 do
       begin
         Dec(Counts[Category]);
         SetLength(Result, Length(Result) + 1);
         Result[High(Result)] := Category;
+        if not IsOrdered then break;
       end;
 end;
 
@@ -817,7 +822,11 @@ begin
   if Copy(Route, 1, 14) = 'cached-assets/' then
   begin
     Revision := '';
-    if (Pos('/hubdata/slow/', Route) > 0) and (Pos('/train/c0-4/', Route) > 0) then
+    // Downloads the test stops: in training, in the first class, in the third, in held-out.
+    if ((Pos('/hubdata/slow/', Route) > 0) and (Pos('/train/c0-4/', Route) > 0)) or
+      ((Pos('/hubdata/sorted/', Route) > 0) and (Pos('/train/c0-5/', Route) > 0)) or
+      ((Pos('/hubdata/ordered/', Route) > 0) and (Pos('/train/c2-8/', Route) > 0)) or
+      ((Pos('/hubdata/slowtest/', Route) > 0) and (Pos('/test/c1-1/', Route) > 0)) then
       Code := 429
     else if (Pos('/hubdata/replacements/', Route) > 0) and
       (Pos('/train/c0-4/', Route) > 0) then Result := 'invalid picture'
@@ -899,6 +908,9 @@ begin
         '"dtype":"int64"}'
     else if Dataset = 'hubdata/one' then
       Features := '"image":{"_type":"Image"},"label":' + FakeClassLabel('"only"')
+    else if Dataset = 'hubdata/ordered' then
+      Features := '"image":{"_type":"Image"},"label":' +
+        FakeClassLabel('"red","blue","green"')
     else if Dataset = 'hubdata/many' then
     begin
       Features := '"x0"';
@@ -964,9 +976,10 @@ begin
     end
     else
       Result := Format('{"statistics":[{"column_name":"label","column_type":' +
-        '"class_label","column_statistics":{"frequencies":{"red":%d,"blue":%d}' +
-        '}}],"partial":false}', [FakeViewerRowCount(Dataset, Split, 0),
-        FakeViewerRowCount(Dataset, Split, 1)]);
+        '"class_label","column_statistics":{"frequencies":{"red":%d,"blue":%d,' +
+        '"green":%d}}}],"partial":false}', [FakeViewerRowCount(Dataset, Split, 0),
+        FakeViewerRowCount(Dataset, Split, 1),
+        FakeViewerRowCount(Dataset, Split, 2)]);
   end
   else
   begin
@@ -29774,7 +29787,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
   procedure HubDatasetChecks(const ClientDir: string);
   var
-    Store: TWebUIDatasetStore;
+    Store: TProbeDatasetStore;
     HubFeature: TWebUIHubDatasetsFeature;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
@@ -30099,13 +30112,148 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if Pos('done', Counts) = 1 then Store.Delete(DatasetId);
     end;
 
+    // Starts a download with 10 training pictures per class and waits for its
+    // 30-second retry pause.
+    procedure StartUntilPause(const DatasetName: string);
+    begin
+      JobId := Server.Submit(csWebUIHubDownloadPath, '{"dataset": "hubdata/' +
+        DatasetName + '", "training_per_category": 10}');
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'never', 30);
+        if (Server.JobObject <> nil) and
+          (Pos('trying again in 30 s', Server.JobObject.Get('detail', '')) > 0) then
+          break;
+      until GetTickCount64() - StartTick > 10000;
+      Id := JobDatasetId();
+    end;
+
+    procedure StopInPause(const DatasetName: string);
+    begin
+      StartUntilPause(DatasetName);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Server.WaitJob(JobId, 'cancelled', 10000);
+    end;
+
+    // The result fields about the kept pictures of the last job, then
+    // "<class> <training>+<held-out>" of the ready dataset, which is deleted.
+    function KeptText(): string;
+    var
+      JobResult: TJSONObject;
+      CategoryPos: integer;
+    begin
+      JobResult := Server.JobObject.Objects['result'];
+      Result := Format('%s %s | %s | %s | %s %d | %s %d | %s', [
+        Server.JobObject.Get('state', ''), JSONText(JobResult.Find('kept')),
+        JobResult.Get('summary', ''), JSONText(JobResult.Find('pictures_kept')),
+        JSONText(JobResult.Find('missing_classes')),
+        JobResult.Get('missing_class_count', -1),
+        JSONText(JobResult.Find('incomplete_classes')),
+        JobResult.Get('incomplete_class_count', -1),
+        JSONText(JobResult.Find('held_out_complete'))]);
+      Result := StringReplace(Result, '"', '', [rfReplaceAll]);
+      if not Store.Find(Id, Dataset) then
+      begin
+        if DirectoryExists(Store.DatasetsDir + Id) then Exit(Result + ' | leftover');
+        Exit(Result + ' | gone');
+      end;
+      if Dataset.State = wdsReady then Result := Result + ' | ready';
+      for CategoryPos := 0 to High(Dataset.Categories) do
+        Result := Result + Format(' %s %d+%d', [Dataset.Categories[CategoryPos].Name,
+          Dataset.Categories[CategoryPos].PictureCounts[wdpTraining],
+          Dataset.Categories[CategoryPos].PictureCounts[wdpHeldOut]]);
+      Store.Delete(Id);
+    end;
+
+    // Stops and failures: what is kept, what the result says about it.
+    procedure KeptPicturesChecks();
+    var
+      Kept: string;
+      Job: TWebUIJob;
+    begin
+      // The fifth picture asks for a 30-second pause after four saves.
+      HubFeature.TestPictureWorkers := 4;
+      StopInPause('slow');
+      Kept := KeptText();
+      Check((Server.JobObject.FindPath('result.stopped').AsBoolean) and
+        (Server.JobObject.FindPath('result.retries').AsInteger = 1) and
+        (Server.JobObject.FindPath('result.seconds_waited').AsFloat < 30) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 4) and
+        (Kept = 'cancelled true | Stopped; kept 4 of 22 pictures. | 4 | [] 0 |' +
+        ' [{ name : red, kept : 2, planned : 11 }, { name : blue, kept : 2,' +
+        ' planned : 11 }] 2 | false | ready red 1+1 blue 1+1'), 'hub datasets:' +
+        ' Stop interrupts the shared retry wait and keeps the saved pictures: ' + Kept);
+      StopInPause('ordered');
+      Kept := KeptText();
+      Check(Kept = 'cancelled true | Stopped; kept 7 of 16 pictures. | 7 |' +
+        ' [{ name : green, pictures : 1 }] 1 | [{ name : red, kept : 4,' +
+        ' planned : 5 }, { name : blue, kept : 3, planned : 4 }] 2 | false |' +
+        ' ready red 3+1 blue 2+1', 'hub datasets: a stop in the third class of' +
+        ' an ordered split keeps the first two and names the third: ' + Kept);
+      HubFeature.TestPictureWorkers := 1;
+      StopInPause('slowtest');
+      Kept := KeptText();
+      Check(Kept = 'cancelled true | Stopped; kept 6 of 7 pictures. | 6 | [] 0 |' +
+        ' [{ name : blue, kept : 2, planned : 3 }] 1 | false | ready red 3+1' +
+        ' blue 1+1', 'hub datasets: a stop during the held-out part moves a' +
+        ' training picture of the class without one: ' + Kept);
+      HubFeature.TestPictureWorkers := 4;
+      StopInPause('sorted');
+      Kept := KeptText();
+      Check(Kept = 'cancelled false | Stopped; the 4 pictures saved so far were' +
+        ' deleted: a dataset needs 2 classes with 2 or more pictures. | nil |' +
+        ' nil -1 | nil -1 | nil | gone', 'hub datasets: a stop in the first class' +
+        ' deletes the dataset: ' + Kept);
+
+      // A page of another revision fails the download after the training part.
+      State := DownloadState('{"dataset": "hubdata/shifty"}');
+      Id := JobDatasetId();
+      Kept := KeptText();
+      Check((Answer = 'hubdata/shifty changed on Hugging Face since the' +
+        ' look-up; look it up again.') and
+        (Server.JobObject.FindPath('result.error_code').AsString =
+        'dataset_changed') and not Server.JobObject.FindPath(
+        'result.stopped').AsBoolean and (Kept = 'failed true | ' + Answer +
+        ' Kept 5 of 7 pictures. | 5 | [] 0 | [{ name : red, kept : 3, planned :' +
+        ' 4 }, { name : blue, kept : 2, planned : 3 }] 2 | false | ready red 2+1' +
+        ' blue 1+1'), 'hub datasets: a page of another revision fails the' +
+        ' download with its own error and keeps the saved pictures: ' + Answer +
+        ' ' + Kept);
+      // The second record is the one of the finished dataset.
+      Store.WriteCount := 0;
+      Store.FailedWrites := [2];
+      State := DownloadState('{"dataset": "hubdata/shifty"}');
+      Store.FailedWrites := [];
+      Id := JobDatasetId();
+      Kept := KeptText();
+      Check((Pos('hubdata/shifty changed', Answer) = 1) and
+        (Server.JobObject.FindPath('result.error_code').AsString =
+        'dataset_changed') and (Pos('failed false | ' + Answer + ' The pictures' +
+        ' saved so far could not be kept. |', Kept) = 1) and
+        (Pos('| gone', Kept) > 0), 'hub datasets: a disk failure while keeping' +
+        ' the pictures leaves the first error and no dataset: ' + Kept);
+
+      // The program's end; no request is answered after this.
+      StartUntilPause('slow');
+      Job := Server.JobSystem.Jobs.FindById(JobId);
+      Store.WriteCount := 0;
+      Server.Handler.RequestStop();
+      Server.JobSystem.Jobs.CancelAll();
+      Check((Job <> nil) and Job.WaitUntilFinished(10000) and
+        (Job.State = wjsCancelled) and (Store.WriteCount = 0) and (Id <> '') and
+        not Store.Find(Id, Dataset) and not DirectoryExists(Store.DatasetsDir + Id),
+        'hub datasets: at the program''s end a download deletes its pictures' +
+        ' without finishing the dataset');
+      if Job <> nil then Job.Release();
+    end;
+
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-hub-datasets-%d', [GetProcessID()]);
     LongName := StringOfChar('l', 90);
     RemoveFolderTree(TempRoot);
     ForceDirectories(TempRoot);
-    Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
+    Store := TProbeDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
     Catalogue := TWebUICheckpointCatalogue.Create;
     HubPort := FindFreeLoopbackPort();
     FakeHub := TFakeHubThread.Create(HubPort);
@@ -30466,43 +30614,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' 80-character suggested and default dataset name: ' + Answer);
       Store.Delete(Id);
 
-      // The fifth picture asks for a 30-second pause after four saves.
+      // A picture link on another host stops the download.
       HubFeature.TestPictureWorkers := 4;
       CountBefore := Store.Count();
-      JobId := Server.Submit(csWebUIHubDownloadPath, '{"dataset": "hubdata/slow",' +
-        ' "training_per_category": 10}');
-      StartTick := GetTickCount64();
-      repeat
-        Server.WaitJob(JobId, 'never', 30);
-        if (Server.JobObject <> nil) and
-          (Pos('trying again in 30 s', Server.JobObject.Get('detail', '')) > 0) then
-          break;
-      until GetTickCount64() - StartTick > 10000;
-      Id := JobDatasetId();
-      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
-      Server.WaitJob(JobId, 'cancelled', 10000);
-      Check((Server.JobObject <> nil) and
-        (Server.JobObject.Get('state', '') = 'cancelled') and (Id <> '') and
-        (Server.JobObject.FindPath('result.stopped').AsBoolean) and
-        (Server.JobObject.FindPath('result.retries').AsInteger = 1) and
-        (Server.JobObject.FindPath('result.seconds_waited').AsFloat < 30) and
-        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 4) and
-        (Store.Count() = CountBefore) and not DirectoryExists(
-        Store.DatasetsDir + Id), 'hub datasets: Stop interrupts the shared' +
-        ' retry wait and deletes the partial dataset: ' + JSONText(Server.JobObject));
-
-      // A revision change, and a picture link on another host, stop the download.
-      CountBefore := Store.Count();
-      State := DownloadState('{"dataset": "hubdata/shifty"}');
-      Answer := State + ' ' + Answer;
-      Id := JobDatasetId();
-      Check((Pos('failed hubdata/shifty changed on Hugging Face since the' +
-        ' look-up; look it up again.', Answer) = 1) and
-        (Server.JobObject.FindPath('result.error_code').AsString =
-        'dataset_changed') and (Store.Count() =
-        CountBefore) and (Id <> '') and not DirectoryExists(Store.DatasetsDir +
-        Id), 'hub datasets: a page of another revision stops the download and' +
-        ' deletes its dataset: ' + Answer);
       State := DownloadState('{"dataset": "hubdata/foreign"}');
       Answer := State + ' ' + Answer;
       Check((Pos('failed Hugging Face gave hubdata/foreign an address outside',
@@ -30510,6 +30624,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (FakeHub.ServedCount('/__url/evil.example/x.jpg') = 0),
         'hub datasets: a picture link on another host is refused before it is' +
         ' fetched: ' + Answer);
+      KeptPicturesChecks();
     finally
       FreeAndNil(Reply);
       Server.Free;

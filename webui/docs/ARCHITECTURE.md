@@ -1301,8 +1301,12 @@ page, and `FetchPicture` asks with `csMaxOutageRetries` until a picture
 arrives. `TWebUIHubDatasetClient` checks page revisions and shares the
 request and byte limits and the retry deadline across readers.
 
-The job waits for the workers before deleting a receiving dataset on Stop
-or failure (`Delete(Id, true)`). It reuses from `uwebuiaddedmodels`
+After Stop or a failure the job waits for the workers, then
+`KeepSavedPictures` closes cancellation and calls `FinishDataset`, as a
+complete download does. When the store refuses (fewer than 2 classes with 2
+pictures), when finishing fails or when the server is stopping
+(`IsStopping`; then without `Finish`), the job deletes the dataset. The job
+keeps its first outcome and error in every case. It reuses from `uwebuiaddedmodels`
 the address parser (`ParseHubAddress`, shared with the model parser), the
 size-capped reader (`TWebUIHubReader`, now with refused redirects and the
 answer's headers), the licence helpers and `HubAnswerRefusalText`; from
@@ -1317,7 +1321,9 @@ picture responses, duplicate links with different signatures, a replacement
 for an unreadable picture, missing, too large and failing pictures, an outage
 that ends and one that does not, a dataset without a readable picture, batches with one, four and five workers,
 expired and refused links, overlapping retries,
-Stop during a retry pause, a revision change and a foreign picture link.
+Stop in the training part, in the held-out part, in the first and in the
+third class of an ordered split, a revision change, a disk failure while
+keeping the pictures, the server's end and a foreign picture link.
 
 **Classifier training (`server/uwebuiclassifiers.pas`)**: `POST
 /api/classifier-training` checks the request on the HTTP thread

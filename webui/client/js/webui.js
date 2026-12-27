@@ -1497,13 +1497,19 @@
     return (result.dataset && result.dataset.id) || result.import_id || result.catalogue_id;
   }
 
+  // The dataset a job left: a stopped or failed download may have kept its pictures.
+  function savedDatasetId(job) {
+    return (job.state === 'done' || (job.result && job.result.kept)) && jobDatasetId(job);
+  }
+
   webui.datasetHash = datasetHash;
+  webui.savedDatasetId = savedDatasetId;
   webui.datasetTransformHash = function (id, width, height) {
     return datasetHash('image', id) + '/transform' + (width && height ? '/' + width + '/' + height : '');
   };
   webui.jobDatasetId = jobDatasetId;
 
-  // Completed dataset jobs open their saved row. A transform also knows its source, a check its dataset.
+  // Dataset jobs that left a dataset open its row. A transform also knows its source, a check its dataset.
   function jobScreenHash(job) {
     var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
     if (job.kind === 'training' && job.result && job.result.dataset) {
@@ -1514,7 +1520,7 @@
     }
     if (job.kind === 'dataset_download') {
       var isImage = job.result && (job.result.source || job.result.dataset);
-      return datasetHash(isImage ? 'image' : 'all', job.state === 'done' && jobDatasetId(job));
+      return datasetHash(isImage ? 'image' : 'all', savedDatasetId(job));
     }
     if (job.kind === 'dataset_transform') {
       return datasetHash('image', jobDatasetId(job) || (job.result && job.result.source_id));

@@ -5054,7 +5054,7 @@ or 502–504 gets 4 retries; a page of rows, a 429 and no answer get 12, about
 8 minutes in all.
 `result`: `dataset` (`{id, name}` once made), `source` (`dataset`, `config`,
 `column`, `revision`), `pictures_planned`, `pictures_saved`,
-`pictures_skipped`, `stopped`, `summary` ("Saved 50 pictures in 10 classes
+`pictures_skipped`, `kept` and its fields (below), `stopped`, `summary` ("Saved 50 pictures in 10 classes
 from uoft-cs/cifar10. This program skipped 3 pictures that were missing, too
 large or unreadable, or had no class."), `error_code` (null, or the refusal's code when the
 task failed with one: `dataset_changed` means look it up again; `hub_error`,
@@ -5078,9 +5078,26 @@ task failed with one: `dataset_changed` means look it up again; `hub_error`,
 
 After Stop (`POST /api/jobs/<id>/cancel`) each reader checks for cancellation
 before its next request and every 100 ms during a retry pause. The job waits
-for requests already in progress. Stop and failures remove the receiving
-dataset. The job closes cancellation before `Finish`. If the server exits
-mid-download, the next start removes the receiving dataset.
+for requests already in progress. The job closes cancellation before `Finish`.
+
+After Stop or a failure the job also calls `Finish`, with the pictures saved
+so far; the state stays `cancelled` or `failed` and `error` stays the original
+sentence. `Finish` needs 2 classes with 2 or more pictures; otherwise, or when
+it fails, the job deletes the dataset. `summary` tells which: "Stopped; kept
+412 of 2,000 pictures.", "<error> Kept 412 of 2,000 pictures.", "Stopped; the 3
+pictures saved so far were deleted: a dataset needs 2 classes with 2 or more
+pictures." When the server stops, the job deletes the dataset without
+`Finish`; the next start removes one left by a server that exited mid-download.
+
+`kept` is true when the job, in any final state, left a ready dataset
+(`dataset.id`). Only then `result` also has:
+
+| Field | Holds |
+| --- | --- |
+| `pictures_kept` | The pictures in the dataset, without those of missing classes |
+| `missing_classes`, `missing_class_count` | `[{name, pictures}]`: the classes `Finish` left out and the pictures each had; at most 20 listed, and the full count |
+| `incomplete_classes`, `incomplete_class_count` | `[{name, kept, planned}]`: the classes in the dataset with fewer pictures than planned, both parts together; at most 20 listed, and the full count |
+| `held_out_complete` | Whether all planned held-out pictures arrived; true without a test part. If false, `Finish` moved training pictures to `held-out/` for each class without any |
 
 ## Classifier training
 

@@ -165,6 +165,8 @@ const
   // A part's name in JSON, as in the dataset routes' categories.
   csPartNames: array[TWebUIDatasetPart] of string = ('training', 'held_out');
   csHeldOutSplits: array[0..2] of string = ('test', 'validation', 'valid');
+  // Classes the result lists at most in missing_classes and in incomplete_classes.
+  csMaxListedCategories = 20;
 
 type
   // The GETs of one look-up or one download: each URL checked by
@@ -221,8 +223,12 @@ type
     FFacts: TWebUIHubDatasetFacts;
     FColumn: TWebUIHubCategoryColumn;
     FCaps: array[TWebUIDatasetPart] of integer;   // -1 = all
+    // Pictures per category of each part; zeros for a part without a split.
+    FPlannedCounts, FSavedCounts: array[TWebUIDatasetPart] of TIntegerDynArray;
+    FIsStopping: TWebUIStopCheck;
+    FIsFinishCalled, FIsFinishRefused, FIsKept: boolean;
     FName, FTestEndpoint, FDatasetId: string;
-    FPlannedCount, FSavedCount, FSkippedCount, FFailedInARow: integer;
+    FPlannedCount, FSavedCount, FKeptCount, FSkippedCount, FFailedInARow: integer;
     // Set from the fifth 5xx in a row to the next picture that arrives.
     FIsOutageSuspected: boolean;
     // What the requests cost, for the result and the page's time estimate.
@@ -238,13 +244,18 @@ type
     procedure FetchPictures();
     // The pictures of Part: /rows pages first, then /filter for classes short.
     procedure FetchPart(Part: TWebUIDatasetPart);
+    // Finishes the dataset in the store and reports what it holds in the result.
+    function FinishDataset(): TWebUIDataset;
+    // After a stop or failure: finishes the dataset with the pictures saved so far.
+    // Returns the part of a sentence that tells the outcome; never raises.
+    function KeepSavedPictures(): string;
   protected
     procedure Execute(); override;
   public
     constructor Create(AStore: TWebUIDatasetStore;
       const AFacts: TWebUIHubDatasetFacts; ColumnPos: integer;
       TrainingCap, HeldOutCap, APlannedCount, APictureWorkerCount: integer;
-      const AName, ATestEndpoint: string);
+      const AName, ATestEndpoint: string; AIsStopping: TWebUIStopCheck);
   end;
 
 procedure Refuse(Status: integer; const Code, Text: string);
@@ -1071,6 +1082,16 @@ begin
   end;
 end;
 
+// The pictures of a category in Part, at most Cap (-1 = all); Cap itself when
+// Hugging Face gave no count.
+function CategoryPictureCount(const Column: TWebUIHubCategoryColumn;
+  Part: TWebUIDatasetPart; CategoryPos, Cap: integer): integer;
+begin
+  if Column.Counts[Part] = nil then Exit(Cap);
+  Result := Column.Counts[Part][CategoryPos];
+  if Cap >= 0 then Result := Min(Cap, Result);
+end;
+
 // The column's pictures of Part (-1 when not counted), capped at Cap per
 // category (-1 = all).
 function PartPictureCount(const Column: TWebUIHubCategoryColumn;
@@ -1078,15 +1099,10 @@ function PartPictureCount(const Column: TWebUIHubCategoryColumn;
 var
   CategoryPos: integer;
 begin
+  if (Column.Counts[Part] = nil) and (Cap < 0) then Exit(-1);
   Result := 0;
   for CategoryPos := 0 to High(Column.CategoryNames) do
-    if Column.Counts[Part] <> nil then
-    begin
-      if Cap < 0 then Inc(Result, Column.Counts[Part][CategoryPos])
-      else Inc(Result, Min(Cap, Column.Counts[Part][CategoryPos]));
-    end
-    else if Cap < 0 then Exit(-1)
-    else Inc(Result, Cap);
+    Inc(Result, CategoryPictureCount(Column, Part, CategoryPos, Cap));
 end;
 
 // The name part of RepoId cut to the store's name limit (hub names are ASCII).
@@ -1179,7 +1195,10 @@ end;
 constructor TWebUIHubDatasetDownloadJob.Create(AStore: TWebUIDatasetStore;
   const AFacts: TWebUIHubDatasetFacts; ColumnPos: integer;
   TrainingCap, HeldOutCap, APlannedCount, APictureWorkerCount: integer;
-  const AName, ATestEndpoint: string);
+  const AName, ATestEndpoint: string; AIsStopping: TWebUIStopCheck);
+var
+  Part: TWebUIDatasetPart;
+  CategoryPos: integer;
 begin
   // Titled as a model's download ("Download <name>").
   inherited Create(csWebUIDatasetDownloadJobKind, 'Download ' + AName,
@@ -1189,6 +1208,16 @@ begin
   FColumn := AFacts.Columns[ColumnPos];
   FCaps[wdpTraining] := TrainingCap;
   FCaps[wdpHeldOut] := HeldOutCap;
+  for Part := Low(Part) to High(Part) do
+  begin
+    SetLength(FPlannedCounts[Part], Length(FColumn.CategoryNames));
+    SetLength(FSavedCounts[Part], Length(FColumn.CategoryNames));
+    if FFacts.PartSplits[Part] <> '' then
+      for CategoryPos := 0 to High(FPlannedCounts[Part]) do
+        FPlannedCounts[Part][CategoryPos] :=
+          CategoryPictureCount(FColumn, Part, CategoryPos, FCaps[Part]);
+  end;
+  FIsStopping := AIsStopping;
   FPlannedCount := APlannedCount;
   // A batch never crosses a viewer page or fetches more than the plan.
   FPictureWorkerCount := Max(1, Min(APictureWorkerCount,
@@ -1202,6 +1231,7 @@ begin
   SetResultValue('pictures_planned', TJSONIntegerNumber.Create(FPlannedCount));
   SetResultValue('pictures_saved', TJSONIntegerNumber.Create(0));
   SetResultValue('pictures_skipped', TJSONIntegerNumber.Create(0));
+  SetResultValue('kept', TJSONBoolean.Create(false));
   SetResultValue('stopped', TJSONBoolean.Create(false));
   SetResultValue('error_code', TJSONNull.Create);
 end;
@@ -1308,6 +1338,7 @@ end;
 
 procedure TWebUIHubDatasetDownloadJob.FetchPart(Part: TWebUIDatasetPart);
 var
+  // Wanted and Saved share the arrays of FPlannedCounts and FSavedCounts.
   Wanted, Saved, Seen: TIntegerDynArray;
   Taken: TStringList;
   Page: TJSONObject;
@@ -1575,22 +1606,10 @@ var
   end;
 
 begin
-  SetLength(Wanted, Length(FColumn.CategoryNames));
-  SetLength(Saved, Length(Wanted));
+  Wanted := FPlannedCounts[Part];
+  Saved := FSavedCounts[Part];
   SetLength(Seen, Length(Wanted));
-  PartPlanned := 0;
-  for CategoryPos := 0 to High(Wanted) do
-  begin
-    Wanted[CategoryPos] := FCaps[Part];
-    if FColumn.Counts[Part] <> nil then
-    begin
-      if Wanted[CategoryPos] < 0 then
-        Wanted[CategoryPos] := FColumn.Counts[Part][CategoryPos]
-      else Wanted[CategoryPos] := Min(Wanted[CategoryPos],
-        FColumn.Counts[Part][CategoryPos]);
-    end;
-    Inc(PartPlanned, Wanted[CategoryPos]);
-  end;
+  PartPlanned := SumInt(Wanted);
   Page := nil;
   Taken := TStringList.Create;
   Taken.Sorted := true;
@@ -1647,14 +1666,103 @@ begin
   end;
 end;
 
+function TWebUIHubDatasetDownloadJob.FinishDataset(): TWebUIDataset;
+var
+  Guid: TGUID;
+  Missing, Incomplete: TJSONArray;
+  CategoryPos, KeptPos, LeftOutPos, KeptCount, PlannedCount,
+    IncompleteCount: integer;
+begin
+  CreateGUID(Guid);
+  FIsFinishCalled := true;
+  try
+    Result := FStore.Finish(FDatasetId, int64(Guid.D1 and $7FFFFFFF));
+  except
+    on EWebUIDatasetRefused do
+    begin
+      FIsFinishRefused := true;
+      raise;
+    end;
+  end;
+  if Result.State <> wdsReady then
+    raise Exception.Create('The pictures were saved, but the dataset could' +
+      ' not be finished, so nothing was kept. Free some disk space, then' +
+      ' download it again.');
+  FIsKept := true;
+  Missing := TJSONArray.Create;
+  for LeftOutPos := 0 to Min(High(Result.LeftOut), csMaxListedCategories - 1) do
+    Missing.Add(TJSONObject.Create(['name', Result.LeftOut[LeftOutPos].Name,
+      'pictures', Result.LeftOut[LeftOutPos].PictureCount]));
+  // The store keeps the order of the categories, so one pass pairs them.
+  Incomplete := TJSONArray.Create;
+  IncompleteCount := 0;
+  FKeptCount := 0;
+  KeptPos := 0;
+  for CategoryPos := 0 to High(FColumn.CategoryNames) do
+  begin
+    if KeptPos > High(Result.Categories) then break;
+    if Result.Categories[KeptPos].Name <> FColumn.CategoryNames[CategoryPos] then
+      continue;
+    KeptCount := Result.Categories[KeptPos].PictureCounts[wdpTraining] +
+      Result.Categories[KeptPos].PictureCounts[wdpHeldOut];
+    PlannedCount := FPlannedCounts[wdpTraining][CategoryPos] +
+      FPlannedCounts[wdpHeldOut][CategoryPos];
+    Inc(FKeptCount, KeptCount);
+    Inc(KeptPos);
+    if KeptCount >= PlannedCount then continue;
+    Inc(IncompleteCount);
+    if IncompleteCount <= csMaxListedCategories then
+      Incomplete.Add(TJSONObject.Create(['name',
+        FColumn.CategoryNames[CategoryPos], 'kept', KeptCount, 'planned',
+        PlannedCount]));
+  end;
+  SetResultValue('pictures_kept', TJSONIntegerNumber.Create(FKeptCount));
+  SetResultValue('missing_classes', Missing);
+  SetResultValue('missing_class_count', TJSONIntegerNumber.Create(
+    Length(Result.LeftOut)));
+  SetResultValue('incomplete_classes', Incomplete);
+  SetResultValue('incomplete_class_count', TJSONIntegerNumber.Create(
+    IncompleteCount));
+  SetResultValue('held_out_complete', TJSONBoolean.Create(
+    SumInt(FSavedCounts[wdpHeldOut]) >= SumInt(FPlannedCounts[wdpHeldOut])));
+  SetResultValue('kept', TJSONBoolean.Create(true));
+end;
+
+function TWebUIHubDatasetDownloadJob.KeepSavedPictures(): string;
+begin
+  Result := '';
+  if (FSavedCount = 0) or FIsFinishCalled then exit;
+  // At the program's end nobody waits for Finish: the pictures go.
+  if FIsStopping() then Exit('the pictures saved so far were deleted.');
+  // A Stop from here on must not turn a failure into a cancellation.
+  EndCancel();
+  ReportDetail('Keeping the pictures saved so far');
+  try
+    FinishDataset();
+    Result := Format('kept %s of %s pictures.', [GroupedNumber(FKeptCount),
+      GroupedNumber(FPlannedCount)]);
+  except
+    on E: Exception do
+      if (E is EWebUIDatasetRefused) and
+        (EWebUIDatasetRefused(E).Code = 'too_few_categories') then
+      begin
+        if FSavedCount = 1 then Result := 'the 1 picture saved so far was'
+        else Result := Format('the %s pictures saved so far were',
+          [GroupedNumber(FSavedCount)]);
+        Result := Result + Format(' deleted: a dataset needs %d classes with 2' +
+          ' or more pictures.', [csWebUIMinDatasetCategories]);
+      end
+      else Result := 'the pictures saved so far could not be kept.';
+  end;
+end;
+
 procedure TWebUIHubDatasetDownloadJob.Execute();
 var
   Details: TJSONObject;
   Dataset: TWebUIDataset;
-  Guid: TGUID;
-  IsKept, IsFinishCalled: boolean;
+  IsStopped: boolean;
   StartTick: QWord;
-  Summary: string;
+  Summary, KeptText: string;
 
   function CapJSON(Cap: integer): TJSONData;
   begin
@@ -1671,8 +1779,6 @@ var
 
 begin
   StartTick := GetTickCount64();
-  IsKept := false;
-  IsFinishCalled := false;
   FDatasetId := '';
   FClient := TWebUIHubDatasetClient.Create(FTestEndpoint, FFacts.RepoId, Self,
     2 * FPlannedCount + csDownloadExtraRequests, int64(FPlannedCount) * 1024 *
@@ -1714,14 +1820,7 @@ begin
           [FFacts.RepoId]));
       EndCancel();
       ReportProgress(1, FSavedCount, FPlannedCount, 'Finishing the dataset');
-      CreateGUID(Guid);
-      IsFinishCalled := true;
-      Dataset := FStore.Finish(FDatasetId, int64(Guid.D1 and $7FFFFFFF));
-      if Dataset.State <> wdsReady then
-        raise Exception.Create('The pictures were saved, but the dataset could' +
-          ' not be finished, so nothing was kept. Free some disk space, then' +
-          ' download it again.');
-      IsKept := true;
+      Dataset := FinishDataset();
       Summary := Format('Saved %s pictures in %d classes from %s.',
         [GroupedNumber(FSavedCount), Length(Dataset.Categories), FFacts.RepoId]);
       if FSkippedCount = 1 then
@@ -1736,21 +1835,25 @@ begin
           ' left out.', [Length(Dataset.LeftOut)]);
       SetResultValue('summary', TJSONString.Create(Summary));
     except
-      on E: EWebUIJobCancelled do
-      begin
-        SetResultValue('stopped', TJSONBoolean.Create(true));
-        SetResultValue('summary', TJSONString.Create('Stopped; the pictures saved' +
-          ' so far were deleted.'));
-        raise;
-      end;
       on E: Exception do
       begin
+        IsStopped := (E is EWebUIJobCancelled) or CancelRequested;
+        KeptText := KeepSavedPictures();
+        SetResultValue('stopped', TJSONBoolean.Create(IsStopped));
+        if IsStopped then
+        begin
+          if KeptText = '' then KeptText := 'no picture had been saved yet.';
+          SetResultValue('summary', TJSONString.Create('Stopped; ' + KeptText));
+          raise EWebUIJobCancelled.Create('cancelled');
+        end;
         // The refusal's code tells the page what to offer (dataset_changed:
         // look it up again).
         if E is EWebUIDatasetRefused then
           SetResultValue('error_code', TJSONString.Create(
             EWebUIDatasetRefused(E).Code));
-        SetResultValue('summary', TJSONString.Create(E.Message));
+        if KeptText <> '' then
+          KeptText := ' ' + UpCase(KeptText[1]) + Copy(KeptText, 2, MaxInt);
+        SetResultValue('summary', TJSONString.Create(E.Message + KeptText));
         raise Exception.Create(E.Message);
       end;
     end;
@@ -1774,9 +1877,9 @@ begin
     FreeAndNil(FClient);
     // Not kept: deleted; but a dataset another request finished meanwhile is
     // not this download's to delete.
-    if not IsKept and (FDatasetId <> '') then
+    if not FIsKept and (FDatasetId <> '') then
       try
-        FStore.Delete(FDatasetId, not IsFinishCalled);
+        FStore.Delete(FDatasetId, not FIsFinishCalled or FIsFinishRefused);
       except
         on E: EWebUIDatasetRefused do ;
       end;
@@ -2032,7 +2135,7 @@ begin
     PictureWorkerCount := TestPictureWorkers;
   JobId := Handler.JobSystem.Submit(TWebUIHubDatasetDownloadJob.Create(FStore,
     Facts, ColumnPos, Caps[wdpTraining], Caps[wdpHeldOut], PlannedCount,
-    PictureWorkerCount, Name, FTestEndpoint));
+    PictureWorkerCount, Name, FTestEndpoint, @IsStopping));
   Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
   if Snapshot = nil then
     SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())
