@@ -67,6 +67,8 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates and Search by Meaning, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Save as Excel, Use in…, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
+| `client/js/zip-xml.js` | The ZIP file and XML of Excel and Word files; see `docs/CLIENT.md` "ZIP and XML" |
+| `client/js/docx-file.js` | Word files read in the page, for Chat and Translate; see `docs/CLIENT.md` "Word files" |
 | `client/js/xlsx-file.js` | Excel files read in the page, for the eleven screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
 | `client/js/xlsx-write.js` | The Excel file of "Save as Excel" on these screens, Find Similar Photos and the tables in Chat; see `docs/CLIENT.md` "Excel files written" |
 | `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning, and read in the page, for all of these but Describe Pictures, Classify and Find Similar Photos; see `docs/CLIENT.md` "Describe Pictures" |
@@ -716,7 +718,7 @@ Saved instructions, under `#chat-system-prompt`:
 
 | Element | Shows / sends |
 | --- | --- |
-| `#chat-attach` | Icon button (paper clip) left of the message box, always shown and never disabled. Its label (`#chat-attach-label`, also its `title`) names what the chosen model reads: "Add a text file", "Add a picture or text file", "Add a sound or text file" or "Add a picture, sound or text file". Opens the hidden `#chat-attach-file` (`multiple`, any file; for "Add it again" one file, `accept` `image/*` or `audio/*,video/*`) |
+| `#chat-attach` | Icon button (paper clip) left of the message box, always shown and never disabled. Its label (`#chat-attach-label`, also its `title`) names what the chosen model reads: "Add a text or Word file", "Add a picture, text or Word file", "Add a sound, text or Word file" or "Add a picture, sound, text or Word file". Opens the hidden `#chat-attach-file` (`multiple`, any file; for "Add it again" one file, `accept` `image/*` or `audio/*,video/*`) |
 | Drop, paste | A file dropped anywhere on the conversation or the message box is added (`#chat-scroll` gets `data-drop-over="true"`, a dashed primary outline, while a file is dragged over it; dragged text still goes into the box). A file pasted into `#chat-input` is added; a paste whose clipboard also holds text stays a text paste |
 | `#chat-attach-error` | `role="alert"` under the cards: a file the page refused, "<name>: " and the sentence; emptied when other files are chosen, dropped or pasted and by Send |
 
@@ -728,13 +730,20 @@ message: the user can edit it, and it stays with the unsent text. The box gets
 the focus; "notes.txt was added to the message." is announced. Several files are
 added in their order. Send waits meanwhile: "Wait until the file has been read."
 ("the files have"). The content decides, not the type, so an SVG picture is
-text for a model that does not read pictures. Refusals:
+text for a model that does not read pictures. Word files (.docx, .docm) are told by
+their name and go in the same way, as plain text. Refusals:
 
 - "This file is empty."
-- "This file is not plain text in UTF-8. Choose a text file, or save this one as
+- "This file is not plain text in UTF-8. Choose a text or Word file, or save this one as
   UTF-8 text." (a picture or sound gets the sentences of the next section)
 - "This file is larger than 100 KB, the most Chat adds to a message. Copy the
   part you need into the message instead."
+- For a Word file, whose text counts, not its size: "The text of this file is larger than
+  100 KB, the most Chat adds to a message. …", "This Word file could not be read. It may
+  be damaged. …", "This Word file is protected with a password. …", "This Word file has no text."
+- For a .pdf, .doc, .odt or .rtf file: "PDF files cannot be read here. Copy the text from the
+  PDF and paste it, or save it as a Word (.docx) or text file.", "This is an old Word
+  file (.doc). …", "This kind of document cannot be read here. …"
 - "This browser could not read this file." (also a dropped folder)
 - "This file was not added because another conversation was opened."
 
@@ -1401,8 +1410,8 @@ and the model in memory are as on the other task screens.
 | `#translate-text` | "Text"; the placeholder ends with "(Ctrl+Enter translates it)". Its `lang` is the model's source language |
 | `#translate-source` | Instead of the text box, for a text of Transcribe: "Text from Transcribe", its name ("Sound file" without one), its first words, "Open this text", "The translation keeps the times of the subtitles." and "Type a text instead" (`#translate-type-text`), which brings the typed text back. A model that translates from its language is chosen; when none is on disk, the checkpoint panel offers one |
 | `#translate-source` (a file) | For an SRT or VTT file: "Subtitle file", its name ("Your file" when it cannot be shown), "412 lines of subtitles", with "2 lines without text or time were left out.", its first words, "Choose the language of this file under Languages." and "Type a text instead". After a reload the typed text is back |
-| `#translate-file-choose`, `#translate-file-hint` | "Choose a file…" (SRT, VTT, TXT, up to 2 MB; UTF-8), or drop one on the screen: `#translate-input` gets a dashed outline. "SRT and VTT keep their times.", only beside the text box. A TXT file fills the text box, after "Replace the text you typed?" when that has other text. Hidden while a translation runs |
-| `#translate-file-error`, `#translate-file-wait` | "This file has no subtitles that can be read. Choose an SRT or VTT file.", "This file cannot be used here. Choose an SRT, VTT or TXT file.", "This file is not UTF-8 text. Save it as UTF-8 text and try again.", "Choose one file at a time."; what was there stays. A drop while a translation runs: "Wait until the translation has finished, or press Stop. Then choose the file." |
+| `#translate-file-choose`, `#translate-file-hint` | "Choose a file…" (DOCX and DOCM up to 20 MB; SRT, VTT, TXT and MD up to 2 MB, UTF-8), or drop one on the screen: `#translate-input` gets a dashed outline. "Word, text or subtitle file. SRT and VTT keep their times.", only beside the text box. A Word, TXT or MD file fills the text box, after "Replace the text you typed?" when that has other text. Hidden while a translation runs |
+| `#translate-file-error`, `#translate-file-wait` | "This file has no subtitles that can be read. Choose an SRT or VTT file.", "This file cannot be used here. Choose a Word, TXT, SRT or VTT file.", for a Word, PDF, ODT or RTF file the sentences of Chat ("Text files"), "This file is not UTF-8 text. Save it as UTF-8 text and try again.", "Choose one file at a time."; what was there stays. A drop while a translation runs: "Wait until the translation has finished, or press Stop. Then choose the file." |
 | `#translate-submit`, `#translate-stop`, `#translate-submit-reason` | "Translate" / "Stop"; reasons: "Type the text to translate first.", "The text has 5,001 characters; the limit is 5,000. Shorten it."; for a text of Transcribe "This text is in German. Choose a model that translates from German.", "The text has 20,999 characters; the limit is 20,000. Transcribe a shorter part of the sound."; for a subtitle file "The subtitles have 48,210 characters; the limit is 20,000. Split the file into smaller parts.", "The subtitle at 1:23 has 612 characters; the limit is 500. Split it into shorter ones." |
 | `#translate-progress-text`, `#translate-progress-eta`, `#translate-progress-bar` | "Sentence 3 of 12", the elapsed time and the time left. Not a live region: the first sentence is read out, then one at most once a minute. After Stop "Stopping… nothing of this translation is kept." |
 | `#translate-error` | "The text was not translated." and the server's sentence, or "The text is no longer on the server. Open another text in Transcribe, or type a text." |

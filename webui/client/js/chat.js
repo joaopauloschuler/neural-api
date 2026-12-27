@@ -1,8 +1,8 @@
 // The Chat screen: conversations kept in localStorage, the load of the chat
 // model through POST /api/chat/load, replies streamed from
 // POST /v1/chat/completions, Markdown rendering, per-message actions, the
-// pictures and sounds of a message (uploaded once, named by id), text files
-// put in the message box and the settings panel.
+// pictures and sounds of a message (uploaded once, named by id), text and Word
+// files put in the message box and the settings panel.
 (function () {
   'use strict';
 
@@ -4383,10 +4383,9 @@
     });
   }
 
-  // "Add a text file", "Add a picture or text file", "Add a picture, sound or text file".
+  // "Add a text or Word file", "Add a picture, text or Word file", "Add a picture, sound, text or Word file".
   function attachLabel(kinds) {
-    var nouns = kindNouns(kinds);
-    return 'Add a ' + nouns.join(', ') + (nouns.length > 0 ? ' or ' : '') + 'text file';
+    return 'Add a ' + kindNouns(kinds).concat('text').join(', ') + ' or Word file';
   }
 
   function tooManyText(maxCount) {
@@ -5116,7 +5115,20 @@
     });
   }
 
-  // Puts a text file at the end of the selection: its name, then its text in a code block
+  // The text of a Word file; the refusal of a document of another kind.
+  function readDocumentFile(file) {
+    return webui.textList.readDocument(file).catch(function (error) {
+      throw new AttachRefusal(error.message);
+    }).then(function (text) {
+      if (new window.Blob([text]).size > TEXT_FILE_MAX_BYTES) {
+        throw new AttachRefusal('The text of this file is larger than 100 KB, the most Chat adds to a message.' +
+          ' Copy the part you need into the message instead.');
+      }
+      return text;
+    });
+  }
+
+  // Puts a text or Word file at the end of the selection: its name, then its text in a code block
   // whose fence is longer than any run of backticks in the text.
   function insertTextFile(name, text) {
     var content = text.replace(/\r\n?/g, '\n');
@@ -5159,13 +5171,14 @@
     renderAttachControls();
   }
 
-  // A picture the model reads, or reads with a file it lacks, becomes a card; any other file is text when its content is,
-  // else a card or a refusal by its type.
+  // A picture the model reads, or reads with a file it lacks, becomes a card. A document is told by its name; any other
+  // file is text when its content is, else a card or a refusal by its type.
   function addFile(file, switchCount) {
     var name = webui.fileChoice.displayName(file.name);
     var kind = kindOfFile(file);
+    var isDocument = webui.textList.isWordFile(file.name) || webui.textList.documentRefusal(file.name) !== '';
     var isPicture = kind === 'image' && (modelAttachmentKinds() === null || attachableKinds().indexOf(kind) >= 0);
-    return (isPicture ? Promise.resolve(null) : readTextFile(file)).then(function (text) {
+    return (isPicture ? Promise.resolve(null) : isDocument ? readDocumentFile(file) : readTextFile(file)).then(function (text) {
       if (switchCount !== conversationSwitchCount) {
         throw new AttachRefusal('This file was not added because another conversation was opened.');
       }
@@ -5174,7 +5187,7 @@
       } else if (kind) {
         addAttachment(file, null);
       } else {
-        throw new AttachRefusal('This file is not plain text in UTF-8. Choose a text file, or save this one as UTF-8 text.');
+        throw new AttachRefusal('This file is not plain text in UTF-8. Choose a text or Word file, or save this one as UTF-8 text.');
       }
     }).catch(function (error) {
       showAttachError(fileErrorText(name, error));

@@ -1,6 +1,6 @@
 /*
  * translate.js -- the Translate screen on webui.createTaskScreen (taskscreen.js): POST /api/translate
- * translates the typed text, or a text of Transcribe or a subtitle file with its times, with the model of the chosen
+ * translates the typed text, that of a Word or text file, or a text of Transcribe or a subtitle file with its times, with the model of the chosen
  * languages; the original and the translation show side by side. Results: GET /api/outputs/translation.
  * See docs/CLIENT.md "Translate".
  */
@@ -12,7 +12,7 @@
 
   var ANNOUNCE_EVERY_MS = 60 * 1000;
   var PREVIEW_CHARS = 200; // of a row; CSS cuts it to two lines
-  var FILE_MAX_MEGABYTES = 2;
+  var FILE_MAX_MEGABYTES = 2; // of a text or subtitle file
   var MAX_CUE_CHARS = 500; // of the server; no route reports it
   var languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
   var store = webui.checkpoints;
@@ -276,20 +276,22 @@
       refuseFile();
       return;
     }
-    var extension = (/\.(srt|vtt|txt)$/i.exec(files[0].name) || ['', ''])[1].toLowerCase();
-    if (!extension) {
-      webui.setAlertText(fileError, 'This file cannot be used here. Choose an SRT, VTT or TXT file.');
+    var name = files[0].name;
+    var isSubtitles = /\.(srt|vtt)$/i.test(name);
+    var refusal = webui.textList.documentRefusal(name) || (isSubtitles || webui.textList.isWordFile(name) || /\.(txt|md)$/i.test(name) ? ''
+      : 'This file cannot be used here. Choose a Word, TXT, SRT or VTT file.');
+    if (refusal) {
+      webui.setAlertText(fileError, refusal);
       return;
     }
-    webui.textList.readText(files[0], FILE_MAX_MEGABYTES, 'UTF-8 text').then(function (text) {
+    webui.textList.readDocument(files[0], FILE_MAX_MEGABYTES).then(function (text) {
       if (serial !== fileSerial) {
         return null;
       }
       if (!isAccepting()) {
         return refuseFile();
       }
-      return extension === 'txt' ? takeText(text, serial)
-        : takeSubtitles(webui.fileChoice.displayName(files[0].name), text);
+      return isSubtitles ? takeSubtitles(webui.fileChoice.displayName(name), text) : takeText(text, serial);
     }).catch(function (error) {
       if (serial === fileSerial) {
         webui.setAlertText(fileError, error.message);

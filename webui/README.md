@@ -11,8 +11,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Chat**: talk with a chat model (Qwen2.5, Qwen3, Qwen3.5, Gemma 4, SmolLM2,
   TinyLlama and others); the reply appears as it is written, and the
   conversations stay in the browser; **Save** writes the open one to a
-  Markdown file. With any chat model you can add a text file of up to 100 KB
-  to the message (choose, drop or paste it). A message can carry pictures
+  Markdown file. With any chat model you can add a text or Word (.docx) file with up to 100 KB
+  of text to the message (choose, drop or paste it). A message can carry pictures
   (Gemma 4, Qwen3.5, Qwen3.6, Qwen3.8) and sounds (Gemma 4): add, drop or
   paste them. **Continue the answer** goes on with a stopped or cut-off
   answer. LaTeX formulas in an answer show as mathematics; Copy and Save keep
@@ -87,7 +87,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   and the translation show side by side; copy the translation or save it as a text file. A text of Transcribe
   (up to 20,000 characters) keeps the times of its subtitles: save them as SRT or VTT, or add them to a video.
   So does a subtitle file (SRT or VTT) that you choose or drop, with the same limit; most films are longer, so split their files.
-  A TXT file fills the text box. The translation can be wrong, so check
+  A Word (.docx) or TXT file fills the text box; its translation is plain text. The translation can be wrong, so check
   it; **Correct text** changes the text and its subtitles beside the original, and can restore the translation.
   A long text can take more than a minute on the CPU; the page shows the sentence it is at, and Stop ends it.
 - **Sort Texts**: a chat model puts each text of a list (up to 500, typed, pasted or from a CSV, Excel or text file) into one

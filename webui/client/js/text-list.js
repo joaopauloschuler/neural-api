@@ -1,7 +1,7 @@
 /*
  * text-list.js -- the list of texts of a screen (webui.textList): typed one per line, or read from a CSV, Excel or text
  * file of which the user chooses the column. Used by Sort Texts, Make a Table from Texts, Find Duplicates and Search by Meaning; Predict a Column, Forecast
- * a Column, typed-table.js and table-file.js use its readFile and drawSheets, Translate its readText. See docs/CLIENT.md "Text list".
+ * a Column, typed-table.js and table-file.js use its readFile and drawSheets, Translate and Chat its readDocument. See docs/CLIENT.md "Text list".
  */
 (function () {
   'use strict';
@@ -62,6 +62,33 @@
       }
       return text;
     });
+  }
+
+  // The refusal of a document of a kind that readDocument cannot read, by the name of the file; '' for any other name.
+  function documentRefusal(name) {
+    if (/\.doc$/i.test(name)) {
+      return webui.docxFile.OLD_FILE_TEXT;
+    }
+    if (/\.pdf$/i.test(name)) {
+      return 'PDF files cannot be read here. Copy the text from the PDF and paste it, or save it as a Word (.docx) or text file.';
+    }
+    return /\.(odt|rtf)$/i.test(name)
+      ? 'This kind of document cannot be read here. In your word processor, save it as .docx or plain text (UTF-8), then choose that file.' : '';
+  }
+
+  function isWordFile(name) {
+    return /\.(docx|docm)$/i.test(name);
+  }
+
+  // Promises the text of a Word or text file, told apart by its name; rejects with the sentence to show. maxMegabytes: of a
+  // text file; a Word file can be larger, because pictures take most of it.
+  async function readDocument(chosen, maxMegabytes) {
+    var refusal = documentRefusal(chosen.name);
+    if (refusal) {
+      throw new Error(refusal);
+    }
+    return isWordFile(chosen.name) ? webui.docxFile.read(await readBytes(chosen, FILE_MAX_MEGABYTES))
+      : readText(chosen, maxMegabytes, 'UTF-8 text');
   }
 
   // The place of the last column with a cell that is not blank, also in the first row; at least 1.
@@ -448,5 +475,5 @@
   }
 
   webui.textList = { create: create, count: count, charCount: charCount, readText: readText, readFile: readFile,
-    drawSheets: drawSheets, READING_TEXT: READING_TEXT };
+    readDocument: readDocument, documentRefusal: documentRefusal, isWordFile: isWordFile, drawSheets: drawSheets, READING_TEXT: READING_TEXT };
 })();

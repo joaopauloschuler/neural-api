@@ -790,8 +790,8 @@
               <button type="button" class="icon-button" id="chat-missing-close" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
             </div>
             <div class="chat-composer-row">
-              <button type="button" class="btn btn-outline-secondary chat-attach-button" id="chat-attach" title="Add a text file">
-                <svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span class="visually-hidden" id="chat-attach-label">Add a text file</span>
+              <button type="button" class="btn btn-outline-secondary chat-attach-button" id="chat-attach" title="Add a text or Word file">
+                <svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span class="visually-hidden" id="chat-attach-label">Add a text or Word file</span>
               </button>
               <input type="file" id="chat-attach-file" hidden>
               <label class="visually-hidden" for="chat-input">Message</label>
@@ -3451,10 +3451,10 @@
                 <textarea class="form-control" id="translate-text" rows="8" placeholder="Type or paste the text to translate&#10;(Ctrl+Enter translates it)"></textarea>
               </div>
               <div class="text-list-foot" data-show-in="missing downloading ready failed">
-                <span class="form-text mt-0" id="translate-file-hint">SRT and VTT keep their times.</span>
+                <span class="form-text mt-0" id="translate-file-hint">Word, text or subtitle file. SRT and VTT keep their times.</span>
                 <button type="button" class="text-button" id="translate-file-choose" aria-describedby="translate-file-hint"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Choose a file…</button>
               </div>
-              <input type="file" id="translate-file" accept=".srt,.vtt,.txt,text/plain,text/vtt,application/x-subrip" hidden>
+              <input type="file" id="translate-file" accept=".srt,.vtt,.txt,.md,.docx,.docm,text/plain,text/markdown,text/vtt,application/x-subrip,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
               <div class="form-error" id="translate-file-error" role="alert"></div>
               <div class="form-error" id="translate-file-wait" role="alert" data-show-in="loading generating"></div>
             </div>
@@ -8210,7 +8210,9 @@ end.</code></pre>
 <script src="js/cell-edit.js"></script>
 <script src="js/xlsx-write.js"></script>
 <script src="js/kept-table.js"></script>
+<script src="js/zip-xml.js"></script>
 <script src="js/xlsx-file.js"></script>
+<script src="js/docx-file.js"></script>
 <script src="js/text-list.js"></script>
 <script src="js/table-job.js"></script>
 <script src="js/text-job.js"></script>
