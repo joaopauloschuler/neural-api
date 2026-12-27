@@ -197,11 +197,20 @@
     entry.switches.clear();
     entry.picks.clear();
     onEntriesChanged();
-    var isNewResult = columns.length === 0 && leftOutKeys.size === 0;
-    if (isNewResult) {
-      table.names.forEach(function (name, columnPos) { entry.picks.set(addColumn(name).id, columnPos); });
+    if (!startResult()) {
+      matchColumns(entry, columns);
     }
-    (isNewResult ? entries : [entry]).forEach(function (matched) { matchColumns(matched, columns); });
+  }
+
+  // Gives a result without columns those of the first file, unless the user left them all out; returns whether it did.
+  function startResult() {
+    var first = entries[0];
+    if (!first || columns.length > 0 || leftOutKeys.size > 0) {
+      return false;
+    }
+    first.table.names.forEach(function (name, columnPos) { first.picks.set(addColumn(name).id, columnPos); });
+    entries.forEach(function (entry) { matchColumns(entry, columns); });
+    return true;
   }
 
   function removeEntry(entry) {
@@ -210,16 +219,31 @@
     // Drops a sheet that is on its way.
     entry.isReading = false;
     onEntriesChanged();
+    startResult();
     renderAll();
     webui.announce(entry.name + ' is removed.');
     var next = entries[Math.min(entryPos, entries.length - 1)];
     byId(next ? 'stack-tables-file-' + next.id + '-remove' : 'stack-tables-choose').focus({ preventScroll: true });
   }
 
-  // Names the files, and drops the columns and answers that belong to no file any more.
+  // direction: -1 for up, 1 for down.
+  function moveEntry(entry, direction) {
+    var entryPos = entries.indexOf(entry) + direction;
+    var prefix = 'stack-tables-file-' + entry.id;
+    entries.splice(entryPos - direction, 1);
+    entries.splice(entryPos, 0, entry);
+    renderAll();
+    // The last step disables the pressed button.
+    var pressed = byId(prefix + (direction < 0 ? '-up' : '-down'));
+    (pressed.disabled ? byId(prefix + (direction < 0 ? '-down' : '-up')) : pressed).focus({ preventScroll: true });
+    byId(prefix + '-remove').closest('li').scrollIntoView({ block: 'nearest' });
+    webui.announce(entry.name + ' is file ' + (entryPos + 1) + ' of ' + entries.length + ' now.');
+  }
+
+  // Names the files in the order in which they were added, so that a move changes no name, and drops the columns and answers that belong to no file any more.
   function onEntriesChanged() {
     var taken = new Set();
-    entries.forEach(function (entry, entryPos) {
+    entries.slice().sort(function (entry, other) { return entry.id - other.id; }).forEach(function (entry, entryPos) {
       entry.name = csvTable.uniqueName(webui.fileChoice.displayName(entry.file.name) || 'Table ' + (entryPos + 1), taken);
       taken.add(entry.name);
     });
@@ -412,11 +436,11 @@
     }).join('');
   }
 
-  // {filledCount, numberCount, hasDecimals, changedCount, example and exampleAfter of a changed cell, keptCount and keptExample of
+  // {filledCount, numberCount, hasDecimals, hasMisread, whether toMark reads one as another number, such as 1.234, changedCount, example and exampleAfter of a changed cell, keptCount and keptExample of
   // the cells with fromMark that stay} of a column of the file.
   function markStats(entry, columnPos, fromMark, toMark) {
     return cached(entry, 'marks ' + columnPos + fromMark + toMark, function () {
-      var stats = { filledCount: 0, numberCount: 0, hasDecimals: false, changedCount: 0, example: '', exampleAfter: '', keptCount: 0, keptExample: '' };
+      var stats = { filledCount: 0, numberCount: 0, hasDecimals: false, hasMisread: false, changedCount: 0, example: '', exampleAfter: '', keptCount: 0, keptExample: '' };
       entry.table.rows.forEach(function (row) {
         var text = serverTrim(row[columnPos]);
         if (!text) {
@@ -428,6 +452,7 @@
         if (csvTable.isNumber(text, fromMark)) {
           stats.numberCount++;
           stats.hasDecimals = stats.hasDecimals || hasMark;
+          stats.hasMisread = stats.hasMisread || (after !== text && csvTable.isNumber(text, toMark));
         }
         if (after !== text) {
           stats.changedCount++;
@@ -454,10 +479,53 @@
       var columnPos = entry.picks.get(column.id);
       var stats = markStats(entry, columnPos, fromMark, toMark);
       return { columnPos: columnPos, stats: stats, isOn: entry.switches.has(columnPos) ? entry.switches.get(columnPos)
-        : stats.hasDecimals && stats.numberCount >= NUMBERS_SHARE * stats.filledCount };
+        : (stats.hasDecimals || stats.hasMisread) && stats.numberCount >= NUMBERS_SHARE * stats.filledCount };
     }).filter(function (marked) {
       return marked.stats.changedCount > 0 && marked.stats.numberCount >= OFFERED_SHARE * marked.stats.filledCount;
     });
+  }
+
+  // {mark, example} of the decimal mark that at least half of the filled cells of a column of the file show, also beside a unit such
+  // as "1,5 €"; null when there is none. 1,234 shows no mark.
+  function writtenMark(entry, columnPos) {
+    return cached(entry, 'written ' + columnPos, function () {
+      var filledCount = 0;
+      var amountCount = 0;
+      var found = { '.': [], ',': [] };
+      entry.trimmed.rows.forEach(function (row) {
+        var match = /^\D*(\d(?:[\d.,]*\d)?)\D*$/.exec(row[columnPos].replace(/(\d)[\s'\u2019](?=\d{3})/g, '$1'));
+        filledCount += row[columnPos] ? 1 : 0;
+        var marks = !match ? [] : ['.', ','].filter(function (mark) { return csvTable.isNumber(match[1], mark); });
+        amountCount += marks.length > 0 ? 1 : 0;
+        marks.forEach(function (mark) {
+          if (match[1].indexOf(mark) >= 0 && !/^[1-9]\d{0,2}[.,]\d{3}$/.test(match[1])) {
+            found[mark].push(row[columnPos]);
+          }
+        });
+      });
+      var mark = found[','].length > found['.'].length ? ',' : '.';
+      return found[mark].length === 0 || amountCount < OFFERED_SHARE * filledCount ? null : { mark: mark, example: found[mark][0] };
+    });
+  }
+
+  // '' unless column of the result gets decimal points from some files and commas from others; the marks that the user can change
+  // with a box are left out. markedOf: a Map from each file to its markColumns.
+  function mixedMarksNote(column, markedOf) {
+    var files = { '.': [], ',': [] };
+    var examples = {};
+    entries.forEach(function (entry) {
+      var columnPos = entry.picks.get(column.id);
+      var item = markedOf.get(entry).find(function (marked) { return marked.columnPos === columnPos; });
+      var written = columnPos === undefined ? null : !item ? writtenMark(entry, columnPos)
+        : item.isOn && item.stats.hasDecimals ? { mark: resultMark(), example: item.stats.exampleAfter } : null;
+      if (written) {
+        files[written.mark].push(entry);
+        examples[written.mark] = examples[written.mark] || written.example;
+      }
+    });
+    return files['.'].length === 0 || files[','].length === 0 ? '' : quoted(column.name) + ' gets both decimal marks: ' + [',', '.'].map(function (mark) {
+      return 'a ' + MARK_NAMES[mark] + ' from ' + namesText(files[mark]) + ', for example "' + excerpt(examples[mark], 30) + '"';
+    }).join(', and ') + '. To have one mark, correct the files or the mark in their options.';
   }
 
   // What happens to the marks of the file, '' when nothing does: "The decimal comma becomes a point in "Price". …".
@@ -467,9 +535,15 @@
     if (changed.length === 0) {
       return '';
     }
-    return 'The decimal ' + fromName + ' becomes a ' + MARK_NAMES[resultMark()] + ' in ' + changed.map(function (item) {
-      return quoted(entry.table.names[item.columnPos]);
-    }).join(', ') + '.' + changed.filter(function (item) { return item.stats.keptCount > 0; }).map(function (item) {
+    function changedNames(hasDecimals) {
+      return changed.filter(function (item) { return item.stats.hasDecimals === hasDecimals; }).map(function (item) {
+        return quoted(entry.table.names[item.columnPos]);
+      }).join(', ');
+    }
+    return [
+      changedNames(true) && 'The decimal ' + fromName + ' becomes a ' + MARK_NAMES[resultMark()] + ' in ' + changedNames(true) + '.',
+      changedNames(false) && 'The thousands separators are taken out of ' + changedNames(false) + '.'
+    ].filter(Boolean).join(' ') + changed.filter(function (item) { return item.stats.keptCount > 0; }).map(function (item) {
       var keptCount = item.stats.keptCount;
       return ' ' + count(keptCount, 'cell') + ' of ' + quoted(entry.table.names[item.columnPos]) + ' with a ' + fromName +
         (keptCount === 1 ? ' stays as it is: "' : ' stay as they are, for example "') + excerpt(item.stats.keptExample, 30) + '".';
@@ -479,10 +553,10 @@
   // ---------------------------------------------------------------- dates
 
   // {orders, the ways to read the dates of the column, example of a cell that they read as different days, '' for none}; null for
-  // a column without dates. Numbers such as 2025 and 20250131 are no dates here.
+  // a column without dates. Cells without a digit, such as "open", do not count; numbers such as 2025 and 20250131 are no dates here.
   function datesOf(entry, columnPos) {
     return cached(entry, 'dates ' + columnPos, function () {
-      var cells = entry.trimmed.rows.map(function (row) { return row[columnPos]; });
+      var cells = entry.trimmed.rows.map(function (row) { return /\d/.test(row[columnPos]) ? row[columnPos] : ''; });
       var first = cells.find(function (cell) { return cell; });
       var readings = !first || /^\d+$/.test(first) ? [] : csvTable.dateReadingsOf(cells);
       if (readings.length === 0) {
@@ -556,7 +630,12 @@
       (sheets.length < 2 ? '' : ' · sheet "' + excerpt(sheets[entry.file.sheetPos], 40) + '" of ' + sheets.length);
     field(item, 'note').textContent = csvTable.fileNote(entry.table);
     field(item, 'header').checked = entry.hasHeader;
-    field(item, 'remove').setAttribute('aria-label', 'Remove ' + entry.name);
+    [['up', 'Move up '], ['down', 'Move down '], ['remove', 'Remove ']].forEach(function (pair) {
+      field(item, pair[0]).setAttribute('aria-label', pair[1] + entry.name);
+    });
+    field(item, 'up').hidden = field(item, 'down').hidden = entries.length === 1;
+    field(item, 'up').disabled = entry === entries[0];
+    field(item, 'down').disabled = entry === entries[entries.length - 1];
     field(item, 'options').open = entry.isOpen;
     field(item, 'options-of').textContent = ' of ' + entry.name;
     field(item, 'options').addEventListener('toggle', function (event) { entry.isOpen = event.target.open; });
@@ -675,18 +754,22 @@
     byId('stack-tables-unused-box').hidden = unused.length === 0;
     byId('stack-tables-unused-hint').hidden = undecidedCount === 0;
     byId('stack-tables-unused-all').hidden = undecidedCount < 2;
-    drawPart(unusedList, unused.map(function (item) { return [item.key, item.name, item.isLeftOut, placesText(item.places)]; }), function () {
+    drawPart(unusedList, unused.map(function (item) { return [item.key, item.name, item.isLeftOut, placesText(item.places),
+      examplesOf(item.places[0].entry, item.places[0].columnPos)]; }), function () {
       unusedList.replaceChildren.apply(unusedList, unused.map(unusedElement));
     });
   }
 
   function renderMarks() {
-    var shown = entries.map(function (entry) { return { entry: entry, marked: markColumns(entry) }; })
+    var markedOf = new Map(entries.map(function (entry) { return [entry, markColumns(entry)]; }));
+    var shown = entries.map(function (entry) { return { entry: entry, marked: markedOf.get(entry) }; })
       .filter(function (item) { return item.marked.length > 0; });
-    byId('stack-tables-marks-box').hidden = shown.length === 0;
+    var mixedNotes = columns.map(function (column) { return mixedMarksNote(column, markedOf); }).filter(Boolean);
+    byId('stack-tables-marks-box').hidden = shown.length === 0 && mixedNotes.length === 0;
+    drawNotes(byId('stack-tables-mixed'), mixedNotes);
     drawPart(marksList, shown.map(function (item) {
       return [item.entry.id, item.entry.name, changesText(item.entry, item.marked), item.marked.map(function (marked) {
-        return [marked.columnPos, marked.isOn, item.entry.table.names[marked.columnPos]];
+        return [marked.columnPos, marked.isOn, item.entry.table.names[marked.columnPos], marked.stats.example];
       })];
     }), function () {
       marksList.replaceChildren.apply(marksList, shown.map(marksElement));
@@ -715,13 +798,16 @@
     return element;
   }
 
+  function drawNotes(element, notes) {
+    drawPart(element, notes, function () {
+      element.replaceChildren.apply(element, notes.map(function (note) { return newElement('p', 'mb-1', note); }));
+    });
+  }
+
   function renderDates() {
     var notes = columns.map(datesNote).filter(Boolean);
-    var list = byId('stack-tables-dates');
     byId('stack-tables-dates-box').hidden = notes.length === 0;
-    drawPart(list, notes, function () {
-      list.replaceChildren.apply(list, notes.map(function (note) { return newElement('p', 'mb-1', note); }));
-    });
+    drawNotes(byId('stack-tables-dates'), notes);
   }
 
   function renderAll() {
@@ -944,8 +1030,11 @@
     renderAll();
   });
   fileList.addEventListener('click', function (event) {
-    if (event.target.closest('[data-field="remove"]')) {
-      removeEntry(entryOf(event.target));
+    var button = event.target.closest('button');
+    if (button && button.dataset.field === 'remove') {
+      removeEntry(entryOf(button));
+    } else if (button) {
+      moveEntry(entryOf(button), button.dataset.field === 'up' ? -1 : 1);
     }
   });
   gridBody.addEventListener('change', function (event) {

@@ -3469,6 +3469,11 @@ h4[tabindex="-1"]:focus {
   justify-content: space-between;
 }
 
+.stack-tables-file-buttons {
+  display: flex;
+  flex: none;
+}
+
 .stack-tables-file-head .icon-button {
   width: 1.75rem;
   height: 1.75rem;
@@ -3527,6 +3532,7 @@ h4[tabindex="-1"]:focus {
 }
 
 .stack-tables-marks,
+.stack-tables-mixed,
 .stack-tables-dates {
   overflow-wrap: anywhere;
 }
@@ -3830,6 +3836,7 @@ h4[tabindex="-1"]:focus {
   width: 2.25rem;
 }
 
+.stack-tables-file-head .icon-button:disabled,
 .animated-gif-row .icon-button:disabled {
   opacity: 0.35;
 }

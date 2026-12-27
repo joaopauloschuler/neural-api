@@ -1,6 +1,6 @@
 /*
  * stack-tables.js -- checks the Put Tables Together screen in a browser: files whose columns match, other orders and spellings,
- * columns to choose, to add and to leave out, the File column, decimal marks with the cells that stay, both warnings about dates,
+ * their order, columns to choose, to add and to leave out, the File column, decimal marks with the cells that stay, both warnings about dates,
  * an Excel file with sheets, wrong and too many files, the limits, saved files, "Use in…" Totals, reload, Results, Stop, 400 px,
  * dark and many rows. Run:
  * node webui/tests/stack-tables.js http://127.0.0.1:PORT/ [FOLDER]  (a server of its own with a throwaway --data-dir; FOLDER
@@ -96,6 +96,27 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     assert.strictEqual((await saved('save-excel')).name, 'jan-together.xlsx');
     const firstOutput = await el('saved').inputValue();
 
+    // The order of the files: the first one goes down twice, by keyboard, and the focus stays on it.
+    const fileButton = (label) => el('files').getByRole('button', { name: label, exact: true });
+    await fileButton('Move down jan.csv').focus();
+    await page.keyboard.press('Enter');
+    assert(await fileButton('Move down jan.csv').evaluate((button) => button === document.activeElement));
+    await page.keyboard.press('Enter');
+    assert.deepStrictEqual(await fileNames(), ['feb.csv', 'mar.csv', 'jan.csv']);
+    assert(await fileButton('Move up jan.csv').evaluate((button) => button === document.activeElement));
+    assert.deepStrictEqual([await fileButton('Move up feb.csv').isDisabled(), await fileButton('Move down jan.csv').isDisabled()], [true, true]);
+    assert.deepStrictEqual([await resultNames(), (await run()).tables.map((table) => table.name)], [['Name', 'Price', 'Note'], ['feb.csv', 'mar.csv', 'jan.csv']]);
+    assert.deepStrictEqual((await tableRows()).map((row) => row[1]), ['Bob', 'Eve', 'Zoe', 'Ann', '007']);
+
+    // Without the wrong first file, whose columns no other file had, the next one gives the columns.
+    await choose([csvFile('wrong.csv', ['X,Y', '1,2']), csvFile('b.csv', ['Name,Price', 'Bob,2']), csvFile('b.csv', ['price,name', '3,Eve'])]);
+    await fileButton('Remove wrong.csv').click();
+    assert.deepStrictEqual([await reason(), await resultNames()], ['', ['Name', 'Price']]);
+    // Files with one name keep their names when they move.
+    await fileButton('Move up b.csv (2)').click();
+    await run();
+    assert.deepStrictEqual(await tableRows(), [['b.csv (2)', 'Eve', '3'], ['b.csv', 'Bob', '2']]);
+
     // Columns that differ: nothing is lost without an answer; one answer counts for every file with that name.
     await choose([csvFile('a.csv', ['Name,Price', 'Ann,1']), csvFile('b.csv', ['Name,Cost,Extra,City', 'Bob,2,x,Rome']), csvFile('c.csv', ['name,price,extra,Memo', 'Zoe,3,y,z'])]);
     assert(await el('grid').isVisible());
@@ -189,7 +210,7 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     assert.deepStrictEqual((await run()).tables[1].columns.map((column) => Boolean(column.numbers)), [false, false, false, false, true]);
     await fileRow('comma.csv').locator('summary').click();
     await fileRow('comma.csv').getByLabel('Decimal mark of this file').selectOption('.');
-    assert(await el('marks-box').isHidden());
+    assert.deepStrictEqual([await marks(), (await el('mixed').locator('p').allTextContents()).map((note) => note.split(':')[0])], [[], ['"Price" gets both decimal marks']]);
     assert.deepStrictEqual((await run()).tables[1].columns.map((column) => Boolean(column.numbers)), [false, false, false, false, false]);
     // What the page says stays or changes is what the server does.
     const cells = ['1,5', '1.234,5', '-1.234.567,25', '1 234,5', ' 7,5 ', '12', '555 123', '1.234', '1,5 €', '12,5 %', '(1,5)', '1,5-', '\u22121,5', '\u00a01,5', '1.234,5e3', '1,5e3',
@@ -201,6 +222,23 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     const changed = await page.evaluate(() => fetch('/api/outputs/stack_tables').then((reply) => reply.json()).then((list) => fetch(list.outputs[0].url)).then((reply) => reply.json()));
     assert.deepStrictEqual(changed.rows.slice(1).map((row) => row[1]), ['1.5', '1234.5', '-1234567.25', '1234.5', ' 7.5 ', '12', '555 123', '1234', '1,5 €', '12,5 %', '(1,5)', '1,5-',
       '\u22121,5', '\u00a01,5', '1.234,5e3', '1.5e3', '192.168.100.200', '2.0', '0.000', '+3.25']);
+    // 1.234 is 1234 in a file with commas, and must not become 1.234 in a table with points.
+    await choose([csvFile('us.csv', ['Shop;Sales', 'West;1.50']), csvFile('eu.csv', ['Shop;Sales', 'Nord;1.234', 'Ost;950'])]);
+    assert.deepStrictEqual(await marks(), ['eu.csv: The thousands separators are taken out of "Sales".']);
+    await run();
+    assert.deepStrictEqual((await tableRows()).map((row) => row[2]), ['1.50', '1234', '950']);
+    // Amounts with a unit are not changed, so two marks in one column are told; the same mark, dates and codes are not.
+    const mixed = async (...files) => {
+      await choose(files.map((lines, pos) => csvFile('x' + (pos + 1) + '.csv', ['A;B'].concat(lines.map((cell) => cell + ';x')))));
+      return el('mixed').locator('p').allTextContents();
+    };
+    assert.deepStrictEqual(await mixed(['1,5 €', '1.234,50 €', '3 €'], ['1.50']),
+      ['"A" gets both decimal marks: a comma from x1.csv, for example "1,5 €", and a point from x2.csv, for example "1.50". To have one mark, correct the files or the mark in their options.']);
+    assert(await el('marks-box').isVisible());
+    for (const files of [[['1,5 €'], ['2,5']], [['1,5 €'], ['3 €', '1.234 €']], [['31.01.2025'], ['1,5']], [['192.168.1.20'], ['1,5']], [['see 1,5', 'a', 'b'], ['1.5']]]) {
+      assert.deepStrictEqual(await mixed(...files), [], JSON.stringify(files));
+    }
+
     // Names without numbers in front do not decide about the mark; an unclear one is told.
     await choose([csvFile('names.csv', ['Name,Price', 'Ann,']), csvFile('eu.csv', ['Name;Price', 'Bob;1,5']), csvFile('unclear.csv', ['Name;Price', 'Zoe;1,234'])]);
     assert.deepStrictEqual([await el('marks-box').isHidden(), await fileRow('unclear.csv').getByText('Numbers such as 1,234 are read as 1.234, not as 1234.').isVisible()], [true, true]);
@@ -217,6 +255,7 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     assert.deepStrictEqual(await dates(['31/01/2025'], ['05/05/2025', '03/04/2025']),
       ['"Date": day/month/year in f1.csv. The page cannot tell whether f2.csv has the same order, for example 03/04/2025. The dates are not changed.']);
     assert.deepStrictEqual(await dates(['2025-01-31'], ['31.01.2025']), ['"Date": year/month/day in f1.csv, day/month/year in f2.csv. The dates are not changed.']);
+    assert.deepStrictEqual(await dates(['31/01/2025', 'open'], ['01/31/2025']), ['"Date": day/month/year in f1.csv, month/day/year in f2.csv. The dates are not changed.']);
     for (const files of [[['31/01/2025'], ['30.01.2025']], [['31/01/2025'], ['05/05/2025']], [['31/01/2025'], ['']], [['31/01/2025'], ['later']], [['2025'], ['20250131']], [['03/04/2025'], ['04/05/2025']]]) {
       assert.deepStrictEqual(await dates(...files), [], JSON.stringify(files));
     }

@@ -2069,7 +2069,8 @@ which it reads one after the other, and the result on the [table job](#table-job
 - `drawPart` draws a part of the form only when what it shows changed, and gives the focus back by id. So a click right after a typed
   name still meets its button. `renderGrid` sets the selects in place.
 - `changedCell` follows `CellWithDecimalMark` of the server, so that the page can count the cells that stay. `markStats`, `datesOf` and
-  `columnSize` look at one column of a file once (`cached`).
+  `columnSize` look at one column of a file once (`cached`). `writtenMark` finds the mark of amounts with a unit, for the warning of
+  `mixedMarksNote`.
 - `changesByJob` keeps the sentences about the decimal marks for the result, by the job that `onSent(job)` gives. The server saves only
   the number of changed cells, so a reload loses them.
 

@@ -2240,6 +2240,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Transcribe and other screens with several files: when the server refuses the first file of a run, its upload seems
       to stay on the server and the next press sends it again (`webui/client/js/file-several.js`). Read in the code.
 - [ ] Transcribe: the disabled Play button looks almost like the enabled one during a recording.
+- [ ] Put Tables Together (`webui/client/js/stack-tables.js`): a file that writes its own dates in two orders, or has a cell such as
+      "about 2020" among them, gives no warning about dates; the columns of the result cannot be moved.
 - [ ] Totals of a Table: `Mar-25` is always read as March 2025, without a question; it can mean 25 March
       (`dateReadingsOf`, `webui/client/js/csv-table.js`).
 - [ ] Put Music behind a Voice: music whose silent start is longer than the voice is refused as "silent"
