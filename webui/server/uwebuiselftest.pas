@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuitablecolumns, uwebuigrouprows, uwebuiunusualrows, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, uwebuisimilarphotos, uwebuisearchtexts, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -34243,7 +34243,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     begin
       FreeAndNil(Grouper);
       FreeAndNil(Encoder);
-      UsedRows := RowsToGroup(Table);
+      UsedRows := RowsWithUsedCell(Table);
       Encoder := TWebUIColumnEncoder.CreateFromRows(Table, UsedRows, -1, false);
       Grouper := TWebUIRowGrouper.Create(Encoder, Encoder.EncodeRows(Table,
         UsedRows), MaxGroupCount, nil);
@@ -34476,6 +34476,37 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // A request with Fields and RowCount rows; a category column has 50 values in no order.
+  function LargeTypedTable(const Fields: string; RowCount, NumberCount,
+    CategoryCount: integer): string;
+  var
+    Rows, Cells, Columns: TStringArray;
+    Row, Column: integer;
+    State: UInt64;
+  begin
+    Rows := nil;
+    Cells := nil;
+    Columns := nil;
+    SetLength(Rows, RowCount);
+    SetLength(Cells, NumberCount + CategoryCount);
+    SetLength(Columns, Length(Cells));
+    for Column := 0 to High(Columns) do
+      Columns[Column] := Format('{"name": "c%d", "type": "%s"}', [Column,
+        StrUtils.IfThen(Column < NumberCount, 'number', 'category')]);
+    State := 1;
+    for Row := 0 to RowCount - 1 do
+    begin
+      for Column := 0 to High(Cells) do
+      begin
+        State := SplitMix64(State);
+        Cells[Column] := IntToStr(State mod UInt64(IfThen(Column < NumberCount,
+          1000, 50)));
+      end;
+      Rows[Row] := '["' + string.Join('","', Cells) + '"]';
+    end;
+    Result := '{' + Fields + '"columns": [' + string.Join(', ', Columns) + '], "rows": [' + string.Join(',', Rows) + ']}';
+  end;
+
   // Group Rows end to end.
   procedure GroupRowsChecks(const ClientDir: string);
   const
@@ -34558,38 +34589,6 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(Result, 'group-rows: a run ends with an output: ' + Copy(
         Server.Reply.AsJSON, 1, 300));
       if Result then Body := Server.Call('GET', Item.Get('url', ''), '');
-    end;
-
-    // RowCount rows; a category column has 50 values in no order.
-    function LargeTable(RowCount, NumberCount, CategoryCount, MaxGroups: integer):
-      string;
-    var
-      Rows, Cells, Columns: TStringArray;
-      Row, Column: integer;
-      State: UInt64;
-    begin
-      Rows := nil;
-      Cells := nil;
-      Columns := nil;
-      SetLength(Rows, RowCount);
-      SetLength(Cells, NumberCount + CategoryCount);
-      SetLength(Columns, Length(Cells));
-      for Column := 0 to High(Columns) do
-        Columns[Column] := Format('{"name": "c%d", "type": "%s"}', [Column,
-          StrUtils.IfThen(Column < NumberCount, 'number', 'category')]);
-      State := 1;
-      for Row := 0 to RowCount - 1 do
-      begin
-        for Column := 0 to High(Cells) do
-        begin
-          State := SplitMix64(State);
-          Cells[Column] := IntToStr(State mod UInt64(IfThen(Column < NumberCount,
-            1000, 50)));
-        end;
-        Rows[Row] := '["' + string.Join('","', Cells) + '"]';
-      end;
-      Result := Format('{"groups": %d, "columns": [', [MaxGroups]) + string.Join(
-        ', ', Columns) + '], "rows": [' + string.Join(',', Rows) + ']}';
     end;
 
     procedure CheckTime(const Name, Request: string; MaxMs: integer);
@@ -34682,11 +34681,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           csRefusals[RefusalPos, 2], csRefusals[RefusalPos, 3]);
       CheckRefusal(csWebUIGroupRowsPath, csHead + '}', '400 rows_invalid',
         '1 to 20000 rows');
-      CheckRefusal(csWebUIGroupRowsPath, LargeTable(20001, 1, 0, 2),
+      CheckRefusal(csWebUIGroupRowsPath, LargeTypedTable('"groups": 2, ', 20001, 1, 0),
         '400 rows_invalid', '1 to 20000 rows');
-      CheckRefusal(csWebUIGroupRowsPath, LargeTable(10001, 50, 0, 2),
+      CheckRefusal(csWebUIGroupRowsPath, LargeTypedTable('"groups": 2, ', 10001, 50, 0),
         '400 rows_invalid', '500050 cells');
-      CheckRefusal(csWebUIGroupRowsPath, LargeTable(2000, 0, 10, 2),
+      CheckRefusal(csWebUIGroupRowsPath, LargeTypedTable('"groups": 2, ', 2000, 0, 10),
         '400 too_many_inputs', '520 inputs, and the limit is 500');
       Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' +
         csWebUIGroupRowsPath + ' HTTP/1.1'#13#10 + Format(
@@ -34728,8 +34727,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Check((Item.Objects['info'].Get('group_count', 0) = 1) and
           (Item.Objects['info'].Get('explained_share', 1.0) = 0),
           'group-rows: equal numbers are one group: ' + Item.AsJSON);
-      CheckTime('20,000 rows of 20 columns', LargeTable(20000, 17, 3, 12), 30000);
-      CheckTime('20,000 rows of 500 inputs', LargeTable(20000, 16, 9, 12), 90000);
+      CheckTime('20,000 rows of 20 columns', LargeTypedTable('"groups": 12, ', 20000, 17, 3), 30000);
+      CheckTime('20,000 rows of 500 inputs', LargeTypedTable('"groups": 12, ', 20000, 16, 9), 90000);
       // Stop and the limit of one job.
       Files := OutputFileNames(Server.Store, csKind);
       Server.Handler.Options.TestStepDelayMs := 200;
@@ -34750,6 +34749,351 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
         'group-rows: Stop leaves no file: ' + Answer);
     finally
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // Find Unusual Rows end to end.
+  procedure UnusualRowsChecks(const ClientDir: string);
+  const
+    csKind = csWebUIUnusualRowsKind;
+    csPath = csWebUIUnusualRowsPath;
+    csCities: array[0..5, 0..1] of string = (('Rome', 'Italy'), ('Milan',
+      'Italy'), ('Oslo', 'Norway'), ('Bergen', 'Norway'), ('Paris', 'France'),
+      ('Lyon', 'France'));
+    csColumns = '[{"name": "Id", "type": "ignore"}, {"name": " Size ", "type":' +
+      ' "number"}, {"name": "City", "type": "category"}]';
+    csHead = '{"name": "my\nlist.csv", "decimal": ",", "columns": ' + csColumns;
+    // The first rows of a request.
+    csStart = csHead + ', "rows": [["1", "0,5", "x"], ["2", "", ""], ["3",' +
+      ' "900,0", "x"]';
+    csRefusals: array[0..10, 0..3] of string = (
+      ('"top": 1, "columns"', '"columns"', '400 unknown_field', '"top"'),
+      ('"groups": 3, "columns"', '"columns"', '400 unknown_field', '"groups"'),
+      ('"name": 1', '"name": "my\nlist.csv"', '400 name_invalid', ''),
+      ('"decimal": ";"', '"decimal": ","', '400 decimal_invalid', ''),
+      ('[]', csColumns, '400 columns_invalid', '1 to 50 columns'),
+      ('[{"name": "a", "type": "ignore"}, {"name": "b", "type": "ignore"},' +
+        ' {"name": "c", "type": "ignore"}]', csColumns, '400 columns_invalid',
+        'Every column is left out'),
+      ('["1", "0"]', '["1", "0,5", "x"]', '400 rows_invalid', 'Row 1 '),
+      ('["1", 0, "x"]', '["1", "0,5", "x"]', '400 rows_invalid', 'Row 1,'),
+      ('["1", "1.5", "x"]', '["1", "0,5", "x"]', '400 number_invalid', '"1.5"'),
+      ('["1", "1e999", "x"]', '["1", "0,5", "x"]', '400 number_invalid', ''),
+      ('["1", "", ""]', '["1", "0,5", "x"]', '400 too_few_rows', 'Only 19 rows' +
+        ' have a filled cell in the columns that count; at least 20 are needed.'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Item, Table: TJSONObject;
+    Rows: array of TStringArray;
+    TempRoot, Body, FirstBody, Answer, Files, Good: string;
+    JobId, JobCount, RefusalPos, PollCount, RowPos: integer;
+    State, StartTick: UInt64;
+    IsRight: boolean;
+
+    procedure CheckRefusal(const Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csPath, Request);
+      ErrorText := Server.Call('POST', csPath, Request);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(StringReplace(
+        Sentence, '"', '\"', [rfReplaceAll]), ErrorText) > 0)), 'unusual-rows:' +
+        ' refused with ' + Expected + ', "' + Sentence + '": ' + Refused + ' ' +
+        Copy(ErrorText, 1, 300));
+    end;
+
+    // Item is the output of a finished run, Body its table and Table that parsed.
+    function RunJob(const Request: string; TimeoutMs: integer = 20000): boolean;
+    begin
+      Item := nil;
+      FreeAndNil(Table);
+      JobId := Server.Submit(csPath, Request);
+      if (JobId > 0) and Server.WaitJob(JobId, 'done', TimeoutMs) then
+        Item := Server.OutputOfJob();
+      Result := Item <> nil;
+      Check(Result, 'unusual-rows: a run ends with an output: ' + Copy(
+        Server.Reply.AsJSON, 1, 300));
+      if not Result then exit;
+      Body := Server.Call('GET', Item.Get('url', ''), '');
+      Table := ParseJSONObject(Body);
+      Result := Table <> nil;
+    end;
+
+    function Drawn(Count: integer): integer;
+    begin
+      State := SplitMix64(State);
+      Result := State mod UInt64(Count);
+    end;
+
+    // A column per letter of ColumnTypes, named A, B ...: n, c or i.
+    function RequestOfRows(const ColumnTypes: string): string;
+    var
+      Typed: TWebUITypedTable;
+      Columns, RowsNode: TJSONArray;
+      Request: TJSONObject;
+      Row: TStringArray;
+    begin
+      Typed := GroupRowsTestTable(ColumnTypes, Rows);
+      Columns := TypedColumnsJSON(Typed);
+      RowsNode := TJSONArray.Create;
+      for Row in Rows do RowsNode.Add(StringArrayJSON(Row));
+      Request := TJSONObject.Create(['columns', Columns, 'rows', RowsNode]);
+      try
+        Result := Request.AsJSON;
+      finally
+        Request.Free;
+      end;
+    end;
+
+    // The first Count rows of the order, in file order: "3 17".
+    function FirstRows(Count: integer): string;
+    var
+      Sorted: TIntegerDynArray;
+      Position, Place, Row: integer;
+    begin
+      Sorted := nil;
+      for Position := 0 to Count - 1 do
+      begin
+        Row := Table.Arrays['order'].Integers[Position];
+        Place := Length(Sorted);
+        while (Place > 0) and (Sorted[Place - 1] > Row) do Dec(Place);
+        Insert(Row, Sorted, Place);
+      end;
+      Result := '';
+      for Row in Sorted do Result := Trim(Result + ' ' + IntToStr(Row));
+    end;
+
+    // The text expected in a cell that stands out, '-' when it does not.
+    function ExpectedIn(Row, Column: integer): string;
+    var
+      Cells: TJSONArray;
+      Position: integer;
+    begin
+      Cells := Table.Arrays['standing_out'].Arrays[Row];
+      for Position := 0 to Cells.Count - 1 do
+        if Cells.Objects[Position].Integers['column'] = Column then
+          Exit(Cells.Objects[Position].Strings['expected']);
+      Result := '-';
+    end;
+
+    function StandingOutText(Row: integer): string;
+    begin
+      Result := Table.Arrays['standing_out'].Arrays[Row].AsJSON;
+    end;
+
+    // What the job finds in made tables of 200 rows.
+    procedure FindingChecks();
+    const
+      csRowCount = 200;
+      csOddRows = '7 60 111 150 199';
+    var
+      Price, Quantity, Size, RowPos, CellCount: integer;
+      Text: string;
+
+      function IsOddRow(): boolean;
+      begin
+        Result := Pos(Format(' %d ', [RowPos]), ' ' + csOddRows + ' ') > 0;
+      end;
+
+    begin
+      SetLength(Rows, csRowCount);
+      // Price x quantity; the wrong totals are within the range of the others.
+      for RowPos := 0 to High(Rows) do
+      begin
+        Price := 5 + Drawn(45);
+        Quantity := 1 + Drawn(19);
+        Size := Price * Quantity;
+        if IsOddRow() then Size := (Size + 450) mod 900;
+        Rows[RowPos] := [IntToStr(Price), IntToStr(Quantity), IntToStr(Size)];
+      end;
+      if not RunJob(RequestOfRows('nnn')) then exit;
+      Text := '';
+      for RowPos := 0 to High(Rows) do
+        if IsOddRow() then Text := Text + ' ' + ExpectedIn(RowPos, 2);
+      Check((FirstRows(5) = csOddRows) and (Pos('-', Text) = 0), 'unusual-rows:' +
+        ' wrong totals rank first and stand out: ' + FirstRows(5) + ':' + Text);
+      FirstBody := Body;
+      RunJob(RequestOfRows('nnn'));
+      Check(Body = FirstBody, 'unusual-rows: the same table gives the same bytes');
+      // Three columns that agree, so only the wrong one stands out most.
+      for RowPos := 0 to High(Rows) do
+      begin
+        Size := 200 + Drawn(200);
+        Rows[RowPos] := [IntToStr(Size), IntToStr(2 * Size + Drawn(5)),
+          IntToStr(900 - Size), IntToStr(Size + Drawn(3))];
+      end;
+      Rows[50] := ['240', '481', '520', '241'];
+      if not RunJob(RequestOfRows('nnnn')) then exit;
+      Size := StrToIntDef(ExpectedIn(50, 2), 0);
+      Check((FirstRows(1) = '50') and (Abs(Size - 660) < 30) and (Pos(
+        '[{ "column" : 2,', StandingOutText(50)) = 1), 'unusual-rows: the wrong' +
+        ' cell of a row and its expected number: ' + FirstRows(1) + ' ' +
+        StandingOutText(50));
+      for RowPos := 0 to High(Rows) do
+      begin
+        Size := Drawn(6);
+        Rows[RowPos] := [csCities[Size, 0], csCities[Size, 1],
+          IntToStr(Drawn(50)), Format('id%.4d', [RowPos])];
+      end;
+      Rows[30] := ['Oslo', 'Italy', '20', 'id0030'];
+      Rows[120] := ['Paris', 'Norway', '30', 'id0120'];
+      if not RunJob(RequestOfRows('ccnc')) then exit;
+      CellCount := 0;
+      for RowPos := 0 to High(Rows) do
+        if ExpectedIn(RowPos, 3) <> '-' then Inc(CellCount);
+      Check((FirstRows(2) = '30 120') and (ExpectedIn(30, 1) = 'Norway') and
+        (ExpectedIn(120, 1) = 'France') and (CellCount = 0), 'unusual-rows: a' +
+        ' city in the wrong country, beside a column of unique texts: ' +
+        FirstRows(2) + ' ' + StandingOutText(30) + StandingOutText(120) + ' ' +
+        IntToStr(CellCount));
+      // Huge numbers keep their order, and do not hide the other wrong row.
+      for RowPos := 0 to High(Rows) do
+      begin
+        Size := 40 + Drawn(10) + Drawn(10);
+        Rows[RowPos] := [IntToStr(Size), IntToStr(2 * Size + Drawn(3)), '5'];
+      end;
+      Rows[10][0] := '1e5';
+      Rows[90][0] := '1000000';
+      Rows[170][1] := '20';
+      Rows[180] := ['', '', ''];
+      Rows[181][0] := '';
+      if not RunJob(RequestOfRows('nnn')) then exit;
+      Text := Table.Arrays['order'].AsJSON;
+      Check((Pos('[90, 10, 170, ', Text) = 1) and
+        (Table.Arrays['order'].Count = 199) and
+        (Table.Arrays['scores'].Items[180] is TJSONNull) and
+        (Table.Arrays['scores'].Items[181] is TJSONNumber) and
+        (ExpectedIn(181, 0) = '-') and (Item.Objects['info'].Get('scored_count',
+        0) = 199), 'unusual-rows: a million ranks above 100000, and both above a' +
+        ' smaller error; an empty row has no score: ' + Copy(Text, 1, 60));
+      // The largest number among tiny ones.
+      for RowPos := 0 to High(Rows) do
+        Rows[RowPos] := [IntToStr(40 + Drawn(10)) + 'e-90'];
+      Rows[77] := ['1e30'];
+      if not RunJob(RequestOfRows('n')) then exit;
+      Check((FirstRows(1) = '77') and (StandingOutText(77) <> '[]'),
+        'unusual-rows: numbers of any size have a score: ' + FirstRows(1));
+      // Four equal wrong rows, which can be in the rows of one network.
+      for RowPos := 0 to High(Rows) do
+      begin
+        Size := 40 + Drawn(10) + Drawn(10);
+        Rows[RowPos] := [IntToStr(Size), IntToStr(2 * Size + Drawn(3))];
+        if RowPos mod 50 = 20 then Rows[RowPos] := ['45', '400'];
+      end;
+      if not RunJob(RequestOfRows('nn')) then exit;
+      Check(FirstRows(4) = '20 70 120 170', 'unusual-rows: a repeated wrong row' +
+        ' is found: ' + FirstRows(4));
+      for RowPos := 0 to High(Rows) do
+        Rows[RowPos] := [IntToStr(40 + Drawn(10) + Drawn(10))];
+      Rows[33] := ['200'];
+      if not RunJob(RequestOfRows('n')) then exit;
+      Check((FirstRows(1) = '33') and (Abs(StrToIntDef(ExpectedIn(33, 0), 0) -
+        49) < 5), 'unusual-rows: one column is enough: ' + FirstRows(1) + ' ' +
+        StandingOutText(33));
+      for RowPos := 0 to High(Rows) do
+        Rows[RowPos] := [IntToStr(40 + Drawn(10) + Drawn(10)),
+          IntToStr(Drawn(100)), csCities[Drawn(6), 0]];
+      if not RunJob(RequestOfRows('nnc')) then exit;
+      CellCount := 0;
+      for RowPos := 0 to High(Rows) do
+        Inc(CellCount, Table.Arrays['standing_out'].Arrays[RowPos].Count);
+      Check((Table.Arrays['order'].Count = 200) and (CellCount <= 12), Format(
+        'unusual-rows: in a table without errors %d of 600 cells stand out',
+        [CellCount]));
+    end;
+
+  begin
+    State := 1;
+    Table := nil;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-unusual-rows-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'unusual-rows-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUnusualRowsFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_rows" : 20,' +
+        ' "max_rows" : 20000, "min_columns" : 1, "max_columns" : 50,' +
+        ' "max_cells" : 500000, "max_cell_chars" : 1000, "max_name_chars" : 200,' +
+        ' "max_inputs" : 500, "max_body_bytes" : 16777216 }', Body) > 0),
+        'unusual-rows: GET gives the limits: ' + Body);
+      JobCount := Server.JobSystem.Jobs.Count();
+      Good := csStart;
+      for RowPos := 4 to 21 do
+        Good := Good + Format(', ["%d", "%d,0", "x"]', [RowPos, RowPos mod 4]);
+      Good := Good + ']}';
+      for RefusalPos := 0 to High(csRefusals) do
+        CheckRefusal(StringReplace(Good, csRefusals[RefusalPos, 1],
+          csRefusals[RefusalPos, 0], []), csRefusals[RefusalPos, 2],
+          csRefusals[RefusalPos, 3]);
+      CheckRefusal(csHead + '}', '400 rows_invalid', '1 to 20000 rows');
+      CheckRefusal(csHead + ', "rows": [["0", "1", "x"]' + DupeString(
+        ', ["1", "1", "x"], ["2", "", ""]', 20) + ']}',
+        '400 too_few_different_rows', 'All rows are the same in the columns that' +
+        ' count, so none is unusual. Use more columns.');
+      CheckRefusal(LargeTypedTable('', 20001, 1, 0), '400 rows_invalid',
+        '1 to 20000 rows');
+      CheckRefusal(LargeTypedTable('', 2000, 0, 10), '400 too_many_inputs',
+        '520 inputs, and the limit is 500');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' + csPath +
+        ' HTTP/1.1'#13#10 + Format('Host: 127.0.0.1:%d'#13#10,
+        [Server.Handler.Options.Port]) + 'Content-Type: application/json'#13#10 +
+        'Content-Length: 16777217'#13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('larger than 16 MB', Answer) >
+        0), 'unusual-rows: a body above 16 MB is 413: ' + Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'unusual-rows: a refused request makes no job');
+      if not RunJob(Good) then exit;
+      Check((Pos('{ "version" : 1, "decimal" : ",", "columns" : [{ "name" :' +
+        ' "Id", "type" : "ignore" }, { "name" : "Size", "type" : "number" }, {' +
+        ' "name" : "City", "type" : "category" }], "rows" : [["1", "0,5", "x"],' +
+        ' ["2", "", ""], ["3", "900,0", "x"]', Body) = 1) and
+        (Pos('"order" : [2, ', Body) > 0) and (Pos('"scores" : [', Body) > 0) and
+        (Pos(', null, ', Body) > 0) and (Pos(',', ExpectedIn(2, 1)) > 0),
+        'unusual-rows: the saved table: ' + Body);
+      Check((Item.Objects['settings'].AsJSON = '{ "columns" : [{ "name" : "Id",' +
+        ' "type" : "ignore" }, { "name" : "Size", "type" : "number" }, { "name" :' +
+        ' "City", "type" : "category" }], "source" : { "kind" : "upload", "name"' +
+        ' : "my list.csv" } }') and (Item.Objects['info'].AsJSON = '{ "row_count"' +
+        ' : 21, "scored_count" : 20, "preview" : "Size, City" }') and
+        (Pos('my list.csv', Server.JobObject.Get('title', '')) > 0),
+        'unusual-rows: the settings and the info: ' + Item.AsJSON);
+      FindingChecks();
+      StartTick := GetTickCount64();
+      IsRight := RunJob(LargeTypedTable('', 20000, 17, 3), 90000);
+      StartTick := GetTickCount64() - StartTick;
+      Check(IsRight and (Table.Arrays['order'].Count = 20000), Format(
+        'unusual-rows: 20,000 rows of 20 columns take %d ms', [StartTick]));
+      // Stop and the limit of one job.
+      Files := OutputFileNames(Server.Store, csKind);
+      Server.Handler.Options.TestStepDelayMs := 100;
+      JobId := Server.Submit(csPath, Good);
+      for PollCount := 1 to 200 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Training round 3, at most', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check(Pos('"step_count" : ' + IntToStr(3 * 500), Answer) > 0,
+        'unusual-rows: the job reports the rounds of its three networks: ' +
+        Answer);
+      CheckRefusal(Good, '429 unusual_jobs_busy', 'The rows of another table are' +
+        ' being checked.');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'unusual-rows: Stop leaves no file: ' + Answer);
+    finally
+      Table.Free;
       Server.Free;
       Catalogue.Free;
       RemoveFolderTree(TempRoot);
@@ -35653,6 +35997,8 @@ begin
     if (ClientDir <> '') and IsAsked('label-texts') then LabelTextsChecks(ClientDir);
     if IsAsked('group-rows') then RowGrouperChecks();
     if (ClientDir <> '') and IsAsked('group-rows') then GroupRowsChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('unusual-rows') then
+      UnusualRowsChecks(ClientDir);
     if IsAsked('similar-photos') then SimilarPhotoFinderChecks();
     if (ClientDir <> '') and IsAsked('similar-photos') then SimilarPhotosChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('search-texts') then SearchTextsChecks(ClientDir);

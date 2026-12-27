@@ -37,6 +37,7 @@ them too. The request checks every route passes are in
 - [Match Two Tables](#match-two-tables)
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Group Rows](#group-rows)
+- [Find Unusual Rows](#find-unusual-rows)
 - [Find Similar Photos](#find-similar-photos)
 - [Search by Meaning](#search-by-meaning)
 - [Datasets](#datasets)
@@ -224,7 +225,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `similar_photos`, `text_search`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `similar_photos`, `text_search`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -997,7 +998,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `similar_photos`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`), `text_labels` (`POST /api/label-texts`), `group_rows` (`POST /api/group-rows`), `unusual_rows` (`POST /api/unusual-rows`), `similar_photos` (`POST /api/similar-photos`), `text_search` (`POST /api/search-texts`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `text_labels`, `group_rows`, `unusual_rows`, `similar_photos`) has no
 `checkpoint`.
 
 ```json
@@ -3818,6 +3819,65 @@ place. The table is stored as the next revision, which the item's `url` then nam
 | 404 | `unknown_output` | no such output |
 | 409 | `table_changed` | `revision` is not the current one; read the output again |
 | 500 | `table_not_saved` | the file could not be written |
+
+## Find Unusual Rows
+
+Ranks the rows of a table by how far their cells are from what the other cells of the row let expect. It needs no model
+from the Models screen. Unusual does not mean wrong, and every table has a first row, also one without any error.
+
+### `POST /api/unusual-rows`
+
+```json
+{"name": "orders.csv", "decimal": ".",
+ "columns": [{"name": "Id", "type": "ignore"}, {"name": "Price", "type": "number"}, {"name": "Quantity", "type": "number"}, {"name": "Total", "type": "number"}],
+ "rows": [["1", "10", "4", "40"], ["2", "12", "5", "600"], ["3", "", "2", "18"]]}
+```
+
+`name`, `decimal`, `columns` and `rows` are those of [Predict a Column](#post-apipredict-column); one column is enough. An
+empty cell is not unusual. The values of a category after its 50 commonest count as one, and a column of unique texts
+makes no row unusual.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `unusual_rows` titled "Unusual rows · orders.csv", or "Unusual rows ·
+340 rows" without a `name`.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid`, `decimal_invalid`, `number_invalid`, `columns_invalid`, `rows_invalid`, `too_many_inputs` | as in [Group Rows](#post-apigroup-rows) |
+| 400 | `too_few_rows` | fewer than 20 rows with a filled cell in a column that is not `ignore` |
+| 400 | `too_few_different_rows` | all these rows are the same, without the `ignore` columns |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `unusual_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other tables are being sent |
+
+The job reports "Training round 12, at most 1500" in `detail`, `step` and `step_count`, over its three networks. Then only
+`detail` has a text, "Ranking the rows". Stop keeps nothing. The same table gives the same ranking. A finished job has its
+[output](#outputs) in `result.output`. Its main file is `<id>.table.json`; here for a larger table:
+
+```json
+{"version": 1, "decimal": ".", "columns": [{"name": "Id", "type": "ignore"}, …], "rows": [["1", "10", "4", "40"], …],
+ "order": [1, 0, …],
+ "scores": [0.8113, 6.2071, …],
+ "standing_out": [[], [{"column": 3, "expected": "61"}, {"column": 1, "expected": "38"}], …]}
+```
+
+| Field | Holds |
+| --- | --- |
+| `rows` | Every row and column, each cell without the spaces around it |
+| `order` | The positions of the scored rows, from 0, the most unusual first, equals in file order |
+| `scores` | One entry per row: 0 when every cell is as expected, larger for a more unusual row; `null` for a row whose cells are all empty, without the `ignore` columns. Compare scores only within one table |
+| `standing_out` | One list per row: up to 3 cells that are at least 3 times as far from the expected value as is typical in their column, the farthest first; often empty. `column` is a position in `columns`. `expected` is a text of the table: a number with at most the decimals of its column, or the likeliest value of a category |
+
+When cells of a row contradict each other, each of them can stand out: a wrong total also makes the price unexpected.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `columns`, `source` (`{"kind": "upload", "name"}`) |
+| `info.row_count`, `info.scored_count` | All rows; the rows with a score |
+| `info.preview` | The names of the used columns |
+
+### `GET /api/unusual-rows`
+
+`{"now_ms", "limits": {"min_rows": 20, "max_rows": 20000, "min_columns": 1, "max_columns": 50, "max_cells": 500000, "max_cell_chars": 1000, "max_name_chars": 200, "max_inputs": 500, "max_body_bytes": 16777216}}`
 
 ## Find Similar Photos
 

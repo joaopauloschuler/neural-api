@@ -95,9 +95,10 @@ type
   public
     // Learns every used column but LeftOutColumn (-1: none) from the rows
     // RowPositions. MissingSetsInput false: a missing cell sets no input.
+    // IsRobustScale: see LearnColumnScale.
     constructor CreateFromRows(const Table: TWebUITypedTable;
       const RowPositions: TIntegerDynArray; LeftOutColumn: integer;
-      MissingSetsInput: boolean = true);
+      MissingSetsInput: boolean = true; IsRobustScale: boolean = false);
     // From what EncodingsJSON gave; raises when damaged.
     constructor CreateFromJSON(EncodingNodes: TJSONArray);
     // The caller owns the result.
@@ -126,15 +127,27 @@ function ColumnCells(const Table: TWebUITypedTable; ColumnPos: integer;
 // The number of a filled cell; raises when it is not one.
 function CellNumber(const Table: TWebUITypedTable;
   RowPos, ColumnPos: integer): double;
+// The most decimals of a number cell of the column in the rows RowPositions.
+function ColumnDecimals(const Table: TWebUITypedTable; ColumnPos: integer;
+  const RowPositions: TIntegerDynArray): integer;
+// The rows with a filled cell in a column that is not ignored.
+function RowsWithUsedCell(const Table: TWebUITypedTable): TIntegerDynArray;
+// Whether Count of the rows RowPositions differ in a column that is not ignored.
+function HasDifferentRows(const Table: TWebUITypedTable;
+  const RowPositions: TIntegerDynArray; Count: integer): boolean;
 // The position of the column Name, -1 for none.
 function FindColumn(const Table: TWebUITypedTable; const Name: string): integer;
 // The "columns" of a table; the caller owns the result.
 function TypedColumnsJSON(const Table: TWebUITypedTable): TJSONArray;
 
 // The encoding of a column with its name and type and, of a number, the mean and
-// the scale of the rows RowPositions; no values or flags.
+// the scale of the rows RowPositions; no values or flags. IsRobust: by the median
+// and the middle half of the numbers, so that a huge one does not hide the others.
 function LearnColumnScale(const Table: TWebUITypedTable; ColumnPos: integer;
-  const RowPositions: TIntegerDynArray): TWebUIColumnEncoding;
+  const RowPositions: TIntegerDynArray; IsRobust: boolean = false):
+  TWebUIColumnEncoding;
+// The last input of a column, for a missing cell.
+function MissingInput(const Encoding: TWebUIColumnEncoding): integer;
 // Value on the scale of a number column; an outlier is cut at 10 scales.
 function StandardisedNumber(Value: double;
   const Encoding: TWebUIColumnEncoding): TNeuralFloat;
@@ -159,11 +172,22 @@ function CheckTypedRows(Node: TJSONData; ColumnCount, MaxRowCount: integer;
 // The most inputs an encoder of Table without LeftOutColumn (-1: none) can have.
 function MaxInputCount(const Table: TWebUITypedTable;
   LeftOutColumn: integer): integer;
+// The checks of a tool that uses every column but the ignored ones; false with
+// the refusal. "columns" of a request, of which one must be used, into Table.
+function CheckUsedColumns(Node: TJSONData; var Table: TWebUITypedTable;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// Whether MinRowCount rows have a used cell; UsedRows: those rows.
+function CheckUsedRowCount(const Table: TWebUITypedTable; MinRowCount: integer;
+  out UsedRows: TIntegerDynArray; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+// Whether a row needs at most InputLimit inputs.
+function CheckInputCount(const Table: TWebUITypedTable; InputLimit: integer;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
 
 implementation
 
 uses
-  Classes, Math, StrUtils,
+  Classes, Math, StrUtils, Generics.Collections,
   neuralhftokenizer, uwebuihttp, uwebuicheckpoints,
   uwebuidatasets, uwebuijobs, uwebuioutputs, uwebuismallnetworks;
 
@@ -172,6 +196,10 @@ const
   csRowsInvalid = 'rows_invalid';
   // An outlier must not decide the training or a distance alone.
   csMaxStandardised = 10;
+  // The middle half of normally distributed numbers is so many standard
+  // deviations wide.
+  csNormalMiddleHalf = 1.349;
+  csLeastMiddleHalf = 1e-100;          // no number divided by it overflows
 
 function CountValues(const Cells: TStringArray; MaxValues: integer):
   TWebUIValueCounts;
@@ -229,6 +257,72 @@ begin
     raise Exception.CreateFmt('row %d has no number', [RowPos + 1]);
 end;
 
+function ColumnDecimals(const Table: TWebUITypedTable; ColumnPos: integer;
+  const RowPositions: TIntegerDynArray): integer;
+var
+  RowPos: integer;
+begin
+  Result := 0;
+  for RowPos in RowPositions do
+    if Table.Rows[RowPos][ColumnPos] <> '' then
+      Result := Max(Result, DecimalsOf(Table.Rows[RowPos][ColumnPos],
+        Table.DecimalMark));
+end;
+
+function RowsWithUsedCell(const Table: TWebUITypedTable): TIntegerDynArray;
+var
+  RowPos, ColumnPos, RowCount: integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(Table.Rows));
+  RowCount := 0;
+  for RowPos := 0 to High(Table.Rows) do
+    for ColumnPos := 0 to High(Table.Columns) do
+      if (Table.Columns[ColumnPos].ColumnType <> wtyIgnore) and
+        (Table.Rows[RowPos][ColumnPos] <> '') then
+      begin
+        Result[RowCount] := RowPos;
+        Inc(RowCount);
+        break;
+      end;
+  SetLength(Result, RowCount);
+end;
+
+function HasDifferentRows(const Table: TWebUITypedTable;
+  const RowPositions: TIntegerDynArray; Count: integer): boolean;
+var
+  Different: TIntegerDynArray;
+  RowPos, OtherRow: integer;
+  IsNew: boolean;
+
+  function IsEqualRow(): boolean;
+  var
+    ColumnPos: integer;
+  begin
+    for ColumnPos := 0 to High(Table.Columns) do
+      if (Table.Columns[ColumnPos].ColumnType <> wtyIgnore) and
+        (Table.Rows[RowPos][ColumnPos] <> Table.Rows[OtherRow][ColumnPos]) then
+        Exit(false);
+    Result := true;
+  end;
+
+begin
+  Different := nil;
+  for RowPos in RowPositions do
+  begin
+    IsNew := true;
+    for OtherRow in Different do
+      if IsEqualRow() then
+      begin
+        IsNew := false;
+        break;
+      end;
+    if IsNew then Insert(RowPos, Different, Length(Different));
+    if Length(Different) >= Count then Exit(true);
+  end;
+  Result := false;
+end;
+
 function FindColumn(const Table: TWebUITypedTable; const Name: string): integer;
 begin
   Result := High(Table.Columns);
@@ -278,14 +372,46 @@ begin
   Encoding.Scale := Sqrt(SquareSum / Max(1, FilledCount));
 end;
 
+// Replaces the mean and the scale by those of the middle half of the numbers;
+// a middle half of equal numbers keeps the learned ones.
+procedure LearnMiddleHalf(const Table: TWebUITypedTable; ColumnPos: integer;
+  const RowPositions: TIntegerDynArray; var Encoding: TWebUIColumnEncoding);
+var
+  Numbers: array of double;
+  RowPos, FilledCount: integer;
+  MiddleHalf: double;
+begin
+  Numbers := nil;
+  SetLength(Numbers, Length(RowPositions));
+  FilledCount := 0;
+  for RowPos in RowPositions do
+    if Table.Rows[RowPos][ColumnPos] <> '' then
+    begin
+      Numbers[FilledCount] := CellNumber(Table, RowPos, ColumnPos);
+      Inc(FilledCount);
+    end;
+  if FilledCount = 0 then exit;
+  SetLength(Numbers, FilledCount);
+  specialize TArrayHelper<double>.Sort(Numbers);
+  MiddleHalf := Numbers[FilledCount - 1 - FilledCount div 4] -
+    Numbers[FilledCount div 4];
+  if MiddleHalf < csLeastMiddleHalf then exit;
+  Encoding.Mean := (Numbers[(FilledCount - 1) div 2] +
+    Numbers[FilledCount div 2]) / 2;
+  Encoding.Scale := MiddleHalf / csNormalMiddleHalf;
+end;
+
 function LearnColumnScale(const Table: TWebUITypedTable; ColumnPos: integer;
-  const RowPositions: TIntegerDynArray): TWebUIColumnEncoding;
+  const RowPositions: TIntegerDynArray; IsRobust: boolean): TWebUIColumnEncoding;
 begin
   Result := Default(TWebUIColumnEncoding);
   Result.Name := Table.Columns[ColumnPos].Name;
   Result.ColumnType := Table.Columns[ColumnPos].ColumnType;
   if Result.ColumnType = wtyNumber then
+  begin
     LearnNumbers(Table, ColumnPos, RowPositions, Result);
+    if IsRobust then LearnMiddleHalf(Table, ColumnPos, RowPositions, Result);
+  end;
 end;
 
 function StandardisedNumber(Value: double; const Encoding: TWebUIColumnEncoding):
@@ -339,7 +465,6 @@ end;
 
 { TWebUIColumnEncoder }
 
-// The last input of a column.
 function MissingInput(const Encoding: TWebUIColumnEncoding): integer;
 begin
   Result := Encoding.FirstInput + 1;
@@ -361,7 +486,7 @@ end;
 
 constructor TWebUIColumnEncoder.CreateFromRows(const Table: TWebUITypedTable;
   const RowPositions: TIntegerDynArray; LeftOutColumn: integer;
-  MissingSetsInput: boolean);
+  MissingSetsInput, IsRobustScale: boolean);
 var
   ColumnPos, ValuePos, FilledCount, RowPos: integer;
   Encoding: TWebUIColumnEncoding;
@@ -372,7 +497,7 @@ begin
   begin
     if (ColumnPos = LeftOutColumn) or
       (Table.Columns[ColumnPos].ColumnType = wtyIgnore) then continue;
-    Encoding := LearnColumnScale(Table, ColumnPos, RowPositions);
+    Encoding := LearnColumnScale(Table, ColumnPos, RowPositions, IsRobustScale);
     FilledCount := 0;
     for RowPos in RowPositions do
       if Table.Rows[RowPos][ColumnPos] <> '' then Inc(FilledCount);
@@ -618,6 +743,47 @@ begin
       Inc(Result, Length(CountValues(ColumnCells(Table, ColumnPos,
         AllRows), csWebUIMaxCategoryInputs)) + 2);
   end;
+end;
+
+function CheckUsedColumns(Node: TJSONData; var Table: TWebUITypedTable;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  Column: TWebUITypedColumn;
+  Problem: string;
+  UsedColumnCount: integer;
+begin
+  Problem := TypedColumnsProblem(Node, 1, Table);
+  UsedColumnCount := 0;
+  for Column in Table.Columns do
+    if Column.ColumnType <> wtyIgnore then Inc(UsedColumnCount);
+  if (Problem = '') and (UsedColumnCount = 0) then
+    Problem := 'Every column is left out. Use at least one column as a number or' +
+      ' a category.';
+  Result := (Problem = '') or WebUIRefuse(400, 'columns_invalid', Problem,
+    Status, ErrorCode, ErrorText);
+end;
+
+function CheckUsedRowCount(const Table: TWebUITypedTable; MinRowCount: integer;
+  out UsedRows: TIntegerDynArray; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  UsedRows := RowsWithUsedCell(Table);
+  Result := (Length(UsedRows) >= MinRowCount) or WebUIRefuse(400, 'too_few_rows',
+    Format('Only %d rows have a filled cell in the columns that count; at least' +
+    ' %d are needed.', [Length(UsedRows), MinRowCount]), Status, ErrorCode,
+    ErrorText);
+end;
+
+function CheckInputCount(const Table: TWebUITypedTable; InputLimit: integer;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  InputCount: integer;
+begin
+  InputCount := MaxInputCount(Table, -1);
+  Result := (InputCount <= InputLimit) or WebUIRefuse(400, 'too_many_inputs',
+    Format('The categories have too many different values together: a row would' +
+    ' need %d inputs, and the limit is %d. Leave out a column with many values.',
+    [InputCount, InputLimit]), Status, ErrorCode, ErrorText);
 end;
 
 end.

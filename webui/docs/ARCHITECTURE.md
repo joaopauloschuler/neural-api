@@ -37,7 +37,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast, find_duplicates, match_tables, text_labels, group_rows, similar_photos, text_search, sound_check, sound_loudness) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast, find_duplicates, match_tables, text_labels, group_rows, unusual_rows, similar_photos, text_search, sound_check, sound_loudness) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves, `ChangePicture`'s record writes and rename, and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing, finishing or changing, first).
@@ -1133,6 +1133,18 @@ can take one row twice and draws from `Random`, which HTTP threads use too. An e
 from its centre. A try ends when no row changes its cluster, after at most 100 steps; the try with the least total
 distance stays. The names go through `ReadTableToChange` and `StoreChangedTable` of `server/uwebuisavedtables.pas`, as
 the corrected cells of Sort Texts and Make a Table from Texts do.
+
+**Find Unusual Rows (`server/uwebuiunusualrows.pas`)**: the [route](API.md#find-unusual-rows) submits a
+`TWebUIUnusualRowsJob`. `TWebUIUnusualRowScorer` splits the rows into 3 parts; a network (64 ReLU neurons, with the inputs
+of `TWebUIColumnEncoder` as its outputs) trains on two of them and scores the third. A network that trained on a row knows its wrong cell by
+heart and expects it. `TWebUIHiddenCellFit` hides one random column of a sample and often some others, by the input of a
+missing cell, and only the outputs of hidden cells give an error. For the score each cell is hidden once, so the network
+cannot copy it. The epochs get fewer with more rows (192,000 samples together, 10 to 500 epochs); there are no stopping
+samples, because a small table needs all its rows. The scale of a number is its middle half (`LearnColumnScale` with
+`IsRobust`): one huge number makes the standard deviation so large that the other rows look equal. A cell's distance is
+the unclipped difference in scales or, for a category, the probability of the likeliest value less that of the cell's own.
+Divided by the mean distance of the column it is comparable between columns, and the score is the root of the summed
+squares of `ln(1 + d²)`, so that a column with many far numbers does not hide the others.
 
 **Find Similar Photos (`server/uwebuisimilarphotos.pas`)**: the [route](API.md#find-similar-photos) submits a
 `TWebUISimilarPhotosJob`. `TWebUISimilarPhotoFinder` takes the photos in the order of `KeepOrderOf`, the best one to keep

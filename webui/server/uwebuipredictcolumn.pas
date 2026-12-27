@@ -246,8 +246,6 @@ end;
 
 procedure TWebUIColumnPredictor.LearnEncoding(const Table: TWebUIPredictTable;
   const TrainingRows: TIntegerDynArray; const ClassValues: TStringArray);
-var
-  RowPos: integer;
 begin
   FreeAndNil(FEncoder);
   FEncoder := TWebUIColumnEncoder.CreateFromRows(Table, TrainingRows,
@@ -256,11 +254,8 @@ begin
   FTarget.Values := ClassValues;
   if FTarget.ColumnType <> wtyNumber then exit;
   // As many decimals as the column has, but no more than 6 digits of its scale.
-  FTargetDecimals := 0;
-  for RowPos in TrainingRows do
-    FTargetDecimals := Max(FTargetDecimals, DecimalsOf(
-      Table.Rows[RowPos][Table.Target], Table.DecimalMark));
-  FTargetDecimals := LimitedDecimals(FTargetDecimals, FTarget.Scale);
+  FTargetDecimals := LimitedDecimals(ColumnDecimals(Table, Table.Target,
+    TrainingRows), FTarget.Scale);
 end;
 
 procedure TWebUIColumnPredictor.AddLayers(IsTrainable: boolean);
