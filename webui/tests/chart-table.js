@@ -246,9 +246,10 @@ const LONG_NAMES = ['Research, development and testing of new products', 'Sales 
     await el('save-png').click();
     await page.waitForFunction(() => document.getElementById('chart-table-save-error').textContent ===
       'The picture could not be made. Save the chart as SVG instead.');
+    await save('svg');
+    assert.strictEqual(await el('save-error').textContent(), '');
     await page.evaluate(() => { HTMLCanvasElement.prototype.toBlob = window.toBlobBefore; });
     await el('title').fill('');
-    assert.strictEqual(await el('save-error').textContent(), '');
     await el('value-2').selectOption({ label: 'Budget' });
     await el('title').fill('The costs and the budget of all departments of the company in the year 2025, with the ones that were only planned');
     await lookAtKinds('long-two');

@@ -247,6 +247,7 @@
   }
 
   function saveSvg() {
+    webui.setAlertText(byId('chart-table-save-error'), '');
     webui.taskScreen.saveBlob(new window.Blob([chart.savedPicture().svgText(1)], { type: 'image/svg+xml;charset=utf-8' }), savedName('.svg'));
     webui.announce('SVG file saved.');
   }
