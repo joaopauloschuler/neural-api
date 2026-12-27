@@ -45,7 +45,7 @@ uses
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthdsp, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthdsp, neuralsyntheffects, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuimovingphoto, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
@@ -17877,7 +17877,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       for Strength := Low(TNNetNoiseReductionStrength) to High(TNNetNoiseReductionStrength) do
       begin
         IsDone := RunSound(NoisyWav, ', "name": "talk.wav", "level_db": 6,' +
-          ' "strength": "' + csWebUISoundNoiseStrengthNames[Strength] + '"', 'done');
+          ' "strength": "' + csWebUISoundStrengthNames[Strength] + '"', 'done');
         Check(IsDone and (Length(Reduced) = 2) and (ReducedRate = csRate) and
           (Length(Reduced[0]) = csSamples) and
           (Abs(LevelDb(0, 3) + 40 + csStrengthFallDb[Strength]) < 1.5) and
@@ -17888,7 +17888,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           Info.Get('has_quiet_part', false), Format('sound noise: "%s" lowers the' +
           ' noise in the pauses of a stereo sound by %.0f dB (%s) and neither its' +
           ' tone nor its rate, channels and length: %s',
-          [csWebUISoundNoiseStrengthNames[Strength], csStrengthFallDb[Strength],
+          [csWebUISoundStrengthNames[Strength], csStrengthFallDb[Strength],
           IfThen(IsDone, FloatToStr(Info.Get('noise_after_db', 0.0)), 'none'), Texts]));
       end;
       Check(IsDone and (Output.Get('kind', '') = 'sound_noise') and
@@ -18018,6 +18018,221 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         not FileExists(Uploads.UploadsDir + UploadId + '.wav') and
         (Server.Store.RemoveStaleTempFiles() = 0), 'sound cut: Stop deletes the' +
         ' upload and leaves no part file');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // POST /api/sound-effect: refusals, the windows against one call, each effect, the limits and Stop.
+  procedure SoundEffectChecks(const ClientDir: string);
+  const
+    csPath = '/api/sound-effect';
+    csClickPos = 4800;
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Output, Info: TJSONObject;
+    Sound: TSynthChannels;
+    TempRoot, Texts, Phases, UploadId, Body, ClickWav: string;
+    JobId, SoundRate, EchoPos: integer;
+    Click: smallint;
+    StartTick: QWord;
+    IsDone: boolean;
+    Effect: TWebUISoundEffect;
+    LargestError: double;
+
+    function RefusedEffect(const Fields: string): string;
+    begin
+      Result := Server.Refusal(csPath, '{' + Fields + '}') + ', ';
+    end;
+
+    // The largest difference between the windowed effect and one call of the synth on the whole sound.
+    function WindowedError(AnEffect: TWebUISoundEffect): double;
+    const
+      csSeconds = 50;            // more than one window of every effect
+      csPaddedCount = 1 shl 22;  // for the filter, which works around its ends
+    var
+      Fft: TSynthFFT;
+      Windowed, Whole: TSynthChannels;
+      ChannelPos, SamplePos, ShiftCount: integer;
+    begin
+      RandSeed := 11;
+      SetLength(Windowed, 2, csSeconds * csSynthRate);
+      for ChannelPos := 0 to 1 do
+        for SamplePos := 0 to High(Windowed[0]) do
+          Windowed[ChannelPos][SamplePos] := Random() - 0.5;
+      SetLength(Whole, 2);
+      for ChannelPos := 0 to 1 do Whole[ChannelPos] := Copy(Windowed[ChannelPos]);
+      WebUIAddSoundEffect(Windowed, AnEffect, nrsStrong, nil);
+      Fft := Default(TSynthFFT);
+      ShiftCount := 0;
+      if AnEffect = wseTelephone then
+      begin
+        ShiftCount := csSynthRate;
+        for ChannelPos := 0 to 1 do
+        begin
+          SetLength(Whole[ChannelPos], csPaddedCount);
+          Move(Whole[ChannelPos][0], Whole[ChannelPos][ShiftCount],
+            Length(Windowed[0]) * SizeOf(double));
+          FillChar(Whole[ChannelPos][0], ShiftCount * SizeOf(double), 0);
+        end;
+        Whole := SynthToneFilter(Fft, Whole, 2500, 500);
+      end
+      else
+      begin
+        for ChannelPos := 0 to 1 do
+          SetLength(Whole[ChannelPos], Length(Windowed[0]));
+        if AnEffect = wseRoom then
+          SynthAddReverb(Fft, Whole, WebUISoundRoom(nrsStrong), false, 'webui room')
+        else
+          SynthAddEchoes(Whole, WebUISoundEcho(nrsStrong), csSynthRate, false);
+        for ChannelPos := 0 to 1 do
+          SynthLinearFadeOut(Whole[ChannelPos], csSynthRate div 20);
+      end;
+      Result := 0;
+      for ChannelPos := 0 to 1 do
+        for SamplePos := 0 to High(Windowed[0]) do
+          Result := Max(Result, Abs(Windowed[ChannelPos][SamplePos] -
+            Whole[ChannelPos][ShiftCount + SamplePos]));
+    end;
+
+    function AddEffect(const Wav, EffectName, Strength, State: string;
+      const Fields: string = ''): boolean;
+    begin
+      UploadId := Server.PostUpload(Wav, csWebUIAudioUploadsPath);
+      Result := Server.RunJob(csPath, '{"upload": "' + UploadId + '", "effect": "' +
+        EffectName + '", "strength": "' + Strength + '"' + Fields + '}', State,
+        JobId, Output, Phases) and (Uploads.WaitingCount() = 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav');
+      Texts := Phases;
+      Info := nil;
+      Sound := nil;
+      if not Result or (Output = nil) then exit;
+      Texts := Output.AsJSON;
+      Info := Output.Objects['info'];
+      Sound := SynthReadWav(Server.Store.KindDir('sound_effect') +
+        Output.Get('file', ''), SoundRate);
+      Result := (SoundRate = 48000) and (Info.Get('sample_rate', 0) = 48000) and
+        (Info.Get('channels', 0) = Length(Sound)) and
+        (Abs(Info.Get('duration_seconds', 0.0) - Length(Sound[0]) / 48000) < 0.001);
+    end;
+
+    // How far "telephone" at medium changes a tone of Hz, in dB, in the middle of the sound.
+    function TelephoneGainDb(Hz: double): double;
+    begin
+      Result := NaN;
+      if AddEffect(SampleWav(24000, 1, 24000 * 2, Hz, 10000), 'telephone', 'medium',
+        'done') and (Length(Sound) = 1) and (Length(Sound[0]) = 96000) then
+        Result := 20 * Log10(SynthRms(Copy(Sound[0], 24000, 48000)) /
+          (10000 / 32768 / Sqrt(2)));
+    end;
+
+  begin
+    for Effect := Low(TWebUISoundEffect) to High(TWebUISoundEffect) do
+    begin
+      LargestError := WindowedError(Effect);
+      Check(LargestError < 1e-6, Format('sound effect: "%s" in windows equals one' +
+        ' call on the whole sound (largest difference %.2g)',
+        [csWebUISoundEffectNames[Effect], LargestError]));
+    end;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-sound-effect-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/uploads');
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    try
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUISoundEffectFeature.Create(Server.Store, Uploads));
+      Server.Start('sound_effect');
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 8000), csWebUIAudioUploadsPath);
+      Body := '"upload": "' + UploadId + '"';
+      Texts := RefusedEffect(Body + ', "strength": "light"') +
+        RefusedEffect(Body + ', "effect": "Room", "strength": "light"') +
+        RefusedEffect(Body + ', "effect": 1, "strength": "light"') +
+        RefusedEffect(Body + ', "effect": "room"') +
+        RefusedEffect(Body + ', "effect": "room", "strength": "huge"') +
+        RefusedEffect(Body + ', "effect": "room", "strength": "light", "level_db": 41') +
+        RefusedEffect('"effect": "room", "strength": "light"') +
+        RefusedEffect('"effect": "room", "strength": "light", "upload": "gone"');
+      Check((Texts = '400 effect_invalid, 400 effect_invalid, 400 effect_invalid,' +
+        ' 400 strength_invalid, 400 strength_invalid, 400 level_db_out_of_range,' +
+        ' 400 source_missing, 404 upload_unknown, ') and
+        (Uploads.WaitingCount() = 1), 'sound effect: refuses a wrong effect or' +
+        ' strength, a level_db out of range and a missing or unknown upload, and' +
+        ' leaves the upload waiting: ' + Texts);
+      Uploads.Discard(UploadId);
+
+      // One sample of 10000 in a second of silence; level_db doubles it.
+      ClickWav := SampleWav(48000, 1, 48000, 440, 0);
+      UniqueString(ClickWav);
+      Click := 10000;
+      Move(Click, ClickWav[45 + 2 * csClickPos], 2);   // SampleWav's header is 44 bytes
+      IsDone := AddEffect(ClickWav, 'echo', 'medium', 'done',
+        ', "name": "talk.wav", "level_db": 6.0206');
+      if IsDone then
+        IsDone := (Length(Sound) = 1) and (Length(Sound[0]) = 48000 + 4 * 13440);
+      if IsDone then
+        for EchoPos := 0 to 4 do
+          IsDone := IsDone and (Abs(Sound[0][csClickPos + EchoPos * 13440] -
+            20000 / 32768 * Power(0.4, EchoPos)) < 1e-4);
+      Check(IsDone and (Output.Get('kind', '') = 'sound_effect') and
+        (Output.Find('checkpoint') = nil) and
+        (Output.Objects['settings'].Count = 4) and
+        (Output.Objects['settings'].Get('effect', '') = 'echo') and
+        (Output.Objects['settings'].Get('strength', '') = 'medium') and
+        (Abs(Output.Objects['settings'].Get('level_db', 0.0) - 6.0206) < 1e-9) and
+        (Output.Objects['settings'].Objects['source'].Get('name', '') = 'talk.wav') and
+        (Info.Get('source_seconds', 0.0) = 1) and
+        (Info.Get('turned_down_db', -1.0) = 0) and (Pos('talk.wav', Phases) > 0),
+        'sound effect: "echo" repeats a click 4 times, 0.28 s apart and each at 0.4' +
+        ' of the one before, and undoes level_db: ' + Texts + Phases);
+
+      Texts := Format('%.1f and %.1f dB', [TelephoneGainDb(100), TelephoneGainDb(1000)]);
+      Check(Texts = '-19.1 and -0.1 dB', 'sound effect: "telephone" lowers 100 Hz,' +
+        ' keeps 1000 Hz and changes neither length nor channels: ' + Texts);
+
+      IsDone := AddEffect(SampleWav(48000, 1, 48000, 440, 32767), 'room', 'strong', 'done');
+      Check(IsDone and (Length(Sound) = 2) and
+        (Length(Sound[0]) = 48000 + 120000 + 960) and
+        (SynthRms(Copy(Sound[0], 60000, 24000)) > 0.001) and
+        (Abs(Sound[0][60000] - Sound[1][60000]) + Abs(Sound[0][60050] -
+        Sound[1][60050]) > 0) and (Sound[0][High(Sound[0])] = 0) and
+        (Info.Get('turned_down_db', 0.0) > 0.9) and
+        (Info.Get('true_peak_dbtp', 0.0) = -1) and
+        (Abs(20 * Log10(SynthTruePeak(Sound)) + 1) < 0.01), 'sound effect: "room"' +
+        ' makes a mono sound stereo, sounds on after its end and is turned down to' +
+        ' a peak of -1 dBTP: ' + Texts);
+
+      IsDone := AddEffect(SampleWav(8000, 1, 8000 * 599), 'echo', 'strong', 'done');
+      Check(IsDone and (Length(Sound[0]) = 600 * 48000) and
+        (Sound[0][High(Sound[0])] = 0) and (Info.Get('source_seconds', 0.0) = 599),
+        'sound effect: the tail ends at 10 minutes, faded: ' + Texts);
+
+      Texts := 'not failed';
+      if AddEffect(SampleWav(48000, 1, 48000, 440, 0), 'room', 'light', 'failed') then
+        Texts := Server.JobObject.Get('error', '');
+      Check(Texts = 'This sound is silent, so an effect would change nothing.' +
+        ' Choose another file.', 'sound effect: silence fails with a sentence: ' + Texts);
+
+      Server.Handler.Options.TestStepDelayMs := 300;
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 8000 * 60), csWebUIAudioUploadsPath);
+      JobId := Server.Submit(csPath, '{"upload": "' + UploadId +
+        '", "effect": "echo", "strength": "light"}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+      until (Pos('Adding the effect', Body) > 0) or (GetTickCount64() - StartTick > 15000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Check(Server.WaitJob(JobId, 'cancelled', 10000) and
+        (Pos('Adding the effect', Body) > 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav') and
+        (Server.Store.RemoveStaleTempFiles() = 0), 'sound effect: Stop while the' +
+        ' effect is added deletes the upload and leaves no part file');
     finally
       Server.Free;
       Uploads.Free;
@@ -38893,6 +39108,7 @@ begin
     if (ClientDir <> '') and IsAsked('sound-mix') then SoundMixChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-noise') then SoundNoiseChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sound-cut') then SoundCutChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('sound-effect') then SoundEffectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('moving-photo') then MovingPhotoChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
