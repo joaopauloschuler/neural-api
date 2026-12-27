@@ -215,6 +215,8 @@ const PHOTOS = ['park.jpg', 'art2.jpg', 'art1.png'].map((name) => path.join(__di
     await waitText('asked', 'a painting');
 
     assert.deepStrictEqual(pageErrors, []);
+    // The page may still be asking for the model.
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
     console.log('OK');
   } finally {
     await browser.close();
