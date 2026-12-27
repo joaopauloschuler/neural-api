@@ -2248,6 +2248,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       header: right after the screen opens, the visible link is still "Home".
 - [ ] `--selftest=sound-mix` fails now and then: `SoundMixChecks` (`webui/server/uwebuiselftest.pas`) puts the text `"18"`
       in place of the first 18 of the request, which can be inside the random id of an upload.
+- [ ] Sound screens: a sound of 10 to 30 minutes with more than two channels gets "Cut this sound…", and Cut a Sound then
+      refuses it for its channels (`createSoundChoice`, `webui/client/js/sound-choice.js`).
+- [ ] Add Echo or Room Sound: tune the strengths of the effects by ear (`webui/server/uwebuisoundcheck.pas`).
 
 ### Features to add in `webui/`
 
@@ -2298,6 +2301,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Proposal: Search by Meaning orders its best 100 texts again with `cross-encoder/ms-marco-MiniLM-L6-v2` (`RerankPassages`).
       `CrossEncoderScore` pads short texts without a mask, which changes their score.
 - [ ] Proposal: "Resize and Convert Pictures" in the page, for up to 20 pictures (`readPicture`, `scaledCanvas`, `canvasToBlob`).
+- [ ] Proposal: "Hide Parts of a Picture": paint over a name or a number plate, in black or coarse pixels, without a model
+      (`createPictureMarking`, `mask-dialog.js`). The page must say whether the server keeps the uncovered picture.
+- [ ] Proposal: Classify saves the pictures of a run sorted into class folders, as a ZIP file (`zipBlob` in
+      `webui/client/js/xlsx-write.js` needs to accept bytes and to set the UTF-8 flag).
+- [ ] Proposal: "Sort Sounds from Examples": learn a few kinds of sounds from short recordings and name new ones
+      (`ComputeWhisperLogMel`, the network of `examples/SpeechCommands`, `TWebUIStoredPredictor`).
+- [ ] Proposal: "Invent Names" in the style of a list, with a small network trained on it (`OneHotEncodingReversed`,
+      `TNNetSamplerTopP`, `TWebUISmallNetworkFit`).
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
