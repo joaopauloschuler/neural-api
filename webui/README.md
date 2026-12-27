@@ -127,6 +127,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not
   change the sound. **Set the loudness…** writes the sound again as a WAV file at the loudness for streaming, podcasts
   or broadcast (−14, −16 or −23 LUFS), or as near as its highest peak allows; it can be saved as MP3 too.
+- **Put Music behind a Voice**: lays quiet music under a spoken recording, 12, 18 or 24 dB below it. Shorter music is
+  repeated, longer music is cut, and the result is saved as WAV or MP3. **Add music…** on Speak and **Put behind a voice…**
+  on Music open it with their clip. Each sound can be up to 10 minutes long; it needs no model.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting, or behind any main subject (a person, an animal or a thing) with
   BiRefNet lite, which is slower and needs about 6 GB of memory. With CLIPSeg you type what to cut
@@ -263,7 +266,7 @@ Ctrl+C ends it at once.
    pictures, videos, sounds, and CSV and Excel (.xlsx) tables. Enlarge
    video, Cut Out video and Hide faces in video send the video to the server when they open.
 3. If the task needs a model, press Download once. Synth Music, Synth Sound,
-   Check a Sound and Image Enlarge need no model download.
+   Check a Sound, Put Music behind a Voice and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the
    task's screen. Home links to the 6 newest under **Recent results**.
    **Results** lists those of all tools by day, with a search, a tool choice

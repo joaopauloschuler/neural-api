@@ -33,6 +33,7 @@
   var resultText = byId('speak-result-text');
   var timesButton = byId('speak-times');
   var timesError = byId('speak-times-error');
+  var addMusicError = byId('speak-add-music-error');
   var noteModelId = null;       // the model the last reuse chose or kept; its note is about no other
   var wantedVoice = null;       // of the remembered form or a clip, until a voice list on disk is checked
   var clipVoiceName = '';       // the name of wantedVoice while the note may still have to name it
@@ -552,6 +553,7 @@
     var hadFocus = byId('speak-result-clip').contains(focused);
     shownClipText = settings.text || '';
     webui.setAlertText(timesError, '');
+    webui.setAlertText(addMusicError, '');
     renderSubtitleControls(output);
     if (isTimesWanted && output.vtt_url) {
       showTimes(output);
@@ -678,6 +680,10 @@
     taskScreen.validate();
   });
   joinButton.addEventListener('click', makeOneFile);
+  byId('speak-add-music').addEventListener('click', function () {
+    var output = taskScreen.currentOutput();
+    webui.soundMixScreen.openClip('voice', output, fileName(output), player, addMusicError);
+  });
   player.addEventListener('ended', playNextOfSeries);
   player.addEventListener('timeupdate', markSpokenLine);
   player.addEventListener('seeked', markSpokenLine);

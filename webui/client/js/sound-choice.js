@@ -1,6 +1,6 @@
 /*
- * sound-choice.js -- the sound file of Check a Sound and Set the loudness: a file choice (file-choice.js) with a player
- * (sound-player.js). The file is decoded at its own rate and written as a 16-bit WAV when it is chosen (sound-file.js),
+ * sound-choice.js -- the sound file of Check a Sound and Set the loudness, and both of Put Music behind a Voice: a file
+ * choice (file-choice.js) with a player (sound-player.js). The file is decoded at its own rate and written as a 16-bit WAV when it is chosen (sound-file.js),
  * and sent with POST /api/uploads/audio.
  * See docs/CLIENT.md "Sound choice".
  */
@@ -12,7 +12,7 @@
   var soundFile = webui.soundFile;
   var lengthText = soundFile.lengthText;
 
-  // The limits of the server for the routes of both screens (uwebuiuploads.pas, uwebuisoundcheck.pas); no route reports them.
+  // The limits of the server for the routes of these screens (uwebuiuploads.pas, uwebuisoundcheck.pas); no route reports them.
   var SECONDS_MAX = 600;
   var RATE_MIN = 8000;
   var RATE_MAX = 48000;
@@ -93,8 +93,10 @@
 
   // config: see docs/CLIENT.md "Sound choice"; ids are those of the file choice and of the sound player.
   function createSoundChoice(config) {
-    var prefix = config.screen;
-    var submitButton = byId(prefix + '-submit');
+    var prefix = config.prefix || config.screen;
+    var screen = byId('screen-' + config.screen);
+    var submitButton = byId(config.screen + '-submit');
+    var waitingFile = null;       // came while the chosen sound was being sent
     var chooseButton = byId(prefix + '-choose');
     var chooseOtherButton = byId(prefix + '-choose-other');
 
@@ -116,7 +118,12 @@
 
     var choice = webui.createFileChoice({
       prefix: prefix,
-      screen: byId('screen-' + prefix),
+      screen: config.dropArea || screen,
+      isAccepting: function () {
+        return !screen.hidden && (!config.isAccepting || config.isAccepting());
+      },
+      isLocked: config.isLocked,
+      waitingButtons: config.waitingButtons,
       uploadPath: '/api/uploads/audio',
       words: {
         waitRead: 'Wait until the sound has been read.',
@@ -158,16 +165,31 @@
     });
 
     document.addEventListener('webui:route', function (event) {
-      if (event.detail.screenName !== prefix) {
+      if (event.detail.screenName !== config.screen) {
         player.rewind();
       }
     });
 
+    // A file the screen has already is not read again; one that comes during an upload waits for takeWaitingFile().
+    function takeFile(file) {
+      var chosen = choice.chosen();
+      waitingFile = choice.isUploading() ? file : null;
+      if (!waitingFile && (!chosen || chosen.file !== file)) {
+        choice.choose(file);
+      }
+    }
+
     return Object.assign({}, choice, {
+      takeFile: takeFile,
+      takeWaitingFile: function () {
+        if (waitingFile) {
+          takeFile(waitingFile);
+        }
+      },
       pausePlayer: player.pause,
       // The sentence that blocks the submit button, or ''.
       validate: function () {
-        return choice.chosen() ? choice.reason() : 'Choose a sound file first.';
+        return choice.chosen() ? choice.reason() : config.chooseFirstText || 'Choose a sound file first.';
       },
       // Uploads the sound: a promise of {upload, name, level_db}; the server undoes level_db before it measures.
       requestBody: function () {

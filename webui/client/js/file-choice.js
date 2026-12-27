@@ -197,6 +197,11 @@
       return !config.screen.hidden && (!config.isAccepting || config.isAccepting());
     }
 
+    // While true, no other file takes the place of the chosen one.
+    function isLocked() {
+      return isUploading || Boolean(config.isLocked && config.isLocked());
+    }
+
     // The refusal for the chosen file; '' when it can go or none is chosen.
     function reason() {
       if (!chosen) {
@@ -259,7 +264,7 @@
 
     // reservedSerial: from reserve(); the file is dropped when another choice came meanwhile.
     function choose(file, reservedSerial) {
-      if (!file || isUploading || isStale(reservedSerial)) {
+      if (!file || isLocked() || isStale(reservedSerial)) {
         return;
       }
       var serial = chooseSerial + 1;
@@ -300,7 +305,7 @@
     // Shows a file on its way as being read; returns the serial for choose, chooseOutput or fail, 0 while an upload
     // runs. turned: optional, kept on the item and on the one that choose() puts in its place (image-choice.js).
     function reserve(name, turned) {
-      if (isUploading) {
+      if (isLocked()) {
         return 0;
       }
       chooseSerial += 1;
@@ -325,7 +330,7 @@
 
     // An earlier result as the file: the server copies it, nothing is uploaded.
     function chooseOutput(kind, output, name, reservedSerial) {
-      if (isUploading || isStale(reservedSerial)) {
+      if (isLocked() || isStale(reservedSerial)) {
         return;
       }
       chooseSerial += 1;
@@ -341,7 +346,7 @@
     // Puts back an item chosen() gave earlier (null: none), as a new item, which it returns (null: none was put
     // back). A file is read again, since its details were freed. reservedSerial: from reserve().
     function restore(item, reservedSerial) {
-      if (item === chosen || isUploading || isStale(reservedSerial)) {
+      if (item === chosen || isLocked() || isStale(reservedSerial)) {
         return null;
       }
       if (!item) {
@@ -373,7 +378,7 @@
     }
 
     function clear() {
-      if (isUploading) {
+      if (isLocked()) {
         return;
       }
       chooseSerial += 1;
@@ -479,9 +484,7 @@
       chosen: function () {
         return chosen;
       },
-      isUploading: function () {
-        return isUploading;
-      }
+      isUploading: isLocked
     };
   }
 

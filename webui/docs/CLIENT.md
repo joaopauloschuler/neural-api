@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Search by Meaning, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos, Make an Animated GIF, Check a Sound, Set the loudness, Put Music behind a Voice, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -62,6 +62,7 @@ folder.
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
 - [Set the loudness](#set-the-loudness)
+- [Put Music behind a Voice](#put-music-behind-a-voice)
 - [Datasets](#datasets)
 - [Train and Classify](#classifiers)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
@@ -228,7 +229,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#table-totals/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#search-texts/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#unusual-rows/<id>`, `#table-totals/<id>`, `#similar-photos/<id>`, `#animated-gif/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>`, `#sound-loudness/<id>` and `#sound-mix/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -443,7 +444,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Make an Animated GIF, Check a Sound and Set the loudness screens. Element ids follow
+Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Make an Animated GIF, Check a Sound, Set the loudness and Put Music behind a Voice screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -2129,6 +2130,19 @@ Edit or Ask in Chat, and Home and Results show the tool's icon.
 is the chosen one already; while another sound is being sent, it takes the file after that. The saved form holds the target; the file is lost at a reload.
 The result player and the player of the chosen file pause each other, and leaving the screen pauses both.
 
+## Put Music behind a Voice
+
+`client/js/sound-mix.js` ([`DESIGN.md`](../DESIGN.md) "Put Music behind a Voice") is the screen `#sound-mix`, on the shared
+task screen (`task` null, output `kind` `sound_mix`, [`POST /api/sound-mix`](API.md#post-apisound-mix), `hasMp3`) with two
+[sound choices](#sound-choice-clientjssound-choicejs), `sound-mix-voice` and `sound-mix-music`.
+
+- `sendSounds` uploads the voice, then the music, because the server receives one sound at a time. Both choices are locked until
+  both are sent. When the music's upload fails, the voice's is deleted.
+- `webui.soundMixScreen.openClip(side, output, fileName, player, errorLine)` reads a clip of Speak (`side` `voice`) or Music
+  (`music`), pauses its player and opens the screen with it; the other sound stays. The clip is dropped when the user went to
+  another screen or asked for another clip meanwhile.
+- The saved form holds the level of the music; the files are lost at a reload.
+
 ## Datasets
 
 On `#datasets`, `client/js/datasets.js` combines the [catalogue](API.md#dataset-catalogue),
@@ -2437,7 +2451,7 @@ kept from the browser); the file choice's CSS classes for the drop area; `webui.
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
-the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe, Check a Sound and Set the loudness. The
+the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe, Check a Sound, Set the loudness and Put Music behind a Voice. The
 kind of file comes in through `config`.
 
 `webui.createFileChoice(config)` runs a drop area with the ids
@@ -2454,6 +2468,7 @@ file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
 | `isConverted(item)`, `fileToSend(item)` | Whether the upload starts with "Preparing…"; the `Blob` to upload or a promise of it (called inside the upload's promise chain, so a throw ends the upload state and shows in the error area) |
 | Optional: `discard(details)`, `forget(item)`, `takeOutput(item, output)`, `renderChosen(item)`, `sentProblemText(blob)` | Frees the details of a read that a newer choice replaced; frees an item that is replaced; fills an item made from an earlier result (`chooseOutput`); draws the kind's own parts (the preview); a refusal of the converted file before it is sent |
 | Optional: `pasteType`, `isAccepting()`, `waitingButtons` | The file types a paste takes (`/^image\//`; none: no paste); drops and pastes are taken only while it is true; more buttons that wait during the upload |
+| Optional: `isLocked()` | While true no other file is chosen, as during the upload; `isUploading()` is then true too |
 | Optional: `secondUpload(item)` | `{file, field, sending}` or null: a second file that `sourceBody()` uploads after the chosen one, its id in `field` of the body and `sending` as the status text (Image: the marking) |
 | Optional: `takeFiles(files)` | Called with every file of one choice, drop or paste (an array); true when the screen has taken or refused them all. Else, and without it, the first file is chosen. Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Describe Pictures, Classify and Transcribe set it; Image only ends the Undo of Reuse settings there |
 | Optional: `onSettled(item, refusal)` | Called when the read of a chosen file has ended, before the choice is announced; `refusal` is `reason()` ('' when the file fits). True when the screen has made another choice instead. Transcribe puts an unsaved recording back there |
@@ -2753,12 +2768,16 @@ sound is gone: frees the buffer).
 
 ## Sound choice (`client/js/sound-choice.js`)
 
-Loaded after `file-choice.js` and `sound-player.js`, before `sound-check.js` and `sound-loudness.js`.
+Loaded after `file-choice.js` and `sound-player.js`, before `sound-check.js`, `sound-loudness.js` and `sound-mix.js`.
 `webui.createSoundChoice({screen, onChange(), onPlayerRender(isPlaying)})` is a [file choice](#file-choice-clientjsfile-choicejs)
 (prefix `screen`, `uploadPath` `/api/uploads/audio`, no paste) with the [sound player](#sound-player-clientjssound-playerjs) of
 the chosen file; `onPlayerRender` is optional. It returns the functions of the file choice and `validate()` (the
 sentence that blocks the submit button, or `''`), `requestBody()` (uploads the sound: a promise of
-`{upload, name, level_db}`), `formFocus()` and `pausePlayer()`.
+`{upload, name, level_db}`), `formFocus()`, `pausePlayer()`, `takeFile(file)` (chooses it unless it is the chosen one; during an
+upload it waits) and `takeWaitingFile()` (for the screen to call when the upload has ended).
+
+Two choices on one screen each set `prefix` (their ids; the submit button keeps the screen's), `dropArea` (their box, in place of
+the whole screen), `waitingButtons` (the other one's Choose buttons), `isAccepting()`, `isLocked()` and `chooseFirstText`.
 
 `readSound` runs when the file is chosen. It refuses a file above 1 GB unread
 and one longer than 10 minutes by `headerFields`, before the decode. When the header

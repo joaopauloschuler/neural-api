@@ -28,6 +28,7 @@
   var promptBox = byId('music-prompt');
   var agentButton = byId('music-agent');
   var reuseNote = byId('music-reuse-note');
+  var behindVoiceError = byId('music-behind-voice-error');
   var lengthSlider = byId('music-length');
   // The model's default length until the user or the remembered form sets one.
   var lengthDefault = webui.defaultedSlider(lengthSlider, showLength, true);
@@ -175,7 +176,12 @@
     return values;
   }
 
+  function fileName(output) {
+    return webui.taskScreen.savedBase(output, 'music-' + output.id) + '.wav';
+  }
+
   function renderResult(output) {
+    webui.setAlertText(behindVoiceError, '');
     webui.setTextIfChanged(byId('music-result-text'), (output.settings && output.settings.prompt) || '');
     var parts = [(output.checkpoint || {}).name];
     var seconds = recordedNumber(output, 'seconds');
@@ -216,9 +222,7 @@
     deleteFailureTitle: 'The clip was not deleted.',
     stoppingText: 'Stopping…',
     keptNoun: 'music clips',
-    fileName: function (output) {
-      return webui.taskScreen.savedBase(output, 'music-' + output.id) + '.wav';
-    },
+    fileName: fileName,
     phaseRules: PHASE_RULES,
     // The server's words: each step ("6 of 10 seconds of music made"), a rebuild
     // ("Preparing the model for this request") and the end ("Finishing the clip").
@@ -253,6 +257,10 @@
       applyLabel: 'Use description',
       apply: taskScreen.applySettings
     });
+  });
+  byId('music-behind-voice').addEventListener('click', function () {
+    var output = taskScreen.currentOutput();
+    webui.soundMixScreen.openClip('music', output, fileName(output), byId('music-player'), behindVoiceError);
   });
   byId('screen-music').addEventListener('webui:checkpoint', function (event) {
     applyLimits(event.detail.entry);

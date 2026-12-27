@@ -17,7 +17,6 @@
   var targetRadios = Array.from(document.querySelectorAll('input[name="sound-loudness-target"]'));
   var resultPlayer = byId('sound-loudness-result-player');
   var taskScreen = null;
-  var waitingFile = null;         // opened while another sound is being sent
 
   var choice = webui.createSoundChoice({
     screen: SCREEN_NAME,
@@ -40,19 +39,10 @@
     }
   });
 
-  // A file the screen has already is not read again; one that comes during an upload waits for its end.
-  function takeFile(file) {
-    var chosen = choice.chosen();
-    waitingFile = choice.isUploading() ? file : null;
-    if (!waitingFile && (!chosen || chosen.file !== file)) {
-      choice.choose(file);
-    }
-  }
-
   // Opens the screen with the file chosen on Check a Sound.
   function openFile(file) {
     webui.openScreen(SCREEN_NAME, function () {
-      takeFile(file);
+      choice.takeFile(file);
     });
   }
 
@@ -137,11 +127,7 @@
     requestBody: function (values) {
       return choice.requestBody().then(function (body) {
         return Object.assign(body, { target_lufs: Number(values.target) });
-      }).finally(function () {
-        if (waitingFile) {
-          takeFile(waitingFile);
-        }
-      });
+      }).finally(choice.takeWaitingFile);
     },
     formFocus: choice.formFocus,
     hasMp3: true,
