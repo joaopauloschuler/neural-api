@@ -2190,6 +2190,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       check them first.
 - [ ] Video choice (`dropUpload`, `webui/client/js/video-choice.js`): another video chosen while the start request waits for
       its answer deletes the upload that this request names. Read in the code.
+- [ ] Synth Studio: Undo of an added track deletes the steps typed for it that were not saved, without a question
+      (`dropGoneSteps`, `webui/client/studio/inspector.js`); chords typed after a section rename go the same way
+      (`dropGoneChords`, `webui/client/studio/strip.js`; read in the code). Keep such text until the project closes.
+- [ ] Correct text (`webui/client/js/transcript-edit.js`): after "Keep editing", a save that ends before the question has
+      faded out leaves the dialog open, although the text is saved.
+- [ ] `POST /api/translate/<id>/text` (`uwebuitranslate.pas`) accepts invalid UTF-8 in a typed text.
+- [ ] Animated GIF: black-and-white photos show faint green and purple specks, because the fixed palette of
+      `TNNetAnimatedGIFWriter` (`neural/neuralgif.pas`) has few grays.
 - [ ] Find Objects: on a large picture with small objects, the drawn labels
       cover the neighbouring objects.
 
@@ -2223,6 +2231,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Features to add in `webui/`
 
+- [ ] Results: "Use in…" for several selected pictures: opens Enlarge, Cut Out, Describe Pictures and others with the list filled.
+- [ ] Speak, Music and Synth Sound: "Use in…" to Check a Sound, Set the loudness and Transcribe. Translate: Speak and Ask in Chat.
+- [ ] Transcribe: silence or beep chosen words of a recording, with `WhisperWordTimestamps`.
+- [ ] Ask a Document: exact quotes from a long text, with `AnswerSpan` (`neural/neuralpretrained.pas`), which must first set
+      `Result` on its early exits.
+- [ ] Animated GIF from a part of a video, with `TWebUIVideoFrameLoop` (`uwebuivideo.pas`).
 - [ ] Proposal: Predict a Column shows which columns mattered: shuffle one column at a time over the held-out rows and
       score again (`TWebUIColumnTrainingJob.Measure`, `webui/server/uwebuipredictcolumn.pas`).
 - [ ] Proposal: "Restore Faces" with GFPGAN 1.4. `examples/FaceRestoration` exceeds 3 GB while it loads the real
