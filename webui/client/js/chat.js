@@ -1967,11 +1967,15 @@
     return paragraphs.filter(Boolean).join('\n\n') + '\n';
   }
 
-  // The title as a file name that Windows, macOS and Linux accept.
-  function conversationFileName(conversation) {
+  // The title as a file name, without extension, that Windows, macOS and Linux accept.
+  function conversationBaseName(conversation) {
     var name = conversationTitle(conversation).replace(FILE_NAME_FORBIDDEN, ' ').replace(/\s+/g, ' ').replace(/^[. ]+/, '');
     name = Array.from(name).slice(0, FILE_NAME_MAX_CODE_POINTS).join('').replace(/[. ]+$/, '');
-    return (!name || RESERVED_FILE_NAME.test(name) ? DEFAULT_FILE_NAME : name) + '.md';
+    return (!name || RESERVED_FILE_NAME.test(name) ? DEFAULT_FILE_NAME : name);
+  }
+
+  function conversationFileName(conversation) {
+    return conversationBaseName(conversation) + '.md';
   }
 
   function saveTextFile(text, mimeType, fileName) {
@@ -2403,11 +2407,92 @@
     }).join('\n').trim();
   }
 
-  // An answer without its reasoning and without Markdown marks, for Speak.
-  function plainAnswerText(message) {
+  // The answer without its reasoning, not drawn: formulas are still their LaTeX.
+  function answerContent(message) {
     var template = document.createElement('template');
     template.innerHTML = safeHtml(answerAsMarkdown(message), isWithoutMath(message));
-    return plainText(template.content);
+    return template.content;
+  }
+
+  // An answer without its reasoning and without Markdown marks, for Speak.
+  function plainAnswerText(message) {
+    return plainText(answerContent(message));
+  }
+
+  // ---------------------------------------------------------------- the tables of an answer
+
+  // The rows of a table of the answer, the heading first, as cells to save (webui.csvFile.textCell).
+  function answerTableRows(message, tablePos) {
+    var table = answerContent(message).querySelectorAll('table')[tablePos];
+    // Without the mark, 10<sup>3</sup> would be saved as the number 103.
+    table.querySelectorAll('sup').forEach(function (power) { power.prepend('^'); });
+    var rows = Array.from(table.rows, function (row) {
+      return Array.from(row.cells, plainText);
+    });
+    var bodyRows = rows.slice(1);
+    var fileCell = webui.csvTable.fileCellMaker(bodyRows);
+    return [rows[0].map(webui.csvFile.textCell)].concat(bodyRows.map(function (cells) { return cells.map(fileCell); }));
+  }
+
+  // The name of a saved table, without extension; tableActions are its buttons.
+  function answerTableName(tableActions) {
+    var tableCount = tableActions.closest('.markdown-body').querySelectorAll('.chat-table-actions').length;
+    return conversationBaseName(openConversation()) +
+      (tableCount > 1 ? ' table ' + (Number(tableActions.getAttribute('data-table-pos')) + 1) : '');
+  }
+
+  // Puts the buttons after each table; inside it, which scrolls sideways, the menu would be cut off.
+  function addTableActions(answerField, message) {
+    answerField.querySelectorAll('table').forEach(function (table, tablePos, tables) {
+      var tableActions = webui.cloneTemplate('tpl-chat-table-actions');
+      var errorLine = webui.field(tableActions, 'table-error');
+      tableActions.setAttribute('data-table-pos', tablePos);
+      tableActions.setAttribute('aria-label', tables.length > 1 ? 'Table ' + (tablePos + 1) + ' of ' + tables.length : 'Table');
+      errorLine.before(webui.fileChoice.createUseInMenu('tpl-use-table-in', 'chat-' + message.id + '-table-' + tablePos, function (targetPrefix) {
+        webui.setAlertText(errorLine, '');
+        var name = answerTableName(tableActions);
+        return webui.fileChoice.openTableIn(targetPrefix, answerTableRows(message, tablePos), name, name + '.tsv');
+      }, function (toggle, text) {
+        webui.setAlertText(errorLine, text);
+      }));
+      // Bootstrap would keep a menu that was opened, and with it the whole message list, after the list is drawn again.
+      tableActions.addEventListener('hidden.bs.dropdown', function (event) {
+        window.bootstrap.Dropdown.getInstance(event.target).dispose();
+      });
+      table.after(tableActions);
+    });
+  }
+
+  function saveAnswerTable(message, button, isExcel) {
+    if (button.getAttribute('aria-disabled') === 'true') {
+      return;
+    }
+    var tableActions = button.closest('.chat-table-actions');
+    var errorLine = webui.field(tableActions, 'table-error');
+    var rows = answerTableRows(message, Number(tableActions.getAttribute('data-table-pos')));
+    var name = answerTableName(tableActions);
+    webui.setAlertText(errorLine, '');
+    if (!isExcel) {
+      webui.csvFile.save(webui.csvFile.linesOf(rows), name + '.csv');
+      return;
+    }
+
+    // The button looks and reads as disabled, but keeps the focus.
+    function setSaving(isSaving) {
+      button.classList.toggle('disabled', isSaving);
+      button.setAttribute('aria-disabled', String(isSaving));
+    }
+
+    setSaving(true);
+    webui.xlsxWrite.save(rows, name + '.xlsx').catch(function (error) {
+      if (errorLine.isConnected) {
+        webui.setAlertText(errorLine, error.message);
+      } else {
+        webui.announce(error.message);
+      }
+    }).then(function () {
+      setSaving(false);
+    });
   }
 
   function renderMarkdown(container, markdownText, withoutMath) {
@@ -2532,11 +2617,17 @@
     var reasoningBlock = webui.field(element, 'reasoning-block');
     reasoningBlock.hidden = !parts.reasoning;
     webui.setTextIfChanged(webui.field(element, 'reasoning'), parts.reasoning);
+    var answerField = webui.field(element, 'text');
     if (element.renderedAnswer !== parts.answer) {
       element.renderedAnswer = parts.answer;
-      var answerField = webui.field(element, 'text');
+      element.hasTableActions = false;
       renderMarkdown(answerField, answerAsMarkdown(message), isWithoutMath(message));
       element.querySelector('[data-action="speak"]').hidden = !answerField.textContent.trim();
+    }
+    // The last redraw of a reply can have the same text and only a new state.
+    if (!element.hasTableActions && (message.state === 'done' || message.state === 'stopped')) {
+      element.hasTableActions = true;
+      addTableActions(answerField, message);
     }
     element.setAttribute('data-state', message.state);
     var waitText = activeRequest && activeRequest.message === message && message.state === 'streaming'
@@ -5478,6 +5569,8 @@
       webui.copyText(button, answerText(message));
     } else if (action === 'speak') {
       webui.speakScreen.takeText(plainAnswerText(message));
+    } else if (action === 'save-table-excel' || action === 'save-table-csv') {
+      saveAnswerTable(message, button, action === 'save-table-excel');
     } else if (action === 'branch' && !activeRequest) {
       branchConversation(conversation, message);
     } else if (action === 'edit' && !activeRequest) {

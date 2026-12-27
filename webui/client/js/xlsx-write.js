@@ -1,6 +1,6 @@
 /*
- * xlsx-write.js -- a table as an Excel file (webui.xlsxWrite), made in the page without a library. kept-table.js uses it for
- * "Save as Excel". See docs/CLIENT.md "Excel files written".
+ * xlsx-write.js -- a table as an Excel file (webui.xlsxWrite), made in the page without a library. kept-table.js and chat.js use it
+ * for "Save as Excel". See docs/CLIENT.md "Excel files written".
  */
 (function () {
   'use strict';

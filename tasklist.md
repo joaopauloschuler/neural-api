@@ -1957,6 +1957,13 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Synth Music: refused text typed in a section that was renamed later moves to another new section with the old name,
+      when the renamed one is removed (`followSection` in `webui/client/studio/timeline.js` matches by name; read in the code).
+- [ ] `--selftest=group-rows` fails on a slower computer: "20,000 rows of 20 columns" does not end within the 30 s of
+      `CheckTime`, and the five checks after it fail because that job still runs. Stop the job when the time is over.
+- [ ] Translate: `mm` and `mw` always count as abbreviations, so "5 mm. Next" stays one sentence
+      (`csAbbreviations` in `webui/server/uwebuitranslate.pas`).
+- [ ] Chat: Speak reads `10<sup>3</sup>` in an answer as "103" (`plainAnswerText` in `webui/client/js/chat.js`).
 - [ ] Sort Texts: user check of the sorting quality with a real chat model, by
       default and with "More careful" (the test fixture has random weights).
 - [ ] Sort Texts: a model whose chat template the program does not recognise gets the ChatML prompt, as in Chat, even
@@ -2235,6 +2242,7 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 ### Features to add in `webui/`
 
 - [ ] Results: "Use in…" for several selected pictures: opens Enlarge, Cut Out, Describe Pictures and others with the list filled.
+      `takeShown` in `webui/client/js/file-choice.js` passes on only the first file.
 - [ ] Speak, Music and Synth Sound: "Use in…" to Check a Sound, Set the loudness and Transcribe. Translate: Speak and Ask in Chat.
 - [ ] Transcribe: silence or beep chosen words of a recording, with `WhisperWordTimestamps`.
 - [ ] Ask a Document: exact quotes from a long text, with `AnswerSpan` (`neural/neuralpretrained.pas`), which must first set
@@ -2263,9 +2271,13 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`webui/client/js/search-texts.js`).
 - [ ] Proposal: counts per category, word search and sortable headings on the tables of Sort Texts and Make a Table.
       `drawRow` in both screens finds a row by its position, so sorting needs the stored row number.
-- [ ] Proposal: "Use in…" for several selected pictures in Results (`wireSelection`, `takeFiles`).
 - [ ] Proposal: "Pronunciation" in Speak: show the words whose sound is guessed and let the user respell them
       (`TNeuralEnglishG2P`, `SpeakPhonemesToWav`).
+- [ ] Proposal: Search by Meaning in 50 languages with `paraphrase-multilingual-MiniLM-L12-v2` (Apache 2.0, BERT). Its
+      `tokenizer.json` does not load (`Precompiled`, `WhitespaceSplit`): read `sentencepiece.bpe.model` with
+      `LoadSentencePieceModel`, as `TNeuralMarianTokenizer` does.
+- [ ] Proposal: "Clean Up a Photo" removes camera noise with NAFNet (`BuildNAFNetFromSafeTensorsEx`,
+      `PaddedTiledNetCompute`). First run the real `NAFNet-SIDD-width32.pth`. Owner decision: its mirrors state no licence.
 - [ ] Proposal: Synth Music downloads its separate tracks as a ZIP file (`SynthMixTrackStems`).
 - [ ] Proposal: "Summarize" a long text or transcript in parts with the chat model (`TWebUIChatEngineJob`).
 - [ ] Owner decision: whether the 20,000 characters of Translate should rise for the subtitles of whole films.

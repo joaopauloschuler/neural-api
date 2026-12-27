@@ -7128,6 +7128,14 @@ end.</code></pre>
   </article>
 </template>
 
+<template id="tpl-chat-table-actions">
+  <div class="chat-table-actions" role="group" data-table-pos="" data-show-when="done stopped">
+    <button type="button" class="btn btn-outline-secondary" data-action="save-table-excel"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as Excel</button>
+    <button type="button" class="btn btn-outline-secondary" data-action="save-table-csv"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+    <div class="form-error" role="alert" data-field="table-error"></div>
+  </div>
+</template>
+
 <template id="tpl-coder-task">
   <article class="chat-message chat-message-user" data-state="done">
     <h3 class="visually-hidden">You</h3>

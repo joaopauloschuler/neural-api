@@ -68,7 +68,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Save as Excel, Use in…, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/xlsx-file.js` | Excel files read in the page, for the eleven screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
-| `client/js/xlsx-write.js` | The Excel file of "Save as Excel" on these screens and Find Similar Photos; see `docs/CLIENT.md` "Excel files written" |
+| `client/js/xlsx-write.js` | The Excel file of "Save as Excel" on these screens, Find Similar Photos and the tables in Chat; see `docs/CLIENT.md` "Excel files written" |
 | `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Unusual Rows, Totals of a Table, Find Similar Photos and Search by Meaning, and read in the page, for all of these but Describe Pictures, Classify and Find Similar Photos; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
@@ -126,6 +126,7 @@ The item id goes in the attribute named in the table.
 | `tpl-conversation-row` | A group's `ul` in `#chat-conversation-list` | `data-conversation-id` |
 | `tpl-chat-message-user`, `tpl-chat-message-assistant` | `#chat-messages` | `data-message-id` |
 | `tpl-chat-attachment` | `#chat-attachments` (a card to send), a user message's `data-field="attachments"` | `data-attachment-pos` in a message |
+| `tpl-chat-table-actions` | after each `<table>` of a `done` or `stopped` answer in `#chat-messages` | `data-table-pos` (from 0) |
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
 | `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list`, `#sound-loudness-list`, `#sound-mix-list` | `data-clip-id`, `data-output-id` |
 | `tpl-clip-comparison` | Start of `#music-result-clip` and `#synth-sound-result-clip` | none |
@@ -926,6 +927,7 @@ reply cut by a reload; shows "Stopped" and Regenerate), `failed`.
 | `data-field="reasoning"` | Reasoning text, plain |
 | `data-field="wait"` | "Waiting for Image · cat to finish" while the reply's job waits behind another task; else `hidden` |
 | `data-field="text"` (`.markdown-body`) | Rendered Markdown, LaTeX formulas as mathematics (`.chat-math`; a wide one scrolls inside itself). A formula that cannot be drawn, or is over 5,000 characters, shows its LaTeX with the delimiters, without an error sentence. CSS draws the blinking cursor while `streaming` |
+| `.chat-table-actions` | Under each table while `done` or `stopped`: "Save as Excel" (`data-action="save-table-excel"`), "Save CSV" (`save-table-csv`) and "Use in…" with the eleven table screens. The file is named after the conversation, with " table 2" when the answer has several tables; formulas are saved as their LaTeX. The buttons are a group named "Table" or "Table 2 of 3". A refusal or error shows below the buttons (`data-field="table-error"`, an alert) |
 | `data-field="error"` | Failure sentence, visible while `failed`; the partial text stays. Not a live region: the page announces a new failure once through `#job-announcer` |
 | `data-field="stats"` | "12 tokens · 8.3 tokens per second" ("1 token"; without the rate when it is unknown; empty when no token came), visible while `done` or `stopped` |
 | `data-action="copy"` | Copies the Markdown source |

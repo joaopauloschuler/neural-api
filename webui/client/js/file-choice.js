@@ -175,6 +175,20 @@
     return dropdown;
   }
 
+  // Opens the table screen targetPrefix with rows, the heading first, of cells of webui.csvFile, as the file fileName that
+  // the screen calls shownName; returns why not, or ''.
+  function openTableIn(targetPrefix, rows, shownName, fileName) {
+    var target = webui.fileTargets[targetPrefix];
+    var refusal = rows.length < 2 ? 'This table has no rows to use.' : target.busyText();
+    if (!refusal) {
+      var file = new File([webui.csvFile.tsvOf(rows)], fileName, { type: 'text/tab-separated-values' });
+      // The screens take the text after the last dot off the name of a file they save.
+      file.shownName = shownName.indexOf('.') < 0 ? shownName : shownName + '.tsv';
+      webui.openScreen(targetPrefix, function () { target.choose(file); });
+    }
+    return refusal;
+  }
+
   // config: see docs/CLIENT.md "File choice"; ids are <prefix>-drop, -file, -choose,
   // -choose-other, -choose-reason, -choice-name, -choice-size, -send-status.
   function createFileChoice(config) {
@@ -491,8 +505,8 @@
   webui.createFileChoice = createFileChoice;
   webui.fileChoice = { displayName: displayName, fetchFile: fetchFile, isFileDrag: isFileDrag, wireFileDrop: wireFileDrop,
     wireFilePaste: wireFilePaste, wireTablePaste: wireTablePaste, createUseInMenu: createUseInMenu,
-    uploadBlob: uploadBlob };
-  // The screens that take a file chosen on Home (home-file.js) or a table of another screen (kept-table.js), by address without "#":
+    openTableIn: openTableIn, uploadBlob: uploadBlob };
+  // The screens that take a file chosen on Home (home-file.js) or a table of another screen (openTableIn), by address without "#":
   // {busyText() (why not now, or ''), choose(file) (once the screen shows), isOffered() (optional)}.
   webui.fileTargets = {};
 
