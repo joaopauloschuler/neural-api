@@ -395,7 +395,7 @@ answers, can make the server do:
   limits of 2 × its planned pictures + 2,000 requests and planned pictures
   × 1 MiB + 256 MiB. Before each request the reader reserves one request and
   space for the reply under a lock, then releases unused bytes when it
-  finishes. Each reader retries at most 4 times per request and limits each
+  finishes. Each reader retries at most 12 times per request and limits each
   pause to 60 s. All readers observe the latest retry deadline.
 - **Counts from the remote JSON.** The server treats whole numbers from 0
   to 1,000,000,000 as counts and other values as unknown. A small plan can

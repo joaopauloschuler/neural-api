@@ -688,7 +688,9 @@ begin
   Result := 0;
   if Dataset = 'hubdata/sorted' then Result := 150
   else if Split = 'test' then Result := 1
-  else if Dataset = 'hubdata/slow' then Result := 10
+  else if (Split = 'train') and IsStringInList(Dataset, ['hubdata/slow',
+    'hubdata/broken', 'hubdata/outage', 'hubdata/outage-alone',
+    'hubdata/outage-broken', 'hubdata/down', 'hubdata/gone']) then Result := 10
   else if (Dataset = 'hubdata/replacements') and (Category = 0) then Result := 4
   else if Split = 'train' then Result := 3 - Category;
 end;
@@ -826,6 +828,17 @@ begin
       ((Pos('/train/c0-2/', Route) > 0) or
       ((Pos('/train/c1-1/', Route) > 0) and (Query.Values['Signature'] = 'x'))) then
       Code := 403
+    else if Pos('/hubdata/unreadable/', Route) > 0 then Result := 'invalid picture'
+    else if (Pos('/hubdata/broken/', Route) > 0) and
+      (Pos('/train/c0-0/', Route) > 0) then Code := 404
+    else if (Pos('/hubdata/broken/', Route) > 0) and (Pos('/train/c1-1/', Route) > 0) then
+      Code := 410
+    else if (Pos('/hubdata/broken/', Route) > 0) and (Pos('/c0-2/', Route) > 0) then
+      Result := StringOfChar('x', 4 * 1024 * 1024 + 1)
+    else if ((Pos('/hubdata/broken/', Route) > 0) and (Pos('/c1-3/', Route) > 0)) or
+      ((Pos('/hubdata/outage-broken/', Route) > 0) and (Pos('/c0-2/', Route) > 0)) or
+      (Pos('/hubdata/down/', Route) > 0) then Code := 500
+    else if Pos('/hubdata/gone/', Route) > 0 then Code := 404
     else if (Pos('/hubdata/wide/', Route) > 0) and (Pos('/train/', Route) > 0) then
       Result := SampleJpeg(1301, 11, Ord(Pos('/c1-', Route) > 0))
     // The two red pictures differ in shape so the test can check their order.
@@ -1096,6 +1109,7 @@ procedure TFakeHubThread.ServerRequest(Sender: TObject;
 var
   Body, Path, Revision, ErrorCode, Location: string;
   Code, BatchSize, AnswerPos: integer;
+  IsPatientTest: boolean;
 begin
   Path := ARequest.URI;
   if Pos('?', Path) > 0 then Path := Copy(Path, 1, Pos('?', Path) - 1);
@@ -1154,6 +1168,20 @@ begin
       Body := StringReplace(Body, 'Signature=x', 'Signature=fresh', [rfReplaceAll]);
     if (Pos('/hubdata/colours/', Path) > 0) and (Pos('/train/c0-0/', Path) > 0)
       and (SlowGate.WaitFor(5000) <> wrSignaled) then Code := 408;
+    // Rows 1 to 5 fail the 5 requests of the first try and 4 more; a page and a
+    // picture of hubdata/patient fail 8.
+    if (Pos('/hubdata/outage', Path) > 0) and (Pos('/train/', Path) > 0) and
+      ((Pos('/c1-1/', Path) > 0) or (Pos('/c0-2/', Path) > 0) or
+      (Pos('/c1-3/', Path) > 0) or (Pos('/c0-4/', Path) > 0) or
+      (Pos('/c1-5/', Path) > 0)) and (ServedCount(ARequest.URI) <= 9) then Code := 500;
+    IsPatientTest := (ServedCount(ARequest.URI) <= 8) and
+      ((Pos('/hubdata/patient/', Path) > 0) and (Pos('/train/c0-0/', Path) > 0) or
+      (Path = csFakeViewerPrefix + 'rows') and
+      (ARequest.QueryFields.Values['dataset'] = 'hubdata/patient') and
+      (ARequest.QueryFields.Values['split'] = 'train') and
+      (ARequest.QueryFields.Values['length'] = '100'));
+    if IsPatientTest then
+      if Path = csFakeViewerPrefix + 'rows' then Code := 500 else Code := 429;
     BatchSize := 0;
     if Pos('/hubdata/busy/', Path) > 0 then BatchSize := 4
     else if Pos('/hubdata/wide/', Path) > 0 then BatchSize := 5;
@@ -1170,6 +1198,8 @@ begin
       end;
       InterlockedDecrement(FWaitingPictures);
     end
+    else if (Code >= 500) or IsPatientTest then
+      AResponse.SetCustomHeader('Retry-After', '0')
     else if Code = 429 then AResponse.SetCustomHeader('Retry-After', '30');
     AResponse.Code := Code;
     if Revision <> '' then AResponse.SetCustomHeader('x-revision', Revision);
@@ -29874,6 +29904,37 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Result := Server.JobObject.Objects['result'].Objects['dataset'].Get('id', '');
     end;
 
+    // The GETs of the picture Name ("c0-0") of hubdata/<Dataset>'s train split.
+    function ServedPictures(const DatasetName, Name: string): integer;
+    begin
+      Result := FakeHub.ServedCount(csFakeViewerPrefix + 'cached-assets/hubdata/' +
+        DatasetName + '/--/' + csFakeRevision + '/--/default/train/' + Name +
+        '/image/image.jpg?Expires=1&Signature=x');
+    end;
+
+    // Downloads 4 training pictures per class of hubdata/<DatasetName>, then
+    // checks "<state> <saved> <skipped> <retries>".
+    procedure CheckFailingPictures(const DatasetName, ExpectedCounts, What: string);
+    var
+      Counts, DatasetId: string;
+      StoredBefore: integer;
+    begin
+      StoredBefore := Store.Count();
+      Counts := DownloadState('{"dataset":"hubdata/' + DatasetName +
+        '","training_per_category":4}');
+      DatasetId := JobDatasetId();
+      if DatasetId <> '' then
+        Counts := Format('%s %d %d %d', [Counts,
+          Server.JobObject.FindPath('result.pictures_saved').AsInteger,
+          Server.JobObject.FindPath('result.pictures_skipped').AsInteger,
+          Server.JobObject.FindPath('result.retries').AsInteger]);
+      Check((Counts = ExpectedCounts) and ((Pos('failed', Counts) <> 1) or
+        ((Store.Count() = StoredBefore) and
+        not DirectoryExists(Store.DatasetsDir + DatasetId))),
+        'hub datasets: ' + What + ': ' + Counts + ' ' + JSONText(Server.JobObject));
+      if Pos('done', Counts) = 1 then Store.Delete(DatasetId);
+    end;
+
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-hub-datasets-%d', [GetProcessID()]);
@@ -30109,7 +30170,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 6) and
         (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 7) and
         (Server.JobObject.FindPath('result.pictures_skipped').AsInteger = 1) and
-        (Pos('skipped 1 row without', Server.JobObject.FindPath('result.summary').AsString) > 0) and
+        (Pos('skipped 1 picture that was missing,', Server.JobObject.FindPath('result.summary').AsString) > 0) and
         (Server.JobObject.FindPath('result.filter_pages').AsInteger = 0),
         'hub datasets: the job ignores a duplicate with a different signature' +
         ' in the first batch and revisits the last red row when the decoder' +
@@ -30178,6 +30239,36 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'hub datasets: four concurrent 429 replies share a one-second wait' +
         ' and each counts as a retry: ' + JSONText(Server.JobObject));
       Store.Delete(Id);
+
+      CheckFailingPictures('broken', 'done 10 4 4', 'a picture answered 404,' +
+        ' 410, 500 or over 4 MB is skipped and a later row replaces it');
+      Check(Pos('skipped 4 pictures that were missing,',
+        Server.JobObject.FindPath('result.summary').AsString) > 0,
+        'hub datasets: the summary counts the skipped pictures');
+      CheckFailingPictures('outage', 'done 10 0 40', 'five pictures answered 500' +
+        ' are asked again with more retries, and none is skipped');
+      CheckFailingPictures('outage-broken', 'done 10 1 48', 'after an outage only' +
+        ' the picture that still fails is skipped');
+      HubFeature.TestPictureWorkers := 1;
+      CheckFailingPictures('outage-alone', 'done 10 0 40', 'one worker also asks' +
+        ' for the five pictures again');
+      CheckFailingPictures('down', 'failed 0 0 32', 'pictures that all answer 500' +
+        ' end the job and remove the dataset');
+      Check((Pos('Hugging Face answered 500', Answer) = 1) and
+        (ServedPictures('down', 'c0-0') = 18), 'hub datasets: the job asks 5 and' +
+        ' then 13 times for the first picture of an outage: ' + Answer);
+      HubFeature.TestPictureWorkers := 4;
+      CheckFailingPictures('gone', 'failed 0 4 0', 'the fifth 404 in a row ends' +
+        ' the job');
+      Check(Pos('Hugging Face answered 404', Answer) = 1,
+        'hub datasets: the error names the 404: ' + Answer);
+      CheckFailingPictures('patient', 'done 7 0 16', 'a page answered 500 and a' +
+        ' picture answered 429 eight times still arrive');
+      CheckFailingPictures('unreadable', 'failed 0 7 0', 'a download without a' +
+        ' readable picture fails');
+      Check((Pos('This program found no picture in hubdata/unreadable', Answer) = 1)
+        and (Server.JobObject.FindPath('result.error_code').AsString = 'no_pictures'),
+        'hub datasets: the error says that no picture could be saved: ' + Answer);
 
       // A split ordered by class: the /rows page holds only red, /filter
       // tops up blue with a short page.

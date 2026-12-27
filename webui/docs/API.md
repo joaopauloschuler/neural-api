@@ -4954,23 +4954,34 @@ Download as for models: it is a download from the Hub). The task:
    that batch share the refresh. A 403 on any refreshed row fails the job.
 6. saves each batch in row order with `AddPicture` into `training/` or
    `held-out/`. The job skips and counts a row without a link or valid class,
-   a `/filter` row of another class or a picture the decoder refuses. If
+   a `/filter` row of another class or a picture the decoder refuses. It also
+   skips and counts a picture above 4 MiB or answered 404, 410 or 5xx; later
+   rows replace skipped pictures. Such failures in a row point to an outage or
+   a broken dataset: at the fifth, a 404, 410 or picture above 4 MiB fails the
+   job. A 5xx makes the job go back to the first of them on this page and ask
+   again with 12 retries. If no picture of that batch arrives, or five in a
+   row still fail, the job fails. Any other status fails the job at once. If
    pending pictures could fill a class, the job waits for them before deciding
    whether to fetch the next picture of that class.
-7. finishes the dataset (`Finish`, seed from `CreateGUID`).
+7. finishes the dataset (`Finish`, seed from `CreateGUID`). Without a saved
+   picture it fails instead with `no_pictures`: "This program found no picture
+   in <D> that it could save. Choose another config or dataset."
 
 Before each batch the job reports "Saving picture N of M" in `detail`.
 `step` N is the next picture number, `step_count` M the planned total and
 `fraction` the saved count divided by M. Progress can advance several
 pictures at once. After a 429, a 500 or 502–504 or no answer the job reports
-"Hugging Face is busy; trying again in S s" (at most 4 retries per request,
-`Retry-After` seconds when given, else 2, 4, 8, 16 s; never more than 60 s).
+"Hugging Face is busy; trying again in S s" (`Retry-After` seconds when
+given, else 2, 4, 8 s and so on; never more than 60 s). A picture answered 500
+or 502–504 gets 4 retries; a page of rows, a 429 and no answer get 12, about
+8 minutes in all.
 `result`: `dataset` (`{id, name}` once made), `source` (`dataset`, `config`,
 `column`, `revision`), `pictures_planned`, `pictures_saved`,
 `pictures_skipped`, `stopped`, `summary` ("Saved 50 pictures in 10 classes
-from uoft-cs/cifar10."), `error_code` (null, or the refusal's code when the
+from uoft-cs/cifar10. This program skipped 3 pictures that were missing, too
+large or unreadable, or had no class."), `error_code` (null, or the refusal's code when the
 task failed with one: `dataset_changed` means look it up again; `hub_error`,
-`hub_unreachable`, a store code such as `dataset_full`), `seconds`,
+`hub_unreachable`, `no_pictures`, a store code such as `dataset_full`), `seconds`,
 `requests`, `retries`, `seconds_waited`, `rows_pages`, `filter_pages`,
 `pictures_fetched`, `seconds_per_rows_page`, `seconds_per_filter_page` and
 `seconds_per_picture`.

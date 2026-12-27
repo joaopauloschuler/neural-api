@@ -1285,7 +1285,10 @@ a batch, including after a 403 or Stop. It owns the per-class counts and duplica
 and reuses the first reader for pages between batches. A pending picture
 can fill a class only if the decoder accepts it. The download lane revisits
 the next row for that class after the batch when the cap depends on that
-outcome. `TWebUIHubDatasetClient` checks page revisions and shares the
+outcome. `SkipFailedPicture` decides which failed pictures the job skips. At
+the fifth 5xx in a row `RewindFailureRun` returns to the first failed row of the
+page, and `FetchPicture` asks with `csMaxOutageRetries` until a picture
+arrives. `TWebUIHubDatasetClient` checks page revisions and shares the
 request and byte limits and the retry deadline across readers.
 
 The job waits for the workers before deleting a receiving dataset on Stop
@@ -1301,7 +1304,8 @@ choices, hostile names, a download (folders, counts, original dimensions,
 the record's source, the pages it read), a split ordered by class (the
 `/filter` top-up and its length), a long name cut to 80, out-of-order
 picture responses, duplicate links with different signatures, a replacement
-for an unreadable picture, batches with one, four and five workers,
+for an unreadable picture, missing, too large and failing pictures, an outage
+that ends and one that does not, a dataset without a readable picture, batches with one, four and five workers,
 expired and refused links, overlapping retries,
 Stop during a retry pause, a revision change and a foreign picture link.
 
