@@ -123,6 +123,21 @@ function writeResult(dataDir, one, id, createdMs) {
       await keepIs(false);
       assert(!(await page.evaluate(() => window.heard)).includes('marked Keep'));
 
+      // A press on Keep saves the typed description, which turns Keep on before the click: Keep stays on.
+      if (one.isDescription) {
+        writeResult(process.argv[3], one, ids[0], now);
+        await open(ids[0]);
+        await page.locator('#describe-text').fill('fourth');
+        await keep.hover();
+        await page.mouse.down();
+        await keepIs(true);
+        const reply = page.waitForResponse((response) => response.url().endsWith('/keep'));
+        await page.mouse.up();
+        assert.strictEqual((await (await reply).json()).output.kept_by_user, true);
+        await keepIs(true);
+        await open(ids[1]);
+      }
+
       // The pin in Results.
       await keep.click();
       await keepIs(true);

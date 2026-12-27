@@ -2097,13 +2097,13 @@
       return keptText;
     }
 
-    // Turns the Keep mark of an output over; the reason of a failure goes to errorLine.
-    function setKept(outputId, errorLine) {
+    // Turns the Keep mark of an output over, or sets it to isKept when given; the reason of a failure goes to errorLine.
+    function setKept(outputId, errorLine, isKept) {
       var output = findOutput(outputId);
       if (!output || keepSendingIds[outputId]) {
         return;
       }
-      var isKept = !output.kept_by_user;
+      isKept = isKept === undefined ? !output.kept_by_user : isKept;
       keepSendingIds[outputId] = true;
       clearKeepErrors();
       requestKeep(outputId, isKept).then(function (changed) {
@@ -2135,8 +2135,14 @@
       removeButton.before(keepButton);
       removeButton.closest('.result-actions').after(resultKeepError);
       recentList.before(recentKeepError);
-      keepButton.addEventListener('click', function () {
-        setKept(currentId, resultKeepError);
+      // Pressing the button leaves a changed description, whose save can turn Keep on before the click arrives.
+      var isKeepWanted;
+      keepButton.addEventListener('pointerdown', function () {
+        isKeepWanted = keepButton.getAttribute('aria-pressed') !== 'true';
+      });
+      keepButton.addEventListener('click', function (event) {
+        // detail 0: a key, without a pointer.
+        setKept(currentId, resultKeepError, event.detail > 0 ? isKeepWanted : undefined);
       });
     }
 

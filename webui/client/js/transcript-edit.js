@@ -6,7 +6,7 @@
  *   isPlayable(output)                    whether the player holds the output's sound
  *   play(startSeconds, onRefused)         plays it from a place in the chosen sound
  *   pause()
- *   onKeepLimit(output)                   a first correction was saved without the Keep mark: too few places for it
+ *   onKeepLimit(output)                   a correction was saved without the Keep mark: too few places for it
  */
 (function () {
   'use strict';
