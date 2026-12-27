@@ -2084,6 +2084,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] In a system contrast theme (forced colours) the chosen button of a
       filter or mode row (`btn-check`: Models, Datasets, Label Texts) looks
       like the others: the theme replaces the fill that marks it.
+- [ ] In a light contrast theme of the system with the page's dark colours the
+      close button (X) of the dialogs is white on white (`.btn-close`,
+      `webui/client/css/webui.css`).
 - [ ] `WebUIServer --selftest` built without `-dOpenCL` fails the check
       "settings: a flag wins over the file at start": it expects the graphics
       card state `off`, and such a build reports `not_built`
