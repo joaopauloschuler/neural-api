@@ -154,6 +154,7 @@ function keep(text, seq) {
       setState("Text not saved");
     } else {
       setState("");
+      if (r.unchanged) ctx.status(""); // queueCommit clears it only for a new version
     }
     return r;
   });

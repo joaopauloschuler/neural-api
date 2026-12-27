@@ -2132,6 +2132,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio: a save reply that redraws the controls closes an open
       select list, and empties a text field being typed in (accent, a slider's
       number), except the steps, chords, name, bars, tempo and seed fields.
+- [ ] Synth Studio: steps or chords still being typed are lost when an undo
+      removes their track or section; only refused text is kept.
 - [ ] Synth Studio: the refusal of Save says kept chords or steps "have a
       problem" also when only the contact with the server was lost.
 - [ ] Synth Studio, listening notes: after a lost reply, closing the editor says

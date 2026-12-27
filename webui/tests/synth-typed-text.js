@@ -234,6 +234,14 @@ const STUDIO_API = '/api/synth/studio/';
     await writeScore(SCORE);
     assert.strictEqual(await status(), stepsKept);
 
+    // A lost contact, then the saved text typed again: the error does not stay on screen.
+    await page.route('**' + STUDIO_API + 'text', (route) => route.abort());
+    await el('yaml-input').fill(JSON.stringify(twoTracks, null, 2));
+    await page.locator('#status.error').waitFor();
+    await page.unroute('**' + STUDIO_API + 'text');
+    await writeScore(SCORE);
+    assert.strictEqual(await status(), '');
+
     // Another project clears them: they do not return with this one.
     const last = page.url().split('/').pop();
     await openProject(first);
