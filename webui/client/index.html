@@ -228,6 +228,7 @@
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="group-rows" hidden><svg class="icon" aria-hidden="true"><use href="#icon-group-rows"/></svg> Group Rows</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="unusual-rows" hidden><svg class="icon" aria-hidden="true"><use href="#icon-unusual-rows"/></svg> Find Unusual Rows</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="table-totals" hidden><svg class="icon" aria-hidden="true"><use href="#icon-table-totals"/></svg> Totals of a Table</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="table" data-file-target="chart-table" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chart-table"/></svg> Chart from a Table</button>
               <button type="button" class="text-button" id="home-file-cancel">Cancel</button>
             </div>
           </div>
@@ -5545,6 +5546,12 @@
                 <div class="table-chart" id="chart-table-chart" tabindex="0" role="group" aria-label="Chart; the arrow keys read its rows"></div>
                 <p class="mb-1" id="chart-table-left-out"></p>
                 <p class="form-text mt-0">The rows are in the order of the file, all the same distance apart, also when dates are missing between them.</p>
+                <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="chart-table-save-png" aria-describedby="chart-table-save-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save PNG</button>
+                  <button type="button" class="btn btn-outline-secondary" id="chart-table-save-svg" aria-describedby="chart-table-save-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save SVG</button>
+                </div>
+                <p class="form-error" id="chart-table-save-error" role="alert"></p>
+                <p class="result-note" id="chart-table-save-note">Both have light colours on white, for reports and slides. An SVG stays sharp at every size.</p>
               </div>
             </div>
           </div>
@@ -8076,6 +8083,7 @@ end.</code></pre>
       <li><button type="button" class="dropdown-item" data-use-in="group-rows"><svg class="icon" aria-hidden="true"><use href="#icon-group-rows"/></svg> Group Rows</button></li>
       <li><button type="button" class="dropdown-item" data-use-in="unusual-rows"><svg class="icon" aria-hidden="true"><use href="#icon-unusual-rows"/></svg> Find Unusual Rows</button></li>
       <li><button type="button" class="dropdown-item" data-use-in="table-totals"><svg class="icon" aria-hidden="true"><use href="#icon-table-totals"/></svg> Totals of a Table</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="chart-table"><svg class="icon" aria-hidden="true"><use href="#icon-chart-table"/></svg> Chart from a Table</button></li>
     </ul>
   </div>
 </template>

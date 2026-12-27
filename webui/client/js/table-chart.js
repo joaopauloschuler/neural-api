@@ -1,7 +1,7 @@
 /*
  * table-chart.js -- the chart of a table as inline SVG (webui.tableChart): bars, horizontal bars, lines or points for up to four
- * columns, as wide as its box, with its title and legend inside the svg. Used by Chart from a Table; its colours are classes of
- * webui.css. See docs/CLIENT.md "Chart from a Table".
+ * columns, as wide as its box, with its title and legend inside the svg, and the same chart as a picture to save.
+ * Used by Chart from a Table; its colours are classes of webui.css. See docs/CLIENT.md "Chart from a Table".
  */
 (function () {
   'use strict';
@@ -40,6 +40,12 @@
   var DENSE_ROOM = 6;               // points nearer to each other are smaller and have no edge
   var POINT_ROOM = 14;              // a line has a shape at each point from this distance on
   var MAX_TIP_CHARS = 200;
+  var SAVED_WIDTH = 960;            // of a saved picture, whatever the width of the page
+  var SAVED_MARGIN = 16;
+  var SHAPE_STYLES = ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'stroke-linejoin', 'stroke-linecap'];
+  var TEXT_STYLES = ['font-family', 'font-size', 'font-weight'];
+  // Characters that an XML file cannot have, also half a surrogate pair.
+  var NO_XML_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/gu;
 
   // The path of a shape with the middle x, y, another one for each series.
   var SHAPES = {
@@ -356,10 +362,65 @@
     };
   }
 
+  function measuresIn(box) {
+    return { text: lineChart.textMeasure(box), title: lineChart.textMeasure(box, '600 16px'), legend: lineChart.textMeasure(box, '13px') };
+  }
+
+  // Writes the style that webui.css gives to an element of a chart on the element itself, in words that office programs know too:
+  // no rgba(), no px, and an edge behind the fill is an element of its own in place of paint-order.
+  function writeStyle(element) {
+    var style = window.getComputedStyle(element);
+    var isEdgeBehind = style.stroke !== 'none' && style.getPropertyValue('paint-order').indexOf('stroke') === 0;
+    (element.tagName === 'text' ? SHAPE_STYLES.concat(TEXT_STYLES) : SHAPE_STYLES).forEach(function (name) {
+      var value = style.getPropertyValue(name);
+      if (/^rgba\(/.test(value)) {
+        // As it looks on white.
+        var parts = value.match(/[\d.]+/g).map(Number);
+        value = 'rgb(' + parts.slice(0, 3).map(function (part) { return Math.round(255 + (part - 255) * parts[3]); }).join(', ') + ')';
+      }
+      element.setAttribute(name, name === 'font-family' ? value : value.replace(/px/g, ''));
+    });
+    ['class', 'data-series', 'data-shape', 'data-density'].forEach(function (name) { element.removeAttribute(name); });
+    if (isEdgeBehind) {
+      var edge = element.cloneNode(true);
+      edge.setAttribute('fill', 'none');
+      element.setAttribute('stroke', 'none');
+      element.before(edge);
+    }
+  }
+
+  // The chart of data as a picture that needs no style sheet, in the light theme on white: {width, height, svgText(scale)}.
+  function savedPicture(data) {
+    // In the page only while this runs, for the styles, so it never shows.
+    var box = webui.csvTable.newElement('div', 'table-chart', '');
+    box.setAttribute('data-bs-theme', 'light');
+    document.body.append(box);
+    try {
+      var svg = drawChart(data, SAVED_WIDTH - 2 * SAVED_MARGIN, measuresIn(box)).svg;
+      var height = Number(svg.getAttribute('height')) + 2 * SAVED_MARGIN;
+      svg.querySelector('.table-chart-pointed').remove();
+      box.append(svg);
+      Array.from(svg.children).forEach(writeStyle);
+      svg.setAttribute('viewBox', [-SAVED_MARGIN, -SAVED_MARGIN, SAVED_WIDTH, height].join(' '));
+      svg.prepend(svgElement('rect', { x: -SAVED_MARGIN, y: -SAVED_MARGIN, width: SAVED_WIDTH, height: height, fill: '#ffffff' }));
+      return {
+        width: SAVED_WIDTH,
+        height: height,
+        svgText: function (scale) {
+          svg.setAttribute('width', scale * SAVED_WIDTH);
+          svg.setAttribute('height', scale * height);
+          return new window.XMLSerializer().serializeToString(svg).replace(NO_XML_CHARS, '');
+        }
+      };
+    } finally {
+      box.remove();
+    }
+  }
+
   // The chart in frame, an element of class table-chart. draw(data) shows data: {kind ('bars', 'horizontal', 'line' or 'points'),
   // title, labels of the rows, areLabelsOrdered (dates or numbers, so some can be left out), firstRowNumber when they are row numbers, series [{slot, its colour and
   // shape, 1 to 4, name, values (null: missing), texts, the numbers as written}], mark, label for a screen reader}. The pointer
-  // and the arrow keys show the numbers of a row.
+  // and the arrow keys show the numbers of a row. savedPicture() is the same chart to save.
   function create(frame) {
     var box = document.createElement('div');
     var tip = webui.csvTable.newElement('div', 'table-chart-tip', '');
@@ -409,8 +470,7 @@
 
     var drawing = lineChart.drawAtEachWidth(box, function (unused, width, newData) {
       pointAt(null);
-      chart = drawChart(newData, width, { text: lineChart.textMeasure(box), title: lineChart.textMeasure(box, '600 16px'),
-        legend: lineChart.textMeasure(box, '13px') });
+      chart = drawChart(newData, width, measuresIn(box));
       box.replaceChildren(chart.svg);
     });
 
@@ -448,7 +508,8 @@
         pointAt(null);
         data = newData;
         drawing.draw(newData);
-      }
+      },
+      savedPicture: function () { return savedPicture(data); }
     };
   }
 

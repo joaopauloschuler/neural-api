@@ -1,5 +1,5 @@
 /*
- * use-table.js -- checks in a browser that a table chosen on Home opens in each of the twelve table screens without starting a
+ * use-table.js -- checks in a browser that a table chosen on Home opens in each of the thirteen table screens without starting a
  * job, how Home tells the kinds of files apart, that a picture and a sound open in their screens, that a busy screen keeps its
  * own file, and that an open panel for another file does not take the table. Then "Use in…" on table results: its screens, the
  * cells that arrive with ticks and corrections, a table that is not on the server, and what it refuses. Run:
@@ -17,6 +17,7 @@ const { oneSheet, rowsXml } = require('./xlsx-maker.js');
 const BUSY_TEXT = 'Wait until the job on that screen has ended, or stop it there.';
 const REFUSAL = 'Home takes an image, an MP4 or MOV video, a sound file, a Word or text file, subtitles, or a CSV or Excel table.';
 // The prefix of the ids and the job kind of each screen, by the name of its button on Home; nameId: where the name of its file is.
+// Without a job kind, a screen has no job and no table of its own.
 const TOOLS = {
   'Sort Texts': { screen: 'sort-texts', jobKind: 'sort_texts' },
   'Label Texts': { screen: 'label-texts', jobKind: 'text_labels' },
@@ -29,8 +30,10 @@ const TOOLS = {
   'Put Tables Together': { screen: 'stack-tables', nameId: 'stack-tables-files', jobKind: 'stack_tables' },
   'Group Rows': { screen: 'group-rows', jobKind: 'group_rows' },
   'Find Unusual Rows': { screen: 'unusual-rows', jobKind: 'unusual_rows' },
-  'Totals of a Table': { screen: 'table-totals', jobKind: 'table_totals' }
+  'Totals of a Table': { screen: 'table-totals', jobKind: 'table_totals' },
+  'Chart from a Table': { screen: 'chart-table' }
 };
+const TOOLS_WITH_JOB = Object.entries(TOOLS).filter(([, tool]) => tool.jobKind);
 const WORDS = { Delivery: ['parcel', 'courier', 'late'], Payment: ['invoice', 'refund', 'card'] };
 const EXAMPLE_ROWS = 90;
 // Texts that a CSV file or a spreadsheet would change.
@@ -179,7 +182,7 @@ function examplesFile() {
       await route.fulfill({ response: response, json: reply });
     });
     const fake = await (await page.request.post(new URL('/api/debug/job', process.argv[2]).href, { data: { seconds: 60 } })).json();
-    for (const [name, { screen, prefix = screen, nameId = prefix + '-file-name', jobKind }] of Object.entries(TOOLS)) {
+    for (const [name, { screen, prefix = screen, nameId = prefix + '-file-name', jobKind }] of TOOLS_WITH_JOB) {
       busyKind = jobKind;
       await page.evaluate(() => window.webui.jobs.refresh());
       await page.waitForFunction((id) => document.getElementById('screen-' + id).dataset.screenState === 'generating', screen);
@@ -213,10 +216,10 @@ function examplesFile() {
       console.log(name + ' with an open panel: ok');
     }
 
-    // "Use in…": every table screen has the others.
+    // "Use in…": every screen with a table of its own has the others.
     await page.reload();
     await page.waitForFunction(() => window.webui.checkpoints.reply);
-    for (const [name, { screen }] of Object.entries(TOOLS)) {
+    for (const [name, { screen }] of TOOLS_WITH_JOB) {
       const items = await page.locator('#screen-' + screen + ' [data-use-in]').allTextContents();
       assert.deepStrictEqual(items.map((text) => text.trim()), Object.keys(TOOLS).filter((other) => other !== name), name);
       assert.strictEqual(await page.locator('#' + screen + '-save-excel + .dropdown > #' + screen + '-use-in').count(), 1);

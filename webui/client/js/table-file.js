@@ -32,7 +32,8 @@
   // until they are read; words {item, column, purpose} of the sentences, such as 'key', 'key column' and 'compared';
   // onReading(), a file is on its way or was refused; onChange(isNewFile), the table or the column changed: the owner chooses the
   // columns that the user did not, and calls render(); isNewFile: another file or sheet. Optional: title, which starts the
-  // problems; dropScreen, the element that takes a dropped file in place of -drop.
+  // problems; dropScreen, the element that takes a dropped file in place of -drop; noColumnText, the last choice of -column, whose
+  // columnPos() is NO_COLUMN.
   function create(prefix, options) {
     var words = options.words;
     var titleStart = options.title ? options.title + ': ' : '';
@@ -57,7 +58,7 @@
 
     function columnCells() {
       var columnPos = Number(columnSelect.value);
-      return table.rows.map(function (row) { return row[columnPos]; });
+      return columnPos === NO_COLUMN ? [] : table.rows.map(function (row) { return row[columnPos]; });
     }
 
     // Reads the table again after a new file or a change of "The first line has the column names".
@@ -65,7 +66,7 @@
       var columnPos = isColumnByUser ? columnSelect.value : 0;
       table = csvTable.create(file, headerBox.checked, true);
       charCount = null;
-      columnSelect.replaceChildren.apply(columnSelect, columnOptions());
+      columnSelect.replaceChildren.apply(columnSelect, columnOptions().concat(options.noColumnText ? new Option(options.noColumnText, NO_COLUMN) : []));
       columnSelect.value = columnPos;
     }
 
@@ -168,7 +169,7 @@
           limits.max_total_chars.toLocaleString('en-US') + ' can be ' + words.purpose + '. Choose another ' + words.column +
           ' or a smaller file.';
       }
-      return byId(prefix + '-column-note').textContent ? '' : 'The ' + words.column + ' is empty. Choose another one.';
+      return Number(columnSelect.value) === NO_COLUMN || byId(prefix + '-column-note').textContent ? '' : 'The ' + words.column + ' is empty. Choose another one.';
     }
 
     [prefix + '-choose', prefix + '-choose-other'].forEach(function (id) {

@@ -273,7 +273,7 @@ tool takes (`pictures`: several pictures) and `data-file-target` the address of 
 `webui.fileTargets[<address>]`: `busyText()` says why it takes no file now (`''`
 when it does), `choose(file, files)` runs once the screen shows (`files`: all of them, for Make an Animated GIF), and the optional
 `isOffered()` hides the button (Image, without a model that edits). A table screen registers with
-`acceptTables` of its [table job](#table-job).
+`acceptTables` of its [table job](#table-job); Chart from a Table, which has no job, registers itself.
 
 ## Results
 
@@ -2016,7 +2016,7 @@ names, the column that the job reads and `problem(limits)`, the submit reason. T
 - The file is read with `keepsSpaces`, so the cells that `body()` sends are those of the file.
 - A file read before the last choice is dropped. A file or sheet that is refused leaves the one before.
 - `onChange` runs after each change of the table or the column. The owner sets the columns that the user did not choose
-  (`isColumnByUser`, `setColumnPos`), then calls `render()`. `describeColumns()` and `webui.tableFile.firstColumn` help to suggest them.
+  (`isColumnByUser`, `setColumnPos`), then calls `render()`. With `noColumnText` the user can also choose no column (`NO_COLUMN`). `describeColumns()` and `webui.tableFile.firstColumn` help to suggest them.
 - `takeFiles(files)` reads a file as if it was dropped. `clear()` forgets the file, and one that is on its way. A file dropped on a drop area inside another one goes to the inner one only
   (`webui.fileChoice.wireFileDrop`).
 
@@ -2114,9 +2114,14 @@ the numbers and gives them to `client/js/table-chart.js` (`webui.tableChart.crea
 
 - `drawChart(data, width, measures)` makes the `svg` from its arguments alone, so it can draw at any width. The title, the legend and the
   whole chart are in the `svg`; the tip with the numbers of a row is an element beside it. Only `.table-chart-pointed`, the mark
-  of the row at the pointer, does not belong in a saved picture.
+  of the row at the pointer, does not belong in the saved picture.
 - Colours, dashes, fonts and the edges of points are classes and `data-` attributes of `webui.css`, so the theme can change without a
-  new drawing; a saved `svg` needs their computed values.
+  new drawing.
+- `savedPicture()` draws the chart again at a fixed width, in a box with `data-bs-theme="light"` that is in the page only until the function returns, so
+  nothing flickers. `writeStyle` writes the computed styles on each element, in SVG that office programs read: LibreOffice cuts off
+  see-through texts, and not every program knows `paint-order`.
+- `savePng` draws that SVG on a canvas from a `data:` address, because the Content-Security-Policy allows no `blob:` images.
+- The screen has no job, so it registers in `webui.fileTargets` itself and is never busy.
 - All points or bars of a column are one `path`, so 2,000 rows are quick to draw.
 
 ## Photo list

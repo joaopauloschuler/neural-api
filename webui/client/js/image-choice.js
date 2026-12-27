@@ -904,6 +904,7 @@
   webui.createCompareView = createCompareView;
   webui.imageChoice = {
     JPEG_URL_START: JPEG_URL_START,
+    canvasToBlob: canvasToBlob,
     sizeText: sizeText,
     fileSizeText: fileSizeText,
     leftOutText: leftOutText,

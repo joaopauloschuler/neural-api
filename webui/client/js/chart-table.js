@@ -1,7 +1,7 @@
 /*
  * chart-table.js -- the Chart from a Table screen: a CSV or Excel file (table-file.js), the column with the labels, one to four
- * columns of numbers and the kind of chart, which table-chart.js draws. Nothing goes to the server. All texts of the file are
- * inserted as text. See docs/CLIENT.md "Chart from a Table".
+ * columns of numbers and the kind of chart, which table-chart.js draws; Save PNG and Save SVG.
+ * Nothing goes to the server. All texts of the file are inserted as text. See docs/CLIENT.md "Chart from a Table".
  */
 (function () {
   'use strict';
@@ -18,6 +18,8 @@
   var MAX_POINT_ROWS = 2000;
   var LIMITS = { max_source_columns: 200, max_source_rows: Infinity, max_text_chars: Infinity, max_total_chars: Infinity };
   var MAX_LEFT_OUT_EXAMPLES = 5;
+  var PNG_SCALE = 2;
+  var PNG_FAILURE_TEXT = 'The picture could not be made. Save the chart as SVG instead.';
   var KIND_WORDS = { bars: 'Bars', horizontal: 'Horizontal bars', line: 'Line', points: 'Points' };
 
   var screen = byId('screen-chart-table');
@@ -37,6 +39,7 @@
   var file = webui.tableFile.create('chart-table', {
     words: { item: 'cell', column: 'column with the labels', purpose: 'used' },
     dropScreen: screen,
+    noColumnText: 'Row numbers',
     limits: function () { return LIMITS; },
     onReading: render,
     onChange: chooseColumns
@@ -50,9 +53,9 @@
     return valueSelects.map(function (select) { return Number(select.value); });
   }
 
-  // A file with one column has only numbers, so its rows are numbered.
+  // Else the labels are the numbers of the rows in the file.
   function hasLabels() {
-    return file.table().names.length > 1;
+    return file.columnPos() !== NO_COLUMN;
   }
 
   // Runs after each change of the table or the labels: sets what the user did not choose.
@@ -74,16 +77,18 @@
       optionsTable = table;
     }
     if (!file.isColumnByUser()) {
-      file.setColumnPos(Math.max(0, firstColumn(columns, isValueByUser ? chosenValues()[0] : NO_COLUMN, [
+      // A single filled column has the numbers of the chart.
+      file.setColumnPos(columns.filter(isFilled).length < 2 ? NO_COLUMN : firstColumn(columns, isValueByUser ? chosenValues()[0] : NO_COLUMN, [
         function (column) { return isText(column) && column.emptyCount === 0 && column.cells.length > 1 && column.counts.size === column.cells.length; },
         function (column) { return column.hasDates; },
         isText,
         // Years, or the numbers of the rows.
-        function (column) { return column.isNumber && column.type === 'ignore'; }
-      ])));
+        function (column) { return column.isNumber && column.type === 'ignore'; },
+        isFilled
+      ]));
     }
     if (!isValueByUser) {
-      valueSelects[0].value = firstColumn(columns, hasLabels() ? file.columnPos() : NO_COLUMN, [
+      valueSelects[0].value = firstColumn(columns, file.columnPos(), [
         function (column) { return column.type === 'number'; },
         function (column) { return column.isMostlyNumbers && !column.hasDates; },
         function (column) { return column.isNumber; },
@@ -91,15 +96,19 @@
       ]);
     }
     var labels = columns[file.columnPos()];
-    areLabelsOrdered = labels.hasDates || labels.isNumber;
+    areLabelsOrdered = !hasLabels() || labels.hasDates || labels.isNumber;
     if (!isKindByUser) {
       kindSelect.value = table.rows.length > MAX_BAR_ROWS || (hasLabels() && labels.hasDates) ? 'line' : 'bars';
     }
     render();
   }
 
+  function isFilled(column) {
+    return column.cells.length > 0;
+  }
+
   function isText(column) {
-    return column.cells.length > 0 && !column.isNumber && !column.isMostlyNumbers;
+    return isFilled(column) && !column.isNumber && !column.isMostlyNumbers;
   }
 
   function columnName(columnPos) {
@@ -205,14 +214,15 @@
 
   function render() {
     var numbers = null;
+    var hasOneColumn = file.hasFile() && file.table().names.length === 1;
     var problem = file.isEmpty() ? '' : file.problem(LIMITS);
     if (file.hasFile()) {
       numbers = readNumbers();
       file.render();
       problem = problemOf(numbers);
-      byId('chart-table-column-box').hidden = !hasLabels();
+      byId('chart-table-column-box').hidden = hasOneColumn;
       valueSelects.slice(1).forEach(function (select, place) {
-        select.parentElement.hidden = !hasLabels() || (Number(select.value) === NO_COLUMN && Number(valueSelects[place].value) === NO_COLUMN);
+        select.parentElement.hidden = hasOneColumn || (Number(select.value) === NO_COLUMN && Number(valueSelects[place].value) === NO_COLUMN);
       });
       csvTable.renderDecimal('chart-table-decimal', numbers.table, Array.from(numbers.positions.keys()), numbers.decimal, numbers.mark);
       titleInput.placeholder = titleOf(numbers.series);
@@ -221,13 +231,52 @@
     webui.setTextIfChanged(byId('chart-table-problem'), problem);
     byId('chart-table-problem').hidden = !problem;
     byId('chart-table-result').hidden = !numbers || Boolean(problem);
+    webui.setAlertText(byId('chart-table-save-error'), '');
     if (numbers && !problem) {
       var labels = rowLabels();
       var title = titleInput.value.trim() || titleOf(numbers.series);
       byId('chart-table-left-out').textContent = leftOutText(numbers.series);
-      chart.draw({ kind: kindSelect.value, title: title, labels: labels, areLabelsOrdered: areLabelsOrdered || !hasLabels(),
+      chart.draw({ kind: kindSelect.value, title: title, labels: labels, areLabelsOrdered: areLabelsOrdered,
         firstRowNumber: hasLabels() ? 0 : file.table().rowNumbers[0], series: numbers.series, mark: numbers.mark, label: chartLabel(numbers.series, labels, title) });
     }
+  }
+
+  function savedName(extension) {
+    var name = webui.fileChoice.displayName(file.file().name);
+    return (name ? webui.taskScreen.baseName(name) + '-chart' : 'chart') + extension;
+  }
+
+  function saveSvg() {
+    webui.taskScreen.saveBlob(new window.Blob([chart.savedPicture().svgText(1)], { type: 'image/svg+xml;charset=utf-8' }), savedName('.svg'));
+    webui.announce('SVG file saved.');
+  }
+
+  // A promise of picture, of chart.savedPicture(), as a PNG.
+  function pngOf(picture) {
+    var image = new window.Image();
+    return new Promise(function (resolve, reject) {
+      image.onload = resolve;
+      image.onerror = reject;
+      // The page may load images from data: addresses only.
+      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(picture.svgText(PNG_SCALE));
+    }).then(function () {
+      var canvas = document.createElement('canvas');
+      canvas.width = PNG_SCALE * picture.width;
+      canvas.height = PNG_SCALE * picture.height;
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      return webui.imageChoice.canvasToBlob(canvas, 'image/png', PNG_FAILURE_TEXT);
+    });
+  }
+
+  function savePng() {
+    var fileName = savedName('.png');
+    webui.setAlertText(byId('chart-table-save-error'), '');
+    pngOf(chart.savedPicture()).then(function (blob) {
+      webui.taskScreen.saveBlob(blob, fileName);
+      webui.announce('PNG file saved.');
+    }).catch(function () {
+      webui.setAlertText(byId('chart-table-save-error'), PNG_FAILURE_TEXT);
+    });
   }
 
   valueSelects.forEach(function (select) {
@@ -245,7 +294,13 @@
     render();
   });
   titleInput.addEventListener('input', render);
+  byId('chart-table-save-png').addEventListener('click', savePng);
+  byId('chart-table-save-svg').addEventListener('click', saveSvg);
   byId('chart-table-form').addEventListener('submit', function (event) { event.preventDefault(); });
 
   webui.fileChoice.wireTablePaste(screen, file.takeFiles);
+  webui.fileTargets['chart-table'] = {
+    busyText: function () { return ''; },
+    choose: function (chosenFile) { file.takeFiles([chosenFile]); }
+  };
 })();

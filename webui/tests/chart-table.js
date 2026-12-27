@@ -1,13 +1,15 @@
 /*
  * chart-table.js -- checks the Chart from a Table screen in a browser: the suggested columns and kind, the four kinds of chart with one and
  * four columns, decimal commas, negative numbers, gaps, empty and long labels, the reasons why there is no chart, one row, 60 bars,
- * 2,000 points, one column, an Excel file, pasted cells, the pointer and the keyboard, dark and 400 px, and that nothing is sent. Run:
+ * 2,000 points, one column, an Excel file, pasted cells, the pointer and the keyboard, dark and 400 px, the saved PNG and SVG, and that
+ * nothing is sent. Run:
  * node webui/tests/chart-table.js http://127.0.0.1:PORT/ [FOLDER]  (a server of its own with a throwaway --data-dir; FOLDER
- * gets screenshots)
+ * gets screenshots and the saved pictures)
  */
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
 const { oneSheet, rowsXml } = require('./xlsx-maker.js');
@@ -90,6 +92,30 @@ const LONG_NAMES = ['Research, development and testing of new products', 'Sales 
       await page.evaluate(() => { document.documentElement.dataset.bsTheme = 'light'; });
     }
 
+    async function save(type) {
+      const [download] = await Promise.all([page.waitForEvent('download'), el('save-' + type).click()]);
+      const bytes = fs.readFileSync(await download.path());
+      if (process.argv[3]) {
+        fs.writeFileSync(path.join(process.argv[3], 'saved-' + download.suggestedFilename()), bytes);
+      }
+      return { name: download.suggestedFilename(), bytes: bytes };
+    }
+
+    // The size of a picture, the colours that it has and the colour of its corner; a PNG or an SVG of its own.
+    const pixelsOf = (type, bytes) => page.evaluate(async (address) => {
+      const image = new Image();
+      image.src = address;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      const pixels = new Uint32Array(context.getImageData(0, 0, canvas.width, canvas.height).data.buffer);
+      const hex = (pixel) => [0, 8, 16, 24].map((shift) => ((pixel >>> shift) & 255).toString(16).padStart(2, '0')).join('');
+      return { width: canvas.width, height: canvas.height, corner: hex(pixels[0]), colours: Array.from(new Set(pixels), hex) };
+    }, `data:${type};base64,${bytes.toString('base64')}`);
+
     await page.goto(new URL('#home', process.argv[2]).href);
     await page.locator('#home-tile-chart-table').click();
     await page.waitForFunction(() => document.activeElement.id === 'chart-table-heading');
@@ -121,6 +147,37 @@ const LONG_NAMES = ['Research, development and testing of new products', 'Sales 
     await lookAtKinds('four');
     await el('kind').selectOption('line');
     assert.deepStrictEqual([await markCount(1, 'line'), await markCount(2, 'line'), await markCount(2)], [1, 2, 2]);
+
+    // The saved pictures: a fixed width and light colours, also from a narrow dark page, which stays as it is.
+    await page.setViewportSize({ width: 400, height: 1000 });
+    await page.evaluate(() => { document.documentElement.dataset.bsTheme = 'dark'; });
+    const childCount = await page.evaluate(() => document.body.childElementCount);
+    for (const kind of KINDS) {
+      await el('kind').selectOption(kind);
+      const svg = await save('svg');
+      const svgText = svg.bytes.toString('utf8');
+      assert.strictEqual(svg.name, 'sales-chart.svg');
+      assert(!/var\(|class=|data-|rgba|paint-order|NaN|undefined/.test(svgText), svgText);
+      ['Sales, Costs, Tax, Profit by Month', 'Costs', 'Row 4'].forEach((text) => assert(svgText.includes('>' + text + '</text>'), text));
+      const svgPixels = await pixelsOf('image/svg+xml', svg.bytes);
+      const png = await save('png');
+      const pngPixels = await pixelsOf('image/png', png.bytes);
+      assert.strictEqual(png.name, 'sales-chart.png');
+      assert.deepStrictEqual([svgPixels.width, pngPixels.width, pngPixels.height], [960, 1920, 2 * svgPixels.height]);
+      for (const { corner, colours } of [svgPixels, pngPixels]) {
+        assert.strictEqual(corner, 'ffffffff');
+        ['257de0ff', 'f47230ff', '00b894ff', 'f2a600ff'].forEach((colour) => assert(colours.includes(colour), kind + ' has no ' + colour));
+      }
+      if (process.argv[3]) {
+        fs.renameSync(path.join(process.argv[3], 'saved-sales-chart.png'), path.join(process.argv[3], `saved-${kind}.png`));
+        fs.renameSync(path.join(process.argv[3], 'saved-sales-chart.svg'), path.join(process.argv[3], `saved-${kind}.svg`));
+      }
+    }
+    assert.deepStrictEqual(await page.evaluate(() => [document.body.childElementCount, document.documentElement.dataset.bsTheme]), [childCount, 'dark']);
+    await page.evaluate(() => { document.documentElement.dataset.bsTheme = 'light'; });
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await el('kind').selectOption('line');
+
     await el('value-2').selectOption({ label: 'None' });
     assert.deepStrictEqual([await texts('.table-chart-legend'), await el('chart').locator('svg [data-series="2"]').count(),
       await el('chart').locator('svg path.table-chart-line[data-series="3"]').count() > 0], [['Sales', 'Tax', 'Profit'], 0, true]);
@@ -176,6 +233,22 @@ const LONG_NAMES = ['Research, development and testing of new products', 'Sales 
       `"${name}",${(pos - 2) * 1234567.5},${pos * 1000000}`))));
     await lookAtKinds('long');
     assert.strictEqual(await el('chart').locator('svg b').count(), 0);
+    // Difficult texts, also a character that no XML file can have; a picture that cannot be made.
+    await el('kind').selectOption('bars');
+    await el('title').fill('A < B & "C" \u0001 \ud83d\ude00');
+    const difficult = (await save('svg')).bytes.toString('utf8');
+    assert(difficult.includes('>A &lt; B &amp; "C"  \ud83d\ude00</text>'), difficult.slice(0, 3000));
+    assert.strictEqual((await pixelsOf('image/png', (await save('png')).bytes)).width, 1920);
+    await page.evaluate(() => {
+      window.toBlobBefore = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = (done) => done(null);
+    });
+    await el('save-png').click();
+    await page.waitForFunction(() => document.getElementById('chart-table-save-error').textContent ===
+      'The picture could not be made. Save the chart as SVG instead.');
+    await page.evaluate(() => { HTMLCanvasElement.prototype.toBlob = window.toBlobBefore; });
+    await el('title').fill('');
+    assert.strictEqual(await el('save-error').textContent(), '');
     await el('value-2').selectOption({ label: 'Budget' });
     await el('title').fill('The costs and the budget of all departments of the company in the year 2025, with the ones that were only planned');
     await lookAtKinds('long-two');
@@ -245,6 +318,25 @@ const LONG_NAMES = ['Research, development and testing of new products', 'Sales 
       [['Size'], ['5', '8', '-2'], true, true]);
     assert.deepStrictEqual(await texts('text[text-anchor="middle"]:not([class])'), ['2', '3', '4'], 'the labels are the rows of the file');
     await lookAtKinds('column');
+
+    // A single filled column gets row numbers too; they can also be chosen, and stay when the table is read again.
+    for (const [name, lines, values] of [['no-labels.csv', ['Name,Size', ',5', ',8'], ['5', '8']], ['no-second.csv', ['Size,Note', '5,', '8,'], ['5', '8']]]) {
+      await choose(csvFile(name, lines));
+      assert.deepStrictEqual([await problem(), await chosenName('column'), await texts('.table-chart-title'), await texts('.table-chart-value')],
+        ['', 'Row numbers', ['Size'], values], name);
+      assert.deepStrictEqual(await texts('text[text-anchor="middle"]:not([class])'), ['2', '3']);
+    }
+    await choose(csvFile('cities.csv', ['City,Rain', 'Rome,3', 'Oslo,7']));
+    assert.strictEqual(await chosenName('column'), 'City');
+    await el('column').selectOption({ label: 'Row numbers' });
+    assert.deepStrictEqual([await problem(), await texts('.table-chart-title')], ['', ['Rain']]);
+    await el('header').uncheck();
+    assert.deepStrictEqual([await chosenName('column'), await chosenName('value-1')], ['Row numbers', 'Column 2']);
+    await choose(csvFile('no-labels.csv', ['Name,Size', ',5', ',8']));
+    await el('column').selectOption({ label: 'Name' });
+    assert.strictEqual(await problem(), 'The column with the labels is empty. Choose another one.');
+    await el('column').selectOption({ label: 'Row numbers' });
+    assert(await isDrawn());
 
     // A file that cannot be read leaves the chart of the one before.
     await page.setInputFiles(PREFIX + 'file', csvFile('empty.csv', ['']));
