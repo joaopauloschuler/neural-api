@@ -2185,8 +2185,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       count, so its first and last frames are covered from one side only.
 - [ ] Results: "Save selected" saves videos with hidden faces without the advice to
       check them first.
-- [ ] Add subtitles to a video: when another text is opened while the video is being
-      sent again, the old video stays chosen. Read in the code.
+- [ ] Video choice (`dropUpload`, `webui/client/js/video-choice.js`): another video chosen while the start request waits for
+      its answer deletes the upload that this request names. Read in the code.
 - [ ] Find Objects: on a large picture with small objects, the drawn labels
       cover the neighbouring objects.
 

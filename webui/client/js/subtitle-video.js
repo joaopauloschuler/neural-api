@@ -34,6 +34,7 @@
   // null until read, output null when it is no longer there.
   var text = null;
   var hasReadFailed = false;
+  var leavingVideo = null;      // the chosen video of another recording, cleared once its request was answered
 
   // ------------------------------------------------------------ the text
 
@@ -160,12 +161,28 @@
       }));
   }
 
-  // Opens the screen with this text of Transcribe or Translate. A video chosen for another recording goes.
+  // The video goes unless another one took its place.
+  function clearLeavingVideo() {
+    var hadFocus = document.activeElement === chooseOtherButton;
+    if (leavingVideo && choice.chosen() === leavingVideo) {
+      choice.clear();
+      if (hadFocus) {
+        chooseButton.focus();
+      }
+    }
+    leavingVideo = null;
+  }
+
+  // Opens the screen with this text of Transcribe or Translate. A video chosen for another recording goes,
+  // after the answer to the request that is sending it.
   function openText(output) {
     if (output.id !== textId || output.kind !== textKind) {
       wholeRadio.checked = true;
       if (!isSameSound(output)) {
-        choice.clear();
+        leavingVideo = choice.chosen();
+        if (!taskScreen.isSending()) {
+          clearLeavingVideo();
+        }
       }
     }
     setText(output.kind, output.id);
@@ -225,18 +242,23 @@
     return textReason() || (choice.chosen() ? choice.reason() : 'Choose a video first.');
   }
 
-  // The texts are read again first, so that the request names those the server has now.
+  // The texts are read again first, so that the request names those the server has now. Another text can be opened
+  // while the video is sent: the request keeps the text it started with.
   function requestBody() {
+    var askedId = textId;
+    var askedKind = textKind;
     return readText().then(function () {
-      var reason = validate();
+      var reason = askedId !== textId || askedKind !== textKind
+        ? 'Another text was opened meanwhile. Check what is chosen, then press ' + SUBMIT_LABEL + ' again.' : validate();
       if (reason) {
         throw new Error(reason);
       }
       var ids = chosenTexts().map(function (output) {
         return output.id;
       });
+      var textFields = isTranslation() ? { translation: ids[0] } : { transcripts: ids };
       return choice.sourceBody().then(function (source) {
-        return Object.assign(source, isTranslation() ? { translation: ids[0] } : { transcripts: ids });
+        return Object.assign(source, textFields);
       });
     });
   }
@@ -346,6 +368,7 @@
       }
       return sentence;
     },
+    onSendingEnd: clearLeavingVideo,
     formFocus: function () {
       return choice.chosen() ? chooseOtherButton : chooseButton;
     },

@@ -1001,6 +1001,9 @@
       }).finally(function () {
         isSending = false;
         webui.setDisabledReason(submitButton, 'sending', null);
+        if (config.onSendingEnd) {
+          config.onSendingEnd();
+        }
       });
 
       function onSubmitted(reply) {

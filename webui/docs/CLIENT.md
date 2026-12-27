@@ -469,6 +469,7 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Obje
 | Optional: `hideReuseNote()`, `pictureChoice` | With `hideReuseNote` (Speak, Music, Image) the component offers Undo after Reuse settings; Undo calls it to drop the note of the reuse. `pictureChoice`: the picture choice Undo also puts back (Image) |
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Rename (`#<screen>-rename`) and Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it). A sentence `onRefused` returns shows instead of the error's message |
+| Optional: `onSendingEnd()` | Called once at the end of every submit, when `isSending()` is false again: after `onStarted` or `onRefused`, and also when no body could be made |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
 | Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Describe Pictures and Transcribe): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25", or a function that gives it when a run starts (Transcribe: "Text" for a list of files, "Section" for one recording); true to show the first output at the end (Speak, Transcribe), not the last. See "Several jobs from one submit" below. Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Transcribe return entries `{name, makeBody(), onEnd(error or null), onStopped(), followers(), onUnsent()}` instead (a named run; the last two are optional) |
 | Optional: `batchSendingText` | Instead of "Sending the image" while no job of a named run is left to follow (Transcribe: "Sending the sound") |
@@ -2050,7 +2051,9 @@ choice of photos, the groups and the ticks on the [table job](#table-job).
 [`POST /api/subtitle-video`](API.md#post-apisubtitle-video)) with a [video choice](#video-choice-clientjsvideo-choicejs)
 that sends to `/api/uploads/subtitle-video`. "Add to a video…" on Transcribe and Translate calls
 `webui.subtitleVideoScreen.openText(output)`; a video chosen for another recording is then cleared, but stays between a
-transcript and its translation, and between translations of a subtitle file of one name (`isSameSound`, `originOf`). The dialog
+transcript and its translation, and between translations of a subtitle file of one name (`isSameSound`, `originOf`). While
+that video is being sent, its request keeps the text it started with, and the video is cleared after the answer
+(`leavingVideo`, `onSendingEnd`). The dialog
 "Correct text" covers that button, so unsaved corrections are saved or discarded first.
 
 The saved form holds the text's kind (absent: `transcript`) and id and the choice "Whole recording" or "This section", so both survive a
