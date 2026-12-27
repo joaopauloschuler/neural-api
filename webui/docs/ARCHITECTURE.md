@@ -872,7 +872,8 @@ not match are refused. `JoinCueLines` makes the new text and cues, and `SrtText`
 `VttText` the files. `TWebUIOutputStore.ReplaceItemFiles` writes them under new names
 (`<id>.r<revision>.*`), then replaces the sidecar. The sidecar decides which files are the
 item's, so a failure before that leaves the old set. It never changes the original files,
-which a restore names again.
+which a restore names again. The caller names the fields of `info` that follow the correction;
+their old values stand in `correction.original` beside the names of the original files.
 
 **Cut Out (`server/uwebuicutout.pas`)**: `TWebUICutoutFeature` serves `POST
 /api/cutout` for the entries of task `cutout` (families `rvm`, `birefnet` and `clipseg`), shaped as Image
@@ -1020,8 +1021,14 @@ sentences and the text between them. For a transcript (`ReadTranscript`) or the 
 subtitle file (`ReadSubtitles`), `CheckRequest` puts the text and `.vtt` text into the settings and the job's constructor takes the latter out as cues.
 `GroupCuesBySentence` joins the cues of a sentence, `SplitForTranslation` splits each group, and
 `ShareTextOverCues` gives the translated words back to its cues; `JoinCueLines` and
-`SaveSubtitleFiles` of `uwebuitranscribe` then write the files. The selftest compares the translations of
+`SaveSubtitleFiles` of `uwebuitranscribe` then write the files, and the job saves the untranslated
+cues as the companion `source_vtt`. The selftest compares the translations of
 `tests/fixtures/tiny_marian.bin` with the library's own calls on new nets.
+
+`/api/translate/<id>/text` corrects a translation as `/api/transcribe/<id>/lines` corrects a
+transcript, through the same routines (`HandleCorrection`, `ReadCorrectionRevision`,
+`TakeCorrectedLines`, `SaveCorrection`). `OriginalsOfLines` finds the untranslated cues of a line
+by their times. A correction passes `source_vtt` on unchanged.
 
 **Describe Pictures (`server/uwebuidescribe.pas`)**: `TWebUIDescribeFeature` serves `POST
 /api/describe` for the entries of task `describe` (family `blip`) on the same bases, and

@@ -9010,6 +9010,22 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // Store.ReplaceItemFiles of a transcript, whose corrected field is "preview".
+  function ReplaceWithPreview(Store: TWebUIOutputStore; const Id: string;
+    Revision: integer; const Files: TWebUICorrectedFiles; const Preview: string;
+    out Item: TJSONObject; out IsKeepLimitReached: boolean): TWebUICorrectionResult;
+  var
+    InfoFields: TJSONObject;
+  begin
+    InfoFields := TJSONObject.Create(['preview', Preview]);
+    try
+      Result := Store.ReplaceItemFiles('transcript', Id, Revision, Files,
+        InfoFields, Item, IsKeepLimitReached);
+    finally
+      InfoFields.Free;
+    end;
+  end;
+
   // The name the user gives a result: the stored field, the refusals and the sections of a recording.
   procedure NamedOutputChecks();
   const
@@ -9095,7 +9111,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Files[0].Extension := 'txt';
         Files[0].Text := 'fixed';
       end;
-      Result := Store.ReplaceItemFiles('transcript', Id, Revision, Files, 'fixed', Item,
+      Result := ReplaceWithPreview(Store, Id, Revision, Files, 'fixed', Item,
         IsKeepLimitReached) = wcrDone;
       FreeAndNil(Item);
     end;
@@ -9371,7 +9387,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Files[0].Name := '';
       Files[0].Extension := 'txt';
       Files[0].Text := 'fixed';
-      Store.ReplaceItemFiles('transcript', IdOfName.Values[Name], 0, Files, Name, Item,
+      ReplaceWithPreview(Store, IdOfName.Values[Name], 0, Files, Name, Item,
         IsKeepLimitReached);
       FreeAndNil(Item);
       Result := BoolToStr(IsKeepLimitReached, 'limit ', '') + StoredNames() +
@@ -9698,7 +9714,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Files[1].Extension := 'vtt';
         Files[1].Text := 'vtt of ' + Text;
       end;
-      Result := Store.ReplaceItemFiles('transcript', Id, Revision, Files,
+      Result := ReplaceWithPreview(Store, Id, Revision, Files,
         Text, Item, IsKeepLimitReached);
       FreeAndNil(Item);
     end;
@@ -9860,6 +9876,40 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       for ItemPos := 1 to 4 do Store.Delete('transcript', Ids[ItemPos]);
     end;
 
+    // Two corrected fields of "info", of which the original has only one.
+    procedure InfoFieldChecks();
+    var
+      Files: TWebUICorrectedFiles;
+      Fields: TJSONObject;
+      Steps: string;
+
+      procedure Step(Revision: integer; const StepFiles: TWebUICorrectedFiles);
+      begin
+        Store.ReplaceItemFiles('transcript', Id, Revision, StepFiles, Fields, Item,
+          IsKeepLimitReached);
+        if Item <> nil then Steps := Steps + Item.Objects['info'].AsJSON + '|';
+        FreeAndNil(Item);
+      end;
+
+    begin
+      PublishTranscript('first');
+      SetLength(Files, 1);
+      Files[0].Name := '';
+      Files[0].Extension := 'txt';
+      Files[0].Text := 'fixed';
+      Fields := TJSONObject.Create(['added', 3, 'preview', 'fixed']);
+      Steps := '';
+      Step(0, Files);
+      Fields.Integers['added'] := 4;
+      Step(1, Files);
+      Step(2, nil);
+      Fields.Free;
+      Check(Steps = '{ "preview" : "fixed", "added" : 3 }|{ "preview" : "fixed",' +
+        ' "added" : 4 }|{ "preview" : "first" }|', 'outputs: a correction changes' +
+        ' the fields of the record and a restore brings the old ones back: ' + Steps);
+      Store.Delete('transcript', Id);
+    end;
+
   const
     csOriginal = 'first/subtitles/6/first ';
   begin
@@ -9926,6 +9976,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Replace(4, 'x') = wcrUnknownOutput) and (ItemFacts() = 'none'),
         'outputs: a deleted item is not corrected');
       TextsChecks();
+      InfoFieldChecks();
       KeepChecks();
     finally
       Info.Free;
@@ -17778,6 +17829,34 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Check((Answer = '3 corrected 0.25=Hello.|2.00=Good|4.00=bye.|') and
           (Server.Code = 404), 'transcribe: the files of an earlier correction' +
           ' are gone: ' + Answer);
+        // A transcript corrected by an earlier version, its record word for word.
+        Id := PublishTranscript('Helo there. Bye now.'#10);
+        LinesPath := csWebUITranscribePath + '/' + Id + '/lines';
+        RenameFile(OutputDir + Id + '.srt', OutputDir + Id + '.r1.srt');
+        SaveTextFile(OutputDir + Id + '.srt', 'the first subtitles');
+        SaveTextFile(OutputDir + Id + '.r1.txt', 'Hello there. Bye now.'#10);
+        SaveTextFile(OutputDir + Id + '.r1.vtt', StringReplace(VttText(Cues),
+          'Helo', 'Hello', []));
+        SaveTextFile(OutputDir + Id + '.json', StringReplace('{"id": "@",' +
+          ' "kind": "transcript", "created_ms": 1, "settings": {}, "info":' +
+          ' {"duration_seconds": 5, "preview": "Hello there. Bye now."},' +
+          ' "correction": {"revision": 1, "original": {"file": "@.txt",' +
+          ' "companions": {"srt": "@.srt", "vtt": "@.vtt"}, "bytes": 21,' +
+          ' "preview": "Helo there. Bye now."}}, "companions": {"srt":' +
+          ' "@.r1.srt", "vtt": "@.r1.vtt"}, "file": "@.r1.txt", "bytes": 22,' +
+          ' "kept_by_user": true}', '@', Id, [rfReplaceAll]));
+        Codes := LinesText();
+        Check((Codes = '1 corrected 0.25=Hello there.|2.00=Bye|4.00=now.|') and
+          Save('{"revision": 1, "restore": true}') and
+          (Edited.Get('url', '') = '/files/transcript/' + Id + '.txt') and
+          (Edited.Get('srt_url', '') = '/files/transcript/' + Id + '.srt') and
+          (Edited.Get('bytes', 0) = 21) and (Edited.Objects['info'].AsJSON =
+          '{ "duration_seconds" : 5, "preview" : "Helo there. Bye now." }') and
+          (Edited.Objects['correction'].AsJSON = '{ "revision" : 2 }') and
+          (LinesText() = '2 original 0.25=Helo there.|2.00=Bye|4.00=now.|') and
+          (Pos('.r1.', FilesIn(OutputDir, '')) = 0), 'transcribe: a correction' +
+          ' of an earlier version can be restored: ' + Codes + Answer);
+
         Id := PublishTranscript('Helo there. Bye now.'#10);
         LinesPath := csWebUITranscribePath + '/' + Id + '/lines';
         FillKeep();
@@ -21798,6 +21877,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Output.Get('vtt_url', '') = '/files/translation/' + Id + '.vtt') and
         (FilesIn(OutputDir, '.tmp') = ''), 'translate: a transcript gives the' +
         ' text and both subtitle files: ' + Vtt + Phases);
+      Check(IsDone and (Output.Get('source_vtt_url', '') = '/files/translation/' +
+        Id + '.source.vtt') and (FileBytes(OutputDir + Id + '.source.vtt') = csVtt),
+        'translate: the untranslated cues stay beside the translation');
       Check((Pos('00:00:00.500 --> 00:00:01.200', Vtt) > 0) and
         (Pos('00:00:01.200 --> 00:00:02.000', Vtt) > 0) and
         (Pos('00:00:05.000 --> 00:00:06.000', Vtt) > 0) and
@@ -22022,6 +22104,253 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '--"', '---"', [])), 'text_too_long', 'have 20,001 characters');
     end;
 
+    // GET and POST /api/translate/<id>/text on made-up translations.
+    procedure CorrectionChecks();
+    const
+      csHead = 'WEBVTT'#10#10;
+      csSourceText = 'The cat'#10'sleeps.'#10'EXIT'#10'It is late.'#10;
+      // The sign EXIT is shown together with "sleeps.".
+      csSourceVtt = csHead + '00:00:00.500 --> 00:00:01.000'#10'The cat'#10#10 +
+        '00:00:01.000 --> 00:00:03.000'#10'sleeps.'#10#10 +
+        '00:00:01.500 --> 00:00:02.000'#10'EXIT'#10#10 +
+        '00:00:04.000 --> 00:00:05.000'#10'It is late.'#10#10;
+      // "sleeps." got no word: its time went to the line before it.
+      csVtt = csHead + '00:00:00.500 --> 00:00:03.000'#10'Katze.'#10#10 +
+        '00:00:01.500 --> 00:00:02.000'#10'AUSGANG'#10#10 +
+        '00:00:04.000 --> 00:00:05.000'#10'Es ist spat.'#10#10;
+      csText = 'Katze.'#10'AUSGANG'#10'Es ist spat.'#10;
+      csOriginal = 'original ' + csText + '|3 0.50=Katze.<The cat sleeps.>' +
+        ' 1.50=AUSGANG<EXIT> 4.00=Es ist spat.<It is late.>';
+    var
+      TextPath, Answer, Codes: string;
+      Reply: TJSONObject;
+
+      procedure UseTranslation(const NewId: string);
+      begin
+        Id := NewId;
+        TextPath := csWebUITranslatePath + '/' + Id + '/text';
+      end;
+
+      procedure PublishTranslation(const SourceVtt: string);
+      var
+        Companions: TWebUIOutputCompanions;
+        ItemSettings, ItemInfo: TJSONObject;
+      begin
+        UseTranslation(Server.Store.AllocateId(csWebUITranslationKind));
+        SaveTextFile(Server.Store.TempFileName(csWebUITranslationKind, Id, 'txt'),
+          csText);
+        SaveTextFile(Server.Store.TempFileName(csWebUITranslationKind, Id, 'srt'),
+          'srt');
+        SaveTextFile(Server.Store.TempFileName(csWebUITranslationKind, Id, 'vtt'),
+          csVtt);
+        SetLength(Companions, 2 + Ord(SourceVtt <> ''));
+        Companions[0].Name := 'srt';
+        Companions[0].Extension := 'srt';
+        Companions[1].Name := 'vtt';
+        Companions[1].Extension := 'vtt';
+        if SourceVtt <> '' then
+        begin
+          Companions[2].Name := csWebUITranslationSourceName;
+          Companions[2].Extension := csWebUITranslationSourceExtension;
+          SaveTextFile(Server.Store.TempFileName(csWebUITranslationKind, Id,
+            csWebUITranslationSourceExtension), SourceVtt);
+        end;
+        ItemSettings := TJSONObject.Create(['text', csSourceText]);
+        ItemInfo := TJSONObject.Create(['translation', csText, 'sentence_count', 3,
+          'cut_sentence_count', 1, 'cue_count', 3]);
+        Server.Store.Publish(csWebUITranslationKind, Id, 'txt', '', '',
+          ItemSettings, ItemInfo, Companions).Free;
+        ItemSettings.Free;
+        ItemInfo.Free;
+      end;
+
+      // "original" or "corrected", the .txt, "|", the cue count and each line as
+      // "<start>=<text><<original>>"; what disagrees with the .txt comes instead.
+      function State(): string;
+      var
+        Item, Line: TJSONObject;
+        Text: string;
+        CompanionTexts, Separators: TStringArray;
+        Cues, WrappedCues: TWebUITimedTexts;
+        LinePos: integer;
+        IsCorrected: boolean;
+      begin
+        Item := Server.Store.ItemWithTexts(csWebUITranslationKind, Id,
+          ['vtt', 'srt'], Text, CompanionTexts);
+        if Item = nil then Exit('no item');
+        try
+          OutputRevision(Item, IsCorrected);
+          Result := BoolToStr(IsCorrected, 'corrected ', 'original ') + Text + '|';
+          if Item.Objects['info'].Get('translation', '') <> Text then
+            Exit('the record has ' + Item.Objects['info'].AsJSON);
+          if Item.Get('bytes', 0) <> Length(Text) then Exit('wrong bytes');
+          Reply := ParseJSONObject(Server.Call('GET', TextPath, ''));
+          if (Reply = nil) or (Reply.Get('is_corrected', false) <> IsCorrected) or
+            (Reply.Get('original_text', '') <>
+            Item.Objects['settings'].Get('text', '')) then
+            Exit(IntToStr(Server.Code) + ' from GET');
+          if Reply.Find('lines') = nil then
+          begin
+            if Reply.Get('text', '') <> Text then Exit('another text from GET');
+            exit;
+          end;
+          if not SplitTranscriptAtCues(Text, CompanionTexts[0], Cues, Separators) or
+            (Length(Cues) <> Reply.Arrays['lines'].Count) then
+            Exit('the .vtt file has ' + CompanionTexts[0]);
+          ParseVttText(CompanionTexts[0], WrappedCues);
+          if IsCorrected and (CompanionTexts[1] <> SrtText(WrappedCues)) then
+            Exit('the .srt file has ' + CompanionTexts[1]);
+          Result := Result + IntToStr(Item.Objects['info'].Get('cue_count', 0));
+          for LinePos := 0 to High(Cues) do
+          begin
+            Line := Reply.Arrays['lines'].Objects[LinePos];
+            if Line.Get('text', '') <> Cues[LinePos].Text then
+              Exit('another line from GET');
+            Result := Result + Format(' %.2f=%s<%s>', [Line.Get('start_seconds',
+              0.0), Cues[LinePos].Text, Line.Get('original', 'null')]);
+          end;
+        finally
+          FreeAndNil(Reply);
+          Item.Free;
+        end;
+      end;
+
+      // POST of RequestBody, then State.
+      function StateAfter(const RequestBody: string): string;
+      begin
+        Answer := Server.Call('POST', TextPath, RequestBody);
+        if Server.Code = 200 then Result := State()
+        else Result := Answer;
+      end;
+
+      procedure CheckState(const Found, Wanted, What: string);
+      begin
+        Check(Found = Wanted, 'translate: ' + What + ': ' + Found);
+      end;
+
+      function RefusalOf(const RequestBody: string): string;
+      begin
+        Result := '|' + Server.Refusal(TextPath, RequestBody);
+      end;
+
+    var
+      Cues, SourceCues: TWebUITimedTexts;
+      SourceSeparators: TStringArray;
+    begin
+      Reply := nil;
+      PublishTranslation(csSourceVtt);
+      CheckState(State(), csOriginal, 'the lines of a translation with their' +
+        ' originals, those of a line without words in the line that took its time');
+      CheckState(StateAfter('{"revision": 0, "lines": [" Die Katze schl\u00e4ft' +
+        ' & <b>. ", "", "Es ist sp\u00e4t."]}'), 'corrected Die Katze schl'#$C3#$A4 +
+        'ft & <b>.'#10'Es ist sp'#$C3#$A4't.'#10'|2 0.50=Die Katze schl'#$C3#$A4 +
+        'ft & <b>.<The cat sleeps. EXIT> 4.00=Es ist sp'#$C3#$A4't.<It is late.>',
+        'text, subtitles and record agree after a correction that removes a line');
+      Check((Pos('"kept_by_user" : true', Answer) > 0) and
+        (Pos('"sentence_count" : 3, "cut_sentence_count" : 1', Answer) > 0) and
+        (Pos(Id + '.r1.source.vtt', Answer) > 0) and
+        (FileBytes(OutputDir + Id + '.r1.source.vtt') = csSourceVtt),
+        'translate: a correction marks Keep, keeps the sentence counts and passes' +
+        ' the untranslated cues on: ' + Answer);
+      CheckState(StateAfter('{"revision": 1, "lines": ["Die Katze.", "Spat."]}'),
+        'corrected Die Katze.'#10'Spat.'#10'|2 0.50=Die Katze.<The cat sleeps. EXIT>' +
+        ' 4.00=Spat.<It is late.>', 'a second correction starts from the first');
+      Codes := Server.Refusal(TextPath, '{"revision": 1, "lines": ["a"]}');
+      CheckState(StateAfter('{"revision": 2, "restore": true, "lines": 5}'),
+        csOriginal, 'a restore brings text, subtitles and record back');
+      Check((Codes = '409 translation_changed') and
+        (Pos(Id + '.r', FilesIn(OutputDir, '')) = 0), 'translate: another' +
+        ' revision is refused, and a restore leaves no corrected file: ' + Codes);
+
+      Codes := Server.Refusal(csWebUITranslatePath + '/nope/text',
+        '{"revision": 0, "restore": true}') + '|' +
+        Server.Refusal(csWebUITranslatePath + '/nope/text', '', 'GET') + '|' +
+        Server.Refusal(csWebUITranslatePath + '/' + Id, '{}') +
+        RefusalOf('{"lines": ["a", "b", "c"]}') +
+        RefusalOf('{"revision": 3}') + RefusalOf('{"revision": 3, "text": "a"}') +
+        RefusalOf('{"revision": 3, "lines": ["a", "b"]}') +
+        RefusalOf('{"revision": 3, "lines": ["a", "b\nc", "d"]}') +
+        RefusalOf('{"revision": 3, "lines": ["a", "b", "' +
+        StringOfChar('x', 501) + '"]}') +
+        RefusalOf('{"revision": 3, "lines": ["", " ", ""]}');
+      CreateDir(OutputDir + Id + '.r4.srt');
+      Codes := Codes + RefusalOf('{"revision": 3, "lines": ["a", "b", "c"]}');
+      RemoveDir(OutputDir + Id + '.r4.srt');
+      Check(Codes = '404 unknown_output|404 unknown_output|404 |400' +
+        ' revision_invalid|400 lines_invalid|400 lines_invalid|400' +
+        ' lines_invalid|400 lines_invalid|400 lines_invalid|400 text_empty|500' +
+        ' translation_not_saved', 'translate: the refusals of corrected lines: ' +
+        Codes);
+      CheckState(State(), csOriginal, 'a refused correction changes nothing');
+
+      // Translated by an earlier version: no untranslated cues.
+      PublishTranslation('');
+      CheckState(StateAfter('{"revision": 0, "lines": ["A", "B", "C"]}'),
+        'corrected A'#10'B'#10'C'#10'|3 0.50=A<null> 1.50=B<null> 4.00=C<null>',
+        'an older translation is corrected without its original lines');
+      CheckState(StateAfter('{"revision": 1, "restore": true}'),
+        StringsReplace(csOriginal, ['<The cat sleeps.>', '<EXIT>',
+        '<It is late.>'], ['<null>', '<null>', '<null>'], [rfReplaceAll]),
+        'an older translation is restored');
+      SaveTextFile(OutputDir + Id + '.txt', 'another text');
+      Codes := Server.Refusal(TextPath, '', 'GET') +
+        RefusalOf('{"revision": 2, "lines": ["a", "b", "c"]}');
+      Check(Codes = '409 translation_not_editable|409 translation_not_editable',
+        'translate: subtitles that do not match the text are refused: ' + Codes);
+
+      // A line that was too long before its correction.
+      LongText := StringOfChar('y', 501);
+      UseTranslation(PublishTextWithSubtitles(Server.Store, csWebUITranslationKind,
+        LongText + #10'b'#10, csHead + '00:00:00.000 --> 00:00:01.000'#10 +
+        LongText + #10#10'00:00:01.000 --> 00:00:02.000'#10'b'#10#10,
+        '{"text": "x"}', '{"translation": "", "cue_count": 2}'));
+      CheckState(StateAfter('{"revision": 0, "lines": ["' + LongText + '", "c"]}'),
+        'corrected ' + LongText + #10'c'#10'|2 0.00=' + LongText +
+        '<null> 1.00=c<null>', 'a long line of the model stays when another one' +
+        ' is corrected');
+
+      // A typed text, translated by the job.
+      IsDone := RunJob('the cat\n\nsat.', 'pico-marian', 'done');
+      if not IsDone then exit;
+      UseTranslation(Output.Get('id', ''));
+      Expected := State();
+      Check(Pos('original ' + FileBytes(OutputDir + Id + '.txt') + '|', Expected) = 1,
+        'translate: the text of a translated typed text: ' + Expected);
+      Codes := RefusalOf('{"revision": 0}') + RefusalOf('{"revision": 0, "text": 5}') +
+        RefusalOf('{"revision": 0, "text": " \n"}') +
+        RefusalOf('{"revision": 0, "text": "' + DupeString(#$C3#$A9,
+        csWebUITranslationMaxChars + 1) + '"}');
+      Check(Codes = '|400 text_invalid|400 text_invalid|400 text_empty|400' +
+        ' text_invalid', 'translate: the refusals of a corrected text: ' + Codes);
+      LongText := DupeString(#$C3#$A9, csWebUITranslationMaxChars);
+      CheckState(StateAfter('{"revision": 0, "text": "' + LongText + '"}'),
+        'corrected ' + LongText + '|', '20,000 characters are taken');
+      CheckState(StateAfter('{"revision": 1, "text": "  Die\r\n\n\tKatze.\n"}'),
+        'corrected   Die'#10#10#9'Katze.'#10'|', 'a corrected text keeps its line' +
+        ' breaks and spaces');
+      Check(Pos('cue_count', Answer) = 0, 'translate: the record of a corrected' +
+        ' typed text has no cue count');
+      CheckState(StateAfter('{"revision": 2, "restore": true}'), Expected,
+        'the model''s translation of a typed text comes back');
+
+      // The second time without the line of "b", which "a" follows without a space.
+      SplitTranscriptAtCues('a b c d', csHead +
+        '00:00:01.000 --> 00:00:02.000'#10'a'#10#10 +
+        '00:00:01.000 --> 00:00:02.000'#10'b'#10#10 +
+        '00:00:01.000 --> 00:00:03.000'#10'c'#10#10 +
+        '00:00:03.000 --> 00:00:04.000'#10'd'#10#10, SourceCues, SourceSeparators);
+      Cues := Copy(SourceCues);
+      Answer := string.Join('|', OriginalsOfLines(Cues, SourceCues,
+        SourceSeparators));
+      Delete(Cues, 1, 1);
+      SetLength(Cues, 2);
+      SourceSeparators[1] := '';
+      Answer := Answer + '|' + string.Join('|', OriginalsOfLines(Cues, SourceCues,
+        SourceSeparators));
+      Check(Answer = 'a|b|c|d|ab|c', 'translate: cues at equal times go to their' +
+        ' lines in order, and one without a line is left out: ' + Answer);
+    end;
+
   begin
     DefaultCatalogue := TWebUICheckpointCatalogue.Create;
     try
@@ -22209,6 +22538,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
       TranscriptChecks();
       SubtitleChecks();
+      CorrectionChecks();
 
       Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
         HubLocalPath('test/ending-marian', csWebUIMarianVocabFile, csRevision));
@@ -30403,6 +30733,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Server.Store, Uploads, Prober));
       Server.Handler.AddFeature(TWebUISubtitleVideoFeature.Create(Server.Store,
         Uploads, Ffmpeg));
+      Server.Handler.AddFeature(TWebUITranslateFeature.Create(Catalogue,
+        Server.Store));
       Server.Start(csWebUISubtitleVideoKind);
       Dir := Server.Store.KindDir(csWebUISubtitleVideoKind);
       ForceDirectories(TempRoot);
@@ -30452,7 +30784,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Files[1].Extension := 'vtt';
       Files[1].Text := StringReplace(ReadFileBytes(Server.Store.KindDir(
         'transcript') + FirstId + '.vtt'), 'heard', 'corrected', []);
-      Server.Store.ReplaceItemFiles('transcript', FirstId, 0, Files, 'text',
+      ReplaceWithPreview(Server.Store, FirstId, 0, Files, 'text',
         Item, IsLimit);
       FreeAndNil(Item);
       // The later part first: the lines are sorted by time.
@@ -30560,6 +30892,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if IsDone then Phases := Subtitles(Dir + Output.Get('file', ''));
       Check(IsDone and (Pos('00:01.250 --> 00:02.500'#10'zwei', Phases) > 0),
         'video: the translation of a part is at the time of its recording: ' +
+        Phases);
+      Phases := Server.Call('POST', csWebUITranslatePath + '/' + PartId + '/text',
+        '{"revision": 0, "lines": ["zwei, corrected"]}');
+      IsDone := (Server.Code = 200) and Server.RunJob(csPath, TranslationBody(
+        PostVideo(Clip), PartId), 'done', JobId, Output, Phases);
+      if IsDone then Phases := Subtitles(Dir + Output.Get('file', ''));
+      Check(IsDone and (Pos('00:01.250 --> 00:02.500'#10'zwei, corrected', Phases)
+        > 0), 'video: the corrected lines of a translation go into the clip: ' +
         Phases);
       // The sound of this clip starts at 0.5 s.
       for PartPos := 0 to 1 do

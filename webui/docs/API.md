@@ -3001,7 +3001,8 @@ The output also has `<id>.srt` and `<id>.vtt` (`srt_url`, `vtt_url`, as for a tr
 `settings` adds `"source": {"kind": "transcript", "id", "name"}` (the user's name of the
 transcript, else its sound file's; absent when it has neither) and the transcript's
 `part_start_seconds` when it has one: the subtitle times count from there. `info` adds
-`cue_count`.
+`cue_count`. `<id>.source.vtt` (`source_vtt_url`) holds the untranslated cues; an output of an
+earlier version has none.
 
 **Subtitle files.** The client reads the file and sends its cues, sorted by start. Times are
 whole milliseconds below 100 hours. The server makes each cue text one line of at most 500
@@ -3028,6 +3029,42 @@ over speech, and is not translated as part of the same sentence.
 A job without a translation fails: "The model gave no translation of this text. Change the
 text and try again." Any other failure: "The text could not be translated (<reason>).
 Change the text, then press Translate again."
+
+### `GET /api/translate/<id>/text`, `POST /api/translate/<id>/text`
+
+A stored translation beside its original, and its correction. `GET` answers for a typed text,
+then for a transcript or a subtitle file:
+
+```json
+{"now_ms": ..., "revision": 0, "is_corrected": false,
+ "original_text": "The cat sleeps.", "text": "Die Katze schläft."}
+{"now_ms": ..., "revision": 0, "is_corrected": false, "original_text": "The cat\nsleeps.\n",
+ "lines": [{"start_seconds": 0.5, "text": "Die Katze schläft.", "original": "The cat sleeps."}]}
+```
+
+`revision`, `start_seconds` and `text` of a line are as in
+[`GET /api/transcribe/<id>/lines`](#get-apitranscribeidlines-post-apitranscribeidlines).
+`original` joins the untranslated cues that start within the line's time, each cue in one line
+only; it can be empty, and is null when the output has no `<id>.source.vtt`. `original_text` is
+always there.
+
+`POST` takes `{"revision", "text"}` for a typed text, at most 20000 characters with their line
+breaks (as LF), or `{"revision", "lines": ["...", "..."]}`, one text for each line of `GET`; an
+empty text removes its line. `{"revision", "restore": true}` brings the original translation back.
+The answer, Keep and the files are as for a transcript. `info.translation` and `info.cue_count`
+follow, and `correction.original` holds their old values; `sentence_count`, `cut_sentence_count`
+and `token_count` stay those of the job. Refusals:
+
+| Status, `error.code` | When |
+| --- | --- |
+| 404 `unknown_output` | No such translation |
+| 409 `translation_changed` | `revision` is not the current one: read the translation again |
+| 409 `translation_not_editable` | The subtitles are missing or do not match the text; `GET` too |
+| 400 `revision_invalid` | `revision` is missing or not a whole number of 0 or more |
+| 400 `lines_invalid` | Not a list with as many texts as there are lines, or a line with a control character or over 500 characters; a longer line of the model may stay unchanged. The sentence names the line |
+| 400 `text_invalid` | `text` is not a text, or is over 20000 characters |
+| 400 `text_empty` | Nothing is left: "The translation is empty. Keep some text, or delete the translation." |
+| 500 `translation_not_saved` | The files could not be written, or the original text to restore is missing; the translation stays as it was |
 
 ## Describe Pictures
 

@@ -24,20 +24,23 @@ Coded by Claude (AI).
 // uwebuitranslate -- the Translate feature of WebUIServer:
 //   POST /api/translate  {"text", "transcript": "<id>" or "subtitles": {"name"?,
 //                         "cues"}, "model"?} -> the job
+//   GET, POST /api/translate/<id>/text: the translation beside its original, and
+//   its correction (TWebUIOutputStore.ReplaceItemFiles)
 // The HTTP thread checks the request; a TWebUITranslateJob (a TWebUIGenerateJob
 // of kind "translation") loads the catalogue entry of task "translate" (family
 // "marian", one language pair) into a kept TWebUITranslator when needed and
 // translates the text sentence by sentence into a .txt file, the line breaks
 // kept. The languages are the entry's "defaults". A transcript or a subtitle file
 // is translated with its times: the cues of a sentence together (GroupCuesBySentence), its
-// words then shared over them (ShareTextOverCues), into .txt, .srt and .vtt.
+// words then shared over them (ShareTextOverCues), into .txt, .srt and .vtt; the
+// untranslated cues stay beside them in .source.vtt.
 
 {$mode objfpc}{$H+}
 
 interface
 
 uses
-  Types, Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralpretrained,
+  Types, Classes, SysUtils, fpjson, fphttpserver, neuralvolume, neuralnetwork, neuralpretrained,
   neuralhftokenizer, neuraldecode, uwebuioptions, uwebuijobs, uwebuihttp,
   uwebuicheckpoints, uwebuioutputs, uwebuitranscribe;
 
@@ -49,6 +52,11 @@ const
   // The most characters of a transcript or a subtitle file, whose cues bound each
   // tokenizer call (csWebUITranscriptLineMaxChars each).
   csWebUITranslateMaxTranscriptChars = 20000;
+  // The most characters of a corrected translation of a typed text.
+  csWebUITranslationMaxChars = 20000;
+  // The companion with the untranslated cues; an older translation has none.
+  csWebUITranslationSourceName = 'source_vtt';
+  csWebUITranslationSourceExtension = 'source.vtt';
   // The times of a subtitle file end before this: 100 hours.
   csWebUITranslateMaxCueMilliseconds = 100 * 3600 * 1000 - 1;
   // The most tokens of a sentence, its end token included; a longer sentence
@@ -107,6 +115,7 @@ type
     // before them; nil for a typed text.
     FCues: TWebUITimedTexts;
     FSeparators: TStringArray;
+    FSourceVtt: string;   // the .vtt text of FCues before their translation
     FSentencePos, FSentenceCount: integer;
     // The source tokens of the sentence, of those before it and of the text.
     FSentenceTokens, FDoneTokens, FAllTokens: integer;
@@ -126,7 +135,8 @@ type
       ASettings: TJSONObject; AStepDelayMs: integer);
   end;
 
-  // POST /api/translate. The catalogue and the store are not owned.
+  // POST /api/translate and /api/translate/<id>/text. The catalogue and the store
+  // are not owned.
   TWebUITranslateFeature = class(TWebUIGenerateFeature)
   private
     // The settings of a translation of the transcript Id: its text and .vtt text
@@ -137,6 +147,14 @@ type
     // The same settings of the cues of a subtitle file, the request's "subtitles".
     function ReadSubtitles(Node: TJSONData; out Settings: TJSONObject;
       out Status: integer; out ErrorCode, ErrorText: string): boolean;
+    procedure HandleGetText(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleSaveText(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    // The TWebUISaveCorrection of a translation.
+    function SaveText(const Id: string; RequestObject: TJSONObject;
+      out Item: TJSONObject; out IsKeepLimitReached: boolean; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean;
   protected
     function CheckRequest(RequestObject: TJSONObject;
       out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
@@ -146,6 +164,7 @@ type
   public
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
       AStore: TWebUIOutputStore);
+    procedure RegisterRoutes(); override;
   end;
 
 // The sentences of one line, without the spaces between them. A sentence ends
@@ -170,11 +189,15 @@ function GroupCuesBySentence(const Cues: TWebUITimedTexts;
 // texts. A cue that gets none is empty, its time added to a neighbour.
 procedure ShareTextOverCues(const Text: string; var Cues: TWebUITimedTexts;
   FirstPos, LastPos: integer);
+// For each of Lines the texts of the SourceCues that start within its time. A cue
+// goes to one line: of several the latest start, then the nearest end, then the order.
+function OriginalsOfLines(const Lines, SourceCues: TWebUITimedTexts;
+  const SourceSeparators: TStringArray): TStringArray;
 
 implementation
 
 uses
-  Math, uwebuitextlists, uwebuiuploads;
+  Math, StrUtils, neuralchathttp, uwebuitextlists, uwebuiuploads;
 
 const
   csNoBreakSpace = #$C2#$A0;
@@ -559,6 +582,47 @@ begin
         Cues[CuePos].EndSeconds);
 end;
 
+function OriginalsOfLines(const Lines, SourceCues: TWebUITimedTexts;
+  const SourceSeparators: TStringArray): TStringArray;
+var
+  SourcePos, LinePos, LastStartedPos, BestPos: integer;
+  EndDistance, BestDistance: double;
+begin
+  Result := nil;
+  SetLength(Result, Length(Lines));
+  LastStartedPos := -1;
+  for SourcePos := 0 to High(SourceCues) do
+  begin
+    if SourceCues[SourcePos].Text = '' then continue;
+    while (LastStartedPos < High(Lines)) and (Lines[LastStartedPos + 1].StartSeconds <=
+      SourceCues[SourcePos].StartSeconds) do Inc(LastStartedPos);
+    BestPos := -1;
+    BestDistance := 0;
+    for LinePos := LastStartedPos downto 0 do
+    begin
+      if (BestPos >= 0) and
+        (Lines[LinePos].StartSeconds < Lines[BestPos].StartSeconds) then break;
+      if (Lines[LinePos].EndSeconds <= SourceCues[SourcePos].StartSeconds) and
+        (Lines[LinePos].StartSeconds < SourceCues[SourcePos].StartSeconds) then
+        continue;
+      EndDistance := Abs(Lines[LinePos].EndSeconds - SourceCues[SourcePos].EndSeconds);
+      // Of lines with the same times the first one without an original.
+      if (BestPos < 0) or (EndDistance < BestDistance) or
+        ((EndDistance = BestDistance) and
+        ((Result[LinePos] = '') or (Result[BestPos] <> ''))) then
+      begin
+        BestPos := LinePos;
+        BestDistance := EndDistance;
+      end;
+    end;
+    // The user removed the line of this cue.
+    if BestPos < 0 then continue;
+    if (Result[BestPos] <> '') and (SourceSeparators[SourcePos] <> '') then
+      Result[BestPos] := Result[BestPos] + ' ';
+    Result[BestPos] := Result[BestPos] + SourceCues[SourcePos].Text;
+  end;
+end;
+
 { TWebUITranslator }
 
 constructor TWebUITranslator.Create(const Folder: string);
@@ -651,8 +715,9 @@ constructor TWebUITranslateJob.Create(const ATitle: string;
 begin
   if ASettings.Find('subtitles') <> nil then
   begin
-    SplitTranscriptAtCues(ASettings.Get('text', ''),
-      ASettings.Get('subtitles', ''), FCues, FSeparators);
+    FSourceVtt := ASettings.Get('subtitles', '');
+    SplitTranscriptAtCues(ASettings.Get('text', ''), FSourceVtt, FCues,
+      FSeparators);
     ASettings.Delete('subtitles');
   end;
   inherited Create(csWebUITranslationKind, ATitle, ACatalogue, ASlot, AStore,
@@ -797,6 +862,8 @@ begin
     SaveSubtitleFiles(CompanionTempName('srt'), CompanionTempName('vtt'), FCues);
     AddCompanion('srt', 'srt');
     AddCompanion('vtt', 'vtt');
+    SaveTextFile(CompanionTempName(csWebUITranslationSourceExtension), FSourceVtt);
+    AddCompanion(csWebUITranslationSourceName, csWebUITranslationSourceExtension);
   end;
   Info.Add('translation', Translation);
   Info.Add('sentence_count', FSentenceCount);
@@ -1029,6 +1096,196 @@ begin
   Result := TWebUITranslateJob.Create(WebUIJobTitle('Translate', TitleText),
     FCatalogue, Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
     Handler.Options.TestStepDelayMs);
+end;
+
+procedure TWebUITranslateFeature.RegisterRoutes();
+begin
+  inherited RegisterRoutes();
+  Handler.AddRoute('GET', csWebUITranslatePath + '/', @HandleGetText);
+  Handler.AddRoute('POST', csWebUITranslatePath + '/', @HandleSaveText);
+end;
+
+// Whether the translation Item has times: that of a typed text has none.
+function HasSubtitles(Item: TJSONObject): boolean;
+var
+  Companions: TJSONObject;
+begin
+  Companions := Item.Get('companions', TJSONObject(nil));
+  Result := (Companions <> nil) and (Companions.Find('vtt') <> nil);
+end;
+
+// The lines of a translation, from its text and its .vtt file; false with the refusal.
+function FindTranslationLines(const Text, SubtitleText: string;
+  out Cues: TWebUITimedTexts; out Separators: TStringArray; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Result := SplitTranscriptAtCues(Text, SubtitleText, Cues, Separators);
+  if not Result then
+    WebUIRefuse(409, 'translation_not_editable', 'The subtitles of this' +
+      ' translation do not match its text, so it cannot be corrected here.' +
+      ' Translate again, or save the text and correct it in another program.',
+      Status, ErrorCode, ErrorText);
+end;
+
+procedure TWebUITranslateFeature.HandleGetText(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+var
+  Id, Text, SourceText, ErrorCode, ErrorText: string;
+  CompanionTexts, Separators, SourceSeparators, Originals: TStringArray;
+  Item, ItemSettings, Reply, Line: TJSONObject;
+  Lines: TJSONArray;
+  Cues, SourceCues: TWebUITimedTexts;
+  Status, Revision, CuePos: integer;
+  IsCorrected, HasTimes, HasOriginals: boolean;
+begin
+  if not ParseOutputPartPath(ARequest, AResponse, PathRest, 'text', Id) then exit;
+  Item := FStore.ItemWithTexts(csWebUITranslationKind, Id,
+    ['vtt', csWebUITranslationSourceName], Text, CompanionTexts);
+  if Item = nil then
+  begin
+    RefuseUnknownOutput(Status, ErrorCode, ErrorText);
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
+  Revision := OutputRevision(Item, IsCorrected);
+  HasTimes := HasSubtitles(Item);
+  SourceText := '';
+  ItemSettings := Item.Get('settings', TJSONObject(nil));
+  if ItemSettings <> nil then SourceText := ItemSettings.Get('text', '');
+  Item.Free;
+  if HasTimes and not FindTranslationLines(Text, CompanionTexts[0], Cues,
+    Separators, Status, ErrorCode, ErrorText) then
+  begin
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
+  Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'revision', Revision,
+    'is_corrected', IsCorrected, 'original_text', SourceText]);
+  if not HasTimes then Reply.Add('text', Text)
+  else
+  begin
+    HasOriginals := SplitTranscriptAtCues(SourceText, CompanionTexts[1],
+      SourceCues, SourceSeparators);
+    if HasOriginals then
+      Originals := OriginalsOfLines(Cues, SourceCues, SourceSeparators);
+    Lines := TJSONArray.Create;
+    Reply.Add('lines', Lines);
+    for CuePos := 0 to High(Cues) do
+    begin
+      Line := TJSONObject.Create(['start_seconds', Cues[CuePos].StartSeconds,
+        'text', Cues[CuePos].Text]);
+      Lines.Add(Line);
+      if HasOriginals then Line.Add('original', Originals[CuePos])
+      else Line.Add('original', TJSONNull.Create());
+    end;
+  end;
+  SendJSON(AResponse, 200, Reply);
+end;
+
+// Takes the request's "text" as the corrected translation of a typed text, its
+// line breaks as LF; false with the refusal.
+function TakeCorrectedText(RequestObject: TJSONObject; out Text: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  Node: TJSONData;
+  CharCount: integer;
+
+  function RefuseText(const Problem: string): boolean;
+  begin
+    Result := WebUIRefuse(400, 'text_invalid', Problem, Status, ErrorCode,
+      ErrorText);
+  end;
+
+begin
+  Text := '';
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Node := FindRequestValue(RequestObject, 'text');
+  if not (Node is TJSONString) then
+    Exit(RefuseText('"text" must be the corrected translation, a text.'));
+  Text := StringsReplace(Node.AsString, [#13#10, #13], [#10, #10], [rfReplaceAll]);
+  CharCount := CodePointCount(Text);
+  if CharCount > csWebUITranslationMaxChars then
+    Exit(RefuseText(Format('The translation has %s characters; the limit is %s.' +
+      ' Shorten it, then save again.', [CountText(CharCount),
+      CountText(csWebUITranslationMaxChars)])));
+  Result := true;
+end;
+
+function TWebUITranslateFeature.SaveText(const Id: string;
+  RequestObject: TJSONObject; out Item: TJSONObject;
+  out IsKeepLimitReached: boolean; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+const
+  csStaleText = 'This translation was corrected somewhere else since it was' +
+    ' read. Read it again, then make your corrections.';
+var
+  Text: string;
+  CompanionTexts, Separators: TStringArray;
+  Revision: integer;
+  Cues: TWebUITimedTexts;
+  Files: TWebUICorrectedFiles;
+  InfoFields: TJSONObject;
+  IsCorrected, IsStale, HasTimes: boolean;
+begin
+  Item := nil;
+  IsKeepLimitReached := false;
+  Files := nil;
+  Cues := nil;
+  // First: later code could raise the pending error.
+  if not ReadCorrectionRevision(RequestObject, csWebUITranslatePath + '/<id>/text',
+    Revision, Status, ErrorCode, ErrorText) then Exit(false);
+  Item := FStore.ItemWithTexts(csWebUITranslationKind, Id,
+    ['vtt', csWebUITranslationSourceName], Text, CompanionTexts);
+  if Item = nil then Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+  // Before the lines: those of another revision may differ in number.
+  IsStale := OutputRevision(Item, IsCorrected) <> Revision;
+  HasTimes := HasSubtitles(Item);
+  FreeAndNil(Item);
+  if IsStale then
+    Exit(WebUIRefuse(409, 'translation_changed', csStaleText, Status, ErrorCode,
+      ErrorText));
+  if not IsRestoreRequest(RequestObject) then
+  begin
+    if HasTimes then
+    begin
+      if not FindTranslationLines(Text, CompanionTexts[0], Cues, Separators,
+        Status, ErrorCode, ErrorText) or not TakeCorrectedLines(RequestObject,
+        csWebUITranslationKind, true, Cues, Status, ErrorCode, ErrorText) then
+        Exit(false);
+      Text := JoinCueLines(Cues, Separators);
+    end
+    else if not TakeCorrectedText(RequestObject, Text, Status, ErrorCode,
+      ErrorText) then Exit(false);
+    if Trim(Text) = '' then
+      Exit(WebUIRefuse(400, 'text_empty', 'The translation is empty. Keep some' +
+        ' text, or delete the translation.', Status, ErrorCode, ErrorText));
+    AddCorrectedFile(Files, '', 'txt', Text);
+    if HasTimes then AddCorrectedSubtitles(Files, Cues);
+    if CompanionTexts[1] <> '' then
+      AddCorrectedFile(Files, csWebUITranslationSourceName,
+        csWebUITranslationSourceExtension, CompanionTexts[1]);
+  end;
+  // A restore takes only the names: it brings the original values back.
+  InfoFields := TJSONObject.Create(['translation', Text]);
+  if HasTimes then InfoFields.Add('cue_count', Length(Cues));
+  try
+    Result := SaveCorrection(FStore, csWebUITranslationKind, Id, Revision, Files,
+      InfoFields, csStaleText, Item, IsKeepLimitReached, Status, ErrorCode,
+      ErrorText);
+  finally
+    InfoFields.Free;
+  end;
+end;
+
+procedure TWebUITranslateFeature.HandleSaveText(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+begin
+  HandleCorrection(ARequest, AResponse, PathRest, 'text', @SaveText);
 end;
 
 function TranslateLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
