@@ -25,6 +25,7 @@
     video_cutout: { name: 'Cut Out · Video', icon: 'video' },
     colorize: { name: 'Colorize', icon: 'colorize' },
     blur: { name: 'Blur Background', icon: 'blur' },
+    moving_photo: { name: 'Moving 3D Photo', icon: 'moving-photo' },
     detect: { name: 'Find Objects', icon: 'detect' },
     video_detect: { name: 'Find Objects · Video', icon: 'video' },
     erase: { name: 'Erase', icon: 'erase' },

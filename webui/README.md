@@ -156,6 +156,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   coarse: hair and other thin edges are soft, and small or dark details can be
   blurred with the background. Up to 20 pictures chosen at once are blurred one
   after another.
+- **Moving 3D Photo**: turns one photo into a short looping GIF in which near parts move more than far ones, with the same
+  model as Blur Background. You choose the movement (side to side or in a circle), its strength, what stays still and the
+  size, up to 640 pixels. **Change movement** on a result tries other settings without the model and keeps the first result.
+  Photos with a clear subject in front work best; beside a near part the background can look stretched.
 - **Find Objects**: draws a box and a name on each thing it knows in a picture,
   and counts them ("cat × 2, sofa × 1"), with RT-DETR R18. It knows 80 kinds of
   everyday things, for example people, animals, vehicles and furniture, and can
@@ -176,7 +180,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   file without see-through parts, for example for email.
 - **Ask in Chat** and **Classify** on a result of these picture screens put it in a new
   chat, or in Classify with a classifier you trained; nothing runs until you press Send or Classify there.
-- **Use in…** on such a result opens it in Blur Background, Erase, Find Objects, Colorize or Describe Pictures, where you start the work.
+- **Use in…** on such a result opens it in Blur Background, Moving 3D Photo, Erase, Find Objects, Colorize or Describe Pictures, where you start the work.
 - **Describe Pictures**: writes one short English sentence about a picture with BLIP (a 991 MB download), for
   example for an alt text. It can be wrong: you can correct the sentence, and restore the original. Copy it,
   put it in Image with **Use in Image**, or save the sentences of all pictures with **Save all as CSV**. On the
