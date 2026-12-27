@@ -1401,10 +1401,18 @@ and the model in memory are as on the other task screens.
 | `#translate-result-empty` | "Your translation appears here." |
 | `#translate-result-original`, `#translate-result-translation` | Two focusable regions with the `lang` of their text, headed "Original · English" and "Translation · German"; side by side, on a phone one above the other. The translation takes the focus after a result |
 | `#translate-result-detail` | "12 sentences · OPUS-MT English to German · took 3 s"; for a text of Transcribe or a subtitle file "interview.m4a · 12 sentences · 24 lines of subtitles · ...". `#translate-result-part-note`: "Times in the saved subtitles count from the start of the part." for a part of a recording |
-| `#translate-result-note` | "2 sentences were cut because their translation became too long." ("1 sentence was cut because its translation became too long."); else `hidden` |
+| `#translate-result-note` | "2 sentences were cut because their translation became too long." ("1 sentence was cut because its translation became too long."); else, and while the text is corrected, `hidden` |
+| `#translate-edit` | "Correct text": opens the dialog below |
 | `#translate-copy`, `#translate-download`, `#translate-delete` | "Copy" (the translation), "Save" (`translation-<id>.txt`, or the user's name; for a text of Transcribe or a subtitle file "interview (German).txt"), "Delete" |
 | `#translate-subtitles`, `#translate-add-to-video` | Only with subtitles: "Save subtitles" with the menu of Transcribe ("interview (German).srt", `.vtt`), and "Add to a video…" |
 | `#translate-list` | "Recent translations": the start of the original, or the name of the text of Transcribe or the file, the start of the translation, "English to German" |
+
+**Correct text** is the dialog of [Transcribe](#transcribe-screen-transcribe) without Play. Subtitles: the time, the original line
+("–" when there is none) and the box; below 768 px the original stands above its box. A translation of an earlier version has the whole
+original above the lines, with "The original lines are not available for this translation. The whole original text is above." A typed text is
+one box ("Translation · German", Enter makes a line break) below its original; Save waits with "Change the text first."
+Announced: "The corrections were saved.", with "This translation is now marked Keep.", and "The original translation is back." Without a place
+for the Keep mark, the line under the buttons says "The correction was saved, but this result is not protected: ...".
 
 ## Sort Texts (`#screen-sort-texts`)
 

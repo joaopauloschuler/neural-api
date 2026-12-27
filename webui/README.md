@@ -87,7 +87,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   (up to 20,000 characters) keeps the times of its subtitles: save them as SRT or VTT, or add them to a video.
   So does a subtitle file (SRT or VTT) that you choose or drop, with the same limit; most films are longer, so split their files.
   A TXT file fills the text box. The translation can be wrong, so check
-  it. A long text can take more than a minute on the CPU; the page shows the sentence it is at, and Stop ends it.
+  it; **Correct text** changes the text and its subtitles beside the original, and can restore the translation.
+  A long text can take more than a minute on the CPU; the page shows the sentence it is at, and Stop ends it.
 - **Sort Texts**: a chat model puts each text of a list (up to 500, typed, pasted or from a CSV, Excel or text file) into one
   of your 2 to 26 categories, for example customer messages into praise, complaint and question. The table shows how
   clearly the model preferred the category, can show only the unsure rows, and is saved as a CSV or Excel (.xlsx) file. The answers are

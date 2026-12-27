@@ -413,7 +413,8 @@
       webui.taskScreen.tookText(info.elapsed_seconds)
     ].filter(Boolean).join(' · '));
     webui.setTextIfChanged(note, cutText(info.cut_sentence_count));
-    note.hidden = !note.textContent;
+    // It is about the model's text, not the corrected one.
+    note.hidden = !note.textContent || Boolean((output.correction || {}).original);
     renderSubtitleControls(output);
   }
 
@@ -499,6 +500,28 @@
   });
   byId('translate-copy').addEventListener('click', function (event) {
     webui.copyText(event.currentTarget, translationOf(taskScreen.currentOutput()));
+  });
+  var textEdit = webui.createTranscriptEdit({
+    pathOf: function (output) {
+      return '/api/translate/' + encodeURIComponent(output.id) + '/text';
+    },
+    staleCode: 'translation_changed',
+    noun: 'translation',
+    restoredText: 'The original translation is back.',
+    refresh: function () {
+      return taskScreen.refreshRecent();
+    },
+    onKeepLimit: function (reply) {
+      taskScreen.takeEditReply(reply, 'The correction');
+    },
+    languagesOf: function (output) {
+      var settings = output.settings;
+      return { original: settings.source_language, originalName: languageName(settings.source_language),
+        text: settings.target_language, textName: languageName(settings.target_language) };
+    }
+  });
+  byId('translate-edit').addEventListener('click', function (event) {
+    textEdit.open(event.currentTarget, taskScreen.currentOutput());
   });
   byId('translate-add-to-video').addEventListener('click', function () {
     webui.subtitleVideoScreen.openText(taskScreen.currentOutput());

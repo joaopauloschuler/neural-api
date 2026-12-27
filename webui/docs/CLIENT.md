@@ -1700,15 +1700,15 @@ Pressing a line calls `playFrom`, also when the player is paused; the slider onl
 moves a paused player. When `AudioContext.resume()` is rejected, the player pauses at
 the line's time and `#transcribe-times-error` says so.
 
-`client/js/transcript-edit.js` (`webui.createTranscriptEdit`, loaded before `transcribe.js`)
-is the dialog "Correct text" over
+`client/js/transcript-edit.js` (`webui.createTranscriptEdit`, loaded before `translate.js` and `transcribe.js`)
+is the one dialog "Correct text" of both screens, each with its own configuration; here over
 [`/api/transcribe/<id>/lines`](API.md#get-apitranscribeidlines-post-apitranscribeidlines).
 It keeps its own output, so a job that ends meanwhile can change the screen. `transcribe.js` gives it
 the player and `refreshRecent`, which after a save brings the new files to the screen; the dialog closes after that.
-After `transcript_changed` or an error of `webui.isUploadRetryable`, `failureText` reads the lines again: when they are
+After `transcript_changed` (`staleCode`) or an error of `webui.isUploadRetryable`, `failureText` reads the lines again: when they are
 the sent ones, the save counts as done; with the old `revision` it can be sent again; otherwise Save stays disabled. The
 typed text stays in every case.
-When the answer has `keep_limit_reached`, `onKeepLimit` shows `#transcribe-keep-note`; `renderKeepNote` hides it
+When the answer has `keep_limit_reached`, `onKeepLimit` of `transcribe.js` shows `#transcribe-keep-note`; `renderKeepNote` hides it
 once the output is marked Keep, its original text is back or the user opens another text. After a lost answer
 only "The corrections were saved." is announced, and the Keep button shows the state.
 
@@ -1742,6 +1742,10 @@ all translation models, only for a transcript. The user can then choose another 
 is not in the saved form, because films would fill `localStorage`. `subtitlesReason` checks the limits of the server first: its
 refusals count the cues sent, not those of the file, and a request over 1 MiB gets only a general one. `fileSerial` drops a file
 whose reading ends after another choice. `#translate-file-wait` is apart from `#translate-file-error`, so that it goes with the job.
+
+"Correct text" is the dialog of [`transcript-edit.js`](#transcribe) over
+[`/api/translate/<id>/text`](API.md#get-apitranslateidtext-post-apitranslateidtext). `languagesOf` makes it show the originals; the answer
+decides between lines and one box.
 
 ## Sort Texts
 

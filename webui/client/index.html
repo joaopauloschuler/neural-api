@@ -3349,6 +3349,7 @@
                 <p class="result-note" id="translate-result-note" hidden></p>
                 <p class="result-note" id="translate-result-part-note" hidden>Times in the saved subtitles count from the start of the part.</p>
                 <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="translate-edit"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Correct text</button>
                   <button type="button" class="btn btn-outline-secondary" id="translate-copy"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
                   <a class="btn btn-outline-secondary" id="translate-download" href="#" download="translation.txt"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
                   <div class="dropdown" id="translate-subtitles" hidden>
@@ -6250,8 +6251,17 @@ end.</code></pre>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body">
-        <p class="form-text mt-0">The text and the subtitles are corrected together; the times stay. A line left empty is removed.</p>
+        <p class="form-text mt-0" id="transcript-edit-lines-hint">The text and the subtitles are corrected together; the times stay. A line left empty is removed.</p>
         <fieldset id="transcript-edit-fields" aria-labelledby="transcript-edit-title">
+          <div class="mb-3" id="transcript-edit-whole-original" hidden>
+            <h3 class="translate-text-heading">Original · <span id="transcript-edit-original-language"></span></h3>
+            <div class="transcript-text" id="transcript-edit-original" tabindex="0" role="region" aria-label="Original text"></div>
+          </div>
+          <p class="form-text" id="transcript-edit-original-note" hidden>The original lines are not available for this translation. The whole original text is above.</p>
+          <div id="transcript-edit-plain" hidden>
+            <label class="translate-text-heading" for="transcript-edit-text">Translation · <span id="transcript-edit-text-language"></span></label>
+            <textarea class="form-control" id="transcript-edit-text" rows="8" maxlength="20000" autocomplete="off"></textarea>
+          </div>
           <ul class="transcript-edit-lines" id="transcript-edit-lines"></ul>
         </fieldset>
       </div>
@@ -6947,7 +6957,10 @@ end.</code></pre>
   <li class="transcript-edit-line">
     <button type="button" class="icon-button" data-action="play" hidden><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg></button>
     <span class="transcript-cue-time" data-field="time"></span>
-    <textarea class="form-control" data-field="text" rows="2" maxlength="500" autocomplete="off"></textarea>
+    <div class="transcript-edit-texts">
+      <span class="transcript-edit-original" data-field="original" hidden>–</span>
+      <textarea class="form-control" data-field="text" rows="2" maxlength="500" autocomplete="off"></textarea>
+    </div>
   </li>
 </template>
 
