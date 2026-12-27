@@ -1704,6 +1704,7 @@ begin
     KilobytesToBytesJSON(ReadProcFieldKB('/proc/meminfo', 'MemTotal')));
   Result.Add('precision',
     ChatWeightModeName(EngineSettings.Values().WeightMode));
+  Result.Add('graphics_card_state', EngineSettings.GraphicsCardState());
   Result.Add('loaded_checkpoint', JobSystem.CheckpointSlot.SnapshotJSON());
   for FeaturePos := 0 to FFeatures.Count - 1 do
     TWebUIFeature(FFeatures[FeaturePos]).AddSystemFields(Result);

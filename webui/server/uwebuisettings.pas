@@ -55,6 +55,8 @@ type
     // Writes FFileValues of FFileSettings to FFileName (temp file + rename);
     // the caller holds FLock.
     procedure SaveFile();
+    // The graphics card state by name; the caller holds FLock.
+    function LockedGraphicsCardState(): string;
   public
     // Start values: the flags of AOptions, else AOptions.EngineSettings.
     constructor Create(const AOptions: TWebUIOptions);
@@ -73,6 +75,8 @@ type
     // {"settings": {<name>: {"value", "default", ...}}, "graphics_card": {...}};
     // Shown: the values it holds.
     function SettingsJSON(out Shown: TWebUIEngineSettingValues): TJSONObject;
+    // "off", "not_built" or a name of csWebUIOpenCLStateNames.
+    function GraphicsCardState(): string;
     // Called by each load that asked for OpenCL, with its device or problem.
     procedure NoteOpenCLOutcome(IsOnOpenCL: boolean; const Detail: string);
     property FileName: string read FFileName;
@@ -580,7 +584,7 @@ var
   Setting: TWebUIEngineSetting;
   WeightMode: TChatWeightMode;
   Allowed: TJSONArray;
-  FlagText, StateName: string;
+  FlagText: string;
 begin
   Defaults := WebUIDefaultEngineSettings();
   StartValues := FOptions.EngineSettings;
@@ -636,19 +640,33 @@ begin
       if Setting in FOptions.EngineSettingFlags then Item.Add('flag', FlagText)
       else Item.Add('flag', TJSONNull.Create());
     end;
-    {$IFDEF OpenCL}
-    if not FValues.UseOpenCL then StateName := 'off'
-    else StateName := csWebUIOpenCLStateNames[FOpenCLState];
-    {$ELSE}
-    StateName := 'not_built';
-    {$ENDIF}
-    GraphicsCard := TJSONObject.Create(['state', StateName,
+    GraphicsCard := TJSONObject.Create(['state', LockedGraphicsCardState(),
       'built_with_opencl', {$IFDEF OpenCL}true{$ELSE}false{$ENDIF}]);
     if FOpenCLDetail = '' then GraphicsCard.Add('detail', TJSONNull.Create())
     else GraphicsCard.Add('detail', FOpenCLDetail);
     Result.Add('graphics_card', GraphicsCard);
     if FFileName = '' then Result.Add('settings_file', TJSONNull.Create())
     else Result.Add('settings_file', FFileName);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIEngineSettings.LockedGraphicsCardState(): string;
+begin
+  {$IFDEF OpenCL}
+  if not FValues.UseOpenCL then Result := 'off'
+  else Result := csWebUIOpenCLStateNames[FOpenCLState];
+  {$ELSE}
+  Result := 'not_built';
+  {$ENDIF}
+end;
+
+function TWebUIEngineSettings.GraphicsCardState(): string;
+begin
+  FLock.Enter;
+  try
+    Result := LockedGraphicsCardState();
   finally
     FLock.Leave;
   end;

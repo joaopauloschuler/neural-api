@@ -395,8 +395,14 @@ only part of the use. A chat entry's `ram_bytes` is for int4 weights, and
 `ram_bytes_fp32` for fp32. The page works out the need at the chosen
 precision (`memoryNeed` in `client/js/checkpoints.js`): at int8 `ram_bytes`,
 as a lower bound; at fp32 the larger of `ram_bytes` and `ram_bytes_fp32`, or
-without `ram_bytes_fp32` the larger of `ram_bytes` and `size_bytes`, as a
-lower bound. The client rounds the need and `total_ram_bytes` of
+without `ram_bytes_fp32` the larger of `ram_bytes` and the size of the weights, as a
+lower bound. That size is `size_bytes`; on the CPU (`graphics_card_state` of
+`GET /api/system` is `off`, `not_built` or `unusable`) it is twice `size_bytes`,
+because the files of the catalogue's chat models are 16-bit. A chat entry with
+32-bit files therefore needs its own `ram_bytes_fp32`. The page does not know
+the precision of the files of an added model and does not double them. The
+graphics card is `not_checked` until the first load that asks for it, so on a
+computer without one the page shows the lower figure until then. The client rounds the need and `total_ram_bytes` of
 `GET /api/system` to GB as it shows them (one decimal below 10 GB, else
 whole) and compares those numbers, so the sentence never contradicts itself.
 When the estimate is larger it shows "<name> needs about <ram> GB of memory
@@ -409,7 +415,8 @@ for the entry's size in the Models detail pane, and above the submit button of e
 task screen (`#chat-`, `#speak-`, `#music-`, `#image-memory-warning`) while
 that checkpoint is the chosen one. Download, Send (in Chat every action that
 starts an answer), Speak and Generate then ask once per model (in Chat, per
-model and precision) and page load
+model and precision, at fp32 also separately for the CPU and the graphics
+card) and page load
 through the confirm dialog ("Try anyway" / "Cancel"; `webui.checkpoints.confirmMemory(entry)`); the server never refuses
 for memory. Where the numbers come from:
 

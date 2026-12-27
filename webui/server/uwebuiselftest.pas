@@ -5516,7 +5516,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         SettingField('prefill_tail_window', 'value');
     end;
 
-    function SystemPrecision(): string;
+    // A text field of GET /api/system; '' when missing.
+    function SystemField(const Name: string): string;
     var
       SystemReply: TJSONObject;
       SystemCode: integer;
@@ -5524,7 +5525,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := '';
       SystemReply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/system',
         '', SystemCode, Headers));
-      if SystemReply <> nil then Result := SystemReply.Get('precision', '');
+      if SystemReply <> nil then Result := SystemReply.Get(Name, '');
       SystemReply.Free;
     end;
 
@@ -5651,16 +5652,21 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           (SettingField('precision', 'flag') = '"--fp32"') and
           (SettingField('use_graphics_card', 'flag') = '"--cpu"') and
           (SettingField('prefill_window', 'flag') = 'null') and
-          (GraphicsCardState() = 'off') and (SystemPrecision() = 'fp32'),
+          (GraphicsCardState() =
+          {$IFDEF OpenCL}'off'{$ELSE}'not_built'{$ENDIF}) and
+          (SystemField('graphics_card_state') = GraphicsCardState()) and
+          (SystemField('precision') = 'fp32'),
           'settings: a flag wins over the file at start and is named in "flag";' +
-          ' the graphics card is "off"; GET /api/system has the "precision" in' +
-          ' use: ' + ValuesText());
+          ' the graphics card is "off" ("not_built" without OpenCL); GET' +
+          ' /api/system has the "precision" in use and the same' +
+          ' "graphics_card_state": ' + ValuesText() + ', ' +
+          SystemField('graphics_card_state'));
         HttpCall('POST', BaseURL + '/api/settings', '{"precision": "int4"}', Code,
           Headers);
         ReadSettings();
         FileText := ReadFileText();
         Check((Code = 200) and (ValuesText() = '"int4",false,32,8') and
-          (SystemPrecision() = 'int4') and
+          (SystemField('precision') = 'int4') and
           (Pos('"precision" : "int4"', FileText) > 0) and
           (Pos('"use_graphics_card" : true', FileText) > 0),
           'settings: a change from the page wins over a flag and is saved; the' +
@@ -5681,6 +5687,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Check(GraphicsCardState() = 'not_built',
           'settings: without OpenCL the graphics card stays "not_built"');
         {$ENDIF}
+        Check(SystemField('graphics_card_state') = GraphicsCardState(),
+          'settings: GET /api/system follows a change of the graphics card' +
+          ' state: ' + SystemField('graphics_card_state'));
       finally
         StopServer();
       end;

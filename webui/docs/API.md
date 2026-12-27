@@ -101,7 +101,7 @@ The checks on the path, the content types, ranges and size limits are in [`SECUR
   "cpu_threads": 8, "debug_endpoints": false,
   "started_ms": 1797200401000, "now_ms": 1797200497878,
   "process_rss_bytes": 5738496, "total_ram_bytes": 16654594048,
-  "precision": "int4",
+  "precision": "int4", "graphics_card_state": "not_checked",
   "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
   "catalogue_version": "3f0c2a9e5b1d7c44",
   "ffmpeg": {"available": true, "mp3_encoder": true, "version": "6.1.1-3ubuntu5",
@@ -115,7 +115,8 @@ The checks on the path, the content types, ranges and size limits are in [`SECUR
 fields through `TWebUIFeature.AddSystemFields`).
 `process_rss_bytes` and `total_ram_bytes` are `null` where `/proc` is missing
 (not Linux). `precision` is the one the next Chat model loads with (`int4`,
-`int8` or `fp32`; start-up flags included). `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
+`int8` or `fp32`; start-up flags included). `graphics_card_state` is the
+`graphics_card.state` of `GET /api/settings`. `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
 null) or `loaded`. `started_ms` is when this run of the program started; the
 client compares it to notice a restart. Job ids rise by 1 within a run and have at most 9 digits; each
 start begins at another number, so an id of an earlier run answers 404.

@@ -842,9 +842,14 @@
     return entry.task === 'chat' && webui.system ? webui.system.precision || '' : '';
   }
 
+  // False while the server has not tried the graphics card yet ("not_checked").
+  function runsOnCpu() {
+    return Boolean(webui.system) && ['off', 'not_built', 'unusable'].indexOf(webui.system.graphics_card_state) >= 0;
+  }
+
   // { bytes, isLowerBound } at the entry's precision, or null when nothing is known. The catalogue's
-  // ram_bytes is for 4-bit, so it is the least that 8-bit and 32-bit need; 32-bit weights also
-  // take at least the size of their files.
+  // ram_bytes is for 4-bit, so it is the least that 8-bit and 32-bit need. At 32-bit the weights also
+  // take the size of their files, and twice that on the CPU for the catalogue's models, whose files are 16-bit.
   function memoryNeed(entry) {
     var precision = precisionOf(entry);
     var bytes = entry.ram_bytes || 0;
@@ -852,7 +857,8 @@
     if (precision === 'int8') {
       isLowerBound = true;
     } else if (precision === 'fp32') {
-      bytes = Math.max(bytes, entry.ram_bytes_fp32 || entry.size_bytes);
+      var hasFilesOf16Bit = !entry.added_by_user && !entry.model_folder && !entry.trained_by_user;
+      bytes = Math.max(bytes, entry.ram_bytes_fp32 || entry.size_bytes * (runsOnCpu() && hasFilesOf16Bit ? 2 : 1));
       isLowerBound = !entry.ram_bytes_fp32;
     }
     return bytes > 0 ? { bytes: bytes, isLowerBound: isLowerBound } : null;
@@ -871,7 +877,7 @@
 
   // Changes when needsMoreMemory can answer otherwise for the same entry.
   function memoryConditions() {
-    return webui.system ? webui.system.total_ram_bytes + ' ' + webui.system.precision : '';
+    return webui.system ? webui.system.total_ram_bytes + ' ' + webui.system.precision + ' ' + runsOnCpu() : '';
   }
 
   // "Qwen-Image 2.1 needs about 17 GB of memory ..." when needsMoreMemory(entry); else ''.
@@ -905,12 +911,14 @@
       ' free. The download cannot start until there is enough room.';
   }
 
+  // At 32-bit the need depends on where the model runs, so a "Try anyway" counts only there.
   function memoryConfirmKey(entry) {
-    return entry.id + ' ' + precisionOf(entry);
+    var precision = precisionOf(entry);
+    return entry.id + ' ' + precision + (precision === 'fp32' && runsOnCpu() ? ' cpu' : '');
   }
 
   // Resolves true at once when the entry fits or the user already chose "Try
-  // anyway" for it at this precision; else asks through the confirm dialog.
+  // anyway" for it under these conditions; else asks through the confirm dialog.
   function confirmMemory(entry) {
     var text = memoryWarning(entry);
     var confirmKey = memoryConfirmKey(entry);

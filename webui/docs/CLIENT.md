@@ -173,8 +173,8 @@ catalogue entry, in catalogue order:
 | `.unusableText(entry)` | Returns the entry's `unusable_message` or a fixed sentence when the reply has none. |
 | `.pointerTo(task, purpose, isWanted)` | " <purpose>, choose <name> under Model." for the task's first model for which `isWanted(entry)` is true ("in More models." when it is not on disk, "in Models." while the task has none there), or `''` without such a model. The notes of Cut Out and Find Objects end with it |
 | `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size known to fit (a lower bound does not count), the largest of those (by download size) |
-| `.memoryNeed(entry)` | `{bytes, isLowerBound}` at the precision in use ([`CATALOGUE.md`](CATALOGUE.md#memory-estimates-ram_bytes)), or null when nothing is known |
-| `.memoryConditions()` | A text that changes when the server's memory or the precision does: `needsMoreMemory` can then answer otherwise |
+| `.memoryNeed(entry)` | `{bytes, isLowerBound}` at the precision in use and, at fp32, for the CPU or the graphics card ([`CATALOGUE.md`](CATALOGUE.md#memory-estimates-ram_bytes)), or null when nothing is known |
+| `.memoryConditions()` | A text that changes when the server's memory, the precision or the place where models run (CPU or graphics card) does: `needsMoreMemory` can then answer otherwise |
 | `.needsMoreMemory(entry)`, `.stateText(entry)` | True when `memoryNeed` is above `total_ram_bytes`, both rounded to GB as the warning shows them (false when either is unknown); the state sentence of [`DESIGN.md`](../DESIGN.md) ("Downloading · 42%", "Partly downloaded · 1.2 GB here", ...) |
 | `.memoryWarning(entry)` | The warning that Synth shows before loading a local Chat model, or an empty string when `.needsMoreMemory(entry)` is false. |
 | `.diskWarning(entry)` | The warning for a missing or partly downloaded model whose remaining bytes exceed `.reply.free_bytes` (the server's own rule for refusing a download), or an empty string. |
