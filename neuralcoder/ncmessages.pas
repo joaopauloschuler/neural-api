@@ -937,7 +937,7 @@ var
   Line: string;
 begin
   Result := nil;
-  for Line in GetEnvironmentVariable(csMessageFoldersVariable).Split([#10, #13]) do
+  for Line in SysUtils.GetEnvironmentVariable(csMessageFoldersVariable).Split([#10, #13]) do
     if Trim(Line) <> '' then Insert(Trim(Line), Result, Length(Result));
 end;
 
@@ -971,7 +971,7 @@ var
   Setting: string;
   ErrorPos: integer;
 begin
-  Setting := Trim(GetEnvironmentVariable(csMessagePollVariable));
+  Setting := Trim(SysUtils.GetEnvironmentVariable(csMessagePollVariable));
   if Setting = '' then exit(csDefaultMessagePollSeconds);
   Val(Setting, Result, ErrorPos);
   if (ErrorPos <> 0) or IsNan(Result) or IsInfinite(Result) or (Result <= 0) then
@@ -985,7 +985,7 @@ var
   CharPos: integer;
   IsNumber: boolean;
 begin
-  Setting := Trim(GetEnvironmentVariable(csMaxGroupMembersVariable));
+  Setting := Trim(SysUtils.GetEnvironmentVariable(csMaxGroupMembersVariable));
   if Setting = '' then exit(csDefaultMaxGroupMembers);
   IsNumber := TryStrToInt(Setting, Result);
   for CharPos := 1 to Length(Setting) do
@@ -1002,7 +1002,7 @@ var
   SettingName: string;
 begin
   Result := Default(TNCMessageSettings);
-  Result.AgentName := GetEnvironmentVariable(csAgentNameVariable);
+  Result.AgentName := SysUtils.GetEnvironmentVariable(csAgentNameVariable);
   if Result.AgentName = '' then exit;
   SettingName := csAgentNameVariable;
   try
