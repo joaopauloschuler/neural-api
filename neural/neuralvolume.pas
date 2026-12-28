@@ -5570,7 +5570,7 @@ end;
 
 // The add/multiply steps wrap around UInt64 on purpose: checks stay off here
 // even in debug builds, where -Co would turn the wrap into EIntOverflow.
-{$PUSH}
+{$IFDEF FPC} {$PUSH} {$ELSE} {$PUSHOPT} {$ENDIF}
 {$Q-}{$R-}
 function SplitMix64(X: UInt64): UInt64;
 begin
@@ -5579,7 +5579,7 @@ begin
   X := (X xor (X shr 27)) * UInt64($94D049BB133111EB);
   Result := X xor (X shr 31);
 end;
-{$POP}
+{$IFDEF FPC} {$POP} {$ELSE} {$POPOPT} {$ENDIF}
 
 procedure FFTRadix2InPlace(var Re, Im: array of Double; N: integer;
   Inverse: boolean; const CosTab, SinTab: array of Double);
