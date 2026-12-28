@@ -110,7 +110,7 @@ Synth help
   line breaks) comes back in this one, so only the values are kept, not the
   layout.
 - `propose SESSION_FOLDER (--reply FILE | --ops JSON) [--agent NAME] [--base N]`
-  answers Studio's [Ask an AI agent](../../webui/README.md#review-a-score-proposal)
+  answers Studio's **Ask an AI agent**
   (the original's `studio_propose` MCP tool). Open **Advanced · Synth propose**
   in Studio to save the matching request and see the command. `--reply`
   reads the agent's text, including a JSON code block with the full score or

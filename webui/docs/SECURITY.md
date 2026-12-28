@@ -586,7 +586,7 @@ The routes are in [`API.md`](API.md#networks-built-by-hand).
 
 ## Audio prompts and replies
 
-[Ask an AI agent](../README.md#ask-an-ai-agent) lets you copy the preview
+**Ask an AI agent** lets you copy the preview
 and decide where to paste it. On Synth Sound and in Synth Music Studio,
 **Ask local model** and **Load and ask** send the preview as one message
 to the Chat model on the WebUI server. WebUI contacts no external provider

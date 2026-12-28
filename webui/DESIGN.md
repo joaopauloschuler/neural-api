@@ -1032,9 +1032,9 @@ as A (the first row if B is the last). A different row's **A/B** button
 selects that clip as A. The side buttons show the excerpt and duration.
 Use `aria-pressed` on both the side and row buttons to identify the current
 clip. Keep the player and result actions on that clip. Leave the form
-unchanged when switching sides. See [playback and reuse](README.md#synth-sound-and-music-clips).
+unchanged when switching sides.
 
-The [agent dialog](README.md#ask-an-ai-agent) (`#agent-dialog`) shows
+The agent dialog (`#agent-dialog`) shows
 `#agent-request`, Prompt preview, Copy prompt and a reply field. On valid
 input, show **Current** and **Proposed** in `#agent-review` and enable
 `#agent-apply`. Keep the reply and the start of the comparison in view.
@@ -1081,8 +1081,7 @@ Same structure as Speak with the prefix `music-`. Differences:
 The **Synth** link and Home tile `#home-tile-synth-music` open the Library.
 The Library spans up to 72 rem. Studio uses the full available width.
 Both views stay `ready` without a model.
-See the [workflow and shortcuts](README.md#synth-music) and
-[client modules](docs/CLIENT.md#synth-music).
+See [client modules](docs/CLIENT.md#synth-music).
 
 | Element | Behaviour |
 | --- | --- |
@@ -1130,7 +1129,7 @@ settings** expands to show the key, tempo, seed and chords.
 Synth Sound renders one effect without a model. The form has no checkpoint
 panel, model choice, loading state or "Speed and memory" link. The screen
 starts with `data-screen-state` set to `ready`. Only the optional
-[agent dialog](README.md#ask-an-ai-agent) can load a Chat model. The layout,
+agent dialog can load a Chat model. The layout,
 result, list and progress parts are Music's with the prefix `synth-sound-`.
 Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
 `#home-tile-synth-sound`.

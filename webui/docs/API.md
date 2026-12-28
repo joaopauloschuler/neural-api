@@ -6110,8 +6110,8 @@ music was not made (<reason>). Change the score and press Render again.",
 
 ### Synth studio: sessions, versions and renders (`/api/synth/studio/...`)
 
-`server/uwebuisynthstudio.pas` serves the [Synth Music Library and
-Studio](../README.md#synth-music). It adapts the studio from
+`server/uwebuisynthstudio.pas` serves the Synth Music Library and
+Studio. It adapts the studio from
 schu-video-generator (`src/vidgen/studio_app`, commit `d809763`).
 The port uses the prefix `/api/synth/studio/`, so the original
 `/api/presets` becomes `/api/synth/studio/presets`. The server accepts JSON
@@ -6782,7 +6782,7 @@ notes and no `request_id`.
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
 
-**[Ask an AI agent](../README.md#review-a-score-proposal)** uses `POST ask`
+**Ask an AI agent** uses `POST ask`
 to preview or save a prompt for `version` (default current). Only an
 explicit local request uses the separate [Chat routes](#chat). Studio and
 Synth Sound send the preview to `POST /v1/chat/completions` with

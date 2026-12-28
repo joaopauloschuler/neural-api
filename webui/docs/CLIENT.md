@@ -764,7 +764,7 @@ webui.createTaskScreen({
 ## Agent prompts and replies
 
 `client/js/agent.js` supplies `webui.createAgentExchange(onReply, currentKey)` for the
-three [audio workflows](../README.md#ask-an-ai-agent). It clones
+three audio workflows. It clones
 `tpl-agent-exchange`, fills the read-only preview through `setPrompt` and
 selects the prompt for manual copying if the browser blocks Copy prompt.
 
@@ -1087,7 +1087,6 @@ and displays `#music-reuse-note`. Playback still works.
 The [Synth Music screen](../DESIGN.md#synth-music-screen-synth-music) has
 two views. `#synth-music` opens the Library. `#synth-music/studio/<id>`
 opens an existing project. The server calls a project a session. See the
-[workflow](../README.md#synth-music) and
 [studio API](API.md#synth-studio-sessions-versions-and-renders-apisynthstudio).
 
 ### Synth studio (`client/studio/`)

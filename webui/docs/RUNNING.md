@@ -2,18 +2,47 @@
 
 How to start `WebUIServer` and what it keeps on disk: every command line
 option, the four engine settings the page can change, how the program stops,
-the data folder, and the notes for Windows. The build commands are in
+the data folder, and the notes for Windows. The build with `lazbuild` is in
 [`../README.md`](../README.md). Paths such as `server/` and `client/` are
 relative to the `webui/` folder.
 
 ## Contents
 
+- [What it needs](#what-it-needs)
+- [Build with fpc](#build-with-fpc)
 - [Command line options](#command-line-options)
 - [Engine settings](#engine-settings)
 - [Stopping the program](#stopping-the-program)
 - [Data folder](#data-folder)
   - [Synth Music storage and recovery](#synth-music-storage-and-recovery)
 - [Windows](#windows)
+
+## What it needs
+
+- Free Pascal 3.2.2 and [Lazarus](https://www.lazarus-ide.org/): `lazbuild`,
+  or plain `fpc` with the LazUtils folder of a Lazarus install. No LCL unit is
+  used.
+- OpenSSL for the model downloads (HTTPS); see [Windows](#windows) for the
+  libraries there.
+- Optional: an OpenCL device and its driver for model inference, including
+  2× dataset enlargement. Classifier training and ordinary image resizing
+  run on the CPU.
+- Optional: ffmpeg for MP3 files and videos.
+- Disk space for the models you download: from a few megabytes to tens of
+  gigabytes (the largest chat models). The Models screen shows each size
+  before the download.
+
+## Build with fpc
+
+```bash
+fpc -B -Mobjfpc -Sh -O2 -Funeural -Funeuralcoder \
+  -Fu<lazutils>/lib/x86_64-linux -FU/tmp/webui-units \
+  -owebui/server/WebUIServer webui/server/WebUIServer.lpr
+```
+
+`<lazutils>` is the LazUtils folder of the Lazarus install
+(`neural/neuralthread.pas` uses `UTF8Process`). The units in `webui/server/`
+are found beside the `.lpr`.
 
 ## Command line options
 
@@ -179,7 +208,7 @@ unloads it and loads it again with the new settings through the usual
 settings each checkpoint was built with). A job reads the settings when it
 starts on the compute thread. A [Chat completion](API.md#chat) with
 `require_loaded: true` also checks the settings before queuing and
-refuses a mismatch. The [Synth screens](../README.md#ask-an-ai-agent)
+refuses a mismatch. The Synth screens
 then offer **Load and ask** to reload with the current settings.
 
 ## Stopping the program
@@ -252,7 +281,7 @@ again." `GenerateFailureText` is only for errors of the model.
 
 ### Synth Music storage and recovery
 
-The [Library](../README.md#synth-music) lists projects from
+The Library lists projects from
 `<data>/synth-sessions/`, including older sessions. Each project's
 `session.json` holds the working draft, up to 50 undo or redo steps and
 take details. The server stores the original and kept scores in `versions/`,
@@ -313,5 +342,3 @@ and **Score JSON** for takes you want to preserve.
 - Ctrl+C asks the server to stop cleanly; a second Ctrl+C ends it at once.
 - `WebUIServer --selftest` reports some checks as `SKIP` on Windows (symbolic
   links, `chmod`, RAM figures); a SKIP line is neither a pass nor a failure.
-- The Windows build was cross compiled from Linux, but it has not been run on
-  Windows yet.
