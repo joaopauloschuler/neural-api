@@ -147,6 +147,12 @@ function SynthHann(Count: integer): TSynthSignal;
 function SynthSampleCount(Seconds: Double): integer; overload;
 // int((Seconds + MoreSeconds) * 48000) with the sum in Double, as the original adds two floats.
 function SynthSampleCount(Seconds, MoreSeconds: Double): integer; overload;
+// The original's round(Value, Decimals): scale by an EXACT power of ten, round
+// half to even, divide back. Math.RoundTo's 10^-Digits factor is inexact and
+// lands above the original (RoundTo(110.0, -4) = 110.0000000000006), which then
+// trims a sample off every default-pitch frame drum (47399 vs the reference
+// 47400).
+function SynthRound(Value: Double; Decimals: integer): Double;
 // X's last FadeCount samples (all when shorter) times numpy.linspace(1, 0, FadeCount).
 procedure SynthLinearFadeOut(var X: TSynthSignal; FadeCount: integer);
 // max |X| (0 for an empty X).
@@ -662,6 +668,17 @@ var
 begin
   Sum := Seconds + MoreSeconds;
   Result := SynthSampleCount(Sum);
+end;
+
+function SynthRound(Value: Double; Decimals: integer): Double;
+var
+  Factor: Double;
+  I: integer;
+begin
+  // 10^0..10^15 are exactly representable, so the stepped product stays exact.
+  Factor := 1.0;
+  for I := 1 to Decimals do Factor := Factor * 10.0;
+  Result := Round(Value * Factor) / Factor;
 end;
 
 function SynthRms(const X: TSynthSignal): Double;

@@ -427,7 +427,7 @@ begin
   if Share >= 1 then Exit(Single(B));
   Result.First := A;
   Result.Second := B;
-  Result.Share := RoundTo(Share, -6);
+  Result.Share := SynthRound(Share, 6);
   Result.Two := True;
 end;
 

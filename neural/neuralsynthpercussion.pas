@@ -233,7 +233,14 @@ var
   Made: THead;
 begin
   Made := Head(Kind);
-  Result := Made.Seconds * Power(110.0 / Hz, Made.ByPitch) * Decay;
+  // The original's pow(1.0, ByPitch) is exactly 1.0 (IEEE special case), but
+  // FPC's math.Power(1.0, y) lands 2 ulps below 1 (the FPU-based Power is
+  // exact), and the ring length's Trunc then trims a sample off every
+  // default-pitch struck drum (frame_drum 47399 vs the reference 47400). Pin
+  // the exact cases; on Delphi both branches are bit-identical.
+  if (110.0 / Hz = 1.0) or (Made.ByPitch = 0.0)
+    then Result := Made.Seconds * Decay
+    else Result := Made.Seconds * Power(110.0 / Hz, Made.ByPitch) * Decay;
 end;
 
 const
@@ -476,7 +483,7 @@ begin
     Drop := Settings.Drop;
     Shell := Settings.Shell;
   end;
-  Hit := SynthStruck(Fft, Kind, RoundTo(Hz, -4), Settings.Mallet, Settings.Decay, Drop, 0.0, Shell, SeedText);
+  Hit := SynthStruck(Fft, Kind, SynthRound(Hz, 4), Settings.Mallet, Settings.Decay, Drop, 0.0, Shell, SeedText);
   if Settings.Stroke <> 1 then Exit(MonoOf(Cut(Hit, SampleCount)));
   // A roll is levelled over its held part: with none (a length under the ring) the original's level is 1e15.
   if SampleCount <= SynthSampleCount(Settings.Ring) then
@@ -559,7 +566,7 @@ var
     Tuned: Double;
   begin
     if PlayerCount > 1 then Tuned := Settings.Pitch * (1 + Tuning[Player]) else Tuned := Settings.Pitch;
-    Result := SynthStruck(Fft, Kind, RoundTo(Tuned, -4), Settings.Mallet, Settings.Decay, Drop, Edge, 1.0,
+    Result := SynthStruck(Fft, Kind, SynthRound(Tuned, 4), Settings.Mallet, Settings.Decay, Drop, Edge, 1.0,
       SynthShiftedSeed('player ' + IntToStr(Player), SeedShift));
   end;
 
@@ -626,7 +633,7 @@ var
   begin
     if PlayerCount > 1 then Pitch := Settings.Pitch * (1 + 0.02 * (2 * Player / (PlayerCount - 1) - 1))
     else Pitch := Settings.Pitch;
-    Hit := SnareBlow(Fft, RoundTo(Pitch, -3), Settings.Mallet, Settings.Snares, Settings.Decay, Player, SeedShift);
+    Hit := SnareBlow(Fft, SynthRound(Pitch, 3), Settings.Mallet, Settings.Snares, Settings.Decay, Player, SeedShift);
     if not Roll then Exit(Hit);
     Count := HeldSamples + Length(Hit);
     SynthRandomInit(Rng, SynthShiftedSeed('snare roll:' + IntToStr(Player) + ':' + IntToStr(HeldSamples), SeedShift));
