@@ -7747,6 +7747,9 @@ begin
   Report := TNNet.LRPReport(nil, nil);
   AssertTrue('nil NN reported gracefully', Pos('NN is nil', Report) > 0);
 
+  // The alpha-beta rule conserves relevance only when a neuron has both positive
+  // and negative contributions; the gamma residual grows when |z| is near eps.
+  RandSeed := 4242;
   NN := TNNet.Create();
   vInput := nil;
   try
