@@ -173,6 +173,9 @@ function SynthLoudness(var Fft: TSynthFFT; const X: TSynthSignal): Double; overl
 // BS.1770 gated integrated loudness in LUFS (NegInfinity under 400 ms or silent);
 // Folded: the K-weighting by SynthFilterFoldedInPlace (its response is far under 2 s).
 function SynthIntegratedLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels; Folded: boolean = False): Double;
+{ SynthIntegratedLoudness by BS.1770's own recursive filters: one pass without a copy, over 50 times
+  faster on a long recording; not bit for bit the original's figure (it differs by under 0.01 dB). }
+function SynthRecordingLoudness(const Channels: TSynthChannels): Double;
 { Per sample, the K-weighted power of Channels summed over them (loudness.kweighted_power): the
   filter circular over the whole length, folded (its response is far under 2 s). }
 function SynthKWeightedPower(var Fft: TSynthFFT; const Channels: TSynthChannels): TSynthSignal;
@@ -896,6 +899,45 @@ begin
       Steps[SamplePos div csGateStep] := Steps[SamplePos div csGateStep] +
         BlockPower[SamplePos - BlockLow];
     BlockLow := BlockHigh;
+  end;
+  Result := GatedLoudnessOfSteps(Steps, SampleCount div csGateStep);
+end;
+
+function SynthRecordingLoudness(const Channels: TSynthChannels): Double;
+var
+  ChannelPos, SamplePos, SampleCount: integer;
+  Steps: TSynthSignal;
+  Input, Shelved, Weighted, ShelfState1, ShelfState2, RlbState1, RlbState2: Double;
+begin
+  SampleCount := ChannelLength(Channels, 'SynthRecordingLoudness');
+  SetLength(Steps, SampleCount div csGateStep + 1);
+  for ChannelPos := 0 to High(Channels) do
+  begin
+    ShelfState1 := 0;
+    ShelfState2 := 0;
+    RlbState1 := 0;
+    RlbState2 := 0;
+    // Both biquads in transposed direct form II.
+    for SamplePos := 0 to SampleCount - 1 do
+    begin
+      // In digital silence the states would shrink to denormal numbers, over 40 times slower.
+      if (SamplePos mod csGateStep = 0) and
+        (Abs(ShelfState1) + Abs(ShelfState2) + Abs(RlbState1) + Abs(RlbState2) < 1e-30) then
+      begin
+        ShelfState1 := 0;
+        ShelfState2 := 0;
+        RlbState1 := 0;
+        RlbState2 := 0;
+      end;
+      Input := Channels[ChannelPos][SamplePos];
+      Shelved := csShelfB[0] * Input + ShelfState1;
+      ShelfState1 := csShelfB[1] * Input - csShelfA[1] * Shelved + ShelfState2;
+      ShelfState2 := csShelfB[2] * Input - csShelfA[2] * Shelved;
+      Weighted := csRlbB[0] * Shelved + RlbState1;
+      RlbState1 := csRlbB[1] * Shelved - csRlbA[1] * Weighted + RlbState2;
+      RlbState2 := csRlbB[2] * Shelved - csRlbA[2] * Weighted;
+      Steps[SamplePos div csGateStep] := Steps[SamplePos div csGateStep] + Sqr(Weighted);
+    end;
   end;
   Result := GatedLoudnessOfSteps(Steps, SampleCount div csGateStep);
 end;

@@ -10,6 +10,7 @@ browser code is in [`CLIENT.md`](CLIENT.md). Paths such as `server/` and
 
 - [Words and folders](#words-and-folders)
 - [Threading model](#threading-model)
+- [Replacing a file](#replacing-a-file)
 - [The model list while the server runs](#the-model-list-while-the-server-runs)
 - [Extending the server](#extending-the-server)
 
@@ -28,7 +29,7 @@ reach it.
 | Folder | Holds |
 | --- | --- |
 | `server/` | `WebUIServer.lpr`, `.lpi` and its units (`uwebui*.pas`) |
-| `client/` | `index.html`, `css/`, `js/`, vendored Bootstrap, marked, DOMPurify and highlight.js; see [`../DESIGN.md`](../DESIGN.md) and [`CLIENT.md`](CLIENT.md) |
+| `client/` | `index.html`, `css/`, `js/`, vendored Bootstrap, marked, DOMPurify, highlight.js and KaTeX; see [`../DESIGN.md`](../DESIGN.md) and [`CLIENT.md`](CLIENT.md) |
 | `catalogue/` | The model list the server offers: `<task>/<group>.json` (see [`CATALOGUE.md`](CATALOGUE.md)) |
 
 ## Threading model
@@ -36,10 +37,33 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training, classify, dataset_transform) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast, find_duplicates, match_tables, stack_tables, text_labels, group_rows, unusual_rows, table_totals, similar_photos, text_search, photo_search, animated_gif, moving_photo, sound_check, sound_loudness, sound_mix, sound_noise, sound_cut, sound_effect) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
-7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
+7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves, `ChangePicture`'s record writes and rename, and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing, finishing or changing, first).
+
+## A layer that fails
+
+`TNNet.Compute` raises a layer's exception on the calling thread with its own
+class, in a parallel pass too: the first worker that fails stops the others,
+`TNNetExecutionPlanner.ComputeParallel` waits for all of them, and the next pass
+of the same network starts clean. The outputs of the failed pass are unfinished,
+so a job never publishes them. State that lives longer than one pass is the
+caller's to reset: `TChatEngine` clears its key/value caches, and
+`TWebUIMusicJob` unloads its model.
+
+## Replacing a file
+
+A file is written under a temporary name, then renamed. `server/uwebuisettings.pas`
+has two routines for the rename:
+
+- `ReplaceFileDurably`, for records the user is told are saved: it flushes the
+  temporary file, renames it, then flushes the folder. `WriteFileReplacing`
+  writes a text this way.
+- `ReplaceFileWith`, for pictures, uploads and caches: it only renames.
+
+A folder that is renamed as a whole needs `FlushFileToDisk` for its record
+before the rename and `FlushFolderToDisk` for the parent folder after it.
 
 ## The model list while the server runs
 
@@ -315,11 +339,11 @@ puts it in `result.output`. A failure inside `Generate` becomes
 published file nor a `.tmp` file. A session descends from
 `TWebUIOpenCLSession` (`uwebuioutputs`): its constructor takes the
 `OpenCLChoice` and selects the device (or says why the CPU is used in
-`ComputeDescription`). Enlarge, Cut Out, Transcribe and Classify build their
+`ComputeDescription`). Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Describe Pictures, Transcribe and Classify build their
 nets themselves and arm each with `EnableOpenCLOn(Net)` after
 `SetTrainable(false)`; a net the OpenCL program did not take turns the session
 into a CPU session ("CPU (the OpenCL program did not build)"), and
-`ReportSessionCompute` reports once the outcome is known (Cut Out: after its
+`ReportSessionCompute` reports once the outcome is known (Cut Out with RVM: after its
 first `Build`). The Image pipelines take only the device from it and pass it
 to their library pipeline's `EnableOpenCL`. Speak and Music pass the choice to
 their library session's `Gpu` options instead.
@@ -375,8 +399,11 @@ so the ETA counts steps only.
 `ReportStep` reports the progress, waits `--test-step-delay`, then raises
 `EWebUIJobCancelled` when Stop was pressed: call it from the library's
 per-step event. `Generate` may raise `EWebUIOutputError` with a sentence for
-the user; it is shown as is. `CheckpointLoadFailureText(Name, Reason)`
-(`uwebuicheckpoints`) is the shared sentence for a loader that fails.
+the user; it is shown as is. `CheckpointLoadExceptionText(Name, E, SmallerText)`
+(`uwebuicheckpoints`) is the shared sentence for a loader that raises `E`:
+`EOutOfMemory` and `EAccessViolation` (an allocation nobody checked) advise
+less memory, anything else gives `CheckpointLoadFailureText`, the damaged-files
+advice.
 
 **Synth (`server/uwebuisynth.pas`)**: `TWebUISynthFeature` (a
 `TWebUIOutputFeature`) serves `POST /api/synth`, `GET /api/synth/catalogue`
@@ -391,6 +418,44 @@ the renderer's `OnProgress` reports the step and returns `not
 CancelRequested`, so Stop ends the render. The templates are the files of
 `examples/Synth/templates` (`SynthFindTemplateDir`), the same the program and
 the tests read.
+
+**Sound check (`server/uwebuisoundcheck.pas`)**: `TWebUISoundCheckFeature` serves
+`POST /api/sound-check`, `TWebUISoundLoudnessFeature` `POST /api/sound-loudness`,
+`TWebUISoundMixFeature` `POST /api/sound-mix`, `TWebUISoundNoiseFeature`
+`POST /api/sound-noise`, `TWebUISoundCutFeature` `POST /api/sound-cut` and
+`TWebUISoundEffectFeature` `POST /api/sound-effect`;
+`AcceptRequest` of their parent `TWebUISoundFileFeature` (a `TWebUIOutputFeature`)
+takes the upload with `CheckUploadSourceRequest`. Their jobs share
+`TWebUISoundFileJob` (a `TWebUIOutputJob`, no model), which reads the WAV with
+`SynthReadWav`, whose `Int16Scale` undoes `level_db`. `TWebUISoundCheckJob` measures it with `SynthCheckRecording` and writes `SynthCheckPicture`.
+`SynthCheckRecording` counts flat tops, calls `SynthMeasureRecordingLevels`, then
+measures bands. `SynthMeasureRecordingLevels` finds the true peak at the sound's own
+rate, resamples each channel in place to 48 kHz and measures loudness
+(`SynthRecordingLoudness`). `SynthCheckRecording` gives figures only: the verdict of
+`SynthCheckAudio` is about music under narration. `TWebUISoundLoudnessJob` calls only
+`SynthMeasureRecordingLevels`, frees the samples and writes the output from the
+uploaded 16-bit file a block at a time (`WriteScaledSound`), so it never holds two copies.
+`TWebUISoundCutJob` calls only `WriteScaledSound`, with factor 1: the page has cut the sound.
+`TWebUISoundMixFeature` checks both sounds before it takes either upload.
+`TWebUISoundMixJob` measures the voice and the music with
+`SynthMeasureRecordingLevels`, which leaves both at 48 kHz, and `AddMusic` adds the
+music into the voice's samples in place: a repeat is computed from the position, never
+built as a longer sound. `WriteUnderPeakLimit` then turns the mix down if `SynthTruePeak` says so, and writes it.
+`TWebUISoundNoiseJob` gives `TNNetSteadyNoiseReducer` (`neural/neuralaudio.pas`) the upload in
+blocks of about 10 s, so a long sound takes little memory. `Listen` finds the quietest moments and
+their mean power per frequency; `Reduce` lowers each frequency of each STFT frame by how little it
+stands out from that noise. Each block is read with context on both sides, so no block edge is heard.
+`TWebUISoundEffectJob` calls `WebUIAddSoundEffect`, which runs `SynthAddReverb`, `SynthAddEchoes` or
+`SynthToneFilter` (`neural/neuralsyntheffects.pas`, `neural/neuralsynthdsp.pas`) on windows of the sound in place, each
+with silence in front and room for its tail behind. The tails are added over the next window, so the result equals one
+call on the whole sound, with an FFT of at most 2^21 samples. `WriteUnderPeakLimit` writes it.
+
+**Subtitles into a video (`server/uwebuisubtitlevideo.pas`)**: `TWebUISubtitleVideoFeature`
+serves `POST /api/subtitle-video`; `AcceptRequest` reads the transcripts or the translation, puts their lines on the
+video's time (`LinesForVideo`; the lines of a translated subtitle file are on it already) and takes a `wukSubtitleVideo` upload, which a second
+`TWebUIVideoProber` with `AIsCopyOnly` probed. It counts against the bound on video jobs with
+`ReserveVideoStart` of `uwebuivideo`. `TWebUISubtitleVideoJob` (a `TWebUIOutputJob`, no model) runs
+ffmpeg once.
 
 **Synth studio (`server/uwebuisynthstudio.pas`)**: the sessions and versions
 of the studio screen, ported from `session.py` and the session part of
@@ -458,7 +523,8 @@ The store also keeps these project files.
   handles local Chat separately. Only **Review proposal** sends the
   pasted or local reply to `PasteReply`.
 - `POST export` writes new downloads to `exports/<name>` using
-  `neural/neuralsynthexports.pas`. Saved WAV downloads use the master directly.
+  `neural/neuralsynthexports.pas`, or `neural/neuralsynthmidi.pas` for MIDI,
+  which needs no render. Saved WAV downloads use the master directly.
 - `POST variations` creates a batch in `variations/bNNNN/` with candidate
   scores `a.json` through `d.json` from `neural/neuralsynthvariations.pas`.
   The store writes `batch.json.part` and renames it to `batch.json` under
@@ -469,7 +535,7 @@ The server generates session ids (`YYYYMMDD-HHMMSS-xxxx`) without using the
 compute lane's `RandSeed` and checks each id's shape before it builds a
 path; version files are named from the number only. One lock serialises
 every read-modify-write of `session.json` (the original's `RLock`);
-`session.json` is replaced with `ReplaceFileWith`. A refusal is
+`session.json` is replaced with `ReplaceFileDurably`. A refusal is
 `ESynthStudioRefused` (status, code, sentence, problems). The studio stores
 temporary renders as outputs of kind
 `synth_render` in the output store: `TWebUISynthStudioRenderJob` is a
@@ -533,7 +599,16 @@ one part. The voices of an entry (`voices` in
 `GET /api/checkpoints/<id>`, from `SpeechVoicesJSON`) carry display names by the
 KokoroTTS README rules: the first letter of the id is the accent (`a`
 American, `b` British), the second the gender (`f` female, `m` male), the
-rest after `_` the name.
+rest after `_` the name. After the WAV, `SpeechWords` turns the report of
+`SpeakTextToWav` into words with the times of `KokoroTokenTimes`, and
+`GroupSubtitleCues` and `SaveSubtitleFiles` (`uwebuitranscribe`) make the `srt`
+and `vtt` companions; an exception there ends only the subtitles.
+`TWebUISpeechFeature.JoinSeries` serves
+`POST /api/speech/join` on the HTTP thread under its own lock. `TSpeechSeries`
+opens the WAV of every part before it copies, so the cap can delete a part
+meanwhile, and closes them before `Publish`, whose cap may delete parts too.
+`JoinedCues` reads the `.vtt` of every part before `Publish` for the same reason.
+`ReadWav16Header` and `WriteWav16Header` (`neuralaudio`) handle the headers.
 
 **Music (`server/uwebuimusic.pas`)**: `TWebUIMusicFeature` serves
 `POST /api/music`; `CheckMusicRequest` holds the checks and
@@ -576,7 +651,11 @@ a stop gives the failure sentence. `FfmpegInputArguments(Demuxer, File)` and
 `FfmpegOutputArguments(Muxer, File)` give the safe input and output parts
 (see [`SECURITY.md`](SECURITY.md#the-program-ffmpeg)); `FfmpegMp3Arguments`
 joins them for the MP3. `TWebUIFfmpegFeature` adds `ffmpeg` to
-`GET /api/system` and serves `POST /api/outputs/<kind>/<id>/mp3`: on the
+`GET /api/system` and serves `POST /api/outputs/<kind>/<id>/mp3`.
+`TWebUIOutputsFeature` owns the only `POST` route below `/api/outputs/`, because
+`FindRoute` uses the first of two routes with the same method and prefix: its
+`HandlePost` answers `keep` and `name` and passes every other request to `Mp3Handler`,
+which `TWebUIFfmpegFeature.RegisterRoutes` sets. The MP3 is made on the
 HTTP thread, under one lock (one encode at a time, so a second request finds
 the file), into `TempFileName(kind, id, 'mp3')`, which must exist and not be
 empty, then
@@ -596,7 +675,7 @@ stderr is read apart by `Service` (which also applies the time limit,
 runs kills it. `CreateWithFlags` runs another program of the installation
 (ffprobe) with its own fixed flags.
 
-**The videos of Image Enlarge and Cut Out and the frame loop (`server/uwebuivideo.pas`)**:
+**The videos of Image Enlarge, Cut Out and Find Objects and the frame loop (`server/uwebuivideo.pas`)**:
 `TWebUIVideoProber` (a `TWebUIVideoProbe` of `uwebuiuploads`, so the upload
 store calls it without knowing ffmpeg) runs ffprobe on a stored upload (a
 piped run: stdout only; `StopCheck` makes it stoppable from a job) and fills
@@ -610,7 +689,8 @@ failures all go through `Fail`: after a Stop they raise `EWebUIJobCancelled`
 is refused before the body is read; `TWebUIJobList.ActiveCount(Kind)`
 bounds the video jobs. `TWebUIVideoFrameLoop` is the
 shared part of V3 to V5: `Create(Ffmpeg, Video, Info, OutWidth, OutHeight,
-MaxFrames, OutFile, StopCheck)`, optional `OutFrameRate` (V4 writes its
+MaxFrames, OutFile, StopCheck)`, optional `FirstFrame` and `PartFrameCount`
+(the part of the video to read, from `VideoPartFrames`), optional `OutFrameRate` (V4 writes its
 higher rate here before `Start`), `AddOutput(Encoding, FileName)` (a further
 encoder before `Start`; output 0, the H.264 MP4, comes from `Create`),
 `Start` (piped runs: the frame reader and one encoder per output, each taking
@@ -626,23 +706,25 @@ The caller's loop decides how many frames it writes per frame read, so V4
 (RIFE) keeps the previous frame and writes frame, middle frames, ...; V5
 (RVM) keeps its recurrent state in its own job across `ReadFrame` calls and
 resets it per job (one job is one video). Frames never touch the disk.
-The two video jobs share the base `TWebUIVideoSourceJob` (a
+The video jobs share the base `TWebUIVideoSourceJob` (a
 `TWebUIImageSourceJob` with extension `mp4` and the `poster` companion): its
 `Generate` re-probes the upload, calls `PrepareVideo` (the job's model for
-this video and the output size), creates the loop, calls `AddOutputs`, then
-reads each frame, hands it to `ConvertFrame` (which writes the frame or
+this video and the output size), creates the loop, calls `AddOutputs` and
+`BeforeFrames` (nothing by default), then reads each frame, hands it to `ConvertFrame` (which writes the frame or
 frames of its outputs) with `ReportStep` per frame ("Frame N of M"), calls
 `EndFrames` in a `finally`, saves the first written frame as the poster,
 finishes the loop and writes the common `info` fields, then `AddVideoInfo`.
 The features share `TWebUIVideoSourceFeature` (the order of the request
-checks; `video_jobs_busy` counts both kinds together, and a start that
+checks; `video_jobs_busy` counts all kinds together, and a start that
 passed the count holds a reservation, under one lock, until its job is
 submitted: `TWebUIGenerateFeature.Submitted`, so two requests cannot both
-take the last place). `TWebUIVideoUpscaleJob`
+take the last place). They take only entries that pass `IsWebUIVideoEntry`
+(`takes_video` of the catalogue reply), so a BiRefNet or CLIPSeg model is refused with
+the name of the model to choose. `TWebUIVideoUpscaleJob`
 takes the checkpoint class and session of Image Enlarge through
 `CreateUpscaleSession`, so the loaded model is shared with the picture mode,
 and enlarges with `TWebUIUpscaler.Upscale` (the tile callback checks Stop).
-`TWebUIVideoCutoutJob` takes Cut Out's through `CreateRVMSession`; its
+`TWebUIVideoCutoutJob` takes Cut Out's through `CreateMatterSession`; its
 `PrepareVideo` makes the size even (an odd last column or row is cropped
 from each frame, since H.264 and VP9 in 4:2:0 need even sides), refuses a
 size RVM cannot take (`CutoutShapeText`, shared with the picture's
@@ -654,7 +736,14 @@ frame to frame of one video and starts empty for the next; `ConvertFrame`
 calls `TWebUIRVMMatter.CutOut`, writes the RGBA cut-out to the WebM output
 when there is one and `ComposeOverBackground` of `uwebuicutout` to the MP4;
 `EndFrames` calls `ReleaseOutputs`. The colour is an index into the constant
-list `csWebUICutoutBackgrounds`. The
+list `csWebUICutoutBackgrounds`. `TWebUIVideoHideFacesJob` takes RetinaFace through
+`CreateDetectorSession` and reads the video twice, because a frame also needs the
+faces of later frames: `BeforeFrames` runs a loop without an output, which stores
+only the boxes (with `IsForHiding` the detector drops no overlapping face;
+`JoinedFaces` joins the boxes of one face), and `ConvertFrame` covers the areas `FacesToCover` gives.
+`CreateFrameLoop` gives both loops the same part and options, so a frame number means
+the same frame in both. `FacesToCover` leaves a nearby face out only when it lies
+wholly in an area already covered. The
 upload store got `wukVideo`, `AddVideo(Data, Prober)` (box check, write,
 probe; a refusal from the writer is passed on by `Keep`),
 `CheckUploadSourceRequest` (the audio-only check, now for any kind) and
@@ -687,6 +776,17 @@ Qwen-Image has no `processor/tokenizer.json`, so the selftest copies
 `tests/fixtures/tiny_wordpiece_tokenizer.json` there (255 ids, below its
 text encoder's 300): Qwen's own BPE tokenizer is not exercised.
 
+**Image styles (`server/uwebuiimagestyles.pas`)**: `TWebUIImageStyleStore`
+owns `<data>/image-styles/` and reads it at each call, under one lock.
+`TWebUIImageStylesFeature` serves `/api/image-styles` as a subclass of
+`TWebUIFolderImports` (`server/uwebuidatasetimports.pas`), which owns the
+chunks, the position and the cancel; the subclass supplies the manifest
+check, the published item and the error codes. `CheckImageRequest` reserves
+the style, and `TWebUIImageJob.Finished` (or its destructor, when it never
+ran) releases it. `TWebUIImagePipeline.SelectStyle` runs before `Load`, so a
+first load reads the weights once, and before each image, so a request without
+a style removes the last one.
+
 **Image edit (`server/uwebuiimage.pas`, `server/uwebuiuploads.pas`)**:
 `TWebUIImageEditFeature` serves `POST /api/image-edit` for the image entries
 with `can_edit` (`IsWebUIImageEditEntry`, passed to `FindGenerateEntry`, which
@@ -696,62 +796,125 @@ the request names none). It checks the entry's files can read images
 prompts and the advanced fields with the helpers it shares with
 `CheckImageRequest` (`CheckImagePrompts`, `CheckImageAdvanced`), then the
 source, last because it takes the upload. `TWebUIImageEditJob` is a
-`TWebUIImageJob`: the base job's `Generate` calls the virtual `RunPipeline`
+`TWebUIImageWithInputJob`, the `TWebUIImageJob` that owns a source image: the
+base job's `Generate` calls the virtual `RunPipeline`
 (text to image: `TWebUIImagePipeline.Generate`) and `DefaultStepCount`
 (`defaults.edit_steps` here); the edit job's `RunPipeline` reads the source
 into the `input` companion and calls the pipeline's virtual `GenerateEdit`
 (Qwen-Image: `EncodeConditionImages`, `EncodeEditPrompt`,
 `GenerateEditFromEmbeds`, as `examples/QwenImage --image`; the base class
-raises). `Finished` and the destructor delete the upload. The image source
+raises). `Finished` and the destructor of `TWebUIImageWithInputJob` delete the
+upload. Its other child, `TWebUIImageStartJob`, serves a `POST /api/image`
+that starts from a picture: `FitStartImage` crops before it resizes, so a
+strip cannot grow to a huge picture, and lays it over white
+(`LayImageOverWhite`, shared with Chat); the pipeline's virtual
+`GenerateFromImage` (Stable Diffusion; the base class raises) sets a
+`TStableDiffusionImg2Img` as the library pipeline's `Conditioner` for this
+image only. The pipeline gets the steps asked, the progress counts the steps
+that run (`PlannedStepCount`). With `mask_upload` the same job calls
+`GenerateInpaint` instead, which sets a `TStableDiffusionInpainter`.
+The pipeline class seeds the picture's sample noise (`SetSampleNoise`) and,
+at the first denoise phase, the step noise itself, because the tokenizer load
+and the UNet build also draw from the global `RandSeed`.
+`CheckMaskedImageSourceRequest` (`uwebuiuploads`, shared with Erase) first checks
+the source (`IsCheckOnly`) and the mask (`CheckMaskUpload`, which decodes and fits
+it) and only then takes both uploads. `FitMask` and `FitStartImage` share the crop rectangle
+(`CentredCrop`). The library reads one pixel per latent cell, so
+`GenerateInpaint` marks every cell with a marked pixel whole; the job then
+restores the unmarked pixels with the exact mask (`PasteInpaintCrop`). It
+keeps the fitted mask as the `mask` companion. The image source
 routines are shared with Image Enlarge (`uwebuiupscale`) and live in
 `uwebuiuploads`: `CheckImageSourceRequest` (the request's `upload` / `output`
 / `name`, the upload taken last, its size checked), `TakeSourceFileSettings`
 (the job takes the source out of its settings), `ReadImageSource` (reads the
 image and moves or copies it to the job's companion) and
-`DeleteSourceUpload`; Cut Out shares them all, Transcribe all but the image
+`DeleteSourceUpload`; Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase and Describe Pictures share them all, Transcribe all but the image
 ones. The output kinds a request may name as its source are one list,
-`csImageSourceKinds` (`image`, `upscale`, `cutout`), and
-`ImageSourceTitleText` words the job title of a source for Enlarge, Cut Out
-and Classify. `limits.edit` of the details reply is added by
+`csImageSourceKinds` (`image`, `upscale`, `cutout`, `colorize`, `blur`, `detect`, `erase`), and
+`ImageSourceTitleText` words the job title of a source for Enlarge, Cut Out,
+Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify. `limits.edit` of the details reply is added by
 `AddImageEditLimits` through `RegisterWebUIEntryLimitsAddition`
 (`uwebuicheckpoints`), which adds fields to the limits an entry already has.
 
 **Transcribe (`server/uwebuitranscribe.pas`, `server/uwebuiuploads.pas`)**:
 `TWebUITranscribeFeature` serves `POST /api/transcribe` for the entries of
 task `transcribe` (family `whisper`). It checks the model
-(`FindGenerateEntry`), the language against `csWebUIWhisperLanguages`, then
-the source with `CheckUploadSourceRequest`, last because it takes the upload.
-The upload store and route serve two kinds (`TWebUIUploadKind`): one store,
-and per kind a cap of 10 waiting uploads, a route (`/api/uploads`,
-`/api/uploads/audio`), a body slot, an extension and the check that runs on
-the HTTP thread (`DecodeUploadedImage` or `CheckUploadedWav`); `Keep`
-writes either kind, `Take` hands out only the kind asked for. The request
+(`FindGenerateEntry`), the language against `csWebUIWhisperLanguages`, the
+task (`CanWhisperEntryTranslate` reads the vocabulary size in the model's
+`config.json`), then the source with `CheckUploadSourceRequest`, last because it takes the upload.
+One upload store serves every kind (`TWebUIUploadKind`: images, sounds, two
+kinds of video, saved classifiers). Each kind has its own route, cap of waiting
+uploads, extension and check on the HTTP thread (for a sound
+`CheckUploadedWav`), and its own body slot, which only the two video kinds
+share; `Keep` writes every kind, `Take` hands out only the kind asked for. The request
 helpers `CheckSourceName`, `TakeSourceUpload` and `AddSourceSettings` are
 shared by the image and the sound checks. `TWebUITranscribeJob` loads the
 entry into a `TWebUIWhisperModel` (the config, the tokenizer, the encoder
 and the decoder of `BuildWhisperFromSafeTensorsWithConfig`, decoder width
 4 + 224), kept in the slot between requests; `Generate` reads the WAV
-resampled to 16 kHz, then per 30-second part encodes it (`EncodePart`),
-on the first part detects the language when asked (`DetectLanguage`), and
+resampled to 16 kHz, cuts it into parts of at most 30 seconds, at pauses
+where it can (`WhisperPartStarts`), leaves out the parts of `IsDigitalSilence`,
+then encodes each other part (`EncodePart`), detects the language when asked (`FindRecordingLanguage` for a later
+section of a recording, else `DetectLanguage`, on each part until one gives text:
+`MustForgetWhisperLanguage`), and
 decodes it (`DecodePart`: `WhisperPrologue` and `DecodeWhisperGreedy` of
 `neural/neuralpretrained.pas`, the code `examples/WhisperTranscribe` uses
-too), with `ReportStep` after each part. The limits of the details reply
+too), with `ReportStep` after each part. `MeasurePart` reads the logits that
+`DecodePart` left in the decoder, so no other decoder run may come between them.
+`Generate` then leaves the part out (`IsWhisperPartWithoutSpeech`) or cuts a repeated end
+(`TrimRepeatedEnd`), with the limits in `WebUIWhisperLimits`. `PartWords` times the words right after
+`DecodePart`, while the decoder still holds the attention of the last step
+(`WhisperWordTimestamps`): it gives each token the attention row that
+predicted it, which is the row of the token before. `NarrowToSound` then takes
+the quiet off both ends of a word, so a pause shows as a gap between words. After the text,
+`GroupSubtitleCues` and `SaveSubtitleFiles` make the two subtitle files, and
+`Generate` declares the `srt` and `vtt` companions only once both are
+written, because `Publish` fails an output whose declared companion is
+missing. Any exception in the subtitle steps ends only the subtitles. The limits of the details reply
 come from `TranscribeLimitsJSON` through `RegisterWebUIEntryLimits`. The
 selftest runs the job on `tests/fixtures/tiny_whisper.safetensors` (random
 weights, 13 encoder positions, so 0.26-second parts) with the WordPiece
 fixture tokenizer; the text it gives is not checked, only the record, the
-parts and the upload's deletion.
+parts and the upload's deletion. It checks `MeasurePart` against its own softmax, and
+changes `WebUIWhisperLimits` to run jobs that leave parts out or trim them. `WhisperPartStarts` is checked on
+synthetic sounds, `NarrowToSound` too, the cue grouping and both formats on made-up words. The
+job's own subtitles use the shared times of `ShareTimeOverText`, since the
+WordPiece tokenizer's words do not join to its text.
+
+**Correcting a transcript**: `/api/transcribe/<id>/lines` needs no model. `ParseVttText`
+reads the cues, accepting only what `VttText` would write again byte for byte.
+`SplitTextAtCues` matches their characters other than white space with the `.txt`, which
+gives each line's exact text and the white space before it in any language; files that do
+not match are refused. `JoinCueLines` makes the new text and cues, and `SrtText` and
+`VttText` the files. `TWebUIOutputStore.ReplaceItemFiles` writes them under new names
+(`<id>.r<revision>.*`), then replaces the sidecar. The sidecar decides which files are the
+item's, so a failure before that leaves the old set. It never changes the original files,
+which a restore names again. The caller names the fields of `info` that follow the correction;
+their old values stand in `correction.original` beside the names of the original files.
 
 **Cut Out (`server/uwebuicutout.pas`)**: `TWebUICutoutFeature` serves `POST
-/api/cutout` for the entries of task `cutout` (family `rvm`), shaped as Image
+/api/cutout` for the entries of task `cutout` (families `rvm`, `birefnet` and `clipseg`), shaped as Image
 Enlarge: `FindGenerateEntry`, then `CheckImageSourceRequest` (last: it takes
-the upload), then its `CheckSourceShape`, `IsRVMFrameTooNarrow` (a side
+the upload), then its `CheckSourceShape`, for an `rvm` entry `IsRVMFrameTooNarrow` (a side
 that `RVMDownsampledSize` leaves at 0 pixels at `RVMDefaultDownsampleRatio`;
-the upload is deleted). Image Enlarge and Cut Out share the bases
+the upload is deleted). Image Enlarge, Cut Out, Colorize, Blur Background, Moving 3D Photo, Find Objects, Erase and Describe Pictures share the bases
 `TWebUIImageSourceFeature` (that request check, the job title from
 `ImageSourceTitleText`) and `TWebUIImageSourceJob` (the source, the `input`
 companion, the upload's deletion, `ReadSplitImageSource`) of
-`uwebuiuploads`. `TWebUICutoutJob` loads the entry into a `TWebUIRVMMatter`,
+`uwebuiuploads`. The families differ in a `TWebUIMatter` subclass
+(`NeedsBuild`, `Build`, `ResetState`, `CutOut`, `ReleaseOutputs`, `AddInfo`),
+which `CreateMatterSession` makes. The picture and the video job share the
+loaded-checkpoint slot, so both name the one class `TWebUICutoutCheckpoint`,
+whose session is a `TWebUIMatter`: a checkpoint class per family would make
+`Loaded as ...` raise. `TWebUIBiRefNetMatter` builds its net while loading, at
+512 × 512, with `pShareHostOutputs`: the builder then frees the training
+buffers and the outputs of the layers built so far after the backbone, the
+squeeze block and each decoder level, which lowers the peak of the load; its
+`CutOut` keeps the picture's own colours (`BiRefNetComposeRGBA`), and so does
+that of `TWebUIWordsMatter` (CLIPSeg), which the job tells the request's `words`
+(checked in `CheckOwnFields`) through `SetWords`. It never uses OpenCL:
+`RunCLIPSeg` reads outputs from inside the nets in RAM.
+`TWebUICutoutJob` loads an `rvm` entry into a `TWebUIRVMMatter`,
 kept in the slot between requests: the load opens the checkpoint and reads
 its config (`InferRVMConfigFromTensors`); since an RVM net is built for one
 frame size, `Generate` builds the net for the picture's size when none of
@@ -775,12 +938,302 @@ shared outputs from an empty state (equal after rounding): the first picture,
 the same size again on the kept net, and a 600 × 40 picture that rebuilds the
 net with the refiner; then a cut-out enlarged by Image Enlarge, a 5 × 3
 picture, a broken file, Stop, and the catalogue's revision rule for `rvm`.
+With `tests/fixtures/tiny_birefnet.safetensors` it compares the PNGs of a
+transparent and of a 1000 × 2 picture with `BiRefNetRemoveBackground` on a net
+without shared outputs, and runs RVM, BiRefNet and RVM again in the one slot.
+With `tests/fixtures/tiny_clipseg.safetensors` it checks the `words` refusals, the
+PNGs against `RunCLIPSeg`, too many words, and a net that finds nothing.
 Its video part (48 × 32, 5 frames with sound) checks `ComposeOverBackground`,
-the colour refusals, the result's facts read back by ffprobe, the decoded
+the colour refusals, the refusal of BiRefNet, the result's facts read back by ffprobe, the decoded
 frames of the MP4 and the WebM's alpha against `TRVMMatting.Step` with the
 state carried, and Stop; with the downloaded RVM MobileNetV3 present it also
 checks that the carried state is the one used (closer than an empty state
 per frame), else that check is a SKIP line.
+
+**Colorize (`server/uwebuicolorize.pas`)**: `TWebUIColorizeFeature` serves `POST
+/api/colorize` for the entries of task `colorize` (family `ddcolor`) on the same
+bases as Cut Out, without a shape check. `TWebUIColorizeJob` loads the entry into a
+`TWebUIDDColorizer`, kept in the slot between requests: the net of
+`BuildDDColorFromSafeTensors` at 256 × 256, which serves pictures of any size
+(`DDColorColorize` puts the colours back at the picture's own size). The input's
+alpha is joined to the result with `SaveSplitImage`. The selftest compares
+the served PNGs of `tests/fixtures/tiny_ddcolor.pth` with `DDColorColorize` on a net
+without shared outputs.
+
+**Blur Background (`server/uwebuiblur.pas`)**: `TWebUIBlurFeature` serves `POST
+/api/blur` for the entries of task `blur` (family `depth_anything_v2`) on the same
+bases, with the request's `strength` and `focus` in `CheckOwnFields`.
+`TWebUIBlurJob` loads the entry into a `TWebUIDepthEstimator`, which keeps the
+checkpoint open and the net of the last input size. `DepthInputSize` chooses that
+size: the picture's aspect ratio, at most 720 patches (504 × 280 pixels) and 37 a
+side, because the net's memory grows with the square of the number of patches.
+After a picture the kept net holds about 1.3 GB; the estimator gives what it freed
+back to the system (`ReturnFreedHostMemory`), and all of it when it is unloaded.
+`BlurByDepth` turns the depth into an amount of blur per pixel and mixes four
+blurred levels, each made on a picture halved until its sigma is at most 2.5 pixels.
+A pixel weighs in a level by its amount and its alpha, so the colours of the sharp
+subject do not bleed into the blur. An edge between a nearer and a farther part
+passes the depth in focus; `BuildAmounts` blurs it instead of leaving a sharp rim.
+`POST /api/blur/adjust` runs a `TWebUIBlurAdjustJob`, a `TWebUIStoredInputJob`
+(`uwebuiuploads`): a `TWebUIOutputJob`, not a `TWebUIGenerateJob`, so it never touches
+the slot. That base reads the stored `input` of an earlier result, copies it to the new
+one and keeps the earlier `checkpoint` and `settings.source`. Two limits: a part in front of the focus is blurred within its own outline, and what
+the depth map misses at its size (a small dark head before dark trees) is blurred
+with the background. The selftest compares the stored depth of the pico fixture with
+the library's own calls. Two bases serve Moving 3D Photo too: `TWebUIDepthSourceJob`
+(the estimator, `ReadSourceAndDepth`, the `depth` companion) and `TWebUIStoredDepthJob`
+(a stored input with its depth).
+
+**Moving 3D Photo (`server/uwebuimovingphoto.pas`)**: `TWebUIMovingPhotoFeature` ([route](API.md#moving-3d-photo))
+uses the task `blur` and `TWebUIDepthCheckpoint`, so one loaded model serves both screens.
+`TWebUIMovingPhotoJob` and `TWebUIMovingPhotoAdjustJob` write the GIF with `MakeMovingPhoto`. `PrepareWarpDepth`
+widens near parts by one pixel of the depth map, so that an outline moves with its subject. For each pixel of a frame
+`WarpByDepth` goes from near to far in steps that move the source by at most one pixel; the first depth that the map
+has at the source is the visible one, so a near part hides what is behind it. What comes into view beside a
+near part is its stretched edge; nothing is painted in. The steps read rows of the depth map mixed once per
+row of the frame. A crop by the largest shift keeps the border out of every frame.
+
+**Find Objects (`server/uwebuidetect.pas`)**: `TWebUIDetectFeature` serves `POST
+/api/detect` for the entries of task `detect` (families `rt_detr`, `owlvit` and `retinaface`) on the
+same bases, with the request's `min_confidence` and `words` in `CheckOwnFields`.
+`CheckRequestWords` and `EncodeRequestWords` (`uwebuioutputs`) serve Cut Out and Find
+Objects. `TWebUIDetectJob` loads the entry into a `TWebUIObjectDetector` of its family,
+kept in the slot between requests. `TWebUIRtDetrDetector` holds the net of
+`BuildRtDetrFromSafeTensors` at 640 × 640, which sees every picture stretched to that
+square, as the model was trained. `FindObjects` turns the boxes of
+`DecodeRtDetrDetections` into whole pixels, and `DrawLabelledBox`
+(`neural/neuralimageresize.pas`) draws them, a colour per class and the surest on top.
+`TWebUIOwlViTDetector` holds the text net and the vision net of OWL-ViT, which sees a
+picture stretched to 768 × 768. `SetWords` runs the text net once per name, always on
+the CPU, because `OwlViTQueryEmbedding` reads its output in RAM. `FindObjects` runs the
+vision net once; many of its patches find the same thing, so `NeuralGreedyNMS` keeps
+the surest of the boxes of one name that overlap by more than 0.3. OWLv2 is refused: its
+tensor names differ, and it pads a picture instead of stretching it.
+`TWebUIRetinaFaceDetector` fits a picture, without stretching it, into the top left of a
+fixed square, so no net is rebuilt per picture. The 640 × 640 net sees every picture and
+finds large faces. The 1280 × 1280 net, built when first needed, sees a picture with a
+longer side than 640 and finds small faces. It never enlarges. Of a close-up it can find
+only a part, so a box of it over 256 net pixels is left out when more than half of it lies in
+a face of the 640 × 640 net. Any other box stays, as that net can miss a turned or covered face.
+`ObjectsWithoutOverlaps`, shared with OWL-ViT, merges the faces of both (limit 0.4).
+The selftest compares the served pixels and `detections` of
+`tests/fixtures/tiny_rtdetr.safetensors` with those of a net without shared outputs,
+and the `detections` of `tests/fixtures/tiny_owlvit.safetensors` and
+`tests/fixtures/tiny_retinaface_mobilenet.pth` with the library's own calls.
+`POST /api/detect/hide` runs a `TWebUIDetectHideJob`, also a `TWebUIStoredInputJob`:
+`HideObjects` covers the grown boxes in the stored input, which `LayColorOverWhite` made
+opaque, so no hidden colour is left behind a see-through pixel. `ReadStoredBoxes` checks
+the boxes, because the record can be edited by hand.
+
+**Erase (`server/uwebuierase.pas`)**: `TWebUIEraseFeature` serves `POST /api/erase` for
+the entries of task `erase` (family `lama`) on the same bases, with a `CheckRequest` of
+its own because the marking must have the source's size. `TWebUIEraseJob` loads the
+entry into a `TWebUILaMaEraser`, kept in the slot between requests: LaMa at 224 × 224,
+always on the CPU. The box filter that makes the part smaller and `FitMaskPart` read the
+same pixels, so no colour of the erased thing reaches a pixel the net takes as known.
+`LaMaComposite` puts the known pixels back before the part is enlarged, and
+`PasteInpaintCrop` writes only the marked pixels. The net's memory is most of the peak,
+so a photo of 2048 × 2048 pixels adds only about 0.2 GB; the kept net holds about 2.1 GB.
+The selftest compares the filled pixels of `tests/fixtures/tiny_lama.safetensors` with
+a net without shared outputs, and erases a result again: it must not change.
+
+**Translate (`server/uwebuitranslate.pas`)**: `TWebUITranslateFeature` serves `POST
+/api/translate` for the entries of task `translate` (family `marian`), each one language
+pair. `TWebUITranslateJob` loads the entry into a `TWebUITranslator`, kept in the slot
+between requests, always on the CPU. A Marian net has one source length and no padding
+mask, so the translator keeps one encoder and decoder that own the weights and a second
+pair of the current sentence's length that borrows them; memory stays near one model.
+`DecodeSeq2SeqForcedPrefixCached` calls the job after each token, which reports progress
+and lets Stop end the job inside a sentence. `SplitForTranslation` splits the text into
+sentences and the text between them. For a transcript (`ReadTranscript`) or the cues of a
+subtitle file (`ReadSubtitles`), `CheckRequest` puts the text and `.vtt` text into the settings and the job's constructor takes the latter out as cues.
+`GroupCuesBySentence` joins the cues of a sentence, `SplitForTranslation` splits each group, and
+`ShareTextOverCues` gives the translated words back to its cues; `JoinCueLines` and
+`SaveSubtitleFiles` of `uwebuitranscribe` then write the files, and the job saves the untranslated
+cues as the companion `source_vtt`. The selftest compares the translations of
+`tests/fixtures/tiny_marian.bin` with the library's own calls on new nets.
+
+`/api/translate/<id>/text` corrects a translation as `/api/transcribe/<id>/lines` corrects a
+transcript, through the same routines (`HandleCorrection`, `ReadCorrectionRevision`,
+`TakeCorrectedLines`, `SaveCorrection`). `OriginalsOfLines` finds the untranslated cues of a line
+by their times. A correction passes `source_vtt` on unchanged.
+
+**Describe Pictures (`server/uwebuidescribe.pas`)**: `TWebUIDescribeFeature` serves `POST
+/api/describe` for the entries of task `describe` (family `blip`) on the same bases, and
+the picture is the output file, as in Classify. `TWebUIDescribeJob` loads the entry into a
+`TWebUIBlipCaptioner`, kept in the slot between requests: BLIP's vision net at 384 × 384,
+its text decoder of 30 tokens in the vision net's OpenCL context, and the tokenizer.
+`DecodeBlipCaptionGreedy` runs the whole decoder once per token. The end token is the
+config's (`TBlipConfig.EosTokenId`), not one looked up in the tokenizer.
+`POST /api/describe/<id>/description` calls `TWebUIOutputStore.SetDescriptionByUser`,
+which writes only the sidecar; `ReplaceItemFiles` would drop the picture. The selftest
+compares the texts of `tests/fixtures/tiny_blip.bin` with the library's own calls on new
+nets.
+
+**Sort Texts (`server/uwebuisorttexts.pas`)**: the [routes](API.md#sort-texts) submit a
+`TWebUISortTextsJob`, a `TWebUISavedTableJob`, so it shares the loaded chat model with Chat.
+The categories are one `dqkChoice` question of `TAnyJevL0Scorer` (`neural/neuralanyjev.pas`).
+The scorer renders its prompt in the model's chat format; only a model without a chat template
+(`TChatEngine.ChatTemplate`, from the `.gguf` or `tokenizer_config.json`) gets a plain prompt. `PromptIds`
+encodes the texts and categories as ordinary text, so none of them can hold a control token.
+That scorer reads three content-free probes again for each text; the job creates it with
+`ajpNone`, reads the probes once (`ReadPrior`) and applies the prior itself, which gives the
+same probabilities. `careful` is the scorer's `AMaxRotations`: 1, or 0 for every order of the
+categories. The selftest compares the rows with
+`TAnyJevL0Scorer` on `tests/fixtures/anyjev_qwen25`. `server/uwebuitextlists.pas` checks the
+list of texts and its `source` for this job and the next one.
+
+**Make a Table from Texts (`server/uwebuitexttables.pas`)**: the
+[routes](API.md#make-a-table-from-texts) submit a `TWebUITextTableJob`, a
+`TWebUISavedTableJob`. `TableRowSchema` makes the JSON Schema of a row from the column types
+of Chat's answer fields (`AnswerFieldTypeSchema`), each with `null` as another choice. The job
+compiles it into one grammar processor for all texts, because the processor decodes the whole
+vocabulary, and lends it to the engine as `TChatEngine.Grammar` until it ends. Each row is a
+greedy `ChatReply` with `PlainTextContent`, so a text cannot hold a control token. The
+instructions are the system turn, or the start of the user turn for a chat format without one
+(`InstructedChatMessages`, `neural/neuralchat.pas`). `MaxRowTokens` bounds a row, because a
+JSON Schema text has no length limit here. An error of one row is its `problem`; only Stop, a
+failed OpenCL call and too little memory end the job.
+
+**Saved tables (`server/uwebuisavedtables.pas`)**: `TWebUISavedTableJob`, a
+`TWebUIChatEngineJob`, is the base of the two jobs above. The finished rows live in the job under
+`FRowsLock`, because HTTP threads read them while it runs and a job snapshot would copy them at
+every poll. `Execute` calls `SaveTable` in a `finally` around the row loop: it publishes the rows as
+an output of the job's kind ([`API.md`](API.md#saved-table)). `SaveTable` never raises and does not
+check for a cancel, so the job keeps its own error and state. At a clean stop the program cancels
+the jobs and waits for the workers before it frees the store, so the finished rows are saved then
+too. The main file cannot have the extension `json`, because `<id>.json` is the sidecar.
+`TWebUISavedTablesFeature` corrects a cell ([route](API.md#post-apisaved-tableskindidcell)):
+it changes the row's `corrected` and gives the whole table to
+`TWebUIOutputStore.ReplaceItemFiles`, which checks the revision again under its lock.
+
+**Small networks (`server/uwebuismallnetworks.pas`)**: what the jobs that train on a user's table share: the number
+texts, the fit, the job, the stored network and the submit of one job at a time. `TWebUISmallNetworkFit`, a `TNeuralDataLoadingFit`, takes
+each training sample once per epoch; a subclass loads the samples. `TWebUISmallNetworkJob.Train` runs it.
+Three rules of `TNeuralDataLoadingFit` matter here: without a hit function it counts no validation row, so its validation
+loss stays 0 and early stopping ends the run; a learning rate that changes restarts Adam at every epoch; and it writes
+`<FileNameBase>.nn` and `.csv`, which the job deletes. The callback raises on a Stop, which ends the fit. The fit
+uses one thread: more are no faster on so small a network, and one gives the same table the same answers.
+`RestartRandSeed` fixes the first weights.
+`TWebUIStoredPredictor` is a network that an output keeps, with its encoder; a subclass adds the layers and writes and
+reads the encoder. `StorePredictor` stores both as companions of the output and gives the predictor the network read
+back from the text, so the job measures and uses what it stored. The encoder holds the MD5 of that text:
+`TNNet.LoadDataFromString` does not refuse a damaged text, so `LoadNetwork` compares it, and the layers.
+`ReadStoredPredictor` does so before a fill becomes a job. `LoadNetwork` makes the layers without random start weights,
+because `RandSeed` belongs to the job that runs.
+
+**Predict a Column (`server/uwebuipredictcolumn.pas`)**: the [routes](API.md#predict-a-column) submit a
+`TWebUIColumnTrainingJob` or a `TWebUIColumnFillJob`, both `TWebUISmallNetworkJob`s. `TWebUIColumnPredictor`
+holds the target, the network (64 and 32 ReLU neurons, then a softmax or one linear output) and a
+`TWebUIColumnEncoder`, learned from the training rows only. `server/uwebuitablecolumns.pas` has that encoder, the
+column types and the checks of a table that has them; it knows no target: the caller names the column to leave out, if
+any. Each column of a row sets at most one input, so a row is kept as input positions and values, and
+`TWebUIColumnFit` fills a volume from it for each sample. An input that no training row used stays 0, because its
+weights are random. `<id>/try` answers one row on the request's thread, with its own predictor.
+
+**Forecast a Column (`server/uwebuiforecast.pas`)**: the [route](API.md#forecast-a-column) submits a
+`TWebUIForecastJob`, a `TWebUISmallNetworkJob`. `TWebUIForecaster` holds the numbers and splits them by time: training
+rows, then rows that end the training, then held-out rows. Every target lies inside its own part, and the scales and the
+season come from rows before the held-out part. The network (32 ReLU neurons, then one linear output per step) reads
+the last rows, at least 16 and at least a season, as differences from the newest of them, and answers differences
+from it. Inputs and answers have a scale each: over a long season the inputs differ far more than the next row does, and
+one scale would cut them off. `FindSeason` takes a peak of the autocorrelation of the changes from row to row. The
+network that was measured makes the forecast; it is not trained again on the newest rows.
+
+**Find Duplicates (`server/uwebuifindduplicates.pas`)**: the [route](API.md#find-duplicates) submits a
+`TWebUIFindDuplicatesJob`. `TWebUIDuplicateFinder` takes the rows in their order. A dictionary finds equal texts first.
+Any other text of at least 8 characters gets the set of its trigrams and a MinHash signature of 128 values. Rows that
+share a band of the signature (32 bands of 4 values for `near`, 64 of 2 for `loose`) are compared by their exact share of
+common trigrams. For `near` they also need equal `NumbersOf`, whose hash is part of each band value, so rows with other
+numbers share none. Only the first rows of groups enter the bands, so groups do not chain, and at most 100 per band value;
+more look-alike rows, for `near` with the same numbers, can hide a similar one. `TNeuralMinHasher.ComputeSignature` runs once per trigram, and the smallest
+value at each position is the signature of the row: the same as hashing the whole row, without computing repeated
+trigrams again. It gets trigrams with `_` for a space and no punctuation, because `Shingle` splits at spaces and treats
+quotes specially. The finder keeps at most 100,000 trigram signatures (100 MB). The job holds the rows as JSON text and
+drops them when it ends or is stopped while it waits, because the job list keeps finished jobs.
+
+**Match Two Tables (`server/uwebuimatchtables.pas`)**: the [route](API.md#match-two-tables) submits a
+`TWebUIMatchTablesJob`, which shares `TWebUIDuplicateRowsJob` (the row count), `CheckComparedTable` and
+`TWebUIDuplicateFinder` with Find Duplicates. `IndexRow` enters every different key of the second table into the bands,
+also when similar keys are there, and `FindRow` looks up each key of the first table without adding it. The dictionary
+finds equal keys, so the limit of 100 rows per band value (`csMaxBucketRows`) can hide only a similar key.
+
+**Put Tables Together (`server/uwebuistacktables.pas`)**: the [route](API.md#put-tables-together) submits a
+`TWebUIStackTablesJob`, also a `TWebUIDuplicateRowsJob`. The client decides which columns belong together and which have
+numbers. `CellWithDecimalMark` edits the text of a number instead of writing its value again, so a long number keeps all
+its digits.
+
+**Label Texts from Examples (`server/uwebuilabeltexts.pas`)**: the [routes](API.md#label-texts-from-examples) submit a
+`TWebUITextLabelsTrainingJob` or a `TWebUITextLabelsFillJob`. `TextInputsOf` hashes the words, the pairs of neighbouring
+words and the trigrams of a text, compared as in Find Duplicates, to 4,096 inputs. A position holds 1 + ln(count), and
+each of the three groups has length 1. Scripts without spaces rely on the trigrams. The network has 32 ReLU neurons and
+a softmax; its inputs are 4 times these values, because it then learns in fewer epochs. The job keeps the training texts
+as pairs of position and value and makes a dense volume per sample: 20,000 dense rows would take 328 MB. It encodes the
+rows to label one at a time and keeps the table as JSON text until it ends. The split is per label, so a label of 5 rows
+trains on 3. The epochs get fewer with more rows (300,000 samples together, 20 to 200 epochs). The training also ends
+when 15 epochs lower the loss by less than 0.01: each better epoch writes the network file, which takes longer than the
+epoch itself on a small table. An input that no training text used stays 0, because its weights are random; the encoder
+names the used ones.
+
+**Group Rows (`server/uwebuigrouprows.pas`)**: the [routes](API.md#group-rows) submit a `TWebUIGroupRowsJob` and store
+the user's names. `TWebUIColumnEncoder` encodes the rows, with missing cells that set no input, so that empty cells do
+not make a group. `TWebUIRowGrouper` runs `TNNetKMeans` with the squared Euclidean distance on dense rows; 500 inputs for
+20,000 rows are 40 MB. It chooses the start rows itself (k-means++) with a private generator: `TNNetKMeans.Randomize`
+can take one row twice and draws from `Random`, which HTTP threads use too. An empty cluster moves to the row farthest
+from its centre. A try ends when no row changes its cluster, after at most 100 steps; the try with the least total
+distance stays. The names go through `ReadTableToChange` and `StoreChangedTable` of `server/uwebuisavedtables.pas`, as
+the corrected cells of Sort Texts and Make a Table from Texts do.
+
+**Find Unusual Rows (`server/uwebuiunusualrows.pas`)**: the [route](API.md#find-unusual-rows) submits a
+`TWebUIUnusualRowsJob`. `TWebUIUnusualRowScorer` splits the rows into 3 parts; a network (64 ReLU neurons, with the
+inputs of `TWebUIColumnEncoder` as its outputs) trains on two of them and scores the third. A network that trained on a
+row knows its wrong cell by heart and expects it. `TWebUIHiddenCellFit` hides one random column of a sample and often
+some others, by the input of a missing cell, and only the outputs of hidden cells give an error. For the score each cell
+is hidden once, so the network cannot copy it. The epochs get fewer with more rows (192,000 samples together, 10 to 500
+epochs); there are no stopping samples, because a small table needs all its rows. The scale of a number is its middle
+half (`LearnColumnScale` with `IsRobust`): one huge number makes the standard deviation so large that the other rows
+look equal. A cell's distance is the unclipped difference in scales or, for a category, the probability of the likeliest
+value less that of the cell's own. Divided by the mean distance of the column it is comparable between columns, and the
+score is the root of the summed squares of `ln(1 + d²)`, so that a column with many far numbers does not hide the
+others.
+
+**Totals of a Table (`server/uwebuitabletotals.pas`)**: the [route](API.md#totals-of-a-table) submits a
+`TWebUITableTotalsJob`, which finds the group of each row in a dictionary. Both columns are read as `wtyCategory`,
+because `CheckTypedRows` refuses a table with a number column that has another text; `ParsePredictNumber` then finds the
+numbers, and the job counts the other cells. `AddToSum` also adds up what each addition rounds away, so that a large
+number hides no small one. Results are compared as they are written, so two that look the same are equal.
+
+**Find Similar Photos (`server/uwebuisimilarphotos.pas`)**: the [route](API.md#find-similar-photos) submits a
+`TWebUISimilarPhotosJob`. `TWebUISimilarPhotoFinder` takes the photos in the order of `KeepOrderOf`, the best one to keep
+first, and compares each with the first photo of every group, so groups do not chain. The cheap tests (shape,
+correlation, mean difference) come before `ComputeSSIM`. For `similar`, `SimilarityOf` tries small shifts of a pair that
+fails. The correlation is there because the windows of SSIM call two dark
+photos, or two small objects on white, alike. The limits are in `csMatchLimits` and
+`csLeastShiftedCorrelation`. The job drops the copies when it ends,
+because the job list keeps finished jobs.
+
+**Make an Animated GIF (`server/uwebuianimatedgif.pas`)**: the [route](API.md#make-an-animated-gif) checks the size of
+every JPEG from its header and submits a `TWebUIAnimatedGIFJob`. The job decodes one picture at a time
+(`ReadDatasetPicture`), so beside the JPEG files only one picture is in memory, and adds it to a
+`TNNetAnimatedGIFWriter` with `Dither`: the fixed palette of 252 colours would show steps in skies and skin. The
+pictures travel in the request because the upload store keeps only 10 that wait.
+
+**Search by Meaning (`server/uwebuisearchtexts.pas`)**: the [route](API.md#search-by-meaning) submits a
+`TWebUISearchTextsJob`. `TWebUITextEmbedder` is the loaded model, on the CPU: a BERT net has one length, so the job
+encodes the passages in the order of their length, with nets of 16, 32, 64 and then 128 tokens. It frees the nets of one
+length before it builds the next. The padding mask gives a padded passage the vector it has at its exact length. For
+many passages there are up to 8 nets, one per CPU thread, which take the next passage each and borrow the weights of the
+first (`TNNet.LinkWeightsFrom`); this is about twice as fast as one net with `Parallel`. One net stays loaded for the
+next question. The embedder keeps the vectors of the last list with a hash of its passages. The passages come from
+`SplitIntoSentences` and `MiddleBreakPos` of `uwebuitranslate`, the checks of the table from `uwebuifindduplicates`.
+
+**Find Photos by Words (`server/uwebuifindphotos.pas`)**: the [route](API.md#find-photos-by-words) submits a
+`TWebUIFindPhotosJob`. `TWebUIPhotoEmbedder` is the loaded model, on the CPU: the text net and the vision net of CLIP
+(`BuildClipFromSafeTensors`), one of each, computed with `Parallel`. The job computes the words first, so too many of them
+fail before the photos are computed. The embedder keeps the vectors of the last photos with a hash of their JPEG files;
+`KeepList` takes only a whole list, so a stopped job leaves the last one. The checks of the request come from
+`uwebuisimilarphotos` (`CheckPhotosRequest`, `PhotoFactsProblem`), the ranking from `uwebuisearchtexts`
+(`AddRankedHit`).
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the
@@ -791,10 +1244,16 @@ owns `<data>/datasets/`: `CreateDataset` (the name and category checks),
 each other category held out by `ShuffledPositions` of the seed, folders
 renumbered, then `CheckStoredPictures` checks every folder
 against the kept categories). The store records the resolution across both
-splits. `Reserve` and `Unreserve` protect ready datasets from deletion while
-a training or transform job needs them. `ListPictures` verifies both splits
+splits. `Reserve` and `Unreserve` protect ready datasets from deletion and changes while
+a training, transform or check job needs them. `ListPictures` verifies both splits
 in category order, including for registered server folders, which it checks
-with `ListExternalPictures`. `TWebUIDatasetsFeature` serves the routes; its picture
+with `ListExternalPictures`. `ChangePicture` moves one picture of a ready
+dataset to another category or removes it, and `AddToReady` adds one, fitted
+by `FitDatasetPicture` when all pictures have one size: `IsChanging` keeps `Reserve`,
+`Delete` and other changes out while `ApplyPictureChange` works outside the
+lock, and `SettlePendingChange` finishes or drops a change that a stopped
+server left (the steps are in [`API.md`](API.md#image-classification-datasets)).
+`TWebUIDatasetsFeature` serves the routes; its picture
 route reuses `UploadBodyRule`, `UploadRequestBody` and `DecodeUploadedImage`
 of `uwebuiuploads`. It keeps both dimensions unless the caller supplies
 `max_side`, in which case `ShrinkDatasetPicture` uses `ResizeImagePIL` of
@@ -850,11 +1309,18 @@ a batch, including after a 403 or Stop. It owns the per-class counts and duplica
 and reuses the first reader for pages between batches. A pending picture
 can fill a class only if the decoder accepts it. The download lane revisits
 the next row for that class after the batch when the cap depends on that
-outcome. `TWebUIHubDatasetClient` checks page revisions and shares the
+outcome. `SkipFailedPicture` decides which failed pictures the job skips. If
+the fifth failure in a row is a 5xx, `RewindFailureRun` returns to the first failed row of the
+page, and `FetchPicture` asks with `csMaxOutageRetries` until a picture
+arrives. `TWebUIHubDatasetClient` checks page revisions and shares the
 request and byte limits and the retry deadline across readers.
 
-The job waits for the workers before deleting a receiving dataset on Stop
-or failure (`Delete(Id, true)`). It reuses from `uwebuiaddedmodels`
+After Stop or a failure the job waits for the workers, then
+`KeepSavedPictures` closes cancellation and calls `FinishDataset`, as a
+complete download does. When the store refuses (fewer than 2 classes with 2
+pictures), when finishing fails or when the server is stopping
+(`IsStopping`; then without `Finish`), the job deletes the dataset. The job
+keeps its first outcome and error in every case. It reuses from `uwebuiaddedmodels`
 the address parser (`ParseHubAddress`, shared with the model parser), the
 size-capped reader (`TWebUIHubReader`, now with refused redirects and the
 answer's headers), the licence helpers and `HubAnswerRefusalText`; from
@@ -866,9 +1332,12 @@ choices, hostile names, a download (folders, counts, original dimensions,
 the record's source, the pages it read), a split ordered by class (the
 `/filter` top-up and its length), a long name cut to 80, out-of-order
 picture responses, duplicate links with different signatures, a replacement
-for an unreadable picture, batches with one, four and five workers,
+for an unreadable picture, missing, too large and failing pictures, an outage
+that ends and one that does not, a dataset without a readable picture, batches with one, four and five workers,
 expired and refused links, overlapping retries,
-Stop during a retry pause, a revision change and a foreign picture link.
+Stop in the training part, in the held-out part, in the first and in the
+third class of an ordered split, a revision change, a disk failure while
+keeping the pictures, the server's end and a foreign picture link.
 
 **Classifier training (`server/uwebuiclassifiers.pas`)**: `POST
 /api/classifier-training` checks the request on the HTTP thread
@@ -885,12 +1354,18 @@ best-model file in the `.partial` folder. Its own
 `OnAfterStep` reports batch, epoch and fraction and turns a cancel into
 `ShouldQuit`, except from an epoch's last batch to its held-out result, so a
 Stop never cuts a held-out pass; a `TNeuralFitCallback` (`OnEpochBegin`,
-`OnEvaluate`) adds each epoch to the result, writes `classifier.nn` when the
+`OnEvaluate`) adds each epoch to the result, calls `SaveBestNetwork` when the
 held-out accuracy is the best so far, and after the last epoch calls
-`TWebUIJob.EndCancel`, so a late Stop leaves the job done. The job then writes `categories.json` and `training.json`,
-renames the folder and lists it with `TWebUICheckpointCatalogue.AddTrainedEntry`
+`TWebUIJob.EndCancel`, so a late Stop leaves the job done. A failure after a
+saved epoch (`FBestEpoch` > 0) sets `FEarlyEndReason` and goes on as a normal
+end. The job writes `categories.json` before it trains. `SaveBestNetwork` writes
+`classifier.nn.tmp` and `training.json.tmp`, flushes both, then renames the network and last
+the record; the order tells a start which record belongs to the network after a
+crash. `Publish` writes the final `training.json`, renames the folder and lists
+it with `TWebUICheckpointCatalogue.AddTrainedEntry`
 (an `added-models.json` item with a `trained_classifier` source; `AddUserEntry`
-and it share `ListUserEntry`). An entry with such a source is
+and it share `ListUserEntry`). When `Publish` fails, `KeepUnlisted` renames the
+folder to `<folder>.kept`. An entry with such a source is
 `IsTrainedByUser`: never downloaded, its files not deleted by `DELETE
 /api/checkpoints/<id>`, and `TWebUICheckpointFeature.RemoveTrainedEntry`
 deletes its folder when it is removed from the list. `LoadTrainedClassifier`
@@ -900,13 +1375,23 @@ reads a folder back, `ReadTrainedClassifierFacts` its names and record
 `uwebuiclassify` registers `TrainedClassifierProblem` through
 `RegisterWebUITrainedEntryProblem`, `DiskState` asks it once `classifier.nn`
 has its size, and `LocalFileUnusableText` gives its sentence
-(`TrainedEntryProblemText`). At start `RemoveUnusedClassifierFolders` deletes
-the `.partial` folders and the trained folders `added-models.json` does not
-list. The selftest trains 2 epochs over HTTP on a 2-class colour dataset and
+(`TrainedEntryProblemText`). At start `RestoreClassifierFolders` lists the
+trained folders `added-models.json` lacks (`TrainedClassifierItem` builds the
+item, as for `Publish`) and those a crash cut off (`FinishPartialFolder` checks
+the network and record of a `.partial` folder and renames it to `<folder>`),
+renames a network it cannot list to `<folder>.kept`
+and deletes only folders without a network. The selftest trains 2 epochs over HTTP on a 2-class colour dataset and
 checks the refusals, the progress fields, the unrounded rate, the counted
 held-out pictures, the refused dataset delete, the files, the listing, Stop
-after one epoch, after the last and inside the first, rename, remove, and a
-restart.
+after one epoch, after the last and inside the first, rename, remove, and
+starts with a missing, damaged, partly refused and unsavable list, and with
+trainings cut off at each step of saving a network.
+
+**Reusing layers**: `reuse_from` goes through `FindStart` and
+`HasReusableLayers`. At its start the job's `TakeReused` builds the recorded
+layers for the new class count, then copies each layer but the last two (class
+layer and softmax) with `TNNetLayer.CopyWeights`; `TNNet.CopyWeights` would
+copy the class layer too. `ReserveTrained` guards the source for both.
 
 **Continuing a trained model (C12)**: `start_from` makes the HTTP thread look
 the model up (`FindStart`: a trained classifier entry whose record
@@ -961,8 +1446,8 @@ sentence, the time of a refused 6-billion-weight layer, and trains the
 classify checks then load.
 
 **Classify (`server/uwebuiclassify.pas`)**: `TWebUIClassifyFeature` serves
-`POST /api/classify` for trained classifiers (task `classify`), a third
-`TWebUIImageSourceFeature` beside Image Enlarge and Cut Out. Its
+`POST /api/classify` for trained classifiers (task `classify`), a
+`TWebUIImageSourceFeature` like Image Enlarge, Cut Out, Colorize, Blur Background and Find Objects. Its
 `CheckRequest` refuses unknown fields and a missing `model` first, then the
 base runs `FindGenerateEntry` (an entry whose record is bad is already
 `unusable` there: `model_not_downloaded`), the new virtual `CheckOwnFields`
@@ -1002,3 +1487,27 @@ model, unknown model, not a classifier, unknown upload, no picture, three bad
 `top`, no record, no network), a red and a blue picture (top answer, order, sum 1,
 default top capped at the category count), no second load, the other
 classifier taking the slot, and the reload.
+
+**Classify explanation (`server/uwebuiclassify.pas`)**: the
+[explanation route](API.md#post-apiclassify-explanation) submits a
+`TWebUIClassifyExplanationJob`. `TNNet.GradCAM` needs a backward pass, which
+the inference-only network in the slot cannot run, so the job loads its own
+copy on the CPU, prepares the picture with `PrepareClassifierInput` as Classify
+does, and frees the copy when it ends.
+
+**Classifier files (`server/uwebuiclassifierfiles.pas`)**: a trained
+classifier [out as a ZIP](API.md#get-apiclassifiersmodel-idfile) and
+[in again](API.md#post-apiclassifiers). Both run on the HTTP thread, one at a
+time. The training job and the import share `MakePartialClassifierFolder`,
+`TrainedClassifierItem` and `AddTrainedEntry`; the checks of an untrusted file
+are in [`SECURITY.md`](SECURITY.md#saved-classifiers).
+
+**Classifier check (`server/uwebuiclassifiercheck.pas`)**: the
+[check route](API.md#post-apiclassifier-check) submits a
+`TWebUIClassifierCheckJob`. It reserves the dataset in its constructor and
+releases it once, in `Finished` or its destructor. The job lists the held-out
+pictures with `ListPictures`, loads through `BeginCheckpointLoad` with
+`CreateClassifierSession` and `csWebUIOpenCLEngineSettings`, as Classify does,
+so both share the loaded `TWebUIImageClassifier`. It decodes one picture at a
+time and takes its class from `BestCategoryPos`. `EndCancel(true)` runs before
+the counts go into the result, so a stopped check publishes none.

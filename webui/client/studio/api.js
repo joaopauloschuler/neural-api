@@ -162,7 +162,8 @@ export const api = {
   setCurrent: (version) => call("POST", "current", withSession({ version })),
   updateVersion: (version, changes) => call("POST", "version", withSession({ version, ...changes })),
   // listening notes (app.add_note, app.update_note): each answers the state, add also `note`
-  addNote: (version, seconds, text) => call("POST", "notes", withSession({ version, seconds, text })),
+  // The same requestId again changes the note's words instead of pinning a second note.
+  addNote: (version, seconds, text, requestId) => call("POST", "notes", withSession({ version, seconds, text, request_id: requestId })),
   updateNote: (id, changes) => call("POST", "notes/update", withSession({ id, ...changes })),
   // what the page polls (app.poll): {revision, unchanged: true}, or the state with `made` (proposals just picked up)
   poll: (since) => call("GET", `session?${query({ session, since: since ?? 0 })}`),

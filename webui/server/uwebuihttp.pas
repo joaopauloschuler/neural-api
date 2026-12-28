@@ -41,9 +41,9 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, fpjson, ssockets, httpdefs, httpprotocol, fphttpserver,
-  neuralthread, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
-  uwebuisettings;
+  Classes, SysUtils, SyncObjs, fpjson, ssockets, httpdefs, httpprotocol, fphttpserver,
+  neuralvolume, neuralthread, neuralhfhub, neuralchathttp,
+  neuralchatengine, uwebuioptions, uwebuijobs, uwebuisettings;
 
 const
   // Larger request bodies get 413 without being read (WebUIJSONBodyRule).
@@ -52,8 +52,16 @@ const
   // any link a browser sends over.
   csWebUIJSONBodyTimeMs = 30 * 1000;
   // No byte for this long while a request is read ends the connection: a
-  // browser that is sending never pauses so long. Writing has no limit.
+  // browser that is sending never pauses so long.
   csWebUIReceiveTimeoutMs = 30 * 1000;
+  // A streamed answer ends when its client takes no data for this long: the
+  // compute thread writes it. Other replies have no such limit.
+  csWebUIStreamSendTimeoutMs = 30 * 1000;
+  // At the stop, open connections get this long to end by themselves.
+  csWebUIStopGraceMs = 2000;
+  // The program ends when accepting fails this long for another reason than a
+  // shortage (IsAcceptShortage), with no connection accepted in between.
+  csWebUIAcceptGiveUpMs = 60 * 1000;
   // The request line and headers must arrive within this time.
   csWebUIRequestHeadTimeMs = 30 * 1000;
   // A refused request's body up to this size is read and dropped, so the
@@ -61,7 +69,7 @@ const
   csWebUIMaxDiscardedBodyBytes = 1024 * 1024;
   // fpjson parses recursively without a limit: deeper text could overflow the
   // stack, so JSON from a client or the hub nests at most this deep.
-  csWebUIMaxJSONDepth = 64;
+  csWebUIMaxJSONDepth = csMaxJSONDepth;
   // Sent with every response: no framing, no type sniffing, no referrer, and
   // scripts, styles, images, media and requests from this server only.
   csWebUISecurityHeaders: array[0..3, 0..1] of string = (
@@ -150,6 +158,9 @@ type
   // A group of routes added by one unit (debug jobs, checkpoints, chat, ...).
   // TWebUIHTTPHandler.AddFeature owns it and calls RegisterRoutes once.
   TWebUIFeature = class(TObject)
+  protected
+    // True once the program began to stop; false without a Handler.
+    function IsStopping(): boolean;
   public
     Handler: TWebUIHTTPHandler;
     procedure RegisterRoutes(); virtual; abstract;
@@ -196,20 +207,38 @@ type
     procedure ReadRequestContent(ARequest: TFPHTTPConnectionRequest); override;
   public
     SocketHandler: TWebUISocketHandler;   // not owned (the socket owns it)
+    destructor Destroy; override;
   end;
 
   TWebUIHTTPServer = class(TChatHTTPServer)
   private
     FNewSocketHandler: TWebUISocketHandler;   // accept thread only
+    // The live connections, each with an open socket; FConnectionsLock guards it.
+    FOpenConnections: TFPList;
+    FConnectionsLock: TCriticalSection;
+    procedure ForgetConnection(Connection: TWebUIHTTPConnection);
+    // Wakes every connection thread that waits in a send or a receive.
+    procedure ShutdownOpenConnections();
   protected
     function CreateRequest: TFPHTTPConnectionRequest; override;
     function CreateConnection(Data: TSocketStream): TFPHTTPConnection; override;
+    procedure DoConnect(Sender: TObject; Data: TSocketStream); override;
+    // The thread touches nothing of the server once ConnectionCount is lowered.
+    function CreateConnectionThread(
+      Conn: TFPHTTPConnection): TFPHTTPConnectionThread; override;
     function GetSocketHandler(const AUseSSL: boolean): TSocketHandler; override;
   public
     // Not owned; its routes give the body rules. Set by CreateWebUIHTTPServer.
     Handler: TWebUIHTTPHandler;
     // Default csWebUIReceiveTimeoutMs; the selftest sets less.
     ReceiveTimeoutMs: integer;
+    // Likewise csWebUIStreamSendTimeoutMs.
+    StreamSendTimeoutMs: integer;
+    // Likewise csWebUIStopGraceMs.
+    StopGraceMs: integer;
+    constructor Create(AOwner: TComponent); override;
+    // Ends the connections still open after StopGraceMs; waits for all threads.
+    destructor Destroy; override;
   end;
 
   // The OnRequest handler of the web UI server. Owns its features; not the
@@ -222,7 +251,16 @@ type
     FAcceptedHosts: TStringList;   // lower case "host:port"
     FStartedMs: int64;
     FHasAnnouncedListening: boolean;
+    // Accept thread only. When accepting began to fail for another reason than
+    // a shortage, and when the last warning was printed; 0 = not, never.
+    FAcceptFailingSinceTicks, FAcceptWarningTicks: QWord;
+    // Options.Host is csWebUIAllNetworksHost.
+    function ListensOnAllNetworks(): boolean;
     function IsAcceptedHost(const HostPort: string): boolean;
+    // OriginHostPort names this program's page; RequestHost is the request's
+    // Host header, already accepted.
+    function IsAcceptedOriginHost(const OriginHostPort,
+      RequestHost: string): boolean;
     function AllowedMethods(const PathPrefix: string): string;
     procedure HandleSystem(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
@@ -251,11 +289,16 @@ type
     // Match the resolved folder so escaped output URLs use the same handler.
     HandledOutputDir: string;
     OutputFileHandler: TWebUIRouteHandler;
-    // Printed once by the first AcceptIdle, when the port is bound.
+    // Printed once by the accept loop, when the port is bound.
     ListeningText: string;
+    // Default csWebUIAcceptGiveUpMs; the selftest sets less.
+    AcceptGiveUpMs: integer;
     constructor Create(const AOptions: TWebUIOptions;
       AJobSystem: TWebUIJobSystem);
     destructor Destroy; override;
+    // The 403 sentences of RequestRefusal.
+    function HostRefusalText(const RequestHost: string): string;
+    function OriginRefusalText(const Origin, RequestHost: string): string;
     // Adds a route; the longest matching PathPrefix wins, then the first added.
     // Without BodyRule the route takes WebUIJSONBodyRule.
     procedure AddRoute(const Method, PathPrefix: string;
@@ -291,9 +334,17 @@ type
     // EngineSettings.SettingsJSON with now_ms, reload_pending and
     // loaded_checkpoint (the id reload_pending is about, or null).
     function SettingsReplyJSON(): TJSONObject;
-    // TFPHTTPServer.OnAcceptIdle: prints ListeningText the first time; ends
-    // the accept loop after RequestStop.
+    // TFPHTTPServer.OnAcceptIdle, also called at each connection: prints
+    // ListeningText the first time; ends the accept loop after RequestStop.
     procedure AcceptIdle(Sender: TObject);
+    // TSocketServer.OnAcceptError: keeps the accept loop running through a
+    // shortage of file handles; when it gives up, E.Message is the reason.
+    procedure AcceptError(Sender: TObject; ASocket: longint; E: Exception;
+      var ErrorAction: TAcceptErrorAction);
+    // AcceptError for the socket error ErrorCode; waits before a new attempt.
+    function ActionAfterAcceptError(ErrorCode: integer): TAcceptErrorAction;
+    // The port was bound: a later failure is not about the port.
+    property HasAnnouncedListening: boolean read FHasAnnouncedListening;
     // Any thread, signal handlers included: Server.Active := true returns
     // within AcceptIdleTimeout.
     procedure RequestStop();
@@ -309,8 +360,11 @@ function CreateWebUIHTTPServer(Handler: TWebUIHTTPHandler; const Host: string;
 function WebUIJSONBodyRule(): TWebUIBodyRule;
 // The Content-Length header as a number; -1 when it is missing or not digits.
 function RequestBodyBytes(ARequest: TFPHTTPConnectionRequest): int64;
-// No body is read past TimeMs; SO_RCVTIMEO only, so writing has no limit.
+// A read that gets no byte for TimeMs fails; writing keeps its own limit.
 procedure SetSocketReceiveTimeout(Socket: TSocketStream; TimeMs: integer);
+// A write fails when the client takes no data for TimeMs. Only for replies a
+// job writes: a paused download may wait without limit.
+procedure SetSocketSendTimeout(Socket: TSocketStream; TimeMs: integer);
 // True when Text is 1..MaxDigits characters, all '0'..'9'.
 function IsDecimalDigits(const Text: string; MaxDigits: integer): boolean;
 // The request path without the query string, still percent-encoded.
@@ -335,6 +389,8 @@ procedure ServeStaticFile(const RootDir, UrlPath: string;
 // FileName must come from ResolveStaticPath. FileUse tracks a response until the file closes.
 procedure ServeResolvedFile(const FileName: string; ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; FileUse: TWebUIFileUse = nil);
+// The line that says where to open the page of a server on Host and Port.
+function WebUIListeningText(const Host: string; Port: integer): string;
 // True when Text's arrays and objects nest at most MaxDepth deep (brackets in
 // strings, escapes included, do not count). One pass, no parsing.
 function IsJSONNestingWithin(const Text: string;
@@ -451,6 +507,11 @@ end;
 
 { TWebUIFeature }
 
+function TWebUIFeature.IsStopping(): boolean;
+begin
+  Result := (Handler <> nil) and Handler.StopRequested();
+end;
+
 procedure TWebUIFeature.AddSystemFields(Reply: TJSONObject);
 begin
 end;
@@ -510,7 +571,8 @@ begin
   if Result = 0 then HasEnded := true;
 end;
 
-procedure SetSocketReceiveTimeout(Socket: TSocketStream; TimeMs: integer);
+// OptionName is SO_RCVTIMEO or SO_SNDTIMEO.
+procedure SetSocketTimeout(Socket: TSocketStream; OptionName, TimeMs: integer);
 var
   {$IFDEF UNIX}
   Time: TTimeVal;
@@ -524,10 +586,28 @@ begin
   {$ELSE}
   Time := TimeMs;
   {$ENDIF}
-  fpsetsockopt(Socket.Handle, SOL_SOCKET, SO_RCVTIMEO, @Time, SizeOf(Time));
+  fpsetsockopt(Socket.Handle, SOL_SOCKET, OptionName, @Time, SizeOf(Time));
+end;
+
+procedure SetSocketReceiveTimeout(Socket: TSocketStream; TimeMs: integer);
+begin
+  SetSocketTimeout(Socket, SO_RCVTIMEO, TimeMs);
+end;
+
+procedure SetSocketSendTimeout(Socket: TSocketStream; TimeMs: integer);
+begin
+  SetSocketTimeout(Socket, SO_SNDTIMEO, TimeMs);
 end;
 
 { TWebUIHTTPConnection }
+
+destructor TWebUIHTTPConnection.Destroy;
+begin
+  // Before the inherited destructor closes the socket.
+  if Server is TWebUIHTTPServer then
+    TWebUIHTTPServer(Server).ForgetConnection(Self);
+  inherited Destroy;
+end;
 
 procedure TWebUIHTTPConnection.SetupSocket;
 var
@@ -619,6 +699,82 @@ end;
 
 { TWebUIHTTPServer }
 
+constructor TWebUIHTTPServer.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  FOpenConnections := TFPList.Create;
+  FConnectionsLock := TCriticalSection.Create;
+  ReceiveTimeoutMs := csWebUIReceiveTimeoutMs;
+  StreamSendTimeoutMs := csWebUIStreamSendTimeoutMs;
+  StopGraceMs := csWebUIStopGraceMs;
+end;
+
+destructor TWebUIHTTPServer.Destroy;
+const
+  csPollMs = 50;
+var
+  StartTick: QWord;
+begin
+  Active := false;
+  StartTick := GetTickCount64();
+  while (ConnectionCount > 0) and
+    (GetTickCount64() - StartTick < QWord(StopGraceMs)) do Sleep(csPollMs);
+  // No time limit: a connection thread may wait for a job that is ending, and
+  // the features must outlive it.
+  while ConnectionCount > 0 do
+  begin
+    ShutdownOpenConnections();
+    Sleep(csPollMs);
+  end;
+  inherited Destroy;
+  FOpenConnections.Free;
+  FConnectionsLock.Free;
+end;
+
+procedure TWebUIHTTPServer.ForgetConnection(Connection: TWebUIHTTPConnection);
+begin
+  FConnectionsLock.Enter;
+  try
+    FOpenConnections.Remove(Connection);
+  finally
+    FConnectionsLock.Leave;
+  end;
+end;
+
+procedure TWebUIHTTPServer.ShutdownOpenConnections();
+const
+  csBothDirections = 2;
+var
+  ConnectionPos: integer;
+begin
+  FConnectionsLock.Enter;
+  try
+    for ConnectionPos := 0 to FOpenConnections.Count - 1 do
+      fpShutdown(TWebUIHTTPConnection(
+        FOpenConnections[ConnectionPos]).Socket.Handle, csBothDirections);
+  finally
+    FConnectionsLock.Leave;
+  end;
+end;
+
+function TWebUIHTTPServer.CreateConnectionThread(
+  Conn: TFPHTTPConnection): TFPHTTPConnectionThread;
+begin
+  // Without fcl-web's thread list, which the thread would use after its
+  // connection is freed, when the server may be gone.
+  try
+    Result := TFPHTTPConnectionThread.CreateConnection(Conn);
+  except
+    // No thread could start: this connection is dropped. Left open, it would
+    // stay in ConnectionCount and Destroy would never end.
+    on E: EThread do
+    begin
+      Conn.Free;
+      Result := nil;
+    end;
+  end;
+end;
+
 function TWebUIHTTPServer.CreateRequest: TFPHTTPConnectionRequest;
 begin
   Result := TWebUIConnectionRequest.Create;
@@ -639,6 +795,19 @@ begin
   if (FNewSocketHandler <> nil) and (FNewSocketHandler.Socket = Data) then
     TWebUIHTTPConnection(Result).SocketHandler := FNewSocketHandler;
   FNewSocketHandler := nil;
+  FConnectionsLock.Enter;
+  try
+    FOpenConnections.Add(Result);
+  finally
+    FConnectionsLock.Leave;
+  end;
+end;
+
+procedure TWebUIHTTPServer.DoConnect(Sender: TObject; Data: TSocketStream);
+begin
+  // Under a flood of connections the accept loop is never idle.
+  if Handler <> nil then Handler.AcceptIdle(Sender);
+  inherited DoConnect(Sender, Data);
 end;
 
 function CreateWebUIHTTPServer(Handler: TWebUIHTTPHandler; const Host: string;
@@ -646,7 +815,6 @@ function CreateWebUIHTTPServer(Handler: TWebUIHTTPHandler; const Host: string;
 begin
   Result := TWebUIHTTPServer.Create(nil);
   Result.Handler := Handler;
-  Result.ReceiveTimeoutMs := csWebUIReceiveTimeoutMs;
   Result.Address := Host;
   // fcl-net does not look names up: it would listen on every network.
   if SameText(Host, 'localhost') then Result.Address := '127.0.0.1';
@@ -700,6 +868,39 @@ begin
     Result := '[' + Host + ']:' + IntToStr(Port)
   else
     Result := Host + ':' + IntToStr(Port);
+end;
+
+// Trimmed, and with ":80" when no port follows the host: browsers leave that
+// port out of Host and Origin. '' stays ''.
+function WithDefaultPort(const HostPort: string): string;
+begin
+  Result := Trim(HostPort);
+  // The colons inside the brackets of an IPv6 host are not a port's.
+  if (Result <> '') and (Pos(':', Copy(Result, Pos(']', Result) + 1,
+    MaxInt)) = 0) then Result := Result + ':80';
+end;
+
+// True for "A.B.C.D:<Port>" with both numbers in their one usual form.
+function IsIPv4HostPort(const HostPort: string; Port: integer): boolean;
+var
+  AddressText: string;
+  Address: in_addr;
+begin
+  AddressText := Copy(HostPort, 1, Pos(':', HostPort) - 1);
+  Result := TryStrToHostAddr(AddressText, Address) and
+    (HostAddrToStr(Address) = AddressText) and
+    (HostPort = AddressText + ':' + IntToStr(Port));
+end;
+
+function WebUIListeningText(const Host: string; Port: integer): string;
+begin
+  if Host = csWebUIAllNetworksHost then
+    Result := Format('Ready: open http://127.0.0.1:%d/ in a browser on this' +
+      ' computer, or http://<its IPv4 address>:%d/ on another one' +
+      ' (Ctrl+C stops)', [Port, Port])
+  else
+    Result := Format('Ready: open http://%s:%d/ in a browser (Ctrl+C stops)',
+      [Host, Port]);
 end;
 
 function RequestPath(ARequest: TFPHTTPConnectionRequest): string;
@@ -814,13 +1015,17 @@ begin
     Result := 'application/json'
   else if Extension = '.svg' then Result := 'image/svg+xml'
   else if Extension = '.png' then Result := 'image/png'
+  else if Extension = '.gif' then Result := 'image/gif'
   else if (Extension = '.jpg') or (Extension = '.jpeg') then Result := 'image/jpeg'
   else if Extension = '.wav' then Result := 'audio/wav'
   else if Extension = '.mp3' then Result := 'audio/mpeg'
+  else if Extension = '.mid' then Result := 'audio/midi'
   else if Extension = '.mp4' then Result := 'video/mp4'
   else if Extension = '.webm' then Result := 'video/webm'
   else if Extension = '.ico' then Result := 'image/x-icon'
   else if Extension = '.txt' then Result := 'text/plain; charset=utf-8'
+  else if Extension = '.srt' then Result := 'application/x-subrip'
+  else if Extension = '.vtt' then Result := 'text/vtt; charset=utf-8'
   else Result := 'application/octet-stream';
 end;
 
@@ -956,33 +1161,8 @@ begin
 end;
 
 function IsJSONNestingWithin(const Text: string; MaxDepth: integer): boolean;
-var
-  CharPos, Depth: integer;
-  IsInString: boolean;
 begin
-  Depth := 0;
-  IsInString := false;
-  CharPos := 1;
-  while CharPos <= Length(Text) do
-  begin
-    if IsInString then
-    begin
-      if Text[CharPos] = '\' then Inc(CharPos)
-      else if Text[CharPos] = '"' then IsInString := false;
-    end
-    else
-      case Text[CharPos] of
-        '"': IsInString := true;
-        '[', '{':
-          begin
-            Inc(Depth);
-            if Depth > MaxDepth then Exit(false);
-          end;
-        ']', '}': if Depth > 0 then Dec(Depth);
-      end;
-    Inc(CharPos);
-  end;
-  Result := true;
+  Result := neuralvolume.IsJSONNestingWithin(Text, MaxDepth);
 end;
 
 function ParseWebUIBody(const Body: string; out RequestObject: TJSONObject;
@@ -1104,6 +1284,7 @@ begin
   Options := AOptions;
   EngineSettings := TWebUIEngineSettings.Create(AOptions);
   JobSystem := AJobSystem;
+  AcceptGiveUpMs := csWebUIAcceptGiveUpMs;
   FStartedMs := WebUIUnixMs();
   OutputsDir := IncludeTrailingPathDelimiter(Options.DataDir) +
     csWebUIOutputsFolder;
@@ -1236,9 +1417,59 @@ begin
       AllowedMethods(FRoutes[AnyMethodRoute].PathPrefix));
 end;
 
-function TWebUIHTTPHandler.IsAcceptedHost(const HostPort: string): boolean;
+function TWebUIHTTPHandler.ListensOnAllNetworks(): boolean;
 begin
-  Result := FAcceptedHosts.IndexOf(LowerCase(Trim(HostPort))) >= 0;
+  Result := Options.Host = csWebUIAllNetworksHost;
+end;
+
+function TWebUIHTTPHandler.IsAcceptedHost(const HostPort: string): boolean;
+var
+  FullHostPort: string;
+begin
+  FullHostPort := WithDefaultPort(HostPort);
+  Result := (FAcceptedHosts.IndexOf(LowerCase(FullHostPort)) >= 0) or
+    (ListensOnAllNetworks() and IsIPv4HostPort(FullHostPort, Options.Port));
+end;
+
+function TWebUIHTTPHandler.IsAcceptedOriginHost(const OriginHostPort,
+  RequestHost: string): boolean;
+begin
+  // Any IPv4 address would let another computer's page change things here.
+  if ListensOnAllNetworks() then
+    Result := SameText(WithDefaultPort(OriginHostPort),
+      WithDefaultPort(RequestHost))
+  else
+    Result := IsAcceptedHost(OriginHostPort);
+end;
+
+function TWebUIHTTPHandler.HostRefusalText(const RequestHost: string): string;
+var
+  PortText: string;
+begin
+  PortText := IntToStr(Options.Port);
+  if ListensOnAllNetworks() then
+    Result := 'This program answers only requests addressed to an IPv4' +
+      ' address of this computer, 127.0.0.1 or localhost, with port ' +
+      PortText + '; this one was addressed to "' + RequestHost +
+      '". Open http://127.0.0.1:' + PortText + '/ on this computer, or use' +
+      ' its IPv4 address on another one.'
+  else
+    Result := 'This program answers only requests addressed to ' +
+      StringReplace(FAcceptedHosts.CommaText, ',', ', ', [rfReplaceAll]) +
+      '; this one was addressed to "' + RequestHost +
+      '". Open http://127.0.0.1:' + PortText + '/ instead.';
+end;
+
+function TWebUIHTTPHandler.OriginRefusalText(const Origin,
+  RequestHost: string): string;
+var
+  PageHost: string;
+begin
+  if ListensOnAllNetworks() then PageHost := Trim(RequestHost)
+  else PageHost := '127.0.0.1:' + IntToStr(Options.Port);
+  Result := 'This request came from the page "' + Origin + '", which is not' +
+    ' this program''s page. Only the page at http://' + PageHost +
+    '/ may change things here.';
 end;
 
 function TWebUIHTTPHandler.BodyRuleFor(
@@ -1277,11 +1508,7 @@ begin
   ErrorCode := '';
   OriginHost := '';
   if not IsAcceptedHost(ARequest.Host) then
-    Exit(Refuse(403, 'This program answers only requests addressed' +
-      ' to ' + StringReplace(FAcceptedHosts.CommaText, ',', ', ',
-      [rfReplaceAll]) + '; this one was addressed to "' +
-      ARequest.Host + '". Open http://127.0.0.1:' + IntToStr(Options.Port) +
-      '/ instead.', ''));
+    Exit(Refuse(403, HostRefusalText(ARequest.Host), ''));
   if Rule.OffText <> '' then
     Exit(Refuse(Rule.OffStatus, Rule.OffText, Rule.OffCode));
   // fcl-web reads Content-Length with StrToIntDef ("$10", "+5", 32 bits):
@@ -1304,11 +1531,8 @@ begin
   begin
     Origin := ARequest.GetFieldByName('Origin');
     if (Origin <> '') and not (OriginHostPort(Origin, OriginHost) and
-      IsAcceptedHost(OriginHost)) then
-      Exit(Refuse(403, 'This request came from the page "' + Origin +
-        '", which is not this program''s page. Only the page at' +
-        ' http://127.0.0.1:' + IntToStr(Options.Port) +
-        '/ may change things here.', ''));
+      IsAcceptedOriginHost(OriginHost, ARequest.Host)) then
+      Exit(Refuse(403, OriginRefusalText(Origin, ARequest.Host), ''));
     ContentType := LowerCase(Trim(ARequest.ContentType));
     IsTypeAccepted := false;
     for PrefixPos := 0 to High(Rule.ContentTypePrefixes) do
@@ -1383,6 +1607,10 @@ end;
 
 procedure TWebUIHTTPHandler.AcceptIdle(Sender: TObject);
 begin
+  FAcceptFailingSinceTicks := 0;
+  // fcl-web's own handler ends the loop at every error and cannot be overridden.
+  if Sender is TSocketServer then
+    TSocketServer(Sender).OnAcceptError := @AcceptError;
   if not FHasAnnouncedListening then
   begin
     FHasAnnouncedListening := true;
@@ -1394,6 +1622,55 @@ begin
   end;
   if StopRequested() and (Sender is TSocketServer) then
     TSocketServer(Sender).StopAccepting(false);
+end;
+
+procedure TWebUIHTTPHandler.AcceptError(Sender: TObject; ASocket: longint;
+  E: Exception; var ErrorAction: TAcceptErrorAction);
+var
+  ErrorCode: integer;
+begin
+  ErrorCode := SocketError;   // first: a later socket call replaces it
+  ErrorAction := ActionAfterAcceptError(ErrorCode);
+  if ErrorAction = aeaRaise then E.Message := SysErrorMessage(ErrorCode);
+end;
+
+// Ends once connections close or other programs free what they hold.
+function IsAcceptShortage(ErrorCode: integer): boolean;
+begin
+  Result := (ErrorCode = EsockEMFILE) or (ErrorCode = EsockENOBUFS)
+    {$IFDEF UNIX}or (ErrorCode = ESysENFILE) or (ErrorCode = ESysENOMEM){$ENDIF};
+end;
+
+function TWebUIHTTPHandler.ActionAfterAcceptError(
+  ErrorCode: integer): TAcceptErrorAction;
+const
+  csRetryPauseMs = 100;
+  csWarningIntervalMs = 60 * 1000;
+var
+  NowTicks: QWord;
+  Advice: string;
+begin
+  if StopRequested() then Exit(aeaStop);
+  NowTicks := GetTickCount64();
+  if IsAcceptShortage(ErrorCode) then FAcceptFailingSinceTicks := 0
+  else if FAcceptFailingSinceTicks = 0 then FAcceptFailingSinceTicks := NowTicks
+  else if NowTicks - FAcceptFailingSinceTicks >= QWord(AcceptGiveUpMs) then
+    Exit(aeaRaise);
+  if (FAcceptWarningTicks = 0) or
+    (NowTicks - FAcceptWarningTicks >= csWarningIntervalMs) then
+  begin
+    FAcceptWarningTicks := NowTicks;
+    Advice := '';
+    if IsAcceptShortage(ErrorCode) then
+      Advice := ' Close browser tabs that you do not need, or raise the limit' +
+        ' of open files.';
+    WriteLn(StdErr, Format('Warning: a new connection could not be accepted' +
+      ' (%s). The program keeps trying.%s', [SysErrorMessage(ErrorCode), Advice]));
+    Flush(StdErr);
+  end;
+  // The waiting connection makes the next attempt start at once.
+  Sleep(csRetryPauseMs);
+  Result := aeaIgnore;
 end;
 
 procedure TWebUIHTTPHandler.RequestStop();
@@ -1425,6 +1702,9 @@ begin
   Result.Add('process_rss_bytes', KilobytesToBytesJSON(ProcessStatusKB('VmRSS')));
   Result.Add('total_ram_bytes',
     KilobytesToBytesJSON(ReadProcFieldKB('/proc/meminfo', 'MemTotal')));
+  Result.Add('precision',
+    ChatWeightModeName(EngineSettings.Values().WeightMode));
+  Result.Add('graphics_card_state', EngineSettings.GraphicsCardState());
   Result.Add('loaded_checkpoint', JobSystem.CheckpointSlot.SnapshotJSON());
   for FeaturePos := 0 to FFeatures.Count - 1 do
     TWebUIFeature(FFeatures[FeaturePos]).AddSystemFields(Result);

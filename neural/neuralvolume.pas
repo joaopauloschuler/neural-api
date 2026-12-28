@@ -1814,6 +1814,21 @@ type
   // Raises ErrorClass naming FileName when FileName is a Git LFS pointer file.
   procedure RaiseIfGitLfsPointer(const FileName: string; ErrorClass: ExceptClass);
 
+  const
+    // fpjson parses recursively without a limit, so deeper text could overflow the stack.
+    csMaxJSONDepth = 64;
+    // Format arguments: the file name and the deepest nesting allowed.
+    csJSONNestsTooDeepText = '%s nests lists and objects deeper than %d levels,' +
+      ' so it cannot be read';
+
+  // True when the lists and objects of Text nest at most MaxDepth deep, read
+  // like fpjson reads them: a string may open with " or with '.
+  function IsJSONNestingWithin(const Text: string;
+    MaxDepth: integer = csMaxJSONDepth): boolean;
+  // Raises ErrorClass naming FileName when Text nests deeper than csMaxJSONDepth.
+  procedure RaiseIfJSONNestsTooDeep(const Text, FileName: string;
+    ErrorClass: ExceptClass);
+
   { RowSoftMax replaces Row in place with the numerically-stable softmax over
     all Row.Size elements (subtract the row max, exponentiate, divide by the
     sum). This is post-network host math over a flat logits/score row; it is
@@ -5443,6 +5458,53 @@ begin
   if IsGitLfsPointerFile(FileName) then
     raise ErrorClass.Create(FileName + ' is a Git LFS pointer file, not the' +
       ' real file; run "git lfs install" and "git lfs pull" in the repository');
+end;
+
+function IsJSONNestingWithin(const Text: string; MaxDepth: integer): boolean;
+var
+  CharPtr: PChar;
+  Depth: integer;
+  OpeningQuote: char;
+  HasLineBreakInString: boolean;
+begin
+  Depth := 0;
+  HasLineBreakInString := false;
+  CharPtr := PChar(Text);
+  // fpjson ends the text at the first #0, also inside a longer string.
+  while CharPtr^ <> #0 do
+  begin
+    case CharPtr^ of
+      '"', '''':
+        begin
+          OpeningQuote := CharPtr^;
+          Inc(CharPtr);
+          while CharPtr^ <> OpeningQuote do
+          begin
+            if CharPtr^ in [#10, #13] then HasLineBreakInString := true
+            else if CharPtr^ = '\' then Inc(CharPtr);
+            if CharPtr^ = #0 then exit(true); // fpjson raises: open string
+            Inc(CharPtr);
+          end;
+        end;
+      '[', '{':
+        begin
+          Inc(Depth);
+          if Depth > MaxDepth then exit(false);
+        end;
+      ']', '}': if Depth > 0 then Dec(Depth);
+    end;
+    Inc(CharPtr);
+  end;
+  // After a string with a raw line break, the fpjson scanner continues an
+  // unclosed text at that break, so the string's own brackets nest too.
+  Result := (Depth = 0) or not HasLineBreakInString;
+end;
+
+procedure RaiseIfJSONNestsTooDeep(const Text, FileName: string;
+  ErrorClass: ExceptClass);
+begin
+  if not IsJSONNestingWithin(Text) then
+    raise ErrorClass.CreateFmt(csJSONNestsTooDeepText, [FileName, csMaxJSONDepth]);
 end;
 
 procedure RowSoftMax(Row: TNNetVolume);

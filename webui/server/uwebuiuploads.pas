@@ -37,6 +37,10 @@ Coded by Claude (AI).
 //   TWebUIUploadsFeature  POST /api/uploads with the raw bytes of one image,
 //                         POST /api/uploads/audio with those of one WAV file,
 //                         POST /api/uploads/video with those of one MP4 video,
+//                         POST /api/uploads/subtitle-video with those of one
+//                         MP4 video that only gets subtitles (longer, any rate),
+//                         POST /api/uploads/classifier with those of one saved
+//                         classifier (a ZIP; uwebuiclassifierfiles checks it),
 //                         DELETE /api/uploads/<id>.
 // The checks exist because the fcl-image 3.2.2 readers and LoadWav16ToVolume
 // trust their headers: webui/docs/SECURITY.md ("Uploaded images", "Uploaded
@@ -49,7 +53,7 @@ interface
 
 uses
   Classes, SysUtils, SyncObjs, fpjson, FPImage, fphttpserver, neuralchathttp,
-  neuralvolume, uwebuioptions, uwebuihttp, uwebuijobs, uwebuicheckpoints,
+  neuralvolume, neuralpretrained, uwebuioptions, uwebuihttp, uwebuijobs, uwebuicheckpoints,
   uwebuioutputs;
 
 const
@@ -57,6 +61,8 @@ const
   csWebUIUploadsPath = '/api/uploads';
   csWebUIAudioUploadsPath = '/api/uploads/audio';
   csWebUIVideoUploadsPath = '/api/uploads/video';
+  csWebUISubtitleVideoUploadsPath = '/api/uploads/subtitle-video';
+  csWebUIClassifierUploadsPath = '/api/uploads/classifier';
   // The largest file POST /api/uploads reads (413 above, unread). Its
   // sentence says "32 MB": the page's sizes count 1 MB as 1024 x 1024 bytes.
   csWebUIMaxUploadBytes = 32 * 1024 * 1024;
@@ -78,8 +84,10 @@ const
   // Encoders write 6 to about 20.
   csWebUIMaxJPEGScans = 100;
   // The WAV files POST /api/uploads/audio takes: 16-bit PCM, at most this
-  // long (10 minutes: 19.2 MB at 16 kHz mono), rate and channels in these ranges.
+  // long, rate and channels in these ranges; the largest such sound (10 minutes
+  // at 48 kHz stereo: 115.2 MB) fits csWebUIMaxUploadAudioBytes.
   csWebUIMaxUploadAudioSeconds = 600;
+  csWebUIMaxUploadAudioBytes = 110 * 1024 * 1024;
   csWebUIMinUploadSampleRate = 8000;
   csWebUIMaxUploadSampleRate = 48000;
   csWebUIMaxUploadChannels = 2;
@@ -88,7 +96,10 @@ const
   csWebUIMaxUploadVideoBytes = 512 * 1024 * 1024;
   // The whole video must arrive within this time (about 7 Mbit/s for 512 MiB).
   csWebUIVideoUploadBodyTimeMs = 10 * 60 * 1000;
-  // Videos no job has taken yet (each up to 512 MiB on disk).
+  // The largest saved classifier POST /api/uploads/classifier reads: the text
+  // of csWebUIMaxNetworkWeights weights, deflated to about half.
+  csWebUIMaxUploadClassifierBytes = 64 * 1024 * 1024;
+  // Videos of one kind, or saved classifiers, that nothing has taken yet.
   csWebUIMaxWaitingVideoUploads = 2;
   // The videos Video Enlarge and Video Cut Out take: at most this long and this
   // many frames (each frame is one picture's run), at a frame rate of 1 to 120.
@@ -96,6 +107,8 @@ const
   csWebUIMaxVideoFrames = 36000;
   csWebUIMinVideoFrameRate = 1;
   csWebUIMaxVideoFrameRate = 120;
+  // The longest video that only gets subtitles.
+  csWebUIMaxSubtitleVideoSeconds = 4 * 60 * 60;
 
 type
   TWebUIImageFormat = (wifPNG, wifJPEG, wifBMP, wifPNM, wifPCX);
@@ -106,7 +119,10 @@ const
     ('png', 'jpeg', 'bmp', 'pnm', 'pcx');
 
 type
-  TWebUIUploadKind = (wukImage, wukAudio, wukVideo);
+  // wukSubtitleVideo: checked against wider limits than wukVideo, so no job
+  // that reads frames may take it.
+  TWebUIUploadKind = (wukImage, wukAudio, wukVideo, wukSubtitleVideo,
+    wukClassifier);
   // The kinds a chat message may carry.
   TWebUIAttachmentKind = wukImage..wukAudio;
 
@@ -144,7 +160,10 @@ type
     DurationSeconds: double;
     Rotation: integer;                     // degrees, 0 when none
     HasAudio: boolean;
-    AudioCodec: string;                    // ffprobe's codec_name; '' without sound
+    VideoCodec: string;                    // ffprobe's codec_name
+    AudioCodec: string;                    // the same; '' without sound
+    // From the start of the file's timeline to that of the sound.
+    SoundDelaySeconds: double;
     // ffprobe's stream indexes of the picture and of the sound; -1: none.
     VideoStreamIndex, AudioStreamIndex: integer;
     SampleAspectNum, SampleAspectDen: integer;   // of the upright frames; 1:1 square
@@ -154,7 +173,7 @@ type
   TWebUIUpload = record
     Id: string;
     Kind: TWebUIUploadKind;
-    // <uploads folder>/<id>.png or <id>.wav, written by the store.
+    // <uploads folder>/<id> and the extension of its kind, written by the store.
     FileName: string;
     Bytes: int64;               // the size of the file as it was sent
     // wukImage only.
@@ -162,7 +181,7 @@ type
     Format: TWebUIImageFormat;  // the format of the file as it was sent
     HasAlpha: boolean;          // a pixel is not fully opaque; the PNG is RGBA
     Audio: TWebUIWavInfo;       // wukAudio only
-    Video: TWebUIVideoInfo;     // wukVideo only
+    Video: TWebUIVideoInfo;     // the video kinds only
     StoredBytes: int64;         // the size of the stored file
   end;
   TWebUIUploadArray = array of TWebUIUpload;
@@ -231,8 +250,12 @@ type
     // it; raises EWebUIUploadRefused, EWebUIUploadSaveError.
     function AddAudio(Data: TMemoryStream; MaxSeconds: integer): TWebUIUpload;
     // CheckUploadedVideo on Data, then writes <id>.mp4, probes it with Prober
-    // and keeps it; raises EWebUIUploadRefused, EWebUIUploadSaveError.
-    function AddVideo(Data: TMemoryStream; Prober: TWebUIVideoProbe): TWebUIUpload;
+    // and keeps it as Kind; raises EWebUIUploadRefused, EWebUIUploadSaveError.
+    function AddVideo(Data: TMemoryStream; Prober: TWebUIVideoProbe;
+      Kind: TWebUIUploadKind = wukVideo): TWebUIUpload;
+    // Writes Data, which must start as a ZIP file, to <id>.zip and keeps it
+    // unread; raises EWebUIUploadRefused, EWebUIUploadSaveError.
+    function AddClassifierFile(Data: TMemoryStream): TWebUIUpload;
     // Hands the upload Id of Kind to the caller, who deletes Upload.FileName
     // when its job ends; false (nothing taken) when no such upload is waiting.
     function Take(const Id: string; Kind: TWebUIUploadKind;
@@ -257,13 +280,13 @@ type
     property UploadsDir: string read FUploadsDir;
   end;
 
-  // POST /api/uploads, /api/uploads/audio and /api/uploads/video; the store
-  // and the prober are not owned.
+  // The POST /api/uploads routes, one per kind; the store and the probers are
+  // not owned.
   TWebUIUploadsFeature = class(TWebUIFeature)
   private
     FStore: TWebUIUploadStore;
-    FVideoProbe: TWebUIVideoProbe;
-    // Per kind, one upload is read and stored at a time.
+    FVideoProbes: array[wukVideo..wukSubtitleVideo] of TWebUIVideoProbe;
+    // Per kind, one upload is read and stored at a time; both video kinds share one slot.
     FTransferSlots: array[TWebUIUploadKind] of TWebUIBodySlots;
     FBodyTimeMs: integer;
     // The body of a route of Kind into the store; sends the reply.
@@ -275,20 +298,24 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleVideoUpload(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleSubtitleVideoUpload(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleClassifierUpload(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleDelete(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
-    // AVideoProbe nil: POST /api/uploads/video refuses every video.
+    // A probe that is nil: its route refuses every video.
     constructor Create(AStore: TWebUIUploadStore;
-      AVideoProbe: TWebUIVideoProbe = nil);
+      AVideoProbe: TWebUIVideoProbe = nil;
+      ASubtitleVideoProbe: TWebUIVideoProbe = nil);
     destructor Destroy; override;
     procedure RegisterRoutes(); override;
     // Default csWebUIUploadBodyTimeMs; the selftest sets less before AddFeature.
     property BodyTimeMs: integer read FBodyTimeMs write FBodyTimeMs;
   end;
 
-// The body rule of POST /api/uploads (Kind wukImage), /api/uploads/audio and
-// /api/uploads/video: size, time, content types and the sentences; Slots not owned.
+// The body rule of the upload route of Kind: size, time, content types and the sentences; Slots not owned.
 function UploadBodyRule(Kind: TWebUIUploadKind; Slots: TWebUIBodySlots;
   BodyTimeMs: integer): TWebUIBodyRule;
 // The body bytes of a request on a route of UploadBodyRule; nil after it sent
@@ -336,6 +363,10 @@ function ReadPNGSize(const FileName: string; out Width, Height: int64;
 // Checks a JPEG or BMP as for DecodeUploadedImage, without allocating pixels.
 function CheckJPEGOrBMPSize(Data: TMemoryStream; out Width, Height: int64):
   TWebUIImageFormat;
+// A stream with Bytes, for the caller to free.
+function MemoryStreamOf(const Bytes: string): TMemoryStream;
+// The size of the JPEG in Bytes, without decoding it; false for no usable one.
+function ReadJPEGSize(const Bytes: string; out Width, Height: int64): boolean;
 
 const
   // "name" of an upload source (display only), in characters.
@@ -349,20 +380,21 @@ type
     IsUpload: boolean;
   end;
 
-// "name" and "upload" or "output" ({"kind": "image"|"upscale"|"cutout", "id"})
-// of a request into Settings.source; takes the upload last (API.md, Uploads).
+// "name" and "upload" or "output" ({"kind": one of csImageSourceKinds, "id"})
+// into Settings.source; takes the upload last. IsCheckOnly: takes and adds nothing.
 function CheckImageSourceRequest(RequestObject: TJSONObject;
   Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
   ButtonName: string; Settings: TJSONObject; out Source: TWebUISourceFile;
   out Width, Height: int64; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
-// "name" and "upload" (an upload of Kind, wukAudio or wukVideo) of a request
-// into Settings.source; Upload is the taken upload (see API.md, Uploads).
+  out ErrorCode, ErrorText: string; IsCheckOnly: boolean = false): boolean;
+// "name" and "upload" (an upload of Kind, not wukImage) of a request
+// into Settings.source; Upload is the one taken. IsCheckOnly: takes and adds nothing.
 function CheckUploadSourceRequest(RequestObject: TJSONObject;
   Uploads: TWebUIUploadStore; Kind: TWebUIUploadKind; const ActionWord,
   ButtonName: string;
   Settings: TJSONObject; out Source: TWebUISourceFile; out Upload: TWebUIUpload;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+  out Status: integer; out ErrorCode, ErrorText: string;
+  IsCheckOnly: boolean = false): boolean;
 // The two sentences of an upload of Kind that is not waiting (any more).
 function UploadNotHereText(Kind: TWebUIUploadKind): string;
 // A job title's text for Settings.source of CheckImageSourceRequest: the
@@ -373,10 +405,53 @@ function ImageSourceTitleText(Source: TJSONObject): string;
 function TakeSourceFileSettings(Settings: TJSONObject): TWebUISourceFile;
 // Deletes the file of an upload source; an output source stays.
 procedure DeleteSourceUpload(const Source: TWebUISourceFile);
-// Reads the source into Image (0..255, alpha kept) and leaves it at InputName
+// CheckImageSourceRequest with a "mask_upload", refused with EmptyText when its
+// CentredCrop for UsedWidth x UsedHeight (0: the whole mask) marks nothing.
+function CheckMaskedImageSourceRequest(RequestObject: TJSONObject;
+  Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
+  ButtonName, EmptyText: string; UsedWidth, UsedHeight: integer;
+  Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+// The mask CheckMaskedImageSourceRequest put into Settings, taken out of it;
+// FileName '': none.
+function TakeMaskFileSettings(Settings: TJSONObject): TWebUISourceFile;
+// The largest centred part of a SourceWidth x SourceHeight picture with the
+// shape of Width x Height.
+procedure CentredCrop(SourceWidth, SourceHeight, Width, Height: integer;
+  out CropX, CropY, CropWidth, CropHeight: integer);
+// Fitted := that part of Mask at Width x Height, Depth channels of 0 or 255:
+// white where any pixel it covers is (128 up). False: nothing white.
+function FitMaskPart(Mask: TNNetVolume; CropX, CropY, CropWidth,
+  CropHeight: integer; Fitted: TNNetVolume; Width, Height,
+  Depth: integer): boolean;
+// FitMaskPart of Mask's CentredCrop.
+function FitMask(Mask, Fitted: TNNetVolume; Width, Height: integer;
+  Depth: integer = 3): boolean;
+// Reads the source into Image (0..255, alpha kept); the file stays. Raises
+// EWebUIOutputError with the sentence for the user.
+procedure LoadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume);
+// LoadImageSource that leaves the source at InputName
 // (an upload moves); raises EWebUIOutputError with the sentence for the user.
 procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
   const InputName: string);
+// ReadImageSource split into Color (W, H, 3) and Alpha (W, H, 1) of 0..255;
+// HasAlpha: a pixel is not opaque.
+procedure ReadSplitImage(const Source: TWebUISourceFile; Color,
+  Alpha: TNNetVolume; out HasAlpha: boolean; const InputName: string);
+// Image (W, H, 4) of 0..255 becomes RGB (W, H, 3) laid over white, for a
+// model whose pictures have no transparency.
+procedure LayImageOverWhite(Image: TNNetVolume);
+// Color (W, H, 3) laid over white where Alpha (its scratch afterwards) is
+// see-through; does nothing without HasAlpha.
+procedure LayColorOverWhite(Color, Alpha: TNNetVolume; HasAlpha: boolean);
+// Raises a sentence part unless Processor stretches a picture to Side x Side,
+// the size the config.json of its model asks for.
+procedure RequireStretchingProcessor(const Processor: TClipImageProcessorConfig;
+  Side: integer);
+// Color (W, H, 3) and, if HasAlpha, Alpha (W, H, 1) of 0..255 into the PNG
+// FileName; adds "width", "height" and "has_alpha" to Info.
+procedure SaveSplitImage(Color, Alpha: TNNetVolume; HasAlpha: boolean;
+  const FileName: string; Info: TJSONObject);
 
 type
   // A job whose input is one file of CheckImageSourceRequest (Image Enlarge,
@@ -394,8 +469,7 @@ type
     function LoadCheckpoint(const Local: TWebUICheckpointLocal):
       TWebUILoadedCheckpoint; override;
     function EngineSettingKinds(): TWebUIEngineSettingSet; override;
-    // ReadImageSource into InputName ('': the "input" companion), split into
-    // Color (W, H, 3) and Alpha (W, H, 1) of 0..255; HasAlpha: a pixel not opaque.
+    // ReadSplitImage of the job's source, InputName '': the "input" companion.
     procedure ReadSplitImageSource(Color, Alpha: TNNetVolume;
       out HasAlpha: boolean; const InputName: string = '');
     procedure Finished(); override;
@@ -419,6 +493,25 @@ type
   end;
   TWebUIImageSourceJobClass = class of TWebUIImageSourceJob;
 
+  // Makes a new result from the stored "input" companion of an earlier one,
+  // without a model; it keeps a copy of that input. Coded by Claude (AI).
+  TWebUIStoredInputJob = class(TWebUIOutputJob)
+  private
+    FInput: TWebUISourceFile;
+    FCheckpointId, FCheckpointName: string;
+  protected
+    // ReadSplitImage of the stored input into the "input" companion.
+    procedure ReadStoredInput(Color, Alpha: TNNetVolume; out HasAlpha: boolean);
+    function OutputCheckpointId(): string; override;
+    function OutputCheckpointName(): string; override;
+  public
+    // Stored is the earlier result of AKind (its checkpoint and source are
+    // kept); the job takes ASettings over.
+    constructor Create(const AKind, ATitlePrefix: string;
+      AStore: TWebUIOutputStore; Stored, ASettings: TJSONObject;
+      AStepDelayMs: integer; const AExtension: string = 'png');
+  end;
+
   // POST <Endpoint> {"upload" | "output", "name"?, "model"?} of Task: the
   // model, CheckOwnFields, the source, then CheckSourceShape; the job titled
   // "<TitlePrefix> · <ImageSourceTitleText>". The stores are not owned.
@@ -432,8 +525,9 @@ type
     function CheckOwnFields(RequestObject: TJSONObject;
       Entry: TWebUICheckpointEntry; Settings: TJSONObject; out Status: integer;
       out ErrorCode, ErrorText: string): boolean; virtual;
-    // A refusal of a picture size the upload limits allow; true: accepted.
-    function CheckSourceShape(Width, Height: int64; out Status: integer;
+    // A refusal by Entry of a picture size the upload limits allow; true: accepted.
+    function CheckSourceShape(Entry: TWebUICheckpointEntry; Width,
+      Height: int64; out Status: integer;
       out ErrorCode, ErrorText: string): boolean; virtual;
     function CheckRequest(RequestObject: TJSONObject;
       out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
@@ -472,12 +566,17 @@ const
     ' cannot read it. Choose another file, or save this image again.';
   // The file of each upload kind in the store.
   csUploadExtensions: array[TWebUIUploadKind] of string = ('.png', '.wav',
-    '.mp4');
+    '.mp4', '.mp4', '.zip');
   csUploadNouns: array[TWebUIUploadKind] of string = ('image', 'sound',
-    'video');
+    'video', 'video', 'file');
   // The largest file of each kind a route reads.
   csUploadMaxBytes: array[TWebUIUploadKind] of int64 = (csWebUIMaxUploadBytes,
-    csWebUIMaxUploadBytes, csWebUIMaxUploadVideoBytes);
+    csWebUIMaxUploadAudioBytes, csWebUIMaxUploadVideoBytes,
+    csWebUIMaxUploadVideoBytes, csWebUIMaxUploadClassifierBytes);
+  // The route that gives the id of an upload of each kind.
+  csUploadPaths: array[TWebUIUploadKind] of string = (csWebUIUploadsPath,
+    csWebUIAudioUploadsPath, csWebUIVideoUploadsPath,
+    csWebUISubtitleVideoUploadsPath, csWebUIClassifierUploadsPath);
   // Most top-level boxes a video upload may have: a fragmented MP4 has two
   // per fragment (moof, mdat), a few hundred for a long clip.
   csMaxVideoBoxes = 100000;
@@ -940,6 +1039,30 @@ begin
   if PixelStart + RowBytes * Height > ByteCount then RefuseDamaged();
 end;
 
+function MemoryStreamOf(const Bytes: string): TMemoryStream;
+begin
+  Result := TMemoryStream.Create;
+  Result.Write(PChar(Bytes)^, Length(Bytes));
+end;
+
+function ReadJPEGSize(const Bytes: string; out Width, Height: int64): boolean;
+var
+  Data: TMemoryStream;
+begin
+  Width := 0;
+  Height := 0;
+  Data := MemoryStreamOf(Bytes);
+  try
+    try
+      Result := CheckJPEGOrBMPSize(Data, Width, Height) = wifJPEG;
+    except
+      on E: EWebUIUploadRefused do Result := false;
+    end;
+  finally
+    Data.Free;
+  end;
+end;
+
 function CheckJPEGOrBMPSize(Data: TMemoryStream; out Width, Height: int64):
   TWebUIImageFormat;
 begin
@@ -1187,7 +1310,7 @@ begin
   BlockAlign := 0;
   ChunkCount := 0;
   // Every chunk lies inside the file (with its pad byte); one "fmt " (16, 18
-  // or 40 bytes, so LoadWav16ToVolume stays aligned), then one "data".
+  // or 40 bytes, the sizes the format defines), then one "data".
   while Pos < ByteCount do
   begin
     Inc(ChunkCount);
@@ -1382,7 +1505,10 @@ end;
 
 function UploadJSON(const Upload: TWebUIUpload): TJSONObject;
 begin
-  if Upload.Kind = wukVideo then
+  if Upload.Kind = wukClassifier then
+    Exit(TJSONObject.Create(['id', Upload.Id, 'bytes', Upload.Bytes, 'format',
+      'zip']));
+  if Upload.Kind in [wukVideo, wukSubtitleVideo] then
   begin
     Result := TJSONObject.Create([
       'id', Upload.Id,
@@ -1518,7 +1644,7 @@ begin
   until false;
 end;
 
-// True for <id>.png, <id>.wav and their .tmp with an id the store gives (or
+// True for <id>, the extension of a kind and their .tmp with an id the store gives (or
 // gave before ids had a random part: a bare NewWebUITimeId).
 function IsStoreFileName(const FileName: string): boolean;
 var
@@ -1613,7 +1739,7 @@ begin
       Insert(Upload, FWaiting, Length(FWaiting));
       // The cap counts this kind only, so sounds never push out an image.
       KindMax := FMaxWaiting;
-      if Upload.Kind = wukVideo then
+      if Upload.Kind in [wukVideo, wukSubtitleVideo, wukClassifier] then
         KindMax := Min(KindMax, csWebUIMaxWaitingVideoUploads);
       KindCount := 0;
       for Index := 0 to High(FWaiting) do
@@ -1701,7 +1827,7 @@ begin
 end;
 
 function TWebUIUploadStore.AddVideo(Data: TMemoryStream;
-  Prober: TWebUIVideoProbe): TWebUIUpload;
+  Prober: TWebUIVideoProbe; Kind: TWebUIUploadKind): TWebUIUpload;
 
   procedure WriteAndProbe(const FileName: string);
   begin
@@ -1711,10 +1837,32 @@ function TWebUIUploadStore.AddVideo(Data: TMemoryStream;
 
 begin
   Result := Default(TWebUIUpload);
-  Result.Kind := wukVideo;
+  Result.Kind := Kind;
   CheckUploadedVideo(PByte(Data.Memory), Data.Size);
   Result.Bytes := Data.Size;
   Keep(Result, @WriteAndProbe);
+end;
+
+function TWebUIUploadStore.AddClassifierFile(Data: TMemoryStream): TWebUIUpload;
+const
+  csZipStart = 'PK'#3#4;
+var
+  Start: string;
+
+  procedure WriteBytes(const FileName: string);
+  begin
+    Data.SaveToFile(FileName);
+  end;
+
+begin
+  SetString(Start, PChar(Data.Memory), Min(Data.Size, Length(csZipStart)));
+  if Start <> csZipStart then
+    RefuseUpload('classifier_file_not_zip', 'This file is not a classifier' +
+      ' saved by this program, which is a ZIP file. Choose another file.');
+  Result := Default(TWebUIUpload);
+  Result.Kind := wukClassifier;
+  Result.Bytes := Data.Size;
+  Keep(Result, @WriteBytes);
 end;
 
 function TWebUIUploadStore.Take(const Id: string; Kind: TWebUIUploadKind;
@@ -1895,15 +2043,18 @@ end;
 { TWebUIUploadsFeature }
 
 constructor TWebUIUploadsFeature.Create(AStore: TWebUIUploadStore;
-  AVideoProbe: TWebUIVideoProbe);
+  AVideoProbe, ASubtitleVideoProbe: TWebUIVideoProbe);
 var
   Kind: TWebUIUploadKind;
 begin
   inherited Create;
   FStore := AStore;
-  FVideoProbe := AVideoProbe;
-  for Kind := Low(Kind) to High(Kind) do
+  FVideoProbes[wukVideo] := AVideoProbe;
+  FVideoProbes[wukSubtitleVideo] := ASubtitleVideoProbe;
+  for Kind := Low(Kind) to wukVideo do
     FTransferSlots[Kind] := TWebUIBodySlots.Create(1);
+  FTransferSlots[wukSubtitleVideo] := FTransferSlots[wukVideo];
+  FTransferSlots[wukClassifier] := TWebUIBodySlots.Create(1);
   FBodyTimeMs := csWebUIUploadBodyTimeMs;
 end;
 
@@ -1911,7 +2062,8 @@ destructor TWebUIUploadsFeature.Destroy;
 var
   Kind: TWebUIUploadKind;
 begin
-  for Kind := Low(Kind) to High(Kind) do FTransferSlots[Kind].Free;
+  for Kind := Low(Kind) to wukVideo do FTransferSlots[Kind].Free;
+  FTransferSlots[wukClassifier].Free;
   inherited Destroy;
 end;
 
@@ -1921,12 +2073,15 @@ const
   // Per kind: the Content-Type prefix besides application/octet-stream, how
   // to send less ("a smaller image"), and the advice of the size refusal.
   csTypePrefixes: array[TWebUIUploadKind] of string = ('image/', 'audio/',
-    'video/');
+    'video/', 'video/', 'application/zip');
   csSmallerTexts: array[TWebUIUploadKind] of string = ('a smaller image',
-    'a shorter recording', 'a shorter video');
+    'a shorter recording', 'a shorter video', 'a shorter video',
+    'a smaller file');
   csTooLargeAdvice: array[TWebUIUploadKind] of string = ('Choose a smaller' +
     ' image, for example one saved as JPEG.', 'Choose a shorter recording.',
-    'Choose a shorter video, or cut this one first.');
+    'Choose a shorter video, or cut this one first.',
+    'Choose a shorter video, or cut this one first.', 'A classifier saved by' +
+    ' this program is smaller. Choose another file.');
 var
   Noun, TimeText: string;
 begin
@@ -1960,10 +2115,13 @@ end;
 function UploadRequestBody(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; Kind: TWebUIUploadKind): TMemoryStream;
 const
+  csNoVideoText = 'The request held no video. Choose a video file, then send' +
+    ' it again.';
   csEmptyTexts: array[TWebUIUploadKind] of string = ('The request held no' +
     ' image. Choose an image file, then send it again.', 'The request held no' +
-    ' sound. Choose a sound file, then send it again.', 'The request held no' +
-    ' video. Choose a video file, then send it again.');
+    ' sound. Choose a sound file, then send it again.', csNoVideoText,
+    csNoVideoText, 'The request held no file. Choose a file, then send it' +
+    ' again.');
 begin
   Result := nil;
   if ARequest is TWebUIConnectionRequest then
@@ -1974,9 +2132,6 @@ begin
 end;
 
 procedure TWebUIUploadsFeature.RegisterRoutes();
-const
-  csPaths: array[TWebUIUploadKind] of string = (csWebUIUploadsPath,
-    csWebUIAudioUploadsPath, csWebUIVideoUploadsPath);
 var
   Kind: TWebUIUploadKind;
   Handlers: array[TWebUIUploadKind] of TWebUIRouteHandler;
@@ -1986,22 +2141,25 @@ begin
   Handlers[wukImage] := @HandleImageUpload;
   Handlers[wukAudio] := @HandleAudioUpload;
   Handlers[wukVideo] := @HandleVideoUpload;
+  Handlers[wukSubtitleVideo] := @HandleSubtitleVideoUpload;
+  Handlers[wukClassifier] := @HandleClassifierUpload;
   for Kind := Low(Kind) to High(Kind) do
   begin
     KindBodyTimeMs := FBodyTimeMs;
-    if Kind = wukVideo then KindBodyTimeMs := csWebUIVideoUploadBodyTimeMs;
+    if Kind in [wukVideo, wukSubtitleVideo] then
+      KindBodyTimeMs := csWebUIVideoUploadBodyTimeMs;
     Rule := UploadBodyRule(Kind, FTransferSlots[Kind], KindBodyTimeMs);
     // Without ffmpeg (found once at start) no video is read in at all.
-    if Kind = wukVideo then
+    if Kind in [wukVideo, wukSubtitleVideo] then
     begin
       Rule.OffStatus := 409;
       Rule.OffCode := 'ffmpeg_missing';
-      if FVideoProbe = nil then
+      if FVideoProbes[Kind] = nil then
         Rule.OffText := 'This program was started without a way to read videos.'
       else
-        Rule.OffText := FVideoProbe.UnavailableText();
+        Rule.OffText := FVideoProbes[Kind].UnavailableText();
     end;
-    Handler.AddRoute('POST', csPaths[Kind], Handlers[Kind], Rule);
+    Handler.AddRoute('POST', csUploadPaths[Kind], Handlers[Kind], Rule);
   end;
   Handler.AddRoute('DELETE', csWebUIUploadsPath + '/', @HandleDelete);
 end;
@@ -2019,7 +2177,9 @@ begin
       case Kind of
         wukAudio: Upload := FStore.AddAudio(Body, csWebUIMaxUploadAudioSeconds);
         // The route's body rule refused every video while ffmpeg is missing.
-        wukVideo: Upload := FStore.AddVideo(Body, FVideoProbe);
+        wukVideo, wukSubtitleVideo:
+          Upload := FStore.AddVideo(Body, FVideoProbes[Kind], Kind);
+        wukClassifier: Upload := FStore.AddClassifierFile(Body);
         else
           Upload := FStore.AddImage(Body, csWebUIMaxUploadSide, csWebUIMaxUploadPixels);
       end;
@@ -2063,6 +2223,20 @@ begin
   ReceiveUpload(ARequest, AResponse, wukVideo);
 end;
 
+procedure TWebUIUploadsFeature.HandleSubtitleVideoUpload(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const PathRest: string);
+begin
+  ReceiveUpload(ARequest, AResponse, wukSubtitleVideo);
+end;
+
+procedure TWebUIUploadsFeature.HandleClassifierUpload(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const PathRest: string);
+begin
+  ReceiveUpload(ARequest, AResponse, wukClassifier);
+end;
+
 // DELETE /api/uploads/<id>: the page no longer needs that picture or sound.
 procedure TWebUIUploadsFeature.HandleDelete(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
@@ -2080,14 +2254,15 @@ end;
 const
   // What a request's source is called, per upload kind.
   csSourceNouns: array[TWebUIUploadKind] of string = ('image', 'sound file',
-    'video');
-  // The route that gives the id of an upload of each kind.
-  csUploadPaths: array[TWebUIUploadKind] of string = (csWebUIUploadsPath,
-    csWebUIAudioUploadsPath, csWebUIVideoUploadsPath);
+    'video', 'video', 'file');
   csOutputDeletedText = 'This image was deleted. Choose another image.';
   csSourceFileField = '_source_file';
   csSourceIsUploadField = '_source_is_upload';
-  csImageSourceKinds: array[0..2] of string = ('image', 'upscale', 'cutout');
+  csMaskFileField = '_mask_file';
+  csMaskGoneText = 'The marking is no longer on the server. Mark the part' +
+    ' again.';
+  csImageSourceKinds: array[0..6] of string = ('image', 'upscale', 'cutout',
+    'colorize', 'blur', 'detect', 'erase');
 
 // image_too_large for a Width x Height beyond the upload limits; true when it fits.
 function CheckImageSourceSize(Width, Height: int64; out Status: integer;
@@ -2131,18 +2306,23 @@ begin
   Result := true;
 end;
 
-// Takes the upload of Kind that UploadNode names; false with source_invalid
-// or upload_unknown. From true on the caller owns Upload.FileName.
+// Takes the upload of Kind that UploadNode names (IsCheckOnly: finds it); false
+// with source_invalid or upload_unknown. A caller who took it owns its file.
 function TakeSourceUpload(UploadNode: TJSONData; Uploads: TWebUIUploadStore;
   Kind: TWebUIUploadKind; out Upload: TWebUIUpload; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+  out ErrorCode, ErrorText: string; IsCheckOnly: boolean = false): boolean;
+var
+  IsThere: boolean;
 begin
   Upload := Default(TWebUIUpload);
   if not (UploadNode is TJSONString) then
     Exit(WebUIRefuse(400, 'source_invalid', Format('"upload" must be the id' +
       ' that POST %s gave. Choose the %s again.', [csUploadPaths[Kind],
       csSourceNouns[Kind]]), Status, ErrorCode, ErrorText));
-  if not Uploads.Take(UploadNode.AsString, Kind, Upload) then
+  if IsCheckOnly then
+    IsThere := Uploads.Find(UploadNode.AsString, Upload) and (Upload.Kind = Kind)
+  else IsThere := Uploads.Take(UploadNode.AsString, Kind, Upload);
+  if not IsThere then
     Exit(WebUIRefuse(404, 'upload_unknown', UploadNotHereText(Kind), Status,
       ErrorCode, ErrorText));
   Status := 200;
@@ -2164,7 +2344,7 @@ function CheckImageSourceRequest(RequestObject: TJSONObject;
   Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
   ButtonName: string; Settings: TJSONObject; out Source: TWebUISourceFile;
   out Width, Height: int64; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+  out ErrorCode, ErrorText: string; IsCheckOnly: boolean): boolean;
 var
   UploadNode, OutputNode, NameNode, KindNode, IdNode: TJSONData;
   Item, SourceObject: TJSONObject;
@@ -2214,15 +2394,16 @@ begin
         ErrorCode, ErrorText));
     if not CheckImageSourceSize(Width, Height, Status, ErrorCode, ErrorText) then
       Exit(false);
+    if IsCheckOnly then Exit(true);
     SourceObject := TJSONObject.Create(['kind', Kind, 'id', Id]);
   end
   else
   begin
     // Last: from here the request owns the upload and deletes it on refusal.
     if not TakeSourceUpload(UploadNode, Uploads, wukImage, Upload, Status,
-      ErrorCode, ErrorText) then Exit(false);
+      ErrorCode, ErrorText, IsCheckOnly) then Exit(false);
     Source.FileName := Upload.FileName;
-    Source.IsUpload := true;
+    Source.IsUpload := not IsCheckOnly;
     Width := Upload.Width;
     Height := Upload.Height;
     if not CheckImageSourceSize(Width, Height, Status, ErrorCode, ErrorText) then
@@ -2230,6 +2411,7 @@ begin
       DeleteSourceUpload(Source);
       Exit(false);
     end;
+    if IsCheckOnly then Exit(true);
     SourceObject := TJSONObject.Create(['kind', 'upload']);
     if NameNode <> nil then SourceObject.Add('name', Trim(NameNode.AsString));
   end;
@@ -2237,11 +2419,171 @@ begin
   Result := true;
 end;
 
+procedure CentredCrop(SourceWidth, SourceHeight, Width, Height: integer;
+  out CropX, CropY, CropWidth, CropHeight: integer);
+begin
+  CropWidth := EnsureRange(Round(SourceHeight * Width / Height), 1, SourceWidth);
+  CropHeight := EnsureRange(Round(SourceWidth * Height / Width), 1,
+    SourceHeight);
+  CropX := (SourceWidth - CropWidth) div 2;
+  CropY := (SourceHeight - CropHeight) div 2;
+end;
+
+function FitMaskPart(Mask: TNNetVolume; CropX, CropY, CropWidth,
+  CropHeight: integer; Fitted: TNNetVolume; Width, Height,
+  Depth: integer): boolean;
+var
+  X, Y, MaxX, MaxY, Channel, MaxChannel, SourceY, LastSourceY, PixelPos,
+    LastPixelPos, FittedPos: integer;
+  IsMarked: boolean;
+begin
+  Fitted.ReSize(Width, Height, Depth);
+  Result := false;
+  FittedPos := 0;
+  MaxX := Width - 1;
+  MaxY := Height - 1;
+  MaxChannel := Depth - 1;
+  for Y := 0 to MaxY do
+    for X := 0 to MaxX do
+    begin
+      IsMarked := false;
+      SourceY := CropY + Y * CropHeight div Height;
+      LastSourceY := CropY + ((Y + 1) * CropHeight - 1) div Height;
+      while (SourceY <= LastSourceY) and not IsMarked do
+      begin
+        PixelPos := SourceY * Mask.SizeX + CropX + X * CropWidth div Width;
+        LastPixelPos := SourceY * Mask.SizeX + CropX +
+          ((X + 1) * CropWidth - 1) div Width;
+        while (PixelPos <= LastPixelPos) and not IsMarked do
+        begin
+          IsMarked := MaskPixelLuma(Mask, PixelPos) >= 128;
+          Inc(PixelPos);
+        end;
+        Inc(SourceY);
+      end;
+      for Channel := 0 to MaxChannel do
+        Fitted.FData[FittedPos + Channel] := 255 * Ord(IsMarked);
+      Inc(FittedPos, Depth);
+      if IsMarked then Result := true;
+    end;
+end;
+
+function FitMask(Mask, Fitted: TNNetVolume; Width, Height,
+  Depth: integer): boolean;
+var
+  CropX, CropY, CropWidth, CropHeight: integer;
+begin
+  CentredCrop(Mask.SizeX, Mask.SizeY, Width, Height, CropX, CropY, CropWidth,
+    CropHeight);
+  Result := FitMaskPart(Mask, CropX, CropY, CropWidth, CropHeight, Fitted,
+    Width, Height, Depth);
+end;
+
+// "mask_upload" for a source of SourceWidth x SourceHeight, without taking it;
+// EmptyText, UsedWidth, UsedHeight: see CheckMaskedImageSourceRequest.
+function CheckMaskUpload(RequestObject: TJSONObject; Uploads: TWebUIUploadStore;
+  const EmptyText: string; SourceWidth, SourceHeight: int64; UsedWidth,
+  UsedHeight: integer; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  MaskNode, SourceNode: TJSONData;
+  Upload: TWebUIUpload;
+  MaskFile: TWebUISourceFile;
+  Mask, Fitted: TNNetVolume;
+  IsMarked: boolean;
+begin
+  MaskNode := FindRequestValue(RequestObject, 'mask_upload');
+  SourceNode := FindRequestValue(RequestObject, 'upload');
+  if MaskNode = nil then
+    Exit(WebUIRefuse(400, 'mask_empty', EmptyText, Status, ErrorCode, ErrorText));
+  if not (MaskNode is TJSONString) or ((SourceNode is TJSONString) and
+    (SourceNode.AsString = MaskNode.AsString)) then
+    Exit(WebUIRefuse(400, 'mask_invalid', '"mask_upload" must be the id that' +
+      ' POST /api/uploads gave for the marking, not that of the image. Mark' +
+      ' the part again.', Status, ErrorCode, ErrorText));
+  if not Uploads.Find(MaskNode.AsString, Upload) or (Upload.Kind <> wukImage)
+  then
+    Exit(WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status, ErrorCode,
+      ErrorText));
+  if (Upload.Width <> SourceWidth) or (Upload.Height <> SourceHeight) then
+    Exit(WebUIRefuse(400, 'mask_size_mismatch', Format('The marking is %d × %d' +
+      ' pixels and the image is %d × %d. Mark the part again.', [Upload.Width,
+      Upload.Height, SourceWidth, SourceHeight]), Status, ErrorCode, ErrorText));
+  if UsedWidth = 0 then
+  begin
+    UsedWidth := SourceWidth;
+    UsedHeight := SourceHeight;
+  end;
+  MaskFile := Default(TWebUISourceFile);
+  MaskFile.FileName := Upload.FileName;
+  Mask := TNNetVolume.Create();
+  Fitted := TNNetVolume.Create();
+  try
+    try
+      LoadImageSource(MaskFile, Mask);
+    except
+      // The upload went away since Find (DELETE, or ten newer ones).
+      on E: EWebUIOutputError do
+        Exit(WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status, ErrorCode,
+          ErrorText));
+    end;
+    IsMarked := FitMask(Mask, Fitted, UsedWidth, UsedHeight, 1);
+  finally
+    Fitted.Free;
+    Mask.Free;
+  end;
+  if not IsMarked then
+    Exit(WebUIRefuse(400, 'mask_empty', EmptyText, Status, ErrorCode, ErrorText));
+  Result := true;
+end;
+
+function CheckMaskedImageSourceRequest(RequestObject: TJSONObject;
+  Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
+  ButtonName, EmptyText: string; UsedWidth, UsedHeight: integer;
+  Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Source: TWebUISourceFile;
+  Mask: TWebUIUpload;
+  Width, Height: int64;
+
+  function CheckSource(IsCheckOnly: boolean): boolean;
+  begin
+    Result := CheckImageSourceRequest(RequestObject, Outputs, Uploads,
+      ActionWord, ButtonName, Settings, Source, Width, Height, Status,
+      ErrorCode, ErrorText, IsCheckOnly);
+  end;
+
+begin
+  // Every check before the first take.
+  Result := CheckSource({IsCheckOnly=}true) and CheckMaskUpload(RequestObject,
+    Uploads, EmptyText, Width, Height, UsedWidth, UsedHeight, Status, ErrorCode,
+    ErrorText) and CheckSource({IsCheckOnly=}false);
+  if not Result then exit;
+  if Uploads.Take(RequestObject.Get('mask_upload', ''), wukImage, Mask) then
+    Settings.Add(csMaskFileField, Mask.FileName)
+  else
+  begin
+    DeleteSourceUpload(Source);
+    Result := WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status,
+      ErrorCode, ErrorText);
+  end;
+end;
+
+function TakeMaskFileSettings(Settings: TJSONObject): TWebUISourceFile;
+begin
+  Result := Default(TWebUISourceFile);
+  if Settings = nil then exit;
+  Result.FileName := Settings.Get(csMaskFileField, '');
+  Result.IsUpload := true;
+  Settings.Delete(csMaskFileField);
+end;
+
 function CheckUploadSourceRequest(RequestObject: TJSONObject;
   Uploads: TWebUIUploadStore; Kind: TWebUIUploadKind; const ActionWord,
   ButtonName: string; Settings: TJSONObject; out Source: TWebUISourceFile;
   out Upload: TWebUIUpload; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+  out ErrorCode, ErrorText: string; IsCheckOnly: boolean): boolean;
 var
   UploadNode, NameNode: TJSONData;
   SourceObject: TJSONObject;
@@ -2257,7 +2599,8 @@ begin
       [csSourceNouns[Kind], ActionWord, csUploadPaths[Kind],
       csSourceNouns[Kind], ButtonName]), Status, ErrorCode, ErrorText));
   if not TakeSourceUpload(UploadNode, Uploads, Kind, Upload, Status,
-    ErrorCode, ErrorText) then Exit(false);
+    ErrorCode, ErrorText, IsCheckOnly) then Exit(false);
+  if IsCheckOnly then Exit(true);
   Source.FileName := Upload.FileName;
   Source.IsUpload := true;
   SourceObject := TJSONObject.Create(['kind', 'upload']);
@@ -2274,6 +2617,10 @@ begin
   if Kind = 'upload' then Result := Source.Get('name', 'image')
   else if Kind = 'image' then Result := 'image from Image'
   else if Kind = 'cutout' then Result := 'cut-out image'
+  else if Kind = 'colorize' then Result := 'colorized image'
+  else if Kind = 'blur' then Result := 'blurred image'
+  else if Kind = 'detect' then Result := 'image from Find Objects'
+  else if Kind = 'erase' then Result := 'image with an erased part'
   else Result := 'enlarged image';
 end;
 
@@ -2320,14 +2667,11 @@ begin
   end;
 end;
 
-procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
-  const InputName: string);
+procedure LoadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume);
 var
   IsRead: boolean;
 begin
   if not FileExists(Source.FileName) then RaiseImageSourceGone(Source);
-  // A server-written PNG (the upload store's or an output's), read before
-  // it moves to a .tmp name the readers do not know.
   try
     IsRead := LoadImageFromFileIntoVolume(Source.FileName, Image, true);
   except
@@ -2340,6 +2684,14 @@ begin
     raise EWebUIOutputError.Create('This image could not be read. Choose' +
       ' another image, or save this one again as PNG or JPEG.');
   end;
+end;
+
+procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
+  const InputName: string);
+begin
+  // A server-written PNG (the upload store's or an output's), read before
+  // it moves to a .tmp name the readers do not know.
+  LoadImageSource(Source, Image);
   // The input stays beside the output: the upload moves, an output is copied.
   if not (Source.IsUpload and RenameFile(Source.FileName, InputName)) then
     try
@@ -2353,6 +2705,86 @@ begin
   except
     on E: EWebUIUploadRefused do raise EWebUIOutputError.Create(E.Message);
   end;
+end;
+
+procedure ReadSplitImage(const Source: TWebUISourceFile; Color,
+  Alpha: TNNetVolume; out HasAlpha: boolean; const InputName: string);
+var
+  Image: TNNetVolume;
+begin
+  Image := TNNetVolume.Create;
+  try
+    ReadImageSource(Source, Image, InputName);
+    SplitColorAndAlpha(Image, Color, Alpha);
+  finally
+    Image.Free;
+  end;
+  HasAlpha := Alpha.GetMin() < 255;
+end;
+
+procedure LayImageOverWhite(Image: TNNetVolume);
+var
+  Color, Alpha: TNNetVolume;
+  PixelPos, ChannelPos: integer;
+  Opacity: TNeuralFloat;
+begin
+  Color := TNNetVolume.Create;
+  Alpha := TNNetVolume.Create;
+  try
+    SplitColorAndAlpha(Image, Color, Alpha);
+    for PixelPos := 0 to Alpha.Size - 1 do
+    begin
+      Opacity := Alpha.FData[PixelPos] / 255;
+      for ChannelPos := 0 to Color.Depth - 1 do
+        Color.FData[PixelPos * Color.Depth + ChannelPos] := Opacity *
+          Color.FData[PixelPos * Color.Depth + ChannelPos] +
+          (1 - Opacity) * 255;
+    end;
+    Image.Copy(Color);
+  finally
+    Color.Free;
+    Alpha.Free;
+  end;
+end;
+
+procedure LayColorOverWhite(Color, Alpha: TNNetVolume; HasAlpha: boolean);
+begin
+  if not HasAlpha then exit;
+  MergeColorAndResizedAlpha(Color, Alpha, Alpha);
+  LayImageOverWhite(Alpha);
+  Color.Copy(Alpha);
+end;
+
+procedure RequireStretchingProcessor(const Processor: TClipImageProcessorConfig;
+  Side: integer);
+begin
+  if Processor.ResizeKeepsAspect or not Processor.DoResize or
+    (Processor.ResizeWidth <> Side) or (Processor.ResizeHeight <> Side) or
+    (Processor.CropWidth <> Side) or (Processor.CropHeight <> Side) then
+    raise Exception.Create(Format('its preprocessor_config.json does not' +
+      ' stretch a picture to %d × %d pixels, the size its config.json asks for',
+      [Side, Side]));
+end;
+
+procedure SaveSplitImage(Color, Alpha: TNNetVolume; HasAlpha: boolean;
+  const FileName: string; Info: TJSONObject);
+var
+  Merged: TNNetVolume;
+begin
+  if HasAlpha then
+  begin
+    Merged := TNNetVolume.Create;
+    try
+      MergeColorAndResizedAlpha(Color, Alpha, Merged);
+      SaveImageFromVolumeIntoPNGFile(Merged, FileName);
+    finally
+      Merged.Free;
+    end;
+  end
+  else SaveImageFromVolumeIntoPNGFile(Color, FileName);
+  Info.Add('width', Color.SizeX);
+  Info.Add('height', Color.SizeY);
+  Info.Add('has_alpha', HasAlpha);
 end;
 
 { TWebUIImageSourceJob }
@@ -2391,7 +2823,7 @@ var
 begin
   AddPhase('Reading the model');
   Session := CreateSession(Local, OpenCLChoice());
-  // Cut Out arms its net at the first Build and reports then.
+  // RVM (Cut Out) arms its net at the first Build and reports then.
   ReportSessionCompute(Session);
   try
     Loaded := FCheckpointClass.Create(Local.Entry.Id, Local.Entry.Name);
@@ -2410,19 +2842,50 @@ end;
 
 procedure TWebUIImageSourceJob.ReadSplitImageSource(Color, Alpha: TNNetVolume;
   out HasAlpha: boolean; const InputName: string);
-var
-  Image: TNNetVolume;
 begin
-  Image := TNNetVolume.Create;
-  try
-    if InputName = '' then
-      ReadImageSource(FSource, Image, CompanionTempName('input.png'))
-    else ReadImageSource(FSource, Image, InputName);
-    SplitColorAndAlpha(Image, Color, Alpha);
-  finally
-    Image.Free;
+  if InputName = '' then
+    ReadSplitImage(FSource, Color, Alpha, HasAlpha,
+      CompanionTempName('input.png'))
+  else ReadSplitImage(FSource, Color, Alpha, HasAlpha, InputName);
+end;
+
+{ TWebUIStoredInputJob }
+
+constructor TWebUIStoredInputJob.Create(const AKind, ATitlePrefix: string;
+  AStore: TWebUIOutputStore; Stored, ASettings: TJSONObject;
+  AStepDelayMs: integer; const AExtension: string);
+var
+  Source, Checkpoint: TJSONObject;
+begin
+  Source := Stored.Objects['settings'].Objects['source'];
+  inherited Create(AKind, WebUIJobTitle(ATitlePrefix,
+    ImageSourceTitleText(Source)), AStore, ASettings, AExtension, AStepDelayMs);
+  Settings.Add('source', Source.Clone());
+  FInput.FileName := AStore.ItemFileName(AKind, Stored.Get('id', ''),
+    'input.png');
+  Checkpoint := Stored.Get('checkpoint', TJSONObject(nil));
+  if Checkpoint <> nil then
+  begin
+    FCheckpointId := Checkpoint.Get('id', '');
+    FCheckpointName := Checkpoint.Get('name', '');
   end;
-  HasAlpha := Alpha.GetMin() < 255;
+  AddCompanion('input', 'input.png');
+end;
+
+procedure TWebUIStoredInputJob.ReadStoredInput(Color, Alpha: TNNetVolume;
+  out HasAlpha: boolean);
+begin
+  ReadSplitImage(FInput, Color, Alpha, HasAlpha, CompanionTempName('input.png'));
+end;
+
+function TWebUIStoredInputJob.OutputCheckpointId(): string;
+begin
+  Result := FCheckpointId;
+end;
+
+function TWebUIStoredInputJob.OutputCheckpointName(): string;
+begin
+  Result := FCheckpointName;
 end;
 
 { TWebUIImageSourceFeature }
@@ -2452,8 +2915,9 @@ begin
   Result := true;
 end;
 
-function TWebUIImageSourceFeature.CheckSourceShape(Width, Height: int64;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+function TWebUIImageSourceFeature.CheckSourceShape(Entry: TWebUICheckpointEntry;
+  Width, Height: int64; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
 begin
   Status := 200;
   ErrorCode := '';
@@ -2483,8 +2947,8 @@ begin
   Result := CheckImageSourceRequest(RequestObject, FStore, FUploads,
     FActionWord, FButtonName, Settings, Source, Width, Height, Status,
     ErrorCode, ErrorText);
-  if Result and not CheckSourceShape(Width, Height, Status, ErrorCode,
-    ErrorText) then
+  if Result and not CheckSourceShape(Entry, Width, Height, Status,
+    ErrorCode, ErrorText) then
   begin
     DeleteSourceUpload(Source);
     Result := false;

@@ -26,8 +26,10 @@ Coded by Claude (AI).
 // TChatHTTPHandler's OpenAI-style endpoints through compute-lane jobs:
 //   POST /api/chat/load        {"model": id} -> the load job, or loaded: true
 //   POST /api/chat/stop        {"request_id": id} -> cancels that reply's job
-//   GET  /api/chat/defaults/<id>  the sampling defaults a reply of id uses
-//   POST /v1/chat/completions  and POST /v1/completions (streamed or not)
+//   GET  /api/chat/defaults/<id>  the sampling defaults and context length of id
+//   POST /v1/chat/completions  and POST /v1/completions (streamed or not);
+//        a chat request may ask for an answer format (TWebUIAnswerFormat or
+//        the OpenAI field "response_format")
 //   GET  /v1/models            the chat entries that are on disk
 // The HTTP thread of a completion checks the request, borrows the picture
 // and sound uploads its image_upload / audio_upload parts name (the store
@@ -53,11 +55,24 @@ const
   csWebUIChatMaxAttachments = 10;
   // The longest sound the model reads: Gemma 4 hears the first 30 s only.
   csWebUIChatMaxSoundSeconds = 30;
+  // Bounds of "answer_choices": how many, and the bytes of one (also of the
+  // name of an answer field).
+  csWebUIChatMinAnswerChoices = 2;
+  csWebUIChatMaxAnswerChoices = 20;
+  csWebUIChatMaxAnswerChoiceBytes = 100;
+  // The most "answer_fields" of one request.
+  csWebUIChatMaxAnswerFields = 20;
+  // Lines of an answer in the list format, and texts of a text_list field.
+  csWebUIChatMaxListItems = 50;
   // The message part that names an upload, per kind.
   csWebUIChatUploadPartTypes: array[TWebUIAttachmentKind] of string =
     ('image_upload', 'audio_upload');
 
 type
+  // "answer_format" of a chat request; free text is the absent field.
+  TWebUIAnswerFormat = (wafFreeText, wafYesNo, wafChoices, wafList, wafJSON,
+    wafFields);
+
   // A picture or sound a chat request names; FileName and HasAlpha are set
   // once the HTTP thread has borrowed the upload.
   TWebUIChatAttachment = record
@@ -67,6 +82,13 @@ type
     HasAlpha: boolean;
   end;
   TWebUIChatAttachments = array of TWebUIChatAttachment;
+
+  // What a chat model's files say before it is loaded, resolved as LoadModel
+  // resolves them (ReadWebUIChatModelSettings).
+  TWebUIChatModelSettings = record
+    Options: TChatOptions;    // launch options, the model's sampling and CtxLen
+    ChatTemplate: string;     // '' when the model has none, or under --format
+  end;
 
   // A loaded chat checkpoint: owns its engine.
   TWebUIChatCheckpoint = class(TWebUILoadedCheckpoint)
@@ -80,6 +102,7 @@ type
   TWebUIChatHTTPHandler = class(TChatHTTPHandler)
   protected
     procedure AddModelEntries(Models: TJSONArray); override;
+    function FailureText(E: Exception): string; override;
   public
     Catalogue: TWebUICheckpointCatalogue;   // not owned
   end;
@@ -93,7 +116,7 @@ type
     FEntry: TWebUICheckpointEntry;
     FEngineSettings: TWebUIEngineSettings;   // not owned
     FChatOptions: TChatOptions;    // of the engine settings when the job starts
-    procedure NoticeToPhase(const S: string);
+    procedure NoticeToPhase(const S: string); virtual;
     function LoadChatCheckpoint(Job: TWebUIJob;
       const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
     // The engine of FEntry built with the engine settings in force now,
@@ -130,6 +153,10 @@ type
     // Answers the chat request with FAttachments read from their files.
     procedure AnswerWithAttachments(ChatHandler: TChatHTTPHandler;
       Engine: TChatEngine);
+    // The processor that holds the reply to GBNFText (the caller frees it), nil
+    // for ''. Sends 400 and raises when the model cannot follow a format.
+    function CreateAnswerGrammar(Engine: TChatEngine;
+      const GBNFText: string): TChatGrammarProcessor;
     // Puts web UI sentences in place of the engine's in a 400 the handler
     // wrote but did not send: context too long, attachments refused.
     procedure ReplaceEngineRefusal();
@@ -212,14 +239,22 @@ function FindWebUIChatEntry(Catalogue: TWebUICheckpointCatalogue;
   Slot: TWebUICheckpointSlot; const ModelId: string;
   AResponse: TFPHTTPConnectionResponse;
   out Entry: TWebUICheckpointEntry): boolean;
-// The sampling fields of a request that a reply of the model in ModelDir
-// uses when the request leaves them out (LoadModel's resolution).
-function ChatSamplingDefaultsJSON(const LaunchOptions: TChatOptions;
-  const ModelDir: string): TJSONObject;
-// True when the chat format of the model in ModelDir writes a reasoning
-// section ("<think>...</think>") before the answer.
-function ChatFormatHasReasoning(const LaunchOptions: TChatOptions;
-  const ModelDir: string): boolean;
+// Reads the .gguf file of ModelDir when the engine would load it, else the
+// JSON files. A .gguf is parsed with its whole vocabulary: call it once.
+function ReadWebUIChatModelSettings(const LaunchOptions: TChatOptions;
+  const ModelDir: string): TWebUIChatModelSettings;
+// The sampling fields of a request that a reply of the model uses when the
+// request leaves them out.
+function ChatSamplingDefaultsJSON(
+  const Settings: TWebUIChatModelSettings): TJSONObject;
+// True when the chat format of the model writes a reasoning section
+// ("<think>...</think>") before the answer.
+function ChatFormatHasReasoning(
+  const Settings: TWebUIChatModelSettings): boolean;
+// True when the generation prompt of the model ends with an open "<think>", so
+// a reply starts inside its reasoning without the opening mark.
+function ChatPromptOpensReasoning(
+  const Settings: TWebUIChatModelSettings): boolean;
 // The text a completion request is about: the last user message of a chat
 // request, else the prompt; '' when there is none.
 function ChatRequestTopic(RequestObject: TJSONObject): string;
@@ -230,23 +265,39 @@ function ChatAttachmentKindsOnDisk(const ModelDir: string;
   out Problem: string): TStringArray;
 function ChatAttachmentKindsOnDisk(const ModelDir: string): TStringArray;
 // {"start", "end"}: the marks of a thinking block the chat format of the model
-// in ModelDir may write inside a reply (Gemma 4); null for other formats.
-function ChatReasoningMarksJSON(const LaunchOptions: TChatOptions;
-  const ModelDir: string): TJSONData;
+// may write inside a reply (Gemma 4); null for other formats.
+function ChatReasoningMarksJSON(
+  const Settings: TWebUIChatModelSettings): TJSONData;
 // Replaces the image_upload / audio_upload parts by the data-less parts that
 // ParseRequestMessages turns into markers, listing the uploads in prompt order.
 function ReadUploadParts(RequestObject: TJSONObject;
   out Attachments: TWebUIChatAttachments; out ErrorCode, ErrMsg: string): boolean;
+// The GBNF grammar of an answer format, '' for free text. ReadAnswerFormat
+// makes Choices (wafChoices only) and FieldsSchema (wafFields only).
+function AnswerFormatGrammar(AnswerFormat: TWebUIAnswerFormat;
+  const Choices: TStringArray; const FieldsSchema: string): string;
+// Reads "answer_format" with "answer_choices" or "answer_fields", or
+// "response_format", into the grammar of the reply.
+function ReadAnswerFormat(RequestObject: TJSONObject;
+  out GBNFText, ErrorCode, ErrMsg: string): boolean;
+// Whether Text may be a choice or a field name. The grammar needs one line of
+// text; the display check trims first.
+function IsAnswerChoiceText(const Text: string): boolean;
+// The JSON Schema of the answer field type "text", "number", "yes_no" or
+// "text_list"; '' for another name.
+function AnswerFieldTypeSchema(const TypeName: string): string;
 
 implementation
 
 uses
-  neuralvolume, neuraldatasets, neuralimageresize, neuralpretrained;
+  neuralvolume, neuraldatasets, neuralpretrained, neuraldecode;
 
 const
   // A cancel from the jobs list or the program stopping; also before the reply started.
   csCancelledReplyText = 'The answer was stopped before it was finished.' +
     ' Send the message again to get a whole answer.';
+  csReplyOutOfMemoryText = 'The server ran out of memory while writing the' +
+    ' answer. Start a new conversation or choose a smaller model.';
   csChatModelNotLoaded = 'chat_model_not_loaded';
   csChatModelNotLoadedText = 'The requested model is not loaded with the' +
     ' current settings. Load it in Chat, then try again.';
@@ -256,6 +307,33 @@ const
   // The noun of each kind in a sentence, one and several.
   csAttachmentNoun: array[TWebUIAttachmentKind] of string = ('picture', 'sound');
   csAttachmentNouns: array[TWebUIAttachmentKind] of string = ('pictures', 'sounds');
+
+  csAnswerFormatField = 'answer_format';
+  csAnswerChoicesField = 'answer_choices';
+  csAnswerFieldsField = 'answer_fields';
+  csAnswerFormatNames: array[TWebUIAnswerFormat] of string = ('', 'yes_no',
+    'choices', 'list', 'json', 'fields');
+  // The "type" of an answer field and its JSON Schema. %d = the most texts.
+  csAnswerFieldTypes: array[0..3] of record Name, Schema: string; end = (
+    (Name: 'text'; Schema: '{"type":"string"}'),
+    (Name: 'number'; Schema: '{"type":"number"}'),
+    (Name: 'yes_no'; Schema: '{"type":"boolean"}'),
+    (Name: 'text_list';
+      Schema: '{"type":"array","items":{"type":"string"},"maxItems":%d}'));
+  csAnswerFormatNotSupported = 'answer_format_not_supported';
+  // "- " lines that start with something other than a space. %d = lines after
+  // the first.
+  csListGrammar =
+    'root ::= item ("\n" item){0,%d}'#10 +
+    'item ::= "- " ([!-~] | wide) ([ -~] | wide)*'#10 +
+    csGBNFWideCharacterRules;
+  csJSONGrammar = 'root ::= object | array'#10 + csGBNFJSONRules;
+  csJSONObjectGrammar = 'root ::= object'#10 + csGBNFJSONRules;
+
+  csResponseFormatField = 'response_format';
+  csResponseFormatInvalid = 'response_format_invalid';
+  csResponseSchemaNotSupported = 'response_schema_not_supported';
+  csResponseSchemaMaxNameBytes = 64;
 
 var
   // Completion ids ("chatcmpl-N") count across the per-request handlers.
@@ -283,51 +361,82 @@ begin
     Result := Local.Entry;
 end;
 
-function ChatSamplingDefaultsJSON(const LaunchOptions: TChatOptions;
-  const ModelDir: string): TJSONObject;
+function ReadWebUIChatModelSettings(const LaunchOptions: TChatOptions;
+  const ModelDir: string): TWebUIChatModelSettings;
 var
-  Opt: TChatOptions;
-  Cfg: TGenConfigDefaults;
+  GGUFFile, ConfigFile: string;
+  GGUFSettings: TGGUFChatSettings;
+  IgnoredCfg: TGenConfigDefaults;
+  ContextTokens: integer;
 begin
-  Opt := LaunchOptions;
-  Opt.ModelDir := ModelDir;
-  ApplyModelSamplingDefaults(Opt, Cfg);
+  Result.Options := LaunchOptions;
+  Result.Options.ModelDir := ModelDir;
+  Result.ChatTemplate := '';
+  if ResolvePretrainedGGUFFile(ModelDir, GGUFFile) then
+  begin
+    GGUFSettings := ReadGGUFChatSettings(GGUFFile);
+    ApplySamplingDefaults(Result.Options, GGUFSettings.GenCfg);
+    ContextTokens := GGUFSettings.ContextLength;
+    if LaunchOptions.FormatName = '' then
+      Result.ChatTemplate := GGUFSettings.ChatTemplate;
+  end
+  else
+  begin
+    ApplyModelSamplingDefaults(Result.Options, IgnoredCfg);
+    ContextTokens := ReadConfigInt(IncludeTrailingPathDelimiter(ModelDir) +
+      'config.json', 'max_position_embeddings', DefaultCtxCap);
+    ConfigFile := IncludeTrailingPathDelimiter(ModelDir) +
+      'tokenizer_config.json';
+    if (LaunchOptions.FormatName = '') and FileExists(ConfigFile) then
+      Result.ChatTemplate := LoadChatTemplateString(ConfigFile);
+  end;
+  if LaunchOptions.CtxLen > 0 then exit;
+  if (ContextTokens <= 0) or (ContextTokens > DefaultCtxCap) then
+    ContextTokens := DefaultCtxCap;
+  Result.Options.CtxLen := ContextTokens;
+end;
+
+function ChatSamplingDefaultsJSON(
+  const Settings: TWebUIChatModelSettings): TJSONObject;
+begin
   Result := TJSONObject.Create([
-    'temperature', Opt.Temperature,
-    'top_p', Opt.TopP,
-    'top_k', Opt.TopK,
-    'min_p', Opt.MinP,
-    'repetition_penalty', Opt.RepetitionPenalty,
-    'frequency_penalty', Opt.FrequencyPenalty,
-    'presence_penalty', Opt.PresencePenalty,
-    'max_tokens', Opt.MaxNewTokens]);
+    'temperature', Settings.Options.Temperature,
+    'top_p', Settings.Options.TopP,
+    'top_k', Settings.Options.TopK,
+    'min_p', Settings.Options.MinP,
+    'repetition_penalty', Settings.Options.RepetitionPenalty,
+    'frequency_penalty', Settings.Options.FrequencyPenalty,
+    'presence_penalty', Settings.Options.PresencePenalty,
+    'max_tokens', Settings.Options.MaxNewTokens]);
 end;
 
-// The chat format TChatEngine.LoadModel picks for the model in ModelDir:
-// --format, else the one its template shows; cfUnknown when none.
-function ChatFormatOfModel(const LaunchOptions: TChatOptions;
-  const ModelDir: string): TNeuralChatFormat;
-var
-  ConfigFile: string;
+// The chat format TChatEngine.LoadModel picks: --format, else the one the
+// template shows, else ChatML.
+function ChatFormatOfModel(
+  const Settings: TWebUIChatModelSettings): TNeuralChatFormat;
 begin
-  Result := cfUnknown;
-  ConfigFile := IncludeTrailingPathDelimiter(ModelDir) + 'tokenizer_config.json';
-  if LaunchOptions.FormatName <> '' then
-    Result := ChatFormatFromName(LaunchOptions.FormatName)
-  else if FileExists(ConfigFile) then
-    Result := DetectChatFormatFromConfigFile(ConfigFile);
+  if Settings.Options.FormatName <> '' then
+    exit(ChatFormatFromName(Settings.Options.FormatName));
+  Result := DetectChatFormat(Settings.ChatTemplate);
+  if Result = cfUnknown then Result := cfChatML;
 end;
 
-function ChatFormatHasReasoning(const LaunchOptions: TChatOptions;
-  const ModelDir: string): boolean;
-var
-  ConfigFile: string;
+function ChatFormatHasReasoning(
+  const Settings: TWebUIChatModelSettings): boolean;
 begin
-  if LaunchOptions.FormatName <> '' then
-    exit(FormatHasReasoningControl(ChatFormatOfModel(LaunchOptions, ModelDir)));
-  ConfigFile := IncludeTrailingPathDelimiter(ModelDir) + 'tokenizer_config.json';
-  Result := FileExists(ConfigFile) and
-    (Pos('</think>', LoadChatTemplateString(ConfigFile)) > 0);
+  if Settings.Options.FormatName <> '' then
+    Result := FormatHasReasoningControl(ChatFormatOfModel(Settings))
+  else Result := Pos('</think>', Settings.ChatTemplate) > 0;
+end;
+
+function ChatPromptOpensReasoning(
+  const Settings: TWebUIChatModelSettings): boolean;
+var
+  ChatFormat: TNeuralChatFormat;
+begin
+  ChatFormat := ChatFormatOfModel(Settings);
+  Result := (ChatFormat in [cfQwen3_5, cfQwen3_8]) and
+    (ResolveReasoningEffort(ChatFormat, Settings.Options.ReasoningEffort) <> reOff);
 end;
 
 function ChatRequestTopic(RequestObject: TJSONObject): string;
@@ -384,10 +493,10 @@ begin
     Result := Concat(Result, [csWebUIAttachmentKindNames[wukAudio]]);
 end;
 
-function ChatReasoningMarksJSON(const LaunchOptions: TChatOptions;
-  const ModelDir: string): TJSONData;
+function ChatReasoningMarksJSON(
+  const Settings: TWebUIChatModelSettings): TJSONData;
 begin
-  if ChatFormatOfModel(LaunchOptions, ModelDir) = cfGemma4 then
+  if ChatFormatOfModel(Settings) = cfGemma4 then
     Result := TJSONObject.Create(['start', csGemma4ThinkingStart,
       'end', csGemma4ThinkingEnd])
   else Result := TJSONNull.Create();
@@ -466,6 +575,304 @@ begin
   end;
 end;
 
+function AnswerFormatGrammar(AnswerFormat: TWebUIAnswerFormat;
+  const Choices: TStringArray; const FieldsSchema: string): string;
+var
+  ChoicePos: integer;
+begin
+  case AnswerFormat of
+    wafYesNo: Result := 'root ::= "Yes" | "No"';
+    wafChoices:
+      begin
+        Result := 'root ::=';
+        for ChoicePos := 0 to High(Choices) do
+        begin
+          if ChoicePos > 0 then Result := Result + ' |';
+          Result := Result + ' "' + StringReplace(StringReplace(
+            Choices[ChoicePos], '\', '\\', [rfReplaceAll]), '"', '\"',
+            [rfReplaceAll]) + '"';
+        end;
+      end;
+    wafList: Result := Format(csListGrammar, [csWebUIChatMaxListItems - 1]);
+    wafJSON: Result := csJSONGrammar;
+    wafFields: Result := CompileJSONSchemaToGBNF(FieldsSchema);
+  else Result := '';
+  end;
+end;
+
+// The "response_format" of a request, nil when it is absent or null.
+function SentResponseFormat(RequestObject: TJSONObject): TJSONData;
+begin
+  Result := RequestObject.Find(csResponseFormatField);
+  if (Result <> nil) and (Result.JSONType = jtNull) then Result := nil;
+end;
+
+// Reads the OpenAI field "response_format" into the grammar of the reply; '' in
+// ErrorCode means that it is fine.
+procedure ReadResponseFormat(FormatNode: TJSONData;
+  out GBNFText, ErrorCode, ErrMsg: string);
+var
+  TypeNode, SchemaNode, NameNode: TJSONData;
+  SchemaFormat: TJSONObject;
+  FormatType, SchemaName, SchemaText: string;
+  IsNameValid: boolean;
+  NameChar: char;
+
+  procedure Refuse(const ACode, AText: string);
+  begin
+    ErrorCode := ACode;
+    ErrMsg := AText;
+  end;
+
+begin
+  GBNFText := '';
+  ErrorCode := '';
+  ErrMsg := '';
+  FormatType := '';
+  if FormatNode is TJSONObject then
+  begin
+    TypeNode := TJSONObject(FormatNode).Find('type');
+    if TypeNode is TJSONString then FormatType := TypeNode.AsString;
+  end;
+  case FormatType of
+    'text': exit;
+    'json_object':
+      begin
+        GBNFText := csJSONObjectGrammar;
+        exit;
+      end;
+    'json_schema': ;
+  else
+    Refuse(csResponseFormatInvalid, '"response_format" must be null or an' +
+      ' object with "type": "text", "json_object" or "json_schema".');
+    exit;
+  end;
+
+  NameNode := nil;
+  SchemaNode := nil;
+  if TJSONObject(FormatNode).Find('json_schema') is TJSONObject then
+  begin
+    SchemaFormat := TJSONObject(FormatNode).Objects['json_schema'];
+    NameNode := SchemaFormat.Find('name');
+    SchemaNode := SchemaFormat.Find('schema');
+  end;
+  SchemaName := '';
+  if NameNode is TJSONString then SchemaName := NameNode.AsString;
+  IsNameValid := (SchemaName <> '') and
+    (Length(SchemaName) <= csResponseSchemaMaxNameBytes);
+  for NameChar in SchemaName do
+    IsNameValid := IsNameValid and
+      (NameChar in ['A'..'Z', 'a'..'z', '0'..'9', '_', '-']);
+  if not IsNameValid then
+    Refuse(csResponseFormatInvalid, Format('"response_format.json_schema.name"' +
+      ' must be a text of 1 to %d letters A to Z, digits, "_" or "-".',
+      [csResponseSchemaMaxNameBytes]))
+  else if not (SchemaNode is TJSONObject) then
+    Refuse(csResponseFormatInvalid, '"response_format.json_schema.schema" must' +
+      ' be a JSON Schema object.')
+  else
+  begin
+    SchemaText := SchemaNode.FormatJSON(AsCompressedJSON);
+    ErrMsg := JSONSchemaProblem(SchemaText);
+    TypeNode := TJSONObject(SchemaNode).Find('type');
+    if (ErrMsg = '') and
+      not ((TypeNode is TJSONString) and (TypeNode.AsString = 'object')) then
+      ErrMsg := 'The root of the JSON Schema must have "type": "object".';
+    if ErrMsg = '' then GBNFText := CompileJSONSchemaToGBNF(SchemaText)
+    else ErrorCode := csResponseSchemaNotSupported;
+  end;
+end;
+
+function IsAnswerChoiceText(const Text: string): boolean;
+begin
+  Result := (Length(Text) <= csWebUIChatMaxAnswerChoiceBytes) and
+    (Text = Trim(Text)) and
+    IsWebUIDisplayText(Text, csWebUIChatMaxAnswerChoiceBytes);
+end;
+
+function AnswerFieldTypeSchema(const TypeName: string): string;
+var
+  TypePos: integer;
+begin
+  Result := '';
+  for TypePos := 0 to High(csAnswerFieldTypes) do
+    if TypeName = csAnswerFieldTypes[TypePos].Name then
+      Exit(Format(csAnswerFieldTypes[TypePos].Schema,
+        [csWebUIChatMaxListItems]));
+end;
+
+// Reads "answer_fields" into the JSON Schema of the reply; '' in ErrorCode
+// means that it is fine.
+procedure ReadAnswerFields(FieldsNode: TJSONData;
+  out SchemaText, ErrorCode, ErrMsg: string);
+var
+  FieldNode, NameNode, TypeNode, RequiredNode: TJSONData;
+  FieldPos: integer;
+  FieldName, FieldSchema, NameJSON, PropertiesText, RequiredText: string;
+  FieldNames: TStringArray;
+
+  procedure Refuse(const ACode, AText: string);
+  begin
+    ErrorCode := ACode;
+    ErrMsg := AText;
+  end;
+
+begin
+  SchemaText := '';
+  ErrorCode := '';
+  ErrMsg := '';
+  if not (FieldsNode is TJSONArray) or (FieldsNode.Count < 1) or
+    (FieldsNode.Count > csWebUIChatMaxAnswerFields) then
+  begin
+    Refuse('answer_fields_count', Format('"answer_fields" must be a list of' +
+      ' 1 to %d fields.', [csWebUIChatMaxAnswerFields]));
+    exit;
+  end;
+  FieldNames := nil;
+  PropertiesText := '';
+  RequiredText := '';
+  for FieldPos := 0 to FieldsNode.Count - 1 do
+  begin
+    FieldNode := FieldsNode.Items[FieldPos];
+    NameNode := nil;
+    TypeNode := nil;
+    RequiredNode := nil;
+    if FieldNode is TJSONObject then
+    begin
+      NameNode := TJSONObject(FieldNode).Find('name');
+      TypeNode := TJSONObject(FieldNode).Find('type');
+      RequiredNode := TJSONObject(FieldNode).Find('required');
+    end;
+    FieldName := '';
+    if NameNode is TJSONString then FieldName := NameNode.AsString;
+    if not IsAnswerChoiceText(FieldName) then
+    begin
+      Refuse('answer_field_invalid', Format('The "name" of field %d must be a' +
+        ' text of 1 to %d bytes, with no space at either end, line breaks,' +
+        ' control characters or text-direction marks.', [FieldPos + 1,
+        csWebUIChatMaxAnswerChoiceBytes]));
+      exit;
+    end;
+    FieldSchema := '';
+    if TypeNode is TJSONString then
+      FieldSchema := AnswerFieldTypeSchema(TypeNode.AsString);
+    if FieldSchema = '' then
+    begin
+      Refuse('answer_field_invalid', Format('The "type" of field %d must be' +
+        ' "text", "number", "yes_no" or "text_list".', [FieldPos + 1]));
+      exit;
+    end;
+    if (RequiredNode <> nil) and not (RequiredNode is TJSONBoolean) then
+    begin
+      Refuse('answer_field_invalid', Format('"required" of field %d must be' +
+        ' true or false.', [FieldPos + 1]));
+      exit;
+    end;
+    if IsStringInList(FieldName, FieldNames) then
+    begin
+      Refuse('answer_field_repeated', Format('Field %d repeats the name of an' +
+        ' earlier field. Remove it, or give it another name.', [FieldPos + 1]));
+      exit;
+    end;
+    FieldNames := Concat(FieldNames, [FieldName]);
+    NameJSON := '"' + StringToJSONString(FieldName) + '"';
+    if PropertiesText <> '' then PropertiesText := PropertiesText + ',';
+    PropertiesText := PropertiesText + NameJSON + ':' + FieldSchema;
+    if (RequiredNode = nil) or RequiredNode.AsBoolean then
+    begin
+      if RequiredText <> '' then RequiredText := RequiredText + ',';
+      RequiredText := RequiredText + NameJSON;
+    end;
+  end;
+  SchemaText := '{"type":"object","properties":{' + PropertiesText +
+    '},"required":[' + RequiredText + ']}';
+end;
+
+function ReadAnswerFormat(RequestObject: TJSONObject;
+  out GBNFText, ErrorCode, ErrMsg: string): boolean;
+var
+  ResponseFormatNode: TJSONData;
+  FormatNode, ChoicesNode, FieldsNode: TJSONData;
+  AnswerFormat, NamedFormat: TWebUIAnswerFormat;
+  Choices: TStringArray;
+  Choice, FieldsSchema: string;
+  ChoicePos: integer;
+
+  function Refuse(const ACode, AText: string): boolean;
+  begin
+    ErrorCode := ACode;
+    ErrMsg := AText;
+    Result := false;
+  end;
+
+begin
+  Result := true;
+  GBNFText := '';
+  ErrorCode := '';
+  ErrMsg := '';
+  AnswerFormat := wafFreeText;
+  Choices := nil;
+  FieldsSchema := '';
+  FormatNode := RequestObject.Find(csAnswerFormatField);
+  ResponseFormatNode := SentResponseFormat(RequestObject);
+  if (FormatNode <> nil) and (ResponseFormatNode <> nil) then
+    exit(Refuse('answer_format_conflict', 'Send "answer_format" or' +
+      ' "response_format", not both.'));
+  if FormatNode is TJSONString then
+    for NamedFormat := wafYesNo to High(TWebUIAnswerFormat) do
+      if FormatNode.AsString = csAnswerFormatNames[NamedFormat] then
+        AnswerFormat := NamedFormat;
+  if (FormatNode <> nil) and (AnswerFormat = wafFreeText) then
+    exit(Refuse('answer_format_unknown', '"answer_format" must be "yes_no",' +
+      ' "choices", "list", "json" or "fields". Leave it out for free text.'));
+  ChoicesNode := RequestObject.Find(csAnswerChoicesField);
+  if AnswerFormat <> wafChoices then
+  begin
+    if ChoicesNode <> nil then
+      exit(Refuse('answer_choices_unused', '"answer_choices" needs' +
+        ' "answer_format": "choices".'));
+  end
+  else
+  begin
+    if not (ChoicesNode is TJSONArray) or
+      (ChoicesNode.Count < csWebUIChatMinAnswerChoices) or
+      (ChoicesNode.Count > csWebUIChatMaxAnswerChoices) then
+      exit(Refuse('answer_choices_count', Format('"answer_choices" must be a' +
+        ' list of %d to %d texts.', [csWebUIChatMinAnswerChoices,
+        csWebUIChatMaxAnswerChoices])));
+    for ChoicePos := 0 to ChoicesNode.Count - 1 do
+    begin
+      Choice := '';
+      if ChoicesNode.Items[ChoicePos] is TJSONString then
+        Choice := ChoicesNode.Items[ChoicePos].AsString;
+      if not IsAnswerChoiceText(Choice) then
+        exit(Refuse('answer_choice_invalid', Format('Choice %d must be a text' +
+          ' of 1 to %d bytes, with no space at either end, line breaks,' +
+          ' control characters or text-direction marks.', [ChoicePos + 1,
+          csWebUIChatMaxAnswerChoiceBytes])));
+      if IsStringInList(Choice, Choices) then
+        exit(Refuse('answer_choice_repeated', Format('Choice %d repeats an' +
+          ' earlier choice. Remove it.', [ChoicePos + 1])));
+      Choices := Concat(Choices, [Choice]);
+    end;
+  end;
+  FieldsNode := RequestObject.Find(csAnswerFieldsField);
+  if AnswerFormat = wafFields then
+  begin
+    ReadAnswerFields(FieldsNode, FieldsSchema, ErrorCode, ErrMsg);
+    if ErrorCode <> '' then exit(false);
+  end
+  else if FieldsNode <> nil then
+    exit(Refuse('answer_fields_unused', '"answer_fields" needs' +
+      ' "answer_format": "fields".'));
+  if ResponseFormatNode <> nil then
+  begin
+    ReadResponseFormat(ResponseFormatNode, GBNFText, ErrorCode, ErrMsg);
+    Result := ErrorCode = '';
+  end
+  else GBNFText := AnswerFormatGrammar(AnswerFormat, Choices, FieldsSchema);
+end;
+
 // The upload ids of Attachments, in order.
 function AttachmentUploadIds(const Attachments: TWebUIChatAttachments):
   TStringArray;
@@ -498,33 +905,6 @@ begin
   WriteLn('[error 404] ', AttachmentGoneText(FirstKind));
 end;
 
-// Image (W,H,4), 0..255, as RGB (W,H,3) laid over white (the model's
-// picture has no transparency).
-procedure LayImageOverWhite(Image: TNNetVolume);
-var
-  Color, Alpha: TNNetVolume;
-  PixelPos, ChannelPos: integer;
-  Opacity: TNeuralFloat;
-begin
-  Color := TNNetVolume.Create;
-  Alpha := TNNetVolume.Create;
-  try
-    SplitColorAndAlpha(Image, Color, Alpha);
-    for PixelPos := 0 to Alpha.Size - 1 do
-    begin
-      Opacity := Alpha.FData[PixelPos] / 255;
-      for ChannelPos := 0 to Color.Depth - 1 do
-        Color.FData[PixelPos * Color.Depth + ChannelPos] := Opacity *
-          Color.FData[PixelPos * Color.Depth + ChannelPos] +
-          (1 - Opacity) * 255;
-    end;
-    Image.Copy(Color);
-  finally
-    Color.Free;
-    Alpha.Free;
-  end;
-end;
-
 { TWebUIChatCheckpoint }
 
 destructor TWebUIChatCheckpoint.Destroy;
@@ -539,6 +919,12 @@ begin
 end;
 
 { TWebUIChatHTTPHandler }
+
+function TWebUIChatHTTPHandler.FailureText(E: Exception): string;
+begin
+  if E is EOutOfMemory then Result := csReplyOutOfMemoryText
+  else Result := inherited FailureText(E);
+end;
 
 procedure TWebUIChatHTTPHandler.AddModelEntries(Models: TJSONArray);
 var
@@ -618,8 +1004,9 @@ begin
         on E: Exception do
           if E is EWebUIJobCancelled then raise
           else
-            raise Exception.Create(CheckpointLoadFailureText(Local.Entry.Name,
-              E.Message));
+            raise Exception.Create(CheckpointLoadExceptionText(
+              Local.Entry.Name, E, 'Free some memory or choose a smaller' +
+              ' model.'));
       end;
       if not IsLoaded then
       begin
@@ -790,6 +1177,29 @@ begin
   end;
 end;
 
+function TWebUIChatJob.CreateAnswerGrammar(Engine: TChatEngine;
+  const GBNFText: string): TChatGrammarProcessor;
+var
+  StartTick: QWord;
+  RefusalText: string;
+begin
+  if GBNFText = '' then exit(nil);
+  StartTick := GetTickCount64();
+  try
+    Result := Engine.CreateGrammarProcessor(GBNFText);
+  except
+    on E: ENeuralChatError do
+    begin
+      RefusalText := Format('%s cannot keep to an answer format: %s. Choose' +
+        ' free text, or another model.', [FEntry.Name, E.Message]);
+      SendError(FResponse, 400, RefusalText, csAnswerFormatNotSupported);
+      raise Exception.Create(RefusalText);
+    end;
+  end;
+  AddPhase(Format('Prepared the answer format in %d ms',
+    [GetTickCount64() - StartTick]));
+end;
+
 procedure TWebUIChatJob.ReplaceEngineRefusal();
 const
   csTemplateErrorPrefix = 'chat template error: ';
@@ -835,7 +1245,13 @@ var
   Loaded: TWebUILoadedCheckpoint;
   Engine: TChatEngine;
   ChatHandler: TWebUIChatHTTPHandler;
+  AnswerGrammar, LaunchGrammar: TChatGrammarProcessor;
+  LaunchReasoningEffort: TChatReasoningEffort;
+  GBNFText, ErrorCode, ErrMsg: string;
 begin
+  // The HTTP thread checked the request, so this read succeeds.
+  if not ReadAnswerFormat(FRequestObject, GBNFText, ErrorCode, ErrMsg) then
+    raise Exception.Create(ErrMsg);
   if FRequestObject.Get('require_loaded', false) then
   begin
     Engine := nil;
@@ -859,18 +1275,37 @@ begin
     ChatHandler.Engine := Engine;
     ChatHandler.ModelName := FEntry.Id;
     ChatHandler.RequestCount := InterLockedIncrement(ChatRequestCount) - 1;
+    AnswerGrammar := CreateAnswerGrammar(Engine, GBNFText);
+    LaunchGrammar := Engine.Grammar;
+    LaunchReasoningEffort := Engine.Opt.ReasoningEffort;
     Engine.OnPrefillStep := @PrefillStep;
     Engine.OnDecodeStep := @DecodeStep;
     try
-      if Length(FAttachments) > 0 then
-        AnswerWithAttachments(ChatHandler, Engine)
-      else if FChatMode then
-        ChatHandler.HandleChatCompletions(FRequestObject, FResponse)
-      else
-        ChatHandler.HandleCompletions(FRequestObject, FResponse);
+      if AnswerGrammar <> nil then
+      begin
+        Engine.Grammar := AnswerGrammar;
+        // The grammar holds from the first token, so there is no room to reason.
+        Engine.Opt.ReasoningEffort := reOff;
+      end;
+      try
+        if Length(FAttachments) > 0 then
+          AnswerWithAttachments(ChatHandler, Engine)
+        else if FChatMode then
+          ChatHandler.HandleChatCompletions(FRequestObject, FResponse)
+        else
+          ChatHandler.HandleCompletions(FRequestObject, FResponse);
+      except
+        // Nothing is sent yet: a started stream reports its failure itself.
+        on E: EOutOfMemory do
+          raise Exception.Create(ChatHandler.FailureText(E));
+      end;
     finally
+      // The engine outlives the job, and Coder borrows it too.
       Engine.OnPrefillStep := nil;
       Engine.OnDecodeStep := nil;
+      Engine.Grammar := LaunchGrammar;
+      Engine.Opt.ReasoningEffort := LaunchReasoningEffort;
+      AnswerGrammar.Free;
     end;
     ReplaceEngineRefusal();
   finally
@@ -951,7 +1386,7 @@ begin
   if not IsWebUIChatEntry(Entry) then
   begin
     SendError(AResponse, 400, Format('%s is not a chat model. Choose a chat' +
-      ' model in the list above the conversation.', [Entry.Name]));
+      ' model.', [Entry.Name]));
     exit;
   end;
   if not Catalogue.ResolveLocal(Entry.Id, Local, ErrorText) then
@@ -983,6 +1418,7 @@ procedure TWebUIChatFeature.HandleDefaults(ARequest: TFPHTTPConnectionRequest;
 var
   Entry: TWebUICheckpointEntry;
   ModelId, Problem: string;
+  Settings: TWebUIChatModelSettings;
   Reply: TJSONObject;
   Kinds: TStringArray;
 begin
@@ -995,22 +1431,34 @@ begin
   end;
   if not FindChatEntry(ModelId, AResponse, Entry) then exit;
   Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'model', Entry.Id]);
-  Reply.Add('defaults', ChatSamplingDefaultsJSON(LaunchOptions(),
-    Entry.SnapshotDir(0)));
-  Reply.Add('reasoning', ChatFormatHasReasoning(LaunchOptions(),
-    Entry.SnapshotDir(0)));
-  Reply.Add('reasoning_marks', ChatReasoningMarksJSON(LaunchOptions(),
-    Entry.SnapshotDir(0)));
-  Kinds := ChatAttachmentKindsOnDisk(Entry.SnapshotDir(0), Problem);
-  Reply.Add('attachments', StringArrayJSON(Kinds));
-  Reply.Add('attachments_incomplete', (Length(Kinds) = 0) and (Problem <> ''));
-  if Length(Kinds) > 0 then
-    Reply.Add('attachment_limits', TJSONObject.Create([
-      'attachments_max', csWebUIChatMaxAttachments,
-      'sound_seconds_max', csWebUIChatMaxSoundSeconds,
-      'picture', UploadedImageLimitsJSON(),
-      'sound', TJSONObject.Create(['upload_bytes_max', csWebUIMaxUploadBytes])]))
-  else Reply.Add('attachment_limits', TJSONNull.Create());
+  try
+    Settings := ReadWebUIChatModelSettings(LaunchOptions(), Entry.SnapshotDir(0));
+    Reply.Add('defaults', ChatSamplingDefaultsJSON(Settings));
+    Reply.Add('context_tokens', Settings.Options.CtxLen);
+    Reply.Add('reasoning', ChatFormatHasReasoning(Settings));
+    Reply.Add('reasoning_in_prompt', ChatPromptOpensReasoning(Settings));
+    Reply.Add('reasoning_marks', ChatReasoningMarksJSON(Settings));
+    Kinds := ChatAttachmentKindsOnDisk(Entry.SnapshotDir(0), Problem);
+    Reply.Add('attachments', StringArrayJSON(Kinds));
+    Reply.Add('attachments_incomplete', (Length(Kinds) = 0) and (Problem <> ''));
+    if Length(Kinds) > 0 then
+      Reply.Add('attachment_limits', TJSONObject.Create([
+        'attachments_max', csWebUIChatMaxAttachments,
+        'sound_seconds_max', csWebUIChatMaxSoundSeconds,
+        'picture', UploadedImageLimitsJSON(),
+        'sound', TJSONObject.Create(['upload_bytes_max', csWebUIMaxUploadAudioBytes])]))
+    else Reply.Add('attachment_limits', TJSONNull.Create());
+  except
+    on E: Exception do
+    begin
+      Reply.Free;
+      SendError(AResponse, 422, Format('%s cannot be used: %s. Choose another' +
+        ' model.', [Entry.Name, StringReplace(E.Message,
+        IncludeTrailingPathDelimiter(Entry.SnapshotDir(0)), '', [rfReplaceAll])]),
+        'model_files_unreadable');
+      exit;
+    end;
+  end;
   SendJSON(AResponse, 200, Reply);
 end;
 
@@ -1070,7 +1518,7 @@ var
   Msgs: TChatMessages;
   Atts: TRequestAttachments;
   GenOpt: TChatOptions;
-  ErrMsg, ErrorCode: string;
+  ErrMsg, ErrorCode, GBNFText: string;
   IgnoredStop, Stream, IncludeUsage: boolean;
   Node: TJSONData;
 begin
@@ -1118,10 +1566,22 @@ begin
         csWebUIChatMaxAttachments]);
     end;
   end;
+  if Result and ChatMode then
+    Result := ReadAnswerFormat(RequestObject, GBNFText, ErrorCode, ErrMsg);
   if Result and not ChatMode then
   begin
     Result := RequestObject.Find('prompt') is TJSONString;
-    if not Result then ErrMsg := '"prompt" must be a string';
+    if not Result then ErrMsg := '"prompt" must be a string'
+    else if (RequestObject.Find(csAnswerFormatField) <> nil) or
+      (RequestObject.Find(csAnswerChoicesField) <> nil) or
+      (RequestObject.Find(csAnswerFieldsField) <> nil) or
+      (SentResponseFormat(RequestObject) <> nil) then
+    begin
+      Result := false;
+      ErrorCode := csAnswerFormatNotSupported;
+      ErrMsg := '"answer_format", "answer_choices", "answer_fields" and' +
+        ' "response_format" work only with POST /v1/chat/completions.';
+    end;
   end;
   if Result then
     Result := OverlayRequestOptions(LaunchOptions(), RequestObject,
@@ -1305,6 +1765,9 @@ begin
       if ChatMode then Title := 'Chat' else Title := 'Complete';
       if not RequestObject.Get('require_loaded', false) then
         Title := WebUIJobTitle(Title, ChatRequestTopic(RequestObject));
+      if RequestObject.Get('stream', false) then
+        SetSocketSendTimeout(ARequest.Connection.Socket,
+          (ARequest.Connection.Server as TWebUIHTTPServer).StreamSendTimeoutMs);
     end;
   except
     RequestObject.Free;

@@ -871,29 +871,26 @@ begin
           Raised := true;
         end;
         AssertTrue('a key end past the row count is refused', Raised);
-        // The parallel scheduler catches a layer's exception on its worker
-        // and reports it through FErrorProc, so only the serial pass raises.
-        if not Parallel then
-        begin
-          Layer.SetRowKeyEnds([1, 2]);
-          Layer.TruncateCache(0);
-          AssertTrue('2 key ends for 7 rows raise', ComputeRaises(NN));
-          Layer.SetRowKeyEnds(BlockEnds);
-          Layer.TruncateCache(0);
-          Layer.EnableEviction(1, 4);
-          AssertTrue('key ends with eviction raise', ComputeRaises(NN));
-          Layer.DisableEviction();
-          Uncached := TNNet.Create();
-          try
-            Uncached.AddLayer(TNNetInput.Create(SeqLen, 1, PackedWidth));
-            UncachedLayer := TNNetFusedSDPA.Create(Hq, Hkv, HeadDim, true);
-            Uncached.AddLayer(UncachedLayer);
-            UncachedLayer.SetRowKeyEnds(BlockEnds);
-            AssertTrue('key ends without the cached path raise',
-              ComputeRaises(Uncached));
-          finally
-            Uncached.Free;
-          end;
+        Layer.SetRowKeyEnds([1, 2]);
+        Layer.TruncateCache(0);
+        AssertTrue('2 key ends for 7 rows raise', ComputeRaises(NN));
+        Layer.SetRowKeyEnds(BlockEnds);
+        Layer.TruncateCache(0);
+        Layer.EnableEviction(1, 4);
+        AssertTrue('key ends with eviction raise', ComputeRaises(NN));
+        Layer.DisableEviction();
+        DenseReference(BlockEnds);
+        RunAndCompare('after the refused passes');
+        Uncached := TNNet.Create();
+        try
+          Uncached.AddLayer(TNNetInput.Create(SeqLen, 1, PackedWidth));
+          UncachedLayer := TNNetFusedSDPA.Create(Hq, Hkv, HeadDim, true);
+          Uncached.AddLayer(UncachedLayer);
+          UncachedLayer.SetRowKeyEnds(BlockEnds);
+          AssertTrue('key ends without the cached path raise',
+            ComputeRaises(Uncached));
+        finally
+          Uncached.Free;
         end;
       finally
         NN.Free;

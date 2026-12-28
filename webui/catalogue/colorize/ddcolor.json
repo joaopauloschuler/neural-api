@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "group": "ddcolor",
+  "name": "DDColor",
+  "maker": "DAMO Academy, Alibaba Group",
+  "task": "colorize",
+  "family": "ddcolor",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "ddcolor-paper-tiny",
+      "variant": "Tiny",
+      "name": "DDColor Tiny",
+      "description": "Gives black-and-white photos colours. The colours are a guess, not the real ones.",
+      "recommended": true,
+      "size_bytes": 220373103,
+      "ram_bytes": 4600000000,
+      "sources": [
+        {"repo": "piddnad/ddcolor_paper_tiny", "revision": "cf9fd99c1d7472689ec7413441c1b799a51866a3", "files": ["config.json", "pytorch_model.bin"]}
+      ]
+    }
+  ]
+}

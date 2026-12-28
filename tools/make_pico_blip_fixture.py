@@ -26,7 +26,7 @@ Coded by Claude (AI).
 
 Usage (from the repo root):
   /home/bpsa/x/bin/python tools/make_pico_blip_fixture.py
-writes tests/fixtures/tiny_blip{.safetensors,_config.json,_io.json}.
+writes tests/fixtures/tiny_blip{.safetensors,.bin,_config.json,_io.json}.
 """
 import json
 import os
@@ -146,6 +146,9 @@ for k, v in state.items():
     arr = v.detach().cpu().numpy().astype(np.float32)
     tensors[k] = np.ascontiguousarray(arr)
 save_file(tensors, os.path.join(fixtures, "tiny_blip.safetensors"))
+# The same weights as the published checkpoint stores them (the web UI's test).
+torch.save({k: torch.from_numpy(v.copy()) for k, v in tensors.items()},
+           os.path.join(fixtures, "tiny_blip.bin"))
 
 config = {
     "model_type": "blip",
@@ -171,7 +174,7 @@ with open(os.path.join(fixtures, "tiny_blip_config.json"), "w") as f:
 with open(os.path.join(fixtures, "tiny_blip_io.json"), "w") as f:
     json.dump({"cases": cases}, f)
 
-print("wrote tiny_blip.{safetensors,_config.json,_io.json} to", fixtures)
+print("wrote tiny_blip{.safetensors,.bin,_config.json,_io.json} to", fixtures)
 print(f"  image={IMAGE} patch={PATCH} hidden={HIDDEN} "
       f"vis_layers={VIS_LAYERS} txt_layers={TXT_LAYERS} vocab={VOCAB}")
 print(f"  logits shape = ({cases[0]['seq_len']}, {cases[0]['vocab']})")

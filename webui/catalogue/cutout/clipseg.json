@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "group": "clipseg",
+  "name": "CLIPSeg",
+  "maker": "CIDAS",
+  "task": "cutout",
+  "family": "clipseg",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "clipseg-rd64-refined",
+      "variant": "rd64 refined",
+      "name": "CLIPSeg",
+      "description": "Cuts out what you name in a few English words, for example: the red car. Edges are softer than with the other models. Pictures only.",
+      "recommended": false,
+      "size_bytes": 604639189,
+      "ram_bytes": 1800000000,
+      "sources": [
+        {"repo": "CIDAS/clipseg-rd64-refined", "revision": "999e0328d9e10b484360c477313983f9afdd7050", "files": ["model.safetensors", "config.json", "vocab.json", "merges.txt", "preprocessor_config.json"]}
+      ]
+    }
+  ]
+}

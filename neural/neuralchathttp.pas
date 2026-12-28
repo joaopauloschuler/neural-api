@@ -98,6 +98,8 @@ type
     procedure AddModelEntries(Models: TJSONArray); virtual;
     // The endpoints a 404 reply names.
     function EndpointListText(): string; virtual;
+    // The message of the error frame of a stream that failed after its start.
+    function FailureText(E: Exception): string; virtual;
     function UsageObject(): TJSONObject;
   private
     // Live only while a streaming request is being served.
@@ -159,6 +161,9 @@ const
   csContextLengthExceeded = 'context_length_exceeded';
 
 implementation
+
+uses
+  neuralhftokenizer;
 
 // An "image_url" part: {"url":"data:image/png;base64,..."} (or the bare
 // string). Only data: URIs - the server never fetches a URL or reads a path.
@@ -595,8 +600,13 @@ begin
   RequestObject := nil;
   ErrMsg := '';
   Root := nil;
+  if not IsJSONNestingWithin(Body) then
+  begin
+    ErrMsg := Format(csJSONNestsTooDeepText, ['the request body', csMaxJSONDepth]);
+    exit;
+  end;
   try
-    Parser := TJSONParser.Create(Body, []);
+    Parser := TJSONParser.Create(HFDecodeUnicodeEscapes(Body, true), []);
     try
       Root := Parser.Parse();
     finally
@@ -733,7 +743,13 @@ begin
   // MSG_NOSIGNAL (set by fcl-web) turns a dead socket into an exception that
   // reaches the engine's exception path instead of a SIGPIPE.
   if (SSEResp = nil) or (S = '') then exit;
-  TStreamableResponse(SSEResp).Connection.Socket.WriteBuffer(S[1], Length(S));
+  try
+    TStreamableResponse(SSEResp).Connection.Socket.WriteBuffer(S[1], Length(S));
+  except
+    // No further frame is tried: it could wait for a second send timeout.
+    SSEResp := nil;
+    raise;
+  end;
 end;
 
 // Sends the SSE headers once, with the first token, so a failure before
@@ -791,6 +807,11 @@ begin
   end;
   StreamWrite('data: [DONE]'#10#10);
   SSEResp := nil;
+end;
+
+function TChatHTTPHandler.FailureText(E: Exception): string;
+begin
+  Result := E.ClassName + ': ' + E.Message;
 end;
 
 // Serves one streaming generation: ChatMode picks ChatReply(Msgs, Atts), else
@@ -856,7 +877,7 @@ begin
         raise; // the HandleRequest catch-all turns it into a JSON 500
       end;
       Err := TJSONObject.Create(['error', TJSONObject.Create([
-        'message', E.ClassName + ': ' + E.Message,
+        'message', FailureText(E),
         'type', 'server_error'])]);
       try
         try

@@ -7,7 +7,8 @@ unit TestNeuralHFHub;
 // any network activity).
 //
 // The THubFetcher tests (progress, cancel, file list, HEAD size, 404) talk
-// to a loopback TFPHTTPServer on 127.0.0.1 started inside the test.
+// to a loopback TFPHTTPServer on 127.0.0.1 started inside the test; the
+// token tests start a second one, on another port, as another origin.
 //
 // TestLiveFetchSmallRepo actually downloads prajjwal1/bert-tiny's
 // config.json (~285 bytes) from huggingface.co into a temp cache. It is
@@ -30,6 +31,10 @@ type
     property Address;
   end;
 
+  // How the test server answers a GET with a Range header.
+  TTestRangeAnswer = (traContinues, traWrongRange, traWrongTotal,
+    traOtherETag, traNoETag, tra416);
+
   // Loopback Hub stand-in on its own thread: serves fixed files of the repo
   // test-user/test-repo at /{repo}/resolve/main/{file}, logs GET paths, and
   // calls CancelFetcherOnGet.Cancel (from this server thread) before a body.
@@ -47,7 +52,18 @@ type
     procedure Execute; override;
   public
     ServedGetPaths: TStringList;
+    // "METHOD path [Authorization]" of every request, in order.
+    RequestLog: TStringList;
+    // path=Location: a 302 for a GET or HEAD of path. Set before any request.
+    RedirectLocations: TStringList;
     CancelFetcherOnGet: THubFetcher;
+    // For weights.bin. "range|if-range [Authorization]" of every GET.
+    RangeLog: TStringList;
+    WeightsETag: string;       // '' sends none
+    WeightsLetter: char;       // selects the version of the body
+    WeightsBytesSent: integer; // cuts a whole body off here; 0 does not
+    WeightsStatus: integer;    // an error status instead of the file, or 0
+    RangeAnswer: TTestRangeAnswer;
     constructor Create(APort: word);
     destructor Destroy; override;
   end;
@@ -56,7 +72,9 @@ type
   private
     FTempDir: string;
     FServerThread: THubTestServerThread;
+    FOtherServerThread: THubTestServerThread;
     FEndpoint: string;
+    FOtherEndpoint: string;
     FProgressLog: array of THubFetchProgress;
     FCancelAtBodyStart: boolean;
     FCancelAtFileIndex: integer;
@@ -64,8 +82,16 @@ type
     function SnapshotHasNoFiles: boolean;
     function MakeTempCacheDir: string;
     procedure RemoveTree(const Dir: string);
+    function StartServerThread: THubTestServerThread;
     procedure StartTestServer;
     function CreateTestFetcher: THubFetcher;
+    function CreateTokenFetcher: THubFetcher;
+    procedure CheckTokenFetch(const Locations, OtherLocations,
+      ExpectedLog, ExpectedOtherLog: array of string);
+    function PartFileName: string;
+    procedure CheckWeights(const Name: string; Letter: char);
+    procedure FetchCutWeights(Fetcher: THubFetcher; ExpectedBytes: integer);
+    procedure CheckRestart(RangeAnswer: TTestRangeAnswer; const Name: string);
     procedure LogProgress(Sender: TObject; const Progress: THubFetchProgress;
       var Cancel: boolean);
   protected
@@ -94,6 +120,24 @@ type
     procedure TestFetcherFetchURL;
     procedure TestFetchURLFollowsRelativeRedirect;
     procedure TestErrorStatusAndBadIndex;
+    procedure TestResolveSameOrigin;
+    procedure TestTokenKeptOnSameOriginRedirect;
+    procedure TestTokenDroppedOnOtherPort;
+    procedure TestTokenStaysDroppedOnReturn;
+    procedure TestTokenDroppedOnSchemeRelativeRedirect;
+    procedure TestHeadSendsNothingToOtherOrigin;
+    procedure TestResumeContinuesCutBody;
+    procedure TestResumeOfCompletePart;
+    procedure TestResumeOfChangedFileStartsOver;
+    procedure TestResumeRefusedStartsOverOnce;
+    procedure TestNoResumeWithoutStrongETag;
+    procedure TestResumeThroughRedirect;
+    procedure TestRestartThroughRedirectKeepsTokenHome;
+    procedure TestResumeNeedsSameURLAndValidInfo;
+    procedure TestPartKeptAfterCancelAndErrors;
+    procedure TestCancelBeforeResumedBodyKeepsPart;
+    procedure TestForceDownloadIgnoresPart;
+    procedure TestPartInUseIsRefused;
   end;
 
 implementation
@@ -107,11 +151,24 @@ const
   TestExternalPath = '/external/data/dictionary.json';
   TestExternalBody = '{"word": "reading"}';
   TestExternalMovedPath = '/external/moved/dictionary.json';
+  TestToken = 'hf_test';
+  TestTokenHeader = ' [Bearer hf_test]';
+  TestNoTokenHeader = ' []';
+  TestConfigPath = TestRepoPrefix + 'config.json';
+  TestTargetPath = TestRepoPrefix + 'unet/config.json';
+
+// weights.bin in the version Letter; every version has the same size.
+function TestWeightsBody(Letter: char): string;
+var
+  BytePos: integer;
+begin
+  SetLength(Result, TestWeightsBytes);
+  for BytePos := 1 to TestWeightsBytes do
+    Result[BytePos] := Chr(Ord(Letter) + BytePos mod 26);
+end;
 
 // Body the loopback server serves for a file name; '' means 404.
 function TestFileBody(const FileName: string): string;
-var
-  BytePos: integer;
 begin
   Result := '';
   if FileName = 'config.json' then Result := '{"served": "root"}'
@@ -125,12 +182,7 @@ begin
   else if (FileName = 'unet/diffusion_pytorch_model-00001-of-00002.safetensors')
     or (FileName = 'unet/diffusion_pytorch_model-00002-of-00002.safetensors') then
     Result := 'shard of ' + FileName
-  else if FileName = 'weights.bin' then
-  begin
-    SetLength(Result, TestWeightsBytes);
-    for BytePos := 1 to TestWeightsBytes do
-      Result[BytePos] := Chr(Ord('a') + BytePos mod 26);
-  end;
+  else if FileName = 'weights.bin' then Result := TestWeightsBody('a');
 end;
 
 function ReadWholeFile(const FileName: string): string;
@@ -149,6 +201,10 @@ end;
 constructor THubTestServerThread.Create(APort: word);
 begin
   ServedGetPaths := TStringList.Create;
+  RequestLog := TStringList.Create;
+  RedirectLocations := TStringList.Create;
+  RangeLog := TStringList.Create;
+  WeightsLetter := 'a';
   FServer := THubTestHTTPServer.Create(nil);
   FServer.Address := '127.0.0.1';
   FServer.Port := APort;
@@ -165,6 +221,9 @@ begin
   WaitFor;
   FServer.Free;
   ServedGetPaths.Free;
+  RequestLog.Free;
+  RedirectLocations.Free;
+  RangeLog.Free;
   inherited Destroy;
 end;
 
@@ -187,9 +246,23 @@ procedure THubTestServerThread.ServerRequest(Sender: TObject;
   var ARequest: TFPHTTPConnectionRequest;
   var AResponse: TFPHTTPConnectionResponse);
 var
-  FileName, Body: string;
+  FileName, Body, RangeText, ETag: string;
+  RangeStart, StatedTotal: integer;
 begin
   FileName := ARequest.URI;
+  RequestLog.Add(ARequest.Method + ' ' + FileName + ' [' +
+    ARequest.Authorization + ']');
+  if RedirectLocations.IndexOfName(FileName) >= 0 then
+  begin
+    AResponse.Code := 302;
+    AResponse.CodeText := 'Found';
+    AResponse.Location := RedirectLocations.Values[FileName];
+    // the Hub's own ETag, which is not that of the CDN
+    AResponse.SetCustomHeader('X-Linked-Etag', '"linked"');
+    AResponse.ContentLength := 0;
+    AResponse.SendHeaders;
+    Exit;
+  end;
   if (FileName = TestExternalMovedPath) and (ARequest.Method = 'GET') then
   begin
     // The dataset form of huggingface.co: 307 with a relative Location.
@@ -246,8 +319,50 @@ begin
   end;
   ServedGetPaths.Add(FileName);
   if Assigned(CancelFetcherOnGet) then CancelFetcherOnGet.Cancel;
+  if FileName = 'weights.bin' then
+  begin
+    RangeText := ARequest.GetFieldByName('Range');
+    RangeLog.Add(RangeText + '|' + ARequest.GetFieldByName('If-Range') +
+      ' [' + ARequest.Authorization + ']');
+    if WeightsStatus <> 0 then
+    begin
+      AResponse.Code := WeightsStatus;
+      AResponse.Content := 'refused';
+      Exit;
+    end;
+    Body := TestWeightsBody(WeightsLetter);
+    ETag := WeightsETag;
+    if (RangeText <> '') and ((RangeAnswer <> traContinues) or
+      (ARequest.GetFieldByName('If-Range') = WeightsETag)) then
+    begin
+      // 'bytes=N-'
+      RangeStart := StrToInt(Copy(RangeText, 7, Length(RangeText) - 7));
+      StatedTotal := Length(Body);
+      AResponse.Code := 206;
+      case RangeAnswer of
+        traWrongRange: Inc(RangeStart);
+        traWrongTotal: Inc(StatedTotal);
+        traOtherETag: ETag := '"other"';
+        traNoETag: ETag := '';
+        tra416:
+          begin
+            AResponse.Code := 416;
+            AResponse.Content := 'refused';
+            Exit;
+          end;
+      end;
+      AResponse.SetCustomHeader('Content-Range', Format('bytes %d-%d/%d',
+        [RangeStart, StatedTotal - 1, StatedTotal]));
+      Delete(Body, 1, RangeStart);
+    end;
+    if ETag <> '' then AResponse.ETag := ETag;
+    if (WeightsBytesSent > 0) and (AResponse.Code = 200) then
+      SetLength(Body, WeightsBytesSent);
+  end;
   AResponse.FreeContentStream := True;
   AResponse.ContentStream := TStringStream.Create(Body);
+  if (FileName = 'weights.bin') and (AResponse.Code = 200) then
+    AResponse.ContentLength := TestWeightsBytes;
   if FileName = 'short.bin' then
     AResponse.ContentLength := Length(Body) + 1000; // body ends early
 end;
@@ -281,28 +396,30 @@ begin
   RemoveDir(Dir);
 end;
 
-procedure TTestNeuralHFHub.StartTestServer;
+function TTestNeuralHFHub.StartServerThread: THubTestServerThread;
 var
   Attempt, WaitStep: integer;
 begin
   for Attempt := 1 to 10 do
   begin
-    FServerThread := THubTestServerThread.Create(20000 + Random(30000));
+    Result := THubTestServerThread.Create(20000 + Random(30000));
     WaitStep := 0;
-    while (not FServerThread.FIsListening) and (not FServerThread.Finished)
+    while (not Result.FIsListening) and (not Result.Finished)
       and (WaitStep < 500) do
     begin
       Sleep(10);
       Inc(WaitStep);
     end;
-    if FServerThread.FIsListening then
-    begin
-      FEndpoint := 'http://127.0.0.1:' + IntToStr(FServerThread.FServer.Port);
-      Exit;
-    end;
-    FreeAndNil(FServerThread);
+    if Result.FIsListening then Exit;
+    FreeAndNil(Result);
   end;
   Fail('cannot start the loopback HTTP server');
+end;
+
+procedure TTestNeuralHFHub.StartTestServer;
+begin
+  FServerThread := StartServerThread;
+  FEndpoint := 'http://127.0.0.1:' + IntToStr(FServerThread.FServer.Port);
 end;
 
 function TTestNeuralHFHub.CreateTestFetcher: THubFetcher;
@@ -316,6 +433,16 @@ begin
   Result := THubFetcher.Create;
   Result.Endpoint := FEndpoint;
   Result.OnProgress := @LogProgress;
+end;
+
+// CreateTestFetcher with TestToken, and the second server on another port.
+function TTestNeuralHFHub.CreateTokenFetcher: THubFetcher;
+begin
+  Result := CreateTestFetcher;
+  Result.Token := TestToken;
+  FOtherServerThread := StartServerThread;
+  FOtherEndpoint := 'http://127.0.0.1:' +
+    IntToStr(FOtherServerThread.FServer.Port);
 end;
 
 procedure TTestNeuralHFHub.LogProgress(Sender: TObject;
@@ -345,6 +472,7 @@ end;
 procedure TTestNeuralHFHub.TearDown;
 begin
   FreeAndNil(FServerThread);
+  FreeAndNil(FOtherServerThread);
   HubSetCacheDir(''); // restore the default for the next test
   RemoveTree(FTempDir);
   FTempDir := '';
@@ -989,6 +1117,601 @@ begin
   AssertFalse('a bad index in the cache is incomplete', IsComplete);
   AssertEquals(1, Length(LayoutFiles));
   AssertEquals(-1, HubLocalFileSize(HubLocalPath(TestRepoId, 'nothing.bin')));
+end;
+
+procedure TTestNeuralHFHub.TestResolveSameOrigin;
+
+  procedure Check(IsSame: boolean; const RequestURL, Location,
+    ExpectedTarget: string);
+  var
+    TargetURL: string;
+  begin
+    AssertEquals(RequestURL + ' -> ' + Location, IsSame,
+      HubResolveSameOrigin(RequestURL, Location, TargetURL));
+    AssertEquals(ExpectedTarget, TargetURL);
+  end;
+
+begin
+  Check(true, 'https://hub.test/a/b', '/c/d', 'https://hub.test/c/d');
+  Check(true, 'https://hub.test/a/b', 'd', 'https://hub.test/a/d');
+  Check(true, 'https://hub.test/a', 'HTTPS://Hub.Test:443/b',
+    'HTTPS://Hub.Test:443/b');
+  Check(true, 'http://hub.test:80/a', 'http://hub.test/b', 'http://hub.test/b');
+  Check(false, 'https://hub.test/a', 'http://hub.test/b', 'http://hub.test/b');
+  Check(false, 'https://hub.test/a', 'http://hub.test:443/b',
+    'http://hub.test:443/b');
+  Check(false, 'https://hub.test/a', 'https://hub.test:8443/b',
+    'https://hub.test:8443/b');
+  Check(false, 'https://hub.test/a', 'https://cdn.hub.test/b',
+    'https://cdn.hub.test/b');
+  Check(false, 'https://hub.test/a', '//cdn.test/b', 'https://cdn.test/b');
+  Check(false, 'https://hub.test/a', 'https://hub.test@cdn.test/b',
+    'https://hub.test@cdn.test/b');
+  Check(true, 'http://[::1]:80/a', 'http://[::1]/b', 'http://[::1]/b');
+  Check(false, 'http://[::1]/a', 'http://[::2]/b', 'http://[::2]/b');
+  Check(false, 'hub.test/a', '/b', '');
+  Check(false, 'https://hub.test/a', 'https://hub.test:99999999999999999999/b', '');
+  Check(false, 'https://hub.test/a', '//hub.test:99999999999999999999/b', '');
+end;
+
+// Fetches config.json with TestToken after setting both servers' redirects,
+// then compares the body (that of TestTargetPath) and both request logs.
+procedure TTestNeuralHFHub.CheckTokenFetch(const Locations, OtherLocations,
+  ExpectedLog, ExpectedOtherLog: array of string);
+var
+  Fetcher: THubFetcher;
+  LocalPath: string;
+
+  // '$A' and '$B' in a location stand for the host:port of the two servers.
+  procedure SetLocations(Server: THubTestServerThread;
+    const NewLocations: array of string);
+  var
+    LocationPos: integer;
+  begin
+    for LocationPos := 0 to High(NewLocations) do
+      Server.RedirectLocations.Add(StringReplace(StringReplace(
+        NewLocations[LocationPos], '$A', Copy(FEndpoint, 8, MaxInt), []),
+        '$B', Copy(FOtherEndpoint, 8, MaxInt), []));
+  end;
+
+  procedure CheckLog(const ServerName: string; Server: THubTestServerThread;
+    const Expected: array of string);
+  var
+    LogPos: integer;
+  begin
+    AssertEquals('requests to ' + ServerName, Length(Expected),
+      Server.RequestLog.Count);
+    for LogPos := 0 to High(Expected) do
+      AssertEquals(ServerName, 'GET ' + Expected[LogPos],
+        Server.RequestLog[LogPos]);
+  end;
+
+begin
+  Fetcher := CreateTokenFetcher;
+  try
+    SetLocations(FServerThread, Locations);
+    SetLocations(FOtherServerThread, OtherLocations);
+    LocalPath := Fetcher.FetchFile(TestRepoId, 'config.json');
+  finally
+    Fetcher.Free;
+  end;
+  AssertEquals('the body still downloads', TestFileBody('unet/config.json'),
+    ReadWholeFile(LocalPath));
+  CheckLog('the first server', FServerThread, ExpectedLog);
+  CheckLog('the other server', FOtherServerThread, ExpectedOtherLog);
+end;
+
+procedure TTestNeuralHFHub.TestTokenKeptOnSameOriginRedirect;
+begin
+  CheckTokenFetch([TestConfigPath + '=' + TestTargetPath], [],
+    [TestConfigPath + TestTokenHeader, TestTargetPath + TestTokenHeader], []);
+end;
+
+procedure TTestNeuralHFHub.TestTokenDroppedOnOtherPort;
+begin
+  CheckTokenFetch([TestConfigPath + '=http://$B' + TestTargetPath], [],
+    [TestConfigPath + TestTokenHeader], [TestTargetPath + TestNoTokenHeader]);
+end;
+
+procedure TTestNeuralHFHub.TestTokenStaysDroppedOnReturn;
+begin
+  CheckTokenFetch([TestConfigPath + '=http://$B/hop'],
+    ['/hop=http://$A' + TestTargetPath],
+    [TestConfigPath + TestTokenHeader, TestTargetPath + TestNoTokenHeader],
+    ['/hop' + TestNoTokenHeader]);
+end;
+
+procedure TTestNeuralHFHub.TestTokenDroppedOnSchemeRelativeRedirect;
+begin
+  CheckTokenFetch([TestConfigPath + '=//$B' + TestTargetPath], [],
+    [TestConfigPath + TestTokenHeader], [TestTargetPath + TestNoTokenHeader]);
+end;
+
+procedure TTestNeuralHFHub.TestHeadSendsNothingToOtherOrigin;
+var
+  Fetcher: THubFetcher;
+begin
+  Fetcher := CreateTokenFetcher;
+  try
+    FServerThread.RedirectLocations.Add(TestRepoPrefix + 'port.bin=' +
+      FOtherEndpoint + TestTargetPath);
+    FServerThread.RedirectLocations.Add(TestRepoPrefix + 'relative.bin=' +
+      Copy(FOtherEndpoint, 6, MaxInt) + TestTargetPath);
+    FServerThread.RedirectLocations.Add(TestRepoPrefix + 'huge.bin=' +
+      'http://127.0.0.1:99999999999999999999/');
+    FServerThread.RedirectLocations.Add(TestRepoPrefix + 'same.bin=' +
+      TestTargetPath);
+    AssertEquals('another port', -1,
+      Fetcher.RemoteFileSize(TestRepoId, 'port.bin'));
+    AssertEquals('//host:port', -1,
+      Fetcher.RemoteFileSize(TestRepoId, 'relative.bin'));
+    AssertEquals('an unusable port', -1,
+      Fetcher.RemoteFileSize(TestRepoId, 'huge.bin'));
+    AssertEquals('the same origin', Length(TestFileBody('unet/config.json')),
+      Fetcher.RemoteFileSize(TestRepoId, 'same.bin'));
+  finally
+    Fetcher.Free;
+  end;
+  AssertEquals('requests to the other server', 0,
+    FOtherServerThread.RequestLog.Count);
+  AssertEquals('requests to the first server', 5,
+    FServerThread.RequestLog.Count);
+  AssertEquals('the same origin keeps the token', 'HEAD ' + TestTargetPath +
+    TestTokenHeader, FServerThread.RequestLog[4]);
+end;
+
+function TTestNeuralHFHub.PartFileName: string;
+begin
+  Result := HubLocalPath(TestRepoId, 'weights.bin') + '.part';
+end;
+
+// weights.bin is complete, in the version Letter, and no part file is left.
+procedure TTestNeuralHFHub.CheckWeights(const Name: string; Letter: char);
+begin
+  AssertTrue(Name + ': the bytes of one version', ReadWholeFile(HubLocalPath(
+    TestRepoId, 'weights.bin')) = TestWeightsBody(Letter));
+  AssertFalse(Name + ': no part', FileExists(PartFileName));
+  AssertFalse(Name + ': no part info', FileExists(PartFileName + '.info'));
+end;
+
+// Fetches weights.bin, whose body the server cuts off after 100000 bytes;
+// ExpectedBytes stay as a part. The next body is whole.
+procedure TTestNeuralHFHub.FetchCutWeights(Fetcher: THubFetcher;
+  ExpectedBytes: integer);
+var
+  IsCutReported: boolean;
+begin
+  FServerThread.WeightsBytesSent := 100000;
+  IsCutReported := False;
+  try
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+  except
+    on E: EHubError do IsCutReported := E.Status = HubStatusConnection;
+  end;
+  FServerThread.WeightsBytesSent := 0;
+  AssertTrue('the cut is an error', IsCutReported);
+  AssertFalse('no final file', FileExists(HubLocalPath(TestRepoId,
+    'weights.bin')));
+  AssertEquals('part bytes', ExpectedBytes,
+    HubPartFileSize(HubLocalPath(TestRepoId, 'weights.bin')));
+end;
+
+procedure TTestNeuralHFHub.TestResumeContinuesCutBody;
+var
+  Fetcher: THubFetcher;
+  LogPos: integer;
+  Last: THubFetchProgress;
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    FServerThread.WeightsETag := '"v1"';
+    FetchCutWeights(Fetcher, 100000);
+    SetLength(FProgressLog, 0);
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+    CheckWeights('resume', 'a');
+    AssertEquals('requests', 2, FServerThread.RangeLog.Count);
+    AssertEquals('| []', FServerThread.RangeLog[0]);
+    AssertEquals('bytes=100000-|"v1" []', FServerThread.RangeLog[1]);
+    for LogPos := 0 to High(FProgressLog) do
+      if FProgressLog[LogPos].FileBytesTotal >= 0 then
+      begin
+        AssertEquals('total is the whole file', TestWeightsBytes,
+          FProgressLog[LogPos].FileBytesTotal);
+        AssertEquals('resumed bytes', 100000,
+          FProgressLog[LogPos].FileBytesResumed);
+        AssertTrue('received bytes include the resumed ones',
+          FProgressLog[LogPos].FileBytesReceived >= 100000);
+      end;
+    Last := FProgressLog[High(FProgressLog)];
+    AssertEquals('last event', TestWeightsBytes, Last.FileBytesReceived);
+    Fetcher.FetchFile(TestRepoId, 'config.json');
+    AssertEquals('the next file is not resumed', 0,
+      FProgressLog[High(FProgressLog)].FileBytesResumed);
+  finally
+    Fetcher.Free;
+  end;
+end;
+
+// A part with all its bytes, or more, asks for the last byte only.
+procedure TTestNeuralHFHub.TestResumeOfCompletePart;
+var
+  Fetcher: THubFetcher;
+  Part: TFileStream;
+  Tail: string;
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    FServerThread.WeightsETag := '"v1"';
+    FetchCutWeights(Fetcher, 100000);
+    Tail := Copy(TestWeightsBody('a'), 100001, MaxInt) + 'extra';
+    Part := TFileStream.Create(PartFileName, fmOpenWrite);
+    try
+      Part.Position := 100000;
+      Part.WriteBuffer(Tail[1], Length(Tail));
+    finally
+      Part.Free;
+    end;
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+  finally
+    Fetcher.Free;
+  end;
+  CheckWeights('complete part', 'a');
+  AssertEquals('bytes=262143-|"v1" []', FServerThread.RangeLog[1]);
+end;
+
+procedure TTestNeuralHFHub.TestResumeOfChangedFileStartsOver;
+var
+  Fetcher: THubFetcher;
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    FServerThread.WeightsETag := '"v1"';
+    FetchCutWeights(Fetcher, 100000);
+    FServerThread.WeightsETag := '"v2"';
+    FServerThread.WeightsLetter := 'A';
+    // the new version is cut off too: the part now belongs to it
+    FetchCutWeights(Fetcher, 100000);
+    AssertTrue('the part holds the new version only',
+      ReadWholeFile(PartFileName) = Copy(TestWeightsBody('A'), 1, 100000));
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+  finally
+    Fetcher.Free;
+  end;
+  CheckWeights('changed file', 'A');
+  AssertEquals('bytes=100000-|"v1" []', FServerThread.RangeLog[1]);
+  AssertEquals('bytes=100000-|"v2" []', FServerThread.RangeLog[2]);
+  AssertEquals('requests', 3,
+    FServerThread.RangeLog.Count);
+end;
+
+// The server holds a new version and answers the range in a wrong way.
+procedure TTestNeuralHFHub.CheckRestart(RangeAnswer: TTestRangeAnswer;
+  const Name: string);
+var
+  Fetcher: THubFetcher;
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    FServerThread.WeightsETag := '"v1"';
+    FetchCutWeights(Fetcher, 100000);
+    FServerThread.WeightsLetter := 'A';
+    FServerThread.RangeAnswer := RangeAnswer;
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+  finally
+    Fetcher.Free;
+  end;
+  CheckWeights(Name, 'A');
+  AssertEquals(Name + ': requests', 3, FServerThread.RangeLog.Count);
+  AssertEquals(Name, 'bytes=100000-|"v1" []', FServerThread.RangeLog[1]);
+  AssertEquals(Name + ': no range the second time', '| []',
+    FServerThread.RangeLog[2]);
+  AssertEquals(Name + ': nothing resumed', 0,
+    FProgressLog[High(FProgressLog)].FileBytesResumed);
+  TearDown;
+end;
+
+procedure TTestNeuralHFHub.TestResumeRefusedStartsOverOnce;
+begin
+  CheckRestart(traWrongRange, 'wrong range');
+  CheckRestart(traWrongTotal, 'wrong total');
+  CheckRestart(traOtherETag, 'other ETag');
+  CheckRestart(traNoETag, 'no ETag');
+  CheckRestart(tra416, '416');
+end;
+
+procedure TTestNeuralHFHub.TestNoResumeWithoutStrongETag;
+const
+  csETags: array[0..4] of string = ('', 'W/"v1"', 'v1', '""', '"a"b"');
+var
+  Fetcher: THubFetcher;
+  ETagPos: integer;
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    for ETagPos := 0 to High(csETags) do
+    begin
+      FServerThread.WeightsETag := csETags[ETagPos];
+      FetchCutWeights(Fetcher, 0);
+      AssertTrue('ETag ' + csETags[ETagPos] + ' leaves no file',
+        SnapshotHasNoFiles);
+    end;
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+  finally
+    Fetcher.Free;
+  end;
+  CheckWeights('no strong ETag', 'a');
+  AssertEquals('| []', FServerThread.RangeLog[High(csETags) + 1]);
+end;
+
+procedure TTestNeuralHFHub.TestResumeThroughRedirect;
+var
+  Fetcher: THubFetcher;
+begin
+  Fetcher := CreateTokenFetcher;
+  try
+    FServerThread.RedirectLocations.Add(TestRepoPrefix + 'weights.bin=' +
+      FOtherEndpoint + TestRepoPrefix + 'weights.bin');
+    FOtherServerThread.WeightsETag := '"cdn"';
+    FOtherServerThread.WeightsBytesSent := 100000;
+    try
+      Fetcher.FetchFile(TestRepoId, 'weights.bin');
+      Fail('the cut must raise');
+    except
+      on EHubError do ;
+    end;
+    FOtherServerThread.WeightsBytesSent := 0;
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+  finally
+    Fetcher.Free;
+  end;
+  CheckWeights('redirect', 'a');
+  AssertEquals('requests to the other server', 2,
+    FOtherServerThread.RangeLog.Count);
+  AssertEquals('the ETag of the other server, no token',
+    'bytes=100000-|"cdn" []', FOtherServerThread.RangeLog[1]);
+  AssertEquals('the first server gets the token each time',
+    'GET ' + TestRepoPrefix + 'weights.bin' + TestTokenHeader,
+    FServerThread.RequestLog[1]);
+end;
+
+procedure TTestNeuralHFHub.TestRestartThroughRedirectKeepsTokenHome;
+var
+  Fetcher: THubFetcher;
+  LogPos: integer;
+begin
+  Fetcher := CreateTokenFetcher;
+  try
+    FServerThread.RedirectLocations.Add(TestRepoPrefix + 'weights.bin=' +
+      FOtherEndpoint + TestRepoPrefix + 'weights.bin');
+    FOtherServerThread.WeightsETag := '"cdn"';
+    FOtherServerThread.WeightsBytesSent := 100000;
+    try
+      Fetcher.FetchFile(TestRepoId, 'weights.bin');
+      Fail('the cut must raise');
+    except
+      on EHubError do ;
+    end;
+    FOtherServerThread.WeightsBytesSent := 0;
+    FOtherServerThread.WeightsLetter := 'A';
+    FOtherServerThread.RangeAnswer := tra416;
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+  finally
+    Fetcher.Free;
+  end;
+  CheckWeights('restart through a redirect', 'A');
+  AssertEquals(3, FServerThread.RequestLog.Count);
+  AssertEquals(3, FOtherServerThread.RequestLog.Count);
+  for LogPos := 0 to 2 do
+  begin
+    AssertEquals('the first server gets the token', 'GET ' + TestRepoPrefix +
+      'weights.bin' + TestTokenHeader, FServerThread.RequestLog[LogPos]);
+    AssertEquals('the other server gets none', 'GET ' + TestRepoPrefix +
+      'weights.bin' + TestNoTokenHeader, FOtherServerThread.RequestLog[LogPos]);
+  end;
+end;
+
+procedure TTestNeuralHFHub.TestResumeNeedsSameURLAndValidInfo;
+var
+  Fetcher: THubFetcher;
+  LocalPath, Info: string;
+
+  procedure WriteInfo(const Text: string);
+  var
+    Stream: TFileStream;
+  begin
+    Stream := TFileStream.Create(PartFileName + '.info', fmCreate);
+    try
+      Stream.WriteBuffer(Text[1], Length(Text));
+    finally
+      Stream.Free;
+    end;
+  end;
+
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    LocalPath := HubLocalPath(TestRepoId, 'weights.bin');
+    FServerThread.WeightsETag := '"v1"';
+    FetchCutWeights(Fetcher, 100000);
+    Info := ReadWholeFile(PartFileName + '.info');
+    WriteInfo(Copy(Info, 1, Length(Info) - 2));
+    AssertEquals('an info file that was cut off', 0,
+      HubPartFileSize(LocalPath));
+    WriteInfo('"v1"'#13'X: y' + Copy(Info, 5, MaxInt));
+    AssertEquals('an ETag that adds a header', 0, HubPartFileSize(LocalPath));
+    WriteInfo(Info);
+    AssertEquals('the valid info file', 100000, HubPartFileSize(LocalPath));
+    // another URL into the same local file, with the same ETag and size
+    FServerThread.RedirectLocations.Add('/other/weights.bin=' +
+      TestRepoPrefix + 'weights.bin');
+    FServerThread.WeightsLetter := 'A';
+    Fetcher.FetchURLToPath(FEndpoint + '/other/weights.bin', 'weights.bin',
+      LocalPath);
+  finally
+    Fetcher.Free;
+  end;
+  CheckWeights('another URL', 'A');
+  AssertEquals(2, FServerThread.RangeLog.Count);
+  AssertEquals('another URL is asked without a range', '| []',
+    FServerThread.RangeLog[1]);
+end;
+
+procedure TTestNeuralHFHub.TestPartKeptAfterCancelAndErrors;
+var
+  Fetcher: THubFetcher;
+  LocalPath: string;
+  KeptBytes: int64;
+
+  // The fetch fails; the part has ExpectedBytes afterwards.
+  procedure CheckFailure(const Name: string; ExpectedStatus: integer;
+    ExpectedBytes: int64);
+  var
+    ErrorStatus: integer;
+  begin
+    ErrorStatus := -2;
+    try
+      Fetcher.FetchFile(TestRepoId, 'weights.bin');
+    except
+      on E: EHubError do ErrorStatus := E.Status;
+    end;
+    AssertEquals(Name, ExpectedStatus, ErrorStatus);
+    AssertEquals(Name + ': part bytes', ExpectedBytes,
+      HubPartFileSize(LocalPath));
+  end;
+
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    LocalPath := HubLocalPath(TestRepoId, 'weights.bin');
+    FServerThread.WeightsETag := '"v1"';
+    FCancelAtBodyStart := True;
+    try
+      Fetcher.FetchFile(TestRepoId, 'weights.bin');
+      Fail('cancel must raise');
+    except
+      on EHubCancelled do ;
+    end;
+    FCancelAtBodyStart := False;
+    KeptBytes := HubPartFileSize(LocalPath);
+    AssertTrue('a cancel keeps a part', (KeptBytes > 0) and
+      (KeptBytes < TestWeightsBytes));
+    Fetcher.Free;
+    Fetcher := THubFetcher.Create;
+    Fetcher.Endpoint := FEndpoint;
+    FServerThread.WeightsStatus := 503;
+    CheckFailure('503', 503, KeptBytes);
+    FServerThread.WeightsStatus := 403;
+    CheckFailure('403', 403, KeptBytes);
+    FServerThread.WeightsStatus := 0;
+    FRaiseAtBodyStart := True;
+    Fetcher.OnProgress := @LogProgress;
+    try
+      Fetcher.FetchFile(TestRepoId, 'weights.bin');
+      Fail('the handler''s exception must pass through');
+    except
+      on EConvertError do ;
+    end;
+    FRaiseAtBodyStart := False;
+    AssertTrue('a raising handler keeps the part',
+      HubPartFileSize(LocalPath) >= KeptBytes);
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+    CheckWeights('after errors', 'a');
+    AssertTrue('the last request resumed', Pos('bytes=',
+      FServerThread.RangeLog[FServerThread.RangeLog.Count - 1]) = 1);
+    DeleteFile(LocalPath);
+    FetchCutWeights(Fetcher, 100000);
+    FServerThread.WeightsStatus := 404;
+    CheckFailure('404', 404, 0);
+    AssertTrue('a 404 leaves nothing', SnapshotHasNoFiles);
+    FServerThread.WeightsStatus := 0;
+    FetchCutWeights(Fetcher, 100000);
+    AssertTrue('HubDeletePartFiles', HubDeletePartFiles(LocalPath));
+    AssertTrue('HubDeletePartFiles leaves nothing', SnapshotHasNoFiles);
+    AssertTrue('nothing to delete', HubDeletePartFiles(LocalPath));
+  finally
+    Fetcher.Free;
+  end;
+end;
+
+// fphttpclient stops in the middle of the headers and still writes its buffer.
+procedure TTestNeuralHFHub.TestCancelBeforeResumedBodyKeepsPart;
+var
+  Fetcher: THubFetcher;
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    FServerThread.WeightsETag := '"v1"';
+    FetchCutWeights(Fetcher, 100000);
+    FServerThread.CancelFetcherOnGet := Fetcher;
+    try
+      Fetcher.FetchFile(TestRepoId, 'weights.bin');
+      Fail('cancel must raise');
+    except
+      on EHubCancelled do ;
+    end;
+    FServerThread.CancelFetcherOnGet := nil;
+    AssertTrue('the part is unchanged', ReadWholeFile(PartFileName) =
+      Copy(TestWeightsBody('a'), 1, 100000));
+    Fetcher.Free;
+    Fetcher := THubFetcher.Create;
+    Fetcher.Endpoint := FEndpoint;
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+  finally
+    Fetcher.Free;
+  end;
+  CheckWeights('after the cancel', 'a');
+  AssertEquals('bytes=100000-|"v1" []', FServerThread.RangeLog[2]);
+end;
+
+procedure TTestNeuralHFHub.TestForceDownloadIgnoresPart;
+var
+  Fetcher: THubFetcher;
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    FServerThread.WeightsETag := '"v1"';
+    FetchCutWeights(Fetcher, 100000);
+    Fetcher.ForceDownload := True;
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+  finally
+    Fetcher.Free;
+  end;
+  CheckWeights('ForceDownload', 'a');
+  AssertEquals('no range', '| []', FServerThread.RangeLog[1]);
+end;
+
+procedure TTestNeuralHFHub.TestPartInUseIsRefused;
+var
+  Fetcher: THubFetcher;
+  OtherUser: TFileStream;
+  IsRefused: boolean;
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    FServerThread.WeightsETag := '"v1"';
+    FetchCutWeights(Fetcher, 100000);
+    OtherUser := TFileStream.Create(PartFileName,
+      fmOpenReadWrite or fmShareExclusive);
+    try
+      IsRefused := False;
+      try
+        Fetcher.FetchFile(TestRepoId, 'weights.bin');
+      except
+        on EHubDiskError do IsRefused := True;
+      end;
+      AssertTrue('a part in use raises EHubDiskError', IsRefused);
+      AssertEquals('and keeps its bytes', 100000, OtherUser.Size);
+      AssertEquals('HubPartFileSize works during a fetch', 100000,
+        HubPartFileSize(HubLocalPath(TestRepoId, 'weights.bin')));
+    finally
+      OtherUser.Free;
+    end;
+    AssertEquals('no request', 1, FServerThread.RangeLog.Count);
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+  finally
+    Fetcher.Free;
+  end;
+  CheckWeights('after the other user', 'a');
 end;
 
 initialization

@@ -55,6 +55,8 @@ type
     // Writes FFileValues of FFileSettings to FFileName (temp file + rename);
     // the caller holds FLock.
     procedure SaveFile();
+    // The graphics card state by name; the caller holds FLock.
+    function LockedGraphicsCardState(): string;
   public
     // Start values: the flags of AOptions, else AOptions.EngineSettings.
     constructor Create(const AOptions: TWebUIOptions);
@@ -73,6 +75,8 @@ type
     // {"settings": {<name>: {"value", "default", ...}}, "graphics_card": {...}};
     // Shown: the values it holds.
     function SettingsJSON(out Shown: TWebUIEngineSettingValues): TJSONObject;
+    // "off", "not_built" or a name of csWebUIOpenCLStateNames.
+    function GraphicsCardState(): string;
     // Called by each load that asked for OpenCL, with its device or problem.
     procedure NoteOpenCLOutcome(IsOnOpenCL: boolean; const Detail: string);
     property FileName: string read FFileName;
@@ -82,6 +86,9 @@ const
   csWebUIOpenCLStateNames: array[TWebUIOpenCLState] of string =
     ('not_checked', 'in_use', 'unusable');
   csWebUIEngineSettingsVersion = 1;
+  // Locked while a server uses the data folder; never deleted, because two
+  // servers could then lock two different files of this name.
+  csWebUIDataFolderLockFile = 'server.lock';
 
 // Reads the settings Fields names into Values (Given: those named), each in
 // its own range; false with ErrorCode and ErrorText. IgnoredField is skipped.
@@ -90,14 +97,32 @@ function ReadEngineSettingFields(Fields: TJSONObject; const IgnoredField: string
   out ErrorCode, ErrorText: string): boolean;
 // Renames TempName over FileName, replacing it (MoveFileEx on Windows).
 function ReplaceFileWith(const TempName, FileName: string): boolean;
-// Writes Text to FileName.tmp (creating the folder), then ReplaceFileWith;
+// Returns once the bytes of FileName are on disk; false when they may not be.
+// True on a file system that has no such request.
+function FlushFileToDisk(const FileName: string): boolean;
+// Puts the names in Folder, and so its last renames, on disk (Unix only).
+procedure FlushFolderToDisk(const Folder: string);
+// ReplaceFileWith for a record: after a power cut FileName holds the old or
+// the new bytes, whole. False leaves FileName and TempName as they were.
+function ReplaceFileDurably(const TempName, FileName: string): boolean;
+// Writes Text to TempName, creating the folder; false, with no file left, when
+// that fails.
+function WriteTempFile(const TempName, Text: string): boolean;
+// Writes Text to FileName.tmp (creating the folder), then ReplaceFileDurably;
 // false, with no .tmp file left, when a step fails.
 function WriteFileReplacing(const FileName, Text: string): boolean;
+// The sentence for a data folder, or a folder in it, that cannot be made.
+function DataFolderCreateErrorText(const Folder: string): string;
+// Locks the existing DataDir until LockHandle is closed or the program ends;
+// true with ErrorText (a warning) and no handle: its file system has no locks.
+function LockDataFolder(const DataDir: string; out LockHandle: THandle;
+  out ErrorText: string): boolean;
 
 implementation
 
 uses
   {$IFDEF WINDOWS}Windows,{$ENDIF}
+  {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF}
   jsonparser, uwebuihttp;
 
 const
@@ -213,19 +238,80 @@ begin
   {$ENDIF}
 end;
 
-function WriteFileReplacing(const FileName, Text: string): boolean;
+{$IFDEF UNIX}
+// fsync of the file or folder Path. A file needs O_RDWR: some network file
+// systems refuse or skip the flush of a handle that cannot write.
+function FlushPath(const Path: string; OpenFlags: cint): boolean;
+var
+  Handle, ErrorCode: cint;
+begin
+  repeat
+    Handle := fpOpen(Path, OpenFlags);
+  until (Handle >= 0) or (fpgeterrno() <> ESysEINTR);
+  if Handle < 0 then Exit(false);
+  repeat
+    Result := fpfsync(Handle) = 0;
+    ErrorCode := fpgeterrno();
+  until Result or (ErrorCode <> ESysEINTR);
+  // Some network and FUSE file systems refuse fsync; that fails no save.
+  if not Result then
+    Result := (ErrorCode = ESysEINVAL) or (ErrorCode = ESysENOSYS) or
+      (ErrorCode = ESysEOPNOTSUPP);
+  fpClose(Handle);
+end;
+{$ENDIF}
+
+function FlushFileToDisk(const FileName: string): boolean;
+{$IFDEF UNIX}
+begin
+  Result := FlushPath(FileName, O_RDWR);
+end;
+{$ELSE}
+var
+  Handle: THandle;
+begin
+  Handle := FileOpen(FileName, fmOpenReadWrite or fmShareDenyNone);
+  if Handle = THandle(-1) then Exit(false);
+  Result := FileFlush(Handle);
+  FileClose(Handle);
+end;
+{$ENDIF}
+
+procedure FlushFolderToDisk(const Folder: string);
+begin
+  {$IFDEF UNIX}
+  FlushPath(Folder, O_RDONLY);
+  {$ENDIF}
+end;
+
+function ReplaceFileDurably(const TempName, FileName: string): boolean;
+{$IFDEF WINDOWS}
+const
+  MOVEFILE_WRITE_THROUGH = $00000008; // the Windows unit of FPC 3.2.2 lacks it
+{$ENDIF}
+begin
+  if not FlushFileToDisk(TempName) then Exit(false);
+  {$IFDEF WINDOWS}
+  Result := MoveFileExW(PWideChar(UnicodeString(TempName)),
+    PWideChar(UnicodeString(FileName)),
+    MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH);
+  {$ELSE}
+  Result := ReplaceFileWith(TempName, FileName);
+  if Result then FlushFolderToDisk(ExtractFileDir(ExpandFileName(FileName)));
+  {$ENDIF}
+end;
+
+function WriteTempFile(const TempName, Text: string): boolean;
 var
   Lines: TStringList;
-  TempName: string;
 begin
-  TempName := FileName + '.tmp';
   Lines := TStringList.Create;
   try
     Lines.Text := Text;
     try
-      ForceDirectories(ExtractFileDir(FileName));
+      ForceDirectories(ExtractFileDir(TempName));
       Lines.SaveToFile(TempName);
-      Result := ReplaceFileWith(TempName, FileName);
+      Result := true;
     except
       Result := false;
     end;
@@ -233,6 +319,81 @@ begin
     Lines.Free;
   end;
   if not Result then SysUtils.DeleteFile(TempName);
+end;
+
+function WriteFileReplacing(const FileName, Text: string): boolean;
+var
+  TempName: string;
+begin
+  TempName := FileName + '.tmp';
+  if not WriteTempFile(TempName, Text) then Exit(false);
+  Result := ReplaceFileDurably(TempName, FileName);
+  if not Result then SysUtils.DeleteFile(TempName);
+end;
+
+function DataFolderCreateErrorText(const Folder: string): string;
+begin
+  Result := 'cannot create the data folder ' + Folder +
+    '; choose another with --data-dir';
+end;
+
+function LockDataFolder(const DataDir: string; out LockHandle: THandle;
+  out ErrorText: string): boolean;
+{$IFDEF UNIX}
+const
+  csCloseOnExec = 1; // FD_CLOEXEC, which BaseUnix lacks on Linux
+{$ENDIF}
+var
+  LockFileName: string;
+  IsTaken: boolean;
+  {$IFDEF UNIX}
+  LockError: cint;
+  {$ENDIF}
+begin
+  ErrorText := '';
+  IsTaken := false;
+  LockFileName := IncludeTrailingPathDelimiter(DataDir) +
+    csWebUIDataFolderLockFile;
+  {$IFDEF UNIX}
+  // Not FileCreate: it returns -1 both for a taken lock and for no permission.
+  repeat
+    LockHandle := FpOpen(LockFileName, O_RDWR or O_CREAT, &666);
+  until (LockHandle >= 0) or (fpgeterrno() <> ESysEINTR);
+  Result := LockHandle >= 0;
+  if Result then
+  begin
+    // A command that outlives a killed server must not keep the lock.
+    FpFcntl(LockHandle, F_SETFD, csCloseOnExec);
+    LockError := 0;
+    while (LockError = 0) and (fpFlock(LockHandle, LOCK_EX or LOCK_NB) <> 0) do
+    begin
+      LockError := fpgeterrno();
+      if LockError = ESysEINTR then LockError := 0;
+    end;
+    if LockError <> 0 then
+    begin
+      FpClose(LockHandle);
+      LockHandle := feInvalidHandle;
+      IsTaken := LockError = ESysEWOULDBLOCK;
+      Result := not IsTaken;
+      if Result then
+        ErrorText := Format('the data folder %s cannot be locked (%s). Do not' +
+          ' start another WebUIServer with this folder: it would delete files' +
+          ' that this one uses.', [DataDir, SysErrorMessage(LockError)]);
+    end;
+  end;
+  {$ELSE}
+  LockHandle := FileCreate(LockFileName, fmShareExclusive, 0);
+  Result := LockHandle <> feInvalidHandle;
+  if not Result then IsTaken := GetLastOSError() = ERROR_SHARING_VIOLATION;
+  {$ENDIF}
+  if Result then exit;
+  if IsTaken then
+    ErrorText := Format('another WebUIServer is using the data folder %s.' +
+      ' Close it, or start this one with another folder, for example' +
+      ' --data-dir %s-2.', [DataDir, ExcludeTrailingPathDelimiter(DataDir)])
+  else
+    ErrorText := DataFolderCreateErrorText(DataDir);
 end;
 
 { TWebUIEngineSettings }
@@ -427,7 +588,7 @@ var
   Setting: TWebUIEngineSetting;
   WeightMode: TChatWeightMode;
   Allowed: TJSONArray;
-  FlagText, StateName: string;
+  FlagText: string;
 begin
   Defaults := WebUIDefaultEngineSettings();
   StartValues := FOptions.EngineSettings;
@@ -483,19 +644,33 @@ begin
       if Setting in FOptions.EngineSettingFlags then Item.Add('flag', FlagText)
       else Item.Add('flag', TJSONNull.Create());
     end;
-    {$IFDEF OpenCL}
-    if not FValues.UseOpenCL then StateName := 'off'
-    else StateName := csWebUIOpenCLStateNames[FOpenCLState];
-    {$ELSE}
-    StateName := 'not_built';
-    {$ENDIF}
-    GraphicsCard := TJSONObject.Create(['state', StateName,
+    GraphicsCard := TJSONObject.Create(['state', LockedGraphicsCardState(),
       'built_with_opencl', {$IFDEF OpenCL}true{$ELSE}false{$ENDIF}]);
     if FOpenCLDetail = '' then GraphicsCard.Add('detail', TJSONNull.Create())
     else GraphicsCard.Add('detail', FOpenCLDetail);
     Result.Add('graphics_card', GraphicsCard);
     if FFileName = '' then Result.Add('settings_file', TJSONNull.Create())
     else Result.Add('settings_file', FFileName);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIEngineSettings.LockedGraphicsCardState(): string;
+begin
+  {$IFDEF OpenCL}
+  if not FValues.UseOpenCL then Result := 'off'
+  else Result := csWebUIOpenCLStateNames[FOpenCLState];
+  {$ELSE}
+  Result := 'not_built';
+  {$ENDIF}
+end;
+
+function TWebUIEngineSettings.GraphicsCardState(): string;
+begin
+  FLock.Enter;
+  try
+    Result := LockedGraphicsCardState();
   finally
     FLock.Leave;
   end;

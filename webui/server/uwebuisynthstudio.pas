@@ -83,6 +83,8 @@ const
   csSynthStudioNotesFormat = 1;
   // The longest listening note in characters (notes.py MAX_NOTE_CHARS).
   csSynthStudioNoteMaxChars = 500;
+  // The longest "request_id" of POST notes in characters.
+  csSynthStudioRequestIdMaxChars = 64;
   csSynthStudioChangeMaxChars = 4000;
   // The most notes a session holds at once (this port's; every state answer carries them all).
   csSynthStudioMaxNotes = 1000;
@@ -226,7 +228,8 @@ type
       const NewLabel: string; HasStar, Starred: boolean): TJSONObject;
     function CleanUpHistory(RequestObject: TJSONObject): TJSONObject;
     // app.add_note: a listening note pinned at moment Seconds of Version (0: current); the state and "note" (its id).
-    function AddNote(const Id: string; Version: integer; Seconds: double; const Text: string): TJSONObject;
+    // A RequestId ('': none) that already pinned a note only changes that note's words.
+    function AddNote(const Id: string; Version: integer; Seconds: double; const Text, RequestId: string): TJSONObject;
     // app.update_note: the note's words and / or status ("open", "resolved"), or the note deleted; the state.
     function UpdateNote(const Id, NoteId: string; HasText: boolean; const Text: string;
       HasStatus: boolean; const Status: string; IsDelete: boolean): TJSONObject;
@@ -434,11 +437,10 @@ type
     function ApplyCheck(RequestObject: TJSONObject): TJSONObject;
     // GET spectrogram: the kept check's spectrogram as levels 0-255.
     function SpectrogramJSON(const SessionId, Key: string): TJSONObject;
-    // POST export: a version as its score file or its audio in the session's exports (app.export).
+    // POST export: a version as its score file, its MIDI file or its audio in the session's exports (app.export).
     function ExportFile(RequestObject: TJSONObject): TJSONObject;
     // GET download: a file of the session's exports, saved by the browser.
     procedure SendExport(ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse);
-    function IsStopping(): boolean;
     // POST variations (app.make_variations): a batch written, its first task in the compute lane.
     function StartVariations(RequestObject: TJSONObject): TJSONObject;
     // The batch's next task (renders first, then checks), or its end. Caller holds FRenderLock.
@@ -499,7 +501,7 @@ implementation
 
 uses
   Math, jsonparser, sha1, base64, LazUTF8, neuralchathttp, neuralaudio, neuralsynththeory,
-  neuralsynthcatalogue, neuralsynthedit, neuralsynthcheck, neuralsynthexports, neuralthread,
+  neuralsynthcatalogue, neuralsynthedit, neuralsynthcheck, neuralsynthexports, neuralsynthmidi, neuralthread,
   uwebuisettings;
 
 const
@@ -1091,7 +1093,7 @@ end;
 
 procedure CommitSession(const FileName: string);
 begin
-  if ReplaceFileWith(FileName + '.tmp', FileName) then exit;
+  if ReplaceFileDurably(FileName + '.tmp', FileName) then exit;
   DeleteFile(FileName + '.tmp');
   raise SessionWriteFailure(FileName);
 end;
@@ -1153,7 +1155,7 @@ begin
   except
     IsWritten := false;
   end;
-  if not IsWritten or not ReplaceFileWith(FileName + '.tmp', FileName) then
+  if not IsWritten or not ReplaceFileDurably(FileName + '.tmp', FileName) then
   begin
     DeleteFile(FileName + '.tmp');
     raise Refused(500, 'version_not_saved', Format('The file %s could not be' +
@@ -1470,7 +1472,7 @@ begin
   except
     IsWritten := false;
   end;
-  if not IsWritten or not ReplaceFileWith(FileName + '.part', FileName) then
+  if not IsWritten or not ReplaceFileDurably(FileName + '.part', FileName) then
   begin
     DeleteFile(FileName + '.part');
     raise Refused(500, Code, Format('The file %s could not be written.' +
@@ -1497,6 +1499,7 @@ begin
         Note := Book.Arrays['notes'].Objects[NotePos];
         Shown := TJSONObject(Note.Clone);
         Result.Add(Shown);
+        Shown.Delete('request_id');
         Placed := nil;
         if Outline is TJSONObject then
           try
@@ -1536,10 +1539,10 @@ begin
 end;
 
 function TWebUISynthSessionStore.AddNote(const Id: string; Version: integer;
-  Seconds: double; const Text: string): TJSONObject;
+  Seconds: double; const Text, RequestId: string): TJSONObject;
 var
   Data, Book, Note, Outline, Located: TJSONObject;
-  Number, NextNumber, FieldPos: integer;
+  Number, NextNumber, FieldPos, NotePos: integer;
   Words: string;
   Facts: TJSONObject;
 begin
@@ -1549,8 +1552,23 @@ begin
     Data := ReadSession(Id);
     Book := nil;
     try
-      Number := ChosenVersion(Data, Version);
       Book := ReadNotes(Id);
+      if RequestId <> '' then
+        for NotePos := 0 to Book.Arrays['notes'].Count - 1 do
+        begin
+          Note := Book.Arrays['notes'].Objects[NotePos];
+          if Note.Get('request_id', '') <> RequestId then continue;
+          if Note.Get('text', '') <> Words then
+          begin
+            Note.Strings['text'] := Words;
+            SaveNotes(Id, Book);
+            SaveSession(Data);
+          end;
+          Result := StateJSON(Data);
+          Result.Add('note', Note.Get('id', ''));
+          exit;
+        end;
+      Number := ChosenVersion(Data, Version);
       NextNumber := Book.Get('next', 1);
       if Book.Arrays['notes'].Count >= csSynthStudioMaxNotes then
         raise Refused(409, 'notes_full', Format('This session has %d notes, the most it' +
@@ -1582,6 +1600,7 @@ begin
       Note.Add('created', NowText());
       Note.Add('status', 'open');
       Note.Add('answers', TJSONArray.Create());
+      if RequestId <> '' then Note.Add('request_id', RequestId);
       Book.Delete('next');
       Book.Add('next', NextNumber + 1);
       KeepVersion(Data, Number, true);
@@ -4919,7 +4938,13 @@ end;
 
 { exports }
 
-// exports.EXPORT_NAME: a name the studio writes (json in place of yaml).
+// True for the formats made from the score alone: no render, length or level.
+function IsScoreFormat(const FormatName: string): boolean;
+begin
+  Result := (FormatName = 'json') or (FormatName = 'mid');
+end;
+
+// exports.EXPORT_NAME: a name the studio writes (json in place of yaml, and mid).
 function IsExportName(const Name: string): boolean;
 var
   CharPos: integer;
@@ -4927,7 +4952,7 @@ var
 begin
   Extension := LowerCase(ExtractFileExt(Name));
   Result := (Length(Name) >= 2) and (Length(Name) - Length(Extension) <= 96) and
-    IsStringInList(Extension, ['.json', '.wav', '.mp3']) and (Name[1] in ['a'..'z', '0'..'9']);
+    IsStringInList(Extension, ['.json', '.mid', '.wav', '.mp3']) and (Name[1] in ['a'..'z', '0'..'9']);
   for CharPos := 2 to Length(Name) - Length(Extension) do
     Result := Result and (Name[CharPos] in ['a'..'z', '0'..'9', '_', '.', '-']);
   Result := Result and (Extension = Copy(Name, Length(Name) - Length(Extension) + 1, MaxInt));
@@ -4943,11 +4968,6 @@ begin
   Result := Refused(500, 'export_not_saved', 'The file could not be kept in ' +
     ExtractFilePath(Target) + CauseText + '. Check that the data folder is writable and' +
     ' has room, then save again.');
-end;
-
-function TWebUISynthStudioFeature.IsStopping(): boolean;
-begin
-  Result := (Handler <> nil) and Handler.StopRequested();
 end;
 
 function TWebUISynthStudioFeature.ExportFile(RequestObject: TJSONObject): TJSONObject;
@@ -4982,8 +5002,8 @@ begin
   StartTick := GetTickCount64;
   SessionId := RequiredTextOf(RequestObject, 'session');
   FormatName := RequiredTextOf(RequestObject, 'format');
-  if not IsStringInList(FormatName, ['json', 'wav', 'mp3']) then
-    raise Refused(400, 'format_invalid', Format('"format" is one of json, wav, mp3; got' +
+  if not IsStringInList(FormatName, ['json', 'mid', 'wav', 'mp3']) then
+    raise Refused(400, 'format_invalid', Format('"format" is one of json, mid, wav, mp3; got' +
       ' "%s".', [WebUIOneLineStart(FormatName, csSynthStudioQuotedBytes)]));
   Version := WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0);
   Name := TextOf(RequestObject, 'mix', IsGiven);
@@ -4992,7 +5012,7 @@ begin
   IsListening := Name = 'listening';
   if IsListening then
   begin
-    if FormatName = 'json' then
+    if IsScoreFormat(FormatName) then
       raise Refused(400, 'mix_invalid', 'Choose WAV or MP3 to download a listening mix.');
     if FindRequestValue(RequestObject, 'variation') <> nil then
       raise Refused(400, 'variation_invalid', 'Keep the variation before downloading its listening mix.');
@@ -5006,7 +5026,7 @@ begin
   begin
     if FormatName <> 'json' then
       raise Refused(400, 'score_problems', Format('Version %d has problems; fix' +
-        ' them before saving its sound.', [Number]), Problems);
+        ' them before saving its %s.', [Number, BoolToStr(FormatName = 'mid', 'MIDI file', 'sound')]), Problems);
     Problems.Free;
     Score := Default(TSynthScore);
   end
@@ -5014,9 +5034,11 @@ begin
   // app.export: the score's title, else the session's, else "piece".
   Title := Score.Title;
   if Title = '' then Title := SessionTitle;
-  if FormatName = 'json' then
+  if IsScoreFormat(FormatName) then
   begin
-    Name := SynthExportFileName(Title, Number, 'json', true, sxlOnce, 0, sxvVideo);
+    // Before the lock: a dense score takes seconds.
+    if FormatName = 'mid' then Text := SynthScoreMidi(Score);
+    Name := SynthExportFileName(Title, Number, FormatName, true, sxlOnce, 0, sxvVideo);
     Target := FSessions.ExportFileName(SessionId, Name);
     FExportLock.Enter;
     try
@@ -5033,7 +5055,7 @@ begin
       FExportLock.Leave;
     end;
     Exit(TJSONObject.Create(['url', csWebUISynthStudioPrefix + 'download?session=' +
-      SessionId + '&name=' + Name, 'name', Name, 'format', 'json', 'version', Number]));
+      SessionId + '&name=' + Name, 'name', Name, 'format', FormatName, 'version', Number]));
   end;
   LengthKind := sxlOnce;
   Name := TextOf(RequestObject, 'length', IsGiven);
@@ -5470,7 +5492,7 @@ begin
   Level := sxvVideo;
   LengthKind := sxlOnce;
   Count := 0;
-  if Extension <> 'json' then
+  if not IsScoreFormat(Extension) then
   begin
     Part := PopPart();
     if (Copy(Part, 1, 3) = 'mix') and IsLowerHex(Copy(Part, 4, MaxInt), 10) then
@@ -5495,7 +5517,7 @@ begin
   end;
   Version := StrToIntDef(Copy(PopPart(), 2, MaxInt), 0);
   Result := (Version > 0) and
-    (BaseName = SynthExportFileName(Stem, Version, Extension, Extension = 'json', LengthKind, Count, Level));
+    (BaseName = SynthExportFileName(Stem, Version, Extension, IsScoreFormat(Extension), LengthKind, Count, Level));
 end;
 
 // The same inventory supplies storage totals, the removal preview and the confirmed file names.
@@ -7448,8 +7470,8 @@ procedure TWebUISynthStudioFeature.HandlePost(ARequest: TFPHTTPConnectionRequest
 var
   RequestObject: TJSONObject;
   Answer: TJSONData;
-  Preset, Text, Title, NewLabel, NoteStatus: string;
-  HasPreset, HasText, HasTitle, HasLabel, HasNoteStatus: boolean;
+  Preset, Text, Title, NewLabel, NoteStatus, RequestId: string;
+  HasPreset, HasText, HasTitle, HasLabel, HasNoteStatus, HasRequestId: boolean;
   Node, OpsRequest: TJSONData;
   Facts: TJSONObject;
 begin
@@ -7561,9 +7583,13 @@ begin
         if (Node.JSONType <> jtNumber) or IsNan(Node.AsFloat) or IsInfinite(Node.AsFloat) then
           raise Refused(400, 'seconds_invalid', Format('"seconds" must be a number, not %s.',
             [WebUIJSONTypeWords(Node)]));
+        RequestId := TextOf(RequestObject, 'request_id', HasRequestId);
+        if HasRequestId and ((RequestId = '') or (CharCount(RequestId) > csSynthStudioRequestIdMaxChars)) then
+          raise Refused(400, 'request_id_invalid', Format('"request_id" must have 1 to %d characters.',
+            [csSynthStudioRequestIdMaxChars]));
         Answer := FSessions.AddNote(RequiredTextOf(RequestObject, 'session'),
           WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0),
-          Node.AsFloat, RequiredTextOf(RequestObject, 'text'));
+          Node.AsFloat, RequiredTextOf(RequestObject, 'text'), RequestId);
       end
       else if PathRest = 'notes/update' then
       begin

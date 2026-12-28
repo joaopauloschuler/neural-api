@@ -1,16 +1,21 @@
 // The song strip: key, tempo and seed edited in place, the chord progression
 // as Roman numerals with each chord's name (the chord playing lit), for the selected section
 // or the one playing: its own progression when it has one, else the score's. Clicking the
-// chords edits them as text, with the names shown live while typing.
+// chords edits them as text, with the names shown live while typing. Chords that were not saved
+// wait in `keptChords`, with their problem and Revert beside the saved ones.
 
+import { api } from "./api.js";
 import { html } from "./dom.js";
+import { editText, isTextTyped, problemText } from "./text-edit.js";
+import { firstPlaced, followSection, missingNotice, placeKept, refuse } from "./timeline.js";
 
 const TONICS = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 const MODES = ["major", "minor", "dorian", "phrygian", "lydian", "mixolydian"];
 
 let ctx = null;
 let shownSection = null; // the section whose chords the strip shows
-let editing = false;
+let editor = null;       // the open chords field, as editText returns it
+const keptChords = new Map(); // chordsKey → typed chords not saved, as placeKept has them; readSection null: the shared ones
 
 export function initStrip(context) {
   ctx = context;
@@ -46,11 +51,14 @@ export function initStrip(context) {
       editChords();
     }
   });
+  const revert = document.getElementById("chords-revert");
+  revert.addEventListener("mousedown", (e) => e.preventDefault()); // leaving the field would save its text first
+  revert.addEventListener("click", revertChords);
 }
 
 function commitField(label, path, value) {
   ctx.commit([{ op: "set", path, value }], label).then((r) => {
-    if (!r.ok) showFacts();
+    if (!r.ok) ctx.whenReleased("facts", showFacts);
   });
 }
 
@@ -76,10 +84,57 @@ export function showFacts() {
 
 // ----- the chords ------------------------------------------------------------------------------
 
+const chordsKey = (sectionName) => `${ctx.state.session.id}:${sectionName ?? ""}`;
+
+// The section whose own chords the strip shows, or null: the shared ones. Typed chords that were not
+// saved stay reachable when the section, or every section, has changed to the other kind.
+function ownSection(section) {
+  if (!section) return null;
+  if (keptChords.has(chordsKey(section.name))) return section;
+  const isSharedStranded = keptChords.has(chordsKey(null)) && ctx.outline().sections.every((s) => s.own_progression);
+  return section.own_progression && !isSharedStranded ? section : null;
+}
+
+// The progression that plays in `section`, or the shared one while the strip shows that.
 function progressionOf(section) {
+  return (section?.own_progression && !ownSection(section) ? null : section?.progression) || ctx.outline()?.progression || null;
+}
+
+// The text of the shared chords (`name` null) or of a section's own ones; null once their place is gone.
+function savedChords(name) {
   const outline = ctx.outline();
-  if (section?.progression) return section.progression;
-  return outline?.progression || null;
+  if (!outline) return null;
+  if (name === null) return outline.progression?.text || "";
+  const section = outline.sections.find((s) => s.name === name);
+  return section ? (section.own_progression && section.progression?.text) || "" : null;
+}
+
+// Whether any typed chords are not in the score: not saved, or still in the open field.
+export function hasTypedChords() {
+  return keptChords.size > 0 || Boolean(editor && isTextTyped(document.getElementById("chords-input")));
+}
+
+// Why the draft lacks typed chords, as a sentence; "" when it lacks none.
+export function keptChordsMessage() {
+  placeKeptChords();
+  const kept = firstPlaced(keptChords);
+  if (!kept) return "";
+  return `The ${kept.section ? `chords of ${kept.section}` : "shared chords"} have a problem: fix or revert them first.`;
+}
+
+// Says once that typed chords wait for their section to return; "" when there is nothing new to say.
+export function missingChordsNotice() {
+  placeKeptChords();
+  return missingNotice(keptChords, ({ section }) => `The chords typed for ${section} are kept. They show again when ${section} is back.`);
+}
+
+// Move typed chords to the place their section has now, and forget those the score has: their save's reply was lost.
+function placeKeptChords() {
+  placeKept(keptChords, ({ section }) => chordsKey(section));
+  if (editor) return; // the open field settles its own text
+  for (const [key, { text, section, isMissing }] of keptChords) {
+    if (!isMissing && text === savedChords(section)?.trim()) keptChords.delete(key);
+  }
 }
 
 function chips(progression) {
@@ -88,34 +143,44 @@ function chips(progression) {
     .map((c, i) => html`<span class="chord" data-i="${i}" title="${c.symbol}"><b>${c.numeral}</b><small>${c.name}</small></span>`);
 }
 
+function showHint(text, isError = false) {
+  const hint = document.getElementById("chords-hint");
+  hint.textContent = text;
+  hint.classList.toggle("error", isError);
+}
+
 // Show the chords of `section` (when it changed, or `force`).
 function showChords(section, force = false) {
-  if (editing || (!force && section?.name === shownSection)) return;
+  if (editor || (!force && section?.name === shownSection)) return;
   shownSection = section?.name ?? null;
+  placeKeptChords();
   const outline = ctx.outline();
   const label = document.getElementById("chords-label");
-  const hint = document.getElementById("chords-hint");
   const box = document.getElementById("chords");
+  const own = ownSection(section);
+  const kept = outline && keptChords.get(chordsKey(own?.name));
+  const revert = document.getElementById("chords-revert");
+  if (!kept && document.activeElement === revert) box.focus();
+  revert.hidden = !kept;
   if (!outline) {
     box.replaceChildren();
     label.textContent = "Chords";
-    hint.textContent = "";
+    showHint("");
     return;
   }
-  const own = Boolean(section?.own_progression);
-  const scope = own ? `${section.name} only` : "shared score";
+  const scope = own ? `${own.name} only` : "shared score";
   label.replaceChildren(html`Chords <span class="sec-tag">${scope}</span>`);
   document.getElementById("chords-input").setAttribute("aria-label", `Chords for ${scope}`);
   box.replaceChildren(...[chips(progressionOf(section))].flat());
-  box.classList.toggle("own", own);
-  hint.textContent = own ? "Click a chord to edit this section" : "Edits affect all sections that use the score’s chords";
-  hint.classList.remove("error");
+  box.classList.toggle("own", Boolean(own));
+  if (kept) showHint(`Not saved: ${problemText(kept.problem)}`, true);
+  else showHint(own ? "Click a chord to edit this section" : "Edits affect all sections that use the score’s chords");
 }
 
 // Light the chord playing at moment `seconds` of `section`.
 export function tickChords(section, seconds) {
   showChords(section);
-  if (editing || !section) return;
+  if (editor || !section) return;
   const progression = progressionOf(section);
   if (!progression) return;
   let into = seconds - section.start;
@@ -130,90 +195,69 @@ export function tickChords(section, seconds) {
   for (const chip of document.getElementById("chords").children) chip.classList.toggle("now", Number(chip.dataset.i) === now);
 }
 
+function revertChords() {
+  if (editor) editor.discard();
+  else {
+    keptChords.delete(chordsKey(ownSection(ctx.chordSection())?.name));
+    showChords(ctx.chordSection(), true);
+  }
+  document.getElementById("chords").focus();
+}
+
 function editChords() {
   const outline = ctx.outline();
-  if (!outline || editing) return;
+  if (!outline || editor) return;
   const section = ctx.chordSection();
-  const own = Boolean(section?.own_progression);
-  const index = outline.sections.indexOf(section);
-  const path = own && outline.sections_written ? `sections[${index}].progression` : "progression";
-  const progression = progressionOf(section);
+  const own = ownSection(section);
+  const readSection = own ? followSection(own.name) : null;
   const box = document.getElementById("chords");
   const input = document.getElementById("chords-input");
-  const hint = document.getElementById("chords-hint");
-  editing = true;
+  const revert = document.getElementById("chords-revert");
+  const baseHint = progressionOf(section)?.written === "voicings"
+    ? "typing replaces the written voicings (notes, bass) with plain chords"
+    : "Roman numerals of the key (i VI III VII) or chord names (Am F C G)";
+  const sectionName = () => readSection?.().name ?? null;
+  const key = () => (readSection && !sectionName() ? null : chordsKey(sectionName())); // null once the section is gone
+  // Send the chords to the place they have in the score now.
+  const send = (text, request) => {
+    const { data, name, refused } = readSection?.() ?? {};
+    if (refused) return refused;
+    const path = readSection ? `sections[${data.sections.findIndex((s) => s.name === name)}].progression` : "progression";
+    return request(text ? [{ op: "set", path, value: text }] : [{ op: "delete", path }], name);
+  };
   box.hidden = true;
   input.hidden = false;
   input.removeAttribute("aria-invalid");
-  input.value = progression?.text || "";
-  input.focus();
-  const voicings = progression?.written === "voicings";
-  const baseHint = voicings ? "typing replaces the written voicings (notes, bass) with plain chords" : "Roman numerals of the key (i VI III VII) or chord names (Am F C G)";
-  hint.textContent = baseHint;
-  let done = false;
-  let valid = true;
-  let timer = 0;
-  let check = Promise.resolve();
-  const ops = () => (input.value.trim() ? [{ op: "set", path, value: input.value.trim() }] : [{ op: "delete", path }]);
-  const preview = (r) => {
-    if (done) return;
-    valid = r.ok;
-    input.setAttribute("aria-invalid", String(!r.ok));
-    hint.classList.toggle("error", !r.ok);
-    if (!r.ok) {
-      const p = r.problems[0];
-      hint.textContent = `${p.where ? p.where + ": " : ""}${p.message}`;
-      return;
-    }
-    const s = r.outline.sections[index] ?? r.outline.sections[0];
-    const p = (own ? s?.progression : r.outline.progression) || s?.progression;
-    hint.textContent = p ? `→ ${p.chords.map((c) => c.name).join("  ")}` : baseHint;
-  };
-  const onInput = () => {
-    valid = true;
-    clearTimeout(timer);
-    const text = input.value;
-    timer = setTimeout(() => {
-      check = ctx.check(ops()).then((r) => { if (text === input.value) preview(r); });
-    }, 200);
-  };
-  const finish = async (keep) => {
-    if (done) return;
-    done = true;
-    clearTimeout(timer);
-    if (keep && input.value.trim() !== (progression?.text || "")) {
-      const r = await ctx.commit(ops(), own ? `${section.name}: chords ${input.value.trim()}` : `chords ${input.value.trim()}`);
-      if (!r.ok && document.activeElement === input) {
-        done = false;
-        preview(r);
-        return;
-      }
-    }
-    input.removeEventListener("input", onInput);
-    input.removeEventListener("keydown", onKey);
-    input.removeEventListener("blur", onBlur);
-    const returnFocus = document.activeElement === input;
-    input.hidden = true;
-    box.hidden = false;
-    editing = false;
-    showChords(ctx.chordSection(), true);
-    if (returnFocus) box.focus();
-  };
-  const onKey = (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      check.then(() => finish(true));
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      finish(false);
-    }
-  };
-  const onBlur = () => {
-    if (done) return;
-    if (!valid) ctx.status("the chords were not kept (they have a problem); the last good ones play", "error");
-    finish(valid);
-  };
-  input.addEventListener("input", onInput);
-  input.addEventListener("keydown", onKey);
-  input.addEventListener("blur", onBlur);
+  showHint(baseHint);
+  editor = editText(ctx, input, {
+    saved: () => (key() ? savedChords(sectionName()) : null),
+    kept: () => keptChords.get(key()) ?? null,
+    keep: (text, problem) => {
+      keptChords.set(key(), { text, problem, session: ctx.state.session.id, section: sectionName(), readSection });
+      revert.hidden = false;
+      ctx.status("The chords were not saved. Fix them or choose Revert.", "error");
+    },
+    forget: () => {
+      revert.hidden = true;
+      return keptChords.delete(key());
+    },
+    check: async (text) => send(text, (ops) => ctx.check(ops)),
+    save: (text, beforeShow) => ctx.commitWith((version) =>
+      send(text, (ops, name) => api.edit(version, ops, `${name ? `${name}: ` : ""}chords ${text}`)), beforeShow),
+    showProblem: (r) => {
+      input.setAttribute("aria-invalid", String(!r.ok));
+      if (!r.ok) return showHint(problemText(r), true);
+      const s = r.outline.sections.find((other) => other.name === sectionName()) ?? r.outline.sections[0];
+      const p = (readSection ? null : r.outline.progression) || s?.progression;
+      showHint(p ? `→ ${p.chords.map((c) => c.name).join("  ")}` : baseHint);
+    },
+    close: () => {
+      const hadFocus = document.activeElement === input;
+      editor = null;
+      input.hidden = true;
+      box.hidden = false;
+      showChords(ctx.chordSection(), true);
+      if (hadFocus) box.focus();
+    },
+  });
 }

@@ -52,11 +52,16 @@ Coded by Claude (AI).
 //     environment variable.
 //
 // Robustness notes:
-//   * resolve/ URLs redirect to the CDN, so AllowRedirect is on.
+//   * resolve/ URLs redirect to the CDN, so AllowRedirect is on. The token
+//     stays on the origin (scheme, host, port) it was made for: a redirect to
+//     another origin drops it for the rest of that request's redirects.
 //   * Downloads go to "<name>.part" first and are renamed only on
 //     success, so an interrupted or cancelled download never poisons the
-//     cache. Two concurrent fetches of one file share that part file and
-//     are not supported: the caller must serialize them.
+//     cache. A second fetch of a file in progress raises EHubDiskError.
+//   * An interrupted download resumes: "<name>.part.info" keeps the server's
+//     strong ETag, the file size and the MD5 of the URL. The next fetch goes on
+//     only when the server confirms all of them; otherwise it starts over.
+//     Without a strong ETag or a Content-Length no part is kept.
 //   * THubFetcher fetches single files or a list of files of one repo,
 //     with a throttled progress callback and cancel from any thread;
 //     FetchURL puts a file from another https URL (a dataset file) into a
@@ -113,12 +118,15 @@ type
 
   // FileIndex is 0-based (of FileCount). FileBytesTotal is the server's
   // Content-Length, or -1 while unknown (no header, chunked, or not yet read).
+  // After a resume both count the whole file; FileBytesResumed of the received
+  // bytes come from an earlier fetch.
   THubFetchProgress = record
     FileIndex: integer;
     FileCount: integer;
     FileName: string;
     FileBytesReceived: int64;
     FileBytesTotal: int64;
+    FileBytesResumed: int64;
   end;
 
   // Runs on the thread that called the THubFetcher method, at most every
@@ -139,6 +147,13 @@ type
     FIsHandlerRaising: boolean;
     FProgress: THubFetchProgress;
     FPartStream: TFileStream;
+    FPartPath: string;
+    FPartURL: string;
+    // The part's version; FPartETag is '' when the part cannot be resumed.
+    FPartETag: string;
+    FPartTotalBytes: int64;
+    FResumeOffset: int64; // first byte to ask for; 0 asks for the whole file
+    FBodyTotalBytes: int64; // file size the current response states, or -1
     FLastReportTick: QWord;
     FLastReportBytes: int64;
     procedure SetEndpoint(const AValue: string);
@@ -147,6 +162,12 @@ type
     procedure RaiseIfCancelled;
     procedure ClientDataReceived(Sender: TObject;
       const ContentLength, CurrentPos: Int64);
+    procedure OpenPart(const PartPath, URL: string);
+    procedure ClosePart;
+    procedure SetPartSize(Bytes: int64);
+    procedure ForgetPartVersion;
+    procedure ResponseHeadReceived(Client: TFPHTTPClient; Status: integer);
+    procedure GetIntoPart(const URL: string; SendToken: boolean);
     function Fetch(const RepoId, FileName: string; Allow404: boolean;
       out LocalPath: string): boolean;
     function FetchToPath(const URL, FileName, LocalPath: string;
@@ -154,8 +175,8 @@ type
   public
     constructor Create(const ARevision: string = 'main';
       const AToken: string = '');
-    // As HubFetchFile; raises EHubCancelled on cancel (the part file is
-    // deleted, the final file is never created).
+    // As HubFetchFile; raises EHubCancelled on cancel (the final file is never
+    // created; a part that can resume stays, see HubPartFileSize).
     function FetchFile(const RepoId, FileName: string): string;
     // As HubTryFetchFile: a 404 returns false; other errors raise.
     function TryFetchFile(const RepoId, FileName: string;
@@ -177,7 +198,7 @@ type
     // FetchURL into a caller-selected local file, without changing the Hub cache.
     procedure FetchURLToPath(const URL, FileName, LocalPath: string);
     // Size in bytes from HEAD: X-Linked-Size, else a 200's Content-Length;
-    // -1 when unknown (incl. cross-host redirects). Raises EHubError.
+    // -1 when unknown (incl. redirects to another origin). Raises EHubError.
     function RemoteFileSize(const RepoId, FileName: string): int64;
     // Any thread may call it. The fetch stops at the next read; a stalled
     // connection delays it up to IOTimeout (60 s). Then EHubCancelled.
@@ -187,6 +208,7 @@ type
     property Revision: string read FRevision write FRevision;
     // '' sends HF_TOKEN, but only when Endpoint is HubDefaultEndpoint.
     property Token: string read FToken write FToken;
+    // True ignores the cached file and an earlier part.
     property ForceDownload: boolean read FForceDownload write FForceDownload;
     property OnProgress: THubFetchProgressEvent read FOnProgress
       write FOnProgress;
@@ -235,12 +257,22 @@ function HubLocalWeightFiles(const RepoId: string;
   const Revision: string = 'main'): boolean;
 // Size in bytes of a local file; -1 when it cannot be opened.
 function HubLocalFileSize(const FileName: string): int64;
+// Bytes of LocalPath that an interrupted fetch left and the next one can
+// resume; 0 when there are none. Safe during a fetch of LocalPath.
+function HubPartFileSize(const LocalPath: string): int64;
+// Deletes what an interrupted fetch of LocalPath left; true when nothing is
+// left. Do not call it during a fetch of LocalPath.
+function HubDeletePartFiles(const LocalPath: string): boolean;
 // True for an absolute https:// URL.
 function HubIsHttpsURL(const URL: string): boolean;
+// Resolves a redirect's Location as fphttpclient does. True when TargetURL has
+// RequestURL's scheme, host and port; false and '' when it cannot resolve.
+function HubResolveSameOrigin(const RequestURL, Location: string;
+  out TargetURL: string): boolean;
 
 // ---- downloads -------------------------------------------------------------
-// HTTP client with redirects, timeout and user agent. Sends Token, or
-// HF_TOKEN when Endpoint is the Hub itself. The caller frees it.
+// HTTP client with redirects, timeout and user agent. Sends Token, or HF_TOKEN
+// when Endpoint is the Hub; its OnRedirect drops it on leaving the origin.
 function HubCreateClient(const Token, Endpoint: string): TFPHTTPClient;
 // Downloads one file (skip-if-present) and returns its local path.
 // Raises EHubError on any HTTP/network failure (including 404).
@@ -263,7 +295,8 @@ function HubFetchModel(const RepoId: string; const Revision: string = 'main';
 implementation
 
 uses
-  Math, opensslsockets, uriparser, fpjson, jsonparser;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  Math, opensslsockets, uriparser, fpjson, jsonparser, md5, neuralvolume;
 
 var
   CacheDirOverride: string = '';
@@ -373,6 +406,7 @@ begin
   try
     Shards.Sorted := True;
     Shards.Duplicates := dupIgnore;
+    RaiseIfJSONNestsTooDeep(IndexJsonText, 'neuralhfhub: index json', EHubError);
     try
       Root := GetJSON(IndexJsonText);
     except
@@ -514,10 +548,119 @@ begin
   Result := (LowerCase(Copy(URL, 1, 8)) = 'https://') and (Length(URL) > 8);
 end;
 
+function HubResolveSameOrigin(const RequestURL, Location: string;
+  out TargetURL: string): boolean;
+
+  function EffectivePort(const URI: TURI): word;
+  begin
+    Result := URI.Port;
+    if Result = 0 then
+    begin
+      if SameText(URI.Protocol, 'https') then Result := 443
+      else Result := 80;
+    end;
+  end;
+
+var
+  RequestURI, TargetURI: TURI;
+begin
+  TargetURL := Location;
+  try
+    if (not IsAbsoluteURI(Location)) and
+      (not ResolveRelativeURI(RequestURL, Location, TargetURL)) then
+      Exit(false);
+    RequestURI := ParseURI(RequestURL, false);
+    TargetURI := ParseURI(TargetURL, false);
+  except
+    // a port with too many digits
+    on EConvertError do
+    begin
+      TargetURL := '';
+      Exit(false);
+    end;
+  end;
+  Result := SameText(RequestURI.Protocol, TargetURI.Protocol) and
+    SameText(RequestURI.Host, TargetURI.Host) and
+    (EffectivePort(RequestURI) = EffectivePort(TargetURI));
+end;
+
+type
+  THubResponseHeadEvent = procedure(Client: TFPHTTPClient;
+    Status: integer) of object;
+
+  // Follows redirects without taking the token to another origin.
+  // Coded by Claude (AI).
+  THubHTTPClient = class(TFPHTTPClient)
+  private
+    FOnResponseHead: THubResponseHeadEvent;
+    procedure DropTokenOnNewOrigin(Sender: TObject; const RequestURL: string;
+      var Location: string);
+  protected
+    function ReadResponseHeaders: integer; override;
+  public
+    constructor Create(AOwner: TComponent); override;
+    // Runs before any body byte. OnHeaders does too, but fphttpclient sets
+    // ResponseStatusCode only after it.
+    property OnResponseHead: THubResponseHeadEvent read FOnResponseHead
+      write FOnResponseHead;
+  end;
+
+  // Raises on a short write, which fphttpclient ignores: a gap in the middle
+  // of a part would survive a resume.
+  THubPartStream = class(TFileStream)
+  public
+    function Write(const Buffer; Count: longint): longint; override;
+  end;
+
+  // The server does not continue the part; a fetch without a range may work.
+  EHubResumeRefused = class(EHubError);
+
+function THubPartStream.Write(const Buffer; Count: longint): longint;
+begin
+  Result := inherited Write(Buffer, Count);
+  if Result <> Count then
+    raise EWriteError.Create(SysErrorMessage(GetLastOSError));
+end;
+
+function THubHTTPClient.ReadResponseHeaders: integer;
+begin
+  Result := inherited ReadResponseHeaders;
+  // fphttpclient would write its buffer, header lines too, at the stream's start
+  if Terminated then
+    raise EHTTPClient.Create('stopped while reading the response headers');
+  if Assigned(FOnResponseHead) then
+    FOnResponseHead(Self, Result);
+end;
+
+constructor THubHTTPClient.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  OnRedirect := @DropTokenOnNewOrigin;
+end;
+
+// fphttpclient sends RequestHeaders again on every hop, so a deleted token
+// stays away, also when a later redirect returns to the first origin.
+procedure THubHTTPClient.DropTokenOnNewOrigin(Sender: TObject;
+  const RequestURL: string; var Location: string);
+var
+  TargetURL: string;
+  HeaderPos: integer;
+begin
+  if HubResolveSameOrigin(RequestURL, Location, TargetURL) then Exit;
+  HeaderPos := IndexOfHeader('Authorization');
+  while HeaderPos >= 0 do
+  begin
+    RequestHeaders.Delete(HeaderPos);
+    HeaderPos := IndexOfHeader('Authorization');
+  end;
+end;
+
 const
   ProgressReportMs = 100;
   ProgressReportBytes = 1048576;
   MaxHeadRedirects = 10;
+  PartSuffix = '.part';
+  PartInfoSuffix = '.info'; // after PartSuffix
 
 function HubLocalFileSize(const FileName: string): int64;
 var
@@ -535,6 +678,130 @@ begin
   end;
 end;
 
+// RFC 9110: only a strong ETag promises identical bytes. Refuses an empty one,
+// and any character that could break out of a request header.
+function IsStrongETag(const ETag: string): boolean;
+var
+  CharPos: integer;
+begin
+  Result := (Length(ETag) > 2) and (ETag[1] = '"') and
+    (ETag[Length(ETag)] = '"');
+  for CharPos := 2 to Length(ETag) - 1 do
+    if ETag[CharPos] in [#0..#32, '"', #127] then Exit(false);
+end;
+
+// Lines of a part's info file: ETag, file size, MD5 of the URL. The fixed
+// length of the last one exposes an info file that was cut off.
+procedure WritePartInfo(const PartPath, ETag, URL: string; TotalBytes: int64);
+var
+  Handle: THandle;
+  InfoText: string;
+  IsWritten: boolean;
+begin
+  // FileCreate takes no lock: a HubPartFileSize in another thread may be reading
+  Handle := FileCreate(PartPath + PartInfoSuffix);
+  if Handle = THandle(-1) then
+    raise EHubDiskError.Create('neuralhfhub: cannot create ' + PartPath +
+      PartInfoSuffix + '.');
+  InfoText := ETag + #10 + IntToStr(TotalBytes) + #10 +
+    MD5Print(MD5String(URL)) + #10;
+  IsWritten := FileWrite(Handle, InfoText[1], Length(InfoText)) =
+    Length(InfoText);
+  FileClose(Handle);
+  if not IsWritten then
+    raise EHubDiskError.Create('neuralhfhub: writing ' + PartPath +
+      PartInfoSuffix + ' failed.');
+end;
+
+// False when PartPath has no valid info file.
+function ReadPartInfo(const PartPath: string; out ETag, URLHash: string;
+  out TotalBytes: int64): boolean;
+var
+  Lines: TStringList;
+begin
+  Result := false;
+  if not FileExists(PartPath + PartInfoSuffix) then exit;
+  Lines := TStringList.Create;
+  try
+    try
+      Lines.Text := ReadLocalText(PartPath + PartInfoSuffix);
+    except
+      on EHubDiskError do exit;
+    end;
+    if Lines.Count <> 3 then exit;
+    ETag := Lines[0];
+    TotalBytes := StrToInt64Def(Lines[1], 0);
+    URLHash := Lines[2];
+    Result := IsStrongETag(ETag) and (TotalBytes > 0) and
+      (Length(URLHash) = 32);
+  finally
+    Lines.Free;
+  end;
+end;
+
+// Deletes a file; true when it does not exist afterwards.
+function EnsureNoFile(const FileName: string): boolean;
+begin
+  Result := DeleteFile(FileName) or not FileExists(FileName);
+end;
+
+function HubPartFileSize(const LocalPath: string): int64;
+var
+  ETag, URLHash: string;
+  TotalBytes: int64;
+  FileInfo: TSearchRec;
+begin
+  Result := 0;
+  if not ReadPartInfo(LocalPath + PartSuffix, ETag, URLHash, TotalBytes) then
+    exit;
+  // no open: its share lock would collide with the lock of a running fetch
+  if FindFirst(LocalPath + PartSuffix, faAnyFile, FileInfo) = 0 then
+    Result := FileInfo.Size;
+  FindClose(FileInfo);
+end;
+
+function HubDeletePartFiles(const LocalPath: string): boolean;
+begin
+  // the info first: a part without it is never resumed
+  Result := EnsureNoFile(LocalPath + PartSuffix + PartInfoSuffix);
+  Result := EnsureNoFile(LocalPath + PartSuffix) and Result;
+end;
+
+// Opens or creates a part for this program alone, with its bytes kept.
+function OpenPartStream(const PartPath: string): TFileStream;
+{$IFDEF UNIX}
+const
+  csCloseOnExec = 1; // FD_CLOEXEC, which BaseUnix lacks on Linux
+var
+  Handle: cint;
+  OpenedInfo, PathInfo: stat;
+begin
+  // fmCreate would empty a file that another program creates at this moment
+  Handle := FpOpen(PartPath, O_RDWR or O_CREAT, &666);
+  if Handle >= 0 then FpClose(Handle);
+  Result := THubPartStream.Create(PartPath, fmOpenReadWrite or fmShareExclusive);
+  // a child process must not hold the lock after this fetch
+  FpFcntl(Result.Handle, F_SETFD, csCloseOnExec);
+  // another program may have renamed the file between the open and the lock
+  if (FpFStat(Result.Handle, OpenedInfo) <> 0) or
+    (FpStat(PartPath, PathInfo) <> 0) or
+    (OpenedInfo.st_dev <> PathInfo.st_dev) or
+    (OpenedInfo.st_ino <> PathInfo.st_ino) then
+  begin
+    Result.Free;
+    raise EFOpenError.Create('another download has just used it');
+  end;
+end;
+{$ELSE}
+begin
+  if FileExists(PartPath) then
+    Result := THubPartStream.Create(PartPath,
+      fmOpenReadWrite or fmShareExclusive)
+  else
+    Result := THubPartStream.Create(PartPath, fmCreate or fmShareExclusive);
+end;
+{$ENDIF}
+
 function HubCreateClient(const Token, Endpoint: string): TFPHTTPClient;
 var
   UseToken: string;
@@ -542,7 +809,7 @@ begin
   UseToken := Token;
   if (UseToken = '') and (Endpoint = HubDefaultEndpoint) then
     UseToken := GetEnvironmentVariable('HF_TOKEN');
-  Result := TFPHTTPClient.Create(nil);
+  Result := THubHTTPClient.Create(nil);
   Result.AllowRedirect := True;
   Result.MaxRedirects := MaxHeadRedirects;
   Result.IOTimeout := 60000;
@@ -618,8 +885,8 @@ begin
   // CurrentPos also counts header bytes; the part stream counts body bytes.
   if Assigned(FOnProgress) and Assigned(FPartStream) then
   begin
-    if ContentLength > 0 then BytesTotal := ContentLength
-    else BytesTotal := -1;
+    // not ContentLength: after a resume it is only the rest of the file
+    BytesTotal := FBodyTotalBytes;
     BytesReceived := FPartStream.Position;
     if (BytesTotal <> FProgress.FileBytesTotal) or
       (BytesReceived - FLastReportBytes >= ProgressReportBytes) or
@@ -640,26 +907,183 @@ begin
     FileName, LocalPath, Allow404, True);
 end;
 
+// Opens the part of a fetch of URL and finds out whether it can resume.
+procedure THubFetcher.OpenPart(const PartPath, URL: string);
+var
+  URLHash: string;
+begin
+  FPartPath := PartPath;
+  FPartURL := URL;
+  FResumeOffset := 0;
+  try
+    FPartStream := OpenPartStream(PartPath);
+  except
+    on E: EStreamError do
+      raise EHubDiskError.Create('neuralhfhub: cannot open ' + PartPath +
+        ' (' + E.Message + '); another download may be using it.');
+  end;
+  // ETags of two URLs do not compare, so the URL must be the same.
+  // At least one byte is left to ask for: a range past the end is an error.
+  if (not FForceDownload) and
+    ReadPartInfo(PartPath, FPartETag, URLHash, FPartTotalBytes) and
+    (URLHash = MD5Print(MD5String(URL))) then
+    FResumeOffset := Min(FPartStream.Size, FPartTotalBytes - 1);
+  if FResumeOffset > 0 then exit;
+  try
+    ForgetPartVersion;
+  except
+    FreeAndNil(FPartStream);
+    raise;
+  end;
+end;
+
+// Ends a fetch without a result: keeps a part that can resume, else deletes it.
+procedure THubFetcher.ClosePart;
+var
+  IsKept: boolean;
+begin
+  IsKept := (FPartETag <> '') and
+    ((FPartStream = nil) or (FPartStream.Size > 0));
+  if not IsKept then DeleteFile(FPartPath + PartInfoSuffix);
+  {$IFDEF UNIX}
+  // while the lock still keeps other programs away
+  if not IsKept then DeleteFile(FPartPath);
+  FreeAndNil(FPartStream);
+  {$ELSE}
+  FreeAndNil(FPartStream);
+  if not IsKept then DeleteFile(FPartPath);
+  {$ENDIF}
+end;
+
+// Cuts the part to Bytes; the next write goes there.
+procedure THubFetcher.SetPartSize(Bytes: int64);
+begin
+  try
+    FPartStream.Size := Bytes;
+    FPartStream.Position := Bytes;
+  except
+    on E: Exception do
+      raise EHubDiskError.Create('neuralhfhub: cannot cut ' + FPartPath + ' (' +
+        E.Message + ').');
+  end;
+end;
+
+// Must succeed before bytes of another version go into the part.
+procedure THubFetcher.ForgetPartVersion;
+begin
+  FPartETag := '';
+  FResumeOffset := 0;
+  if not EnsureNoFile(FPartPath + PartInfoSuffix) then
+    raise EHubDiskError.Create('neuralhfhub: cannot delete ' + FPartPath +
+      PartInfoSuffix + '.');
+end;
+
+// Decides, before any body byte, where the body goes in the part.
+procedure THubFetcher.ResponseHeadReceived(Client: TFPHTTPClient;
+  Status: integer);
+var
+  ETag: string;
+begin
+  // the ETag of this response, not X-Linked-Etag: a CDN has its own
+  ETag := Trim(TFPHTTPClient.GetHeader(Client.ResponseHeaders, 'ETag'));
+  if Status = 200 then
+  begin
+    ForgetPartVersion;
+    SetPartSize(0);
+    if TFPHTTPClient.GetHeader(Client.ResponseHeaders,
+      'Transfer-Encoding') = '' then
+      FBodyTotalBytes := ResponseHeaderInt64(Client, 'Content-Length');
+    if (FBodyTotalBytes > 0) and IsStrongETag(ETag) then
+    begin
+      WritePartInfo(FPartPath, ETag, FPartURL, FBodyTotalBytes);
+      FPartETag := ETag;
+      FPartTotalBytes := FBodyTotalBytes;
+    end;
+  end
+  else if Status = 206 then
+  begin
+    if FResumeOffset = 0 then
+      raise EHubError.CreateStatus('neuralhfhub: GET ' + FPartURL +
+        ' returned a part of the file (HTTP 206) without being asked.', Status);
+    // RFC 9110 requires the ETag here. Without it, a server that ignores
+    // If-Range could send the rest of another version of the same size.
+    if (ETag <> FPartETag) or not SameText(Trim(TFPHTTPClient.GetHeader(
+      Client.ResponseHeaders, 'Content-Range')), Format('bytes %d-%d/%d',
+      [FResumeOffset, FPartTotalBytes - 1, FPartTotalBytes])) then
+      raise EHubResumeRefused.CreateStatus('neuralhfhub: GET ' + FPartURL +
+        ' does not continue ' + FPartPath + '.', Status);
+    SetPartSize(FResumeOffset);
+    FBodyTotalBytes := FPartTotalBytes;
+    FProgress.FileBytesResumed := FResumeOffset;
+  end;
+end;
+
+// One GET of URL into the open part, from FResumeOffset on. The body may still
+// be cut off. Raises EHubError; EHubResumeRefused when only the range failed.
+procedure THubFetcher.GetIntoPart(const URL: string; SendToken: boolean);
+var
+  Client: TFPHTTPClient;
+  Status: integer;
+begin
+  FBodyTotalBytes := -1;
+  // a new client for each GET: a redirect may have taken its token away
+  if SendToken then Client := HubCreateClient(FToken, FEndpoint)
+  else Client := HubCreateClient('', '');
+  try
+    Client.OnDataReceived := @ClientDataReceived;
+    (Client as THubHTTPClient).OnResponseHead := @ResponseHeadReceived;
+    if FResumeOffset > 0 then
+    begin
+      Client.AddHeader('Range', 'bytes=' + IntToStr(FResumeOffset) + '-');
+      Client.AddHeader('If-Range', FPartETag);
+    end;
+    try
+      Client.HTTPMethod('GET', URL, FPartStream, [200, 206]);
+    except
+      on E: Exception do
+      begin
+        if FIsHandlerRaising or (E is EHubError) then raise;
+        RaiseIfCancelled;
+        Status := Client.ResponseStatusCode;
+        if (Status = 416) and (FResumeOffset > 0) then
+          raise EHubResumeRefused.CreateStatus(E.Message, Status);
+        if E is EStreamError then
+          raise EHubDiskError.Create('neuralhfhub: writing ' + FPartPath +
+            ' failed: ' + E.Message);
+        // Status 0: no HTTP answer (refused, timed out, cut off).
+        raise EHubError.CreateStatus('neuralhfhub: GET ' + URL + ' failed' +
+          ' (HTTP ' + IntToStr(Status) + '): ' + E.Message, Status);
+      end;
+    end;
+    RaiseIfCancelled;
+    Status := Client.ResponseStatusCode;
+    if (Status <> 200) and (Status <> 206) then
+      raise EHubError.CreateStatus('neuralhfhub: GET ' + URL +
+        ' returned HTTP ' + IntToStr(Status) + '.', Status);
+  finally
+    Client.Free;
+  end;
+end;
+
 // Core download of URL into LocalPath (FileName names it in the progress).
 // True on success, false on 404 when Allow404; EHubCancelled / EHubError.
 function THubFetcher.FetchToPath(const URL, FileName, LocalPath: string;
   Allow404, SendToken: boolean): boolean;
 var
-  PartPath, CacheDir: string;
-  Client: TFPHTTPClient;
-  Status: integer;
-  BytesWritten, BytesStated: int64;
+  CacheDir: string;
+  FileBytes: int64;
 begin
   RaiseIfCancelled;
   FIsHandlerRaising := False;
   FProgress.FileName := FileName;
+  FProgress.FileBytesResumed := 0;
   if (not FForceDownload) and FileExists(LocalPath) then
   begin
     // cache hit: no network at all
     if Assigned(FOnProgress) then
     begin
-      BytesWritten := Max(0, HubLocalFileSize(LocalPath));
-      ReportProgress(BytesWritten, BytesWritten);
+      FileBytes := Max(0, HubLocalFileSize(LocalPath));
+      ReportProgress(FileBytes, FileBytes);
     end;
     RaiseIfCancelled;
     Exit(True);
@@ -671,71 +1095,46 @@ begin
   if (not ForceDirectories(CacheDir)) and (not DirectoryExists(CacheDir)) then
     raise EHubDiskError.Create('neuralhfhub: cannot create cache directory ' +
       CacheDir + '.');
-  PartPath := LocalPath + '.part';
-  if SendToken then Client := HubCreateClient(FToken, FEndpoint)
-  else Client := HubCreateClient('', '');
+  OpenPart(LocalPath + PartSuffix, URL);
   try
-    Client.OnDataReceived := @ClientDataReceived;
     try
-      FPartStream := TFileStream.Create(PartPath, fmCreate);
+      GetIntoPart(URL, SendToken);
     except
-      on E: EStreamError do
-        raise EHubDiskError.Create('neuralhfhub: cannot create ' + PartPath +
-          ' (' + E.Message + ').');
-    end;
-    try
-      try
-        Client.Get(URL, FPartStream);
-        Status := Client.ResponseStatusCode;
-      except
-        on E: Exception do
-        begin
-          Status := Client.ResponseStatusCode;
-          FreeAndNil(FPartStream);
-          DeleteFile(PartPath);
-          if FIsHandlerRaising then raise;
-          RaiseIfCancelled;
-          if (Status = 404) and Allow404 then Exit(False);
-          if E is EStreamError then
-            raise EHubDiskError.Create('neuralhfhub: writing ' + PartPath +
-              ' failed: ' + E.Message);
-          // Status 0: no HTTP answer (refused, timed out, cut off).
-          raise EHubError.CreateStatus('neuralhfhub: GET ' + URL + ' failed' +
-            ' (HTTP ' + IntToStr(Status) + '): ' + E.Message, Status);
-        end;
+      on EHubResumeRefused do
+      begin
+        ForgetPartVersion;
+        SetPartSize(0);
+        GetIntoPart(URL, SendToken);
       end;
-      BytesWritten := FPartStream.Size;
-    finally
-      FreeAndNil(FPartStream);
     end;
-    BytesStated := ResponseHeaderInt64(Client, 'Content-Length');
-  finally
-    Client.Free;
+    FileBytes := FPartStream.Size;
+    if (FBodyTotalBytes >= 0) and (FileBytes <> FBodyTotalBytes) then
+    begin
+      if FileBytes > FBodyTotalBytes then ForgetPartVersion;
+      raise EHubError.CreateStatus('neuralhfhub: GET ' + URL +
+        ' was truncated (' + IntToStr(FileBytes) + ' of ' +
+        IntToStr(FBodyTotalBytes) + ' bytes).', HubStatusConnection);
+    end;
+    if FForceDownload and FileExists(LocalPath) then
+      DeleteFile(LocalPath);
+    // Windows cannot rename an open file; elsewhere the lock stays until then
+    {$IFNDEF UNIX}FreeAndNil(FPartStream);{$ENDIF}
+    if not RenameFile(FPartPath, LocalPath) then
+      raise EHubDiskError.Create('neuralhfhub: cannot rename ' + FPartPath +
+        ' to ' + LocalPath + '.');
+    DeleteFile(FPartPath + PartInfoSuffix);
+    FreeAndNil(FPartStream);
+  except
+    on E: Exception do
+    begin
+      if (E is EHubError) and (EHubError(E).Status = 404) then FPartETag := '';
+      ClosePart;
+      if Allow404 and (E is EHubError) and (EHubError(E).Status = 404) then
+        Exit(False);
+      raise;
+    end;
   end;
-  if IsCancelled or (Status <> 200) then
-  begin
-    DeleteFile(PartPath);
-    RaiseIfCancelled;
-    if (Status = 404) and Allow404 then Exit(False);
-    raise EHubError.CreateStatus('neuralhfhub: GET ' + URL +
-      ' returned HTTP ' + IntToStr(Status) + '.', Status);
-  end;
-  if (BytesStated >= 0) and (BytesWritten <> BytesStated) then
-  begin
-    DeleteFile(PartPath);
-    raise EHubError.CreateStatus('neuralhfhub: GET ' + URL +
-      ' was truncated (' + IntToStr(BytesWritten) + ' of ' +
-      IntToStr(BytesStated) + ' bytes).', HubStatusConnection);
-  end;
-  if FForceDownload and FileExists(LocalPath) then
-    DeleteFile(LocalPath);
-  if not RenameFile(PartPath, LocalPath) then
-  begin
-    DeleteFile(PartPath);
-    raise EHubDiskError.Create('neuralhfhub: cannot rename ' + PartPath +
-      ' to ' + LocalPath + '.');
-  end;
-  ReportProgress(BytesWritten, BytesWritten);
+  ReportProgress(FileBytes, FileBytes);
   RaiseIfCancelled;
   Result := True;
 end;
@@ -783,7 +1182,7 @@ begin
   URL := HubResolveURLAt(FEndpoint, RepoId, FileName, FRevision);
   Client := HubCreateClient(FToken, FEndpoint);
   try
-    // redirects by hand: a cross-host CDN must not see the token
+    // redirects by hand: the size may be in a redirect's own headers
     Client.AllowRedirect := False;
     for Hop := 0 to MaxHeadRedirects do
     begin
@@ -804,16 +1203,8 @@ begin
       if Location = '' then
         raise EHubError.Create('neuralhfhub: HEAD ' + URL + ' returned HTTP ' +
           IntToStr(Status) + ' without Location.');
-      if not IsAbsoluteURI(Location) then
-      begin
-        if not ResolveRelativeURI(URL, Location, NextURL) then
-          raise EHubError.Create('neuralhfhub: HEAD ' + URL +
-            ' returned an unusable Location "' + Location + '".');
-      end
-      else if SameText(ParseURI(Location).Host, ParseURI(URL).Host) then
-        NextURL := Location
-      else
-        Exit(-1);
+      // another origin must not see the token
+      if not HubResolveSameOrigin(URL, Location, NextURL) then Exit(-1);
       URL := NextURL;
     end;
     raise EHubError.Create('neuralhfhub: HEAD ' + URL + ' exceeded ' +

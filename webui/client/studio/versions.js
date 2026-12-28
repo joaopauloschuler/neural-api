@@ -108,16 +108,15 @@ async function moveNow(call, words) {
     if (doc.stale || doc.score?.version === from) return;
     state.ab.on = false;
     state.variation = null;
-    ctx.show(doc, before);
-    ctx.status(`${words} · ${currentLabel()}`);
+    ctx.status(`${words} · ${currentLabel(doc.session)}`);
+    ctx.show(doc, before); // last: it can say that typed text is kept
   } catch (err) {
     ctx.status(err.message, "error");
   }
 }
 
-function currentLabel() {
-  const s = ctx.state.session;
-  return s?.versions.find((v) => v.number === s.current)?.label || "";
+function currentLabel(session) {
+  return session.versions.find((v) => v.number === session.current)?.label || "";
 }
 
 export const undo = () => move(() => api.undo(), "undo");
@@ -306,8 +305,8 @@ export function initVersions(c) {
   list.addEventListener("click", onMenuClick);
   list.addEventListener("keydown", (e) => {
     if (e.target.id === "rename-input") {
-      if (e.key === "Enter") rename(menuState.renaming, e.target.value);
-      else if (e.key === "Escape") {
+      if (e.key === "Enter" && !e.isComposing) rename(menuState.renaming, e.target.value);
+      else if (e.key === "Escape" && !e.isComposing) {
         menuState.renaming = null;
         renderMenu();
       }
@@ -328,7 +327,7 @@ export function initVersions(c) {
   });
   document.addEventListener("keydown", (e) => {
     const typing = e.target.closest?.("input, textarea, select, [contenteditable]");
-    if (typing || !(e.ctrlKey || e.metaKey) || !ctx.isShown()) return;
+    if (typing || !(e.ctrlKey || e.metaKey) || !ctx.hasShortcuts()) return;
     const key = e.key.toLowerCase();
     if (key === "z" && !e.shiftKey) undo();
     else if ((key === "z" && e.shiftKey) || key === "y") redo();

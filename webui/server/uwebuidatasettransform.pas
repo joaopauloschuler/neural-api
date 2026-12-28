@@ -116,7 +116,8 @@ begin
       'The source dataset does not exist. Reload the dataset list.');
   if not Store.Reserve(SourceId) then
     raise EWebUIDatasetRefused.Create(409, 'dataset_not_ready',
-      'Choose a finished dataset.');
+      'This dataset is not finished, or it was deleted or changed just now.' +
+      ' Reload the dataset list, then try again.');
   FStore := Store;
   if not FSource.Resolution.IsKnown() then
     raise EWebUIDatasetRefused.Create(409, 'dataset_unavailable',

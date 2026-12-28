@@ -7,7 +7,7 @@
   var byId = webui.byId;
   var designer = webui.classifierNetwork;
 
-  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var svgElement = webui.svgElement;
   // An epoch ending is announced when the last one was this long ago (and always the first and last).
   var EPOCH_ANNOUNCE_MS = 30000;
   var CHART_HEIGHT = 220;
@@ -15,9 +15,11 @@
   // Markers on every epoch only while they stay apart.
   var CHART_MARKERS_MAX = 60;
   var CHART_TICKS_MAX = 8;
+  var COMPARE_MAX = 4;
   var TICK_STEPS = [1, 2, 5, 10, 20, 25, 50, 100];
   var OPTIMIZER_AFRESH_TEXT = 'The optimizer starts afresh on the saved weights. The first new epoch may lose' +
     ' a little accuracy before it gains again.';
+  var REUSE_TEXT = 'All layers are trained further. The class layer starts from new weights.';
   // The number boxes: key of the request, defaults and limits (<key>_min, <key>_max).
   var FIELDS = [
     { key: 'learning_rate', inputId: 'classifiers-train-learning-rate', isInteger: false, isMore: false },
@@ -25,13 +27,40 @@
     { key: 'batch_size', inputId: 'classifiers-train-batch-size', isInteger: true, isMore: false },
     { key: 'learning_rate_decay', inputId: 'classifiers-train-learning-rate-decay', isInteger: false, isMore: true },
     { key: 'l2_decay', inputId: 'classifiers-train-l2-decay', isInteger: false, isMore: true },
-    { key: 'momentum', inputId: 'classifiers-train-momentum', isInteger: false, isMore: true }
+    { key: 'momentum', inputId: 'classifiers-train-momentum', isInteger: false, isMore: true },
+    { key: 'colour_shift', inputId: 'classifiers-train-colour-shift', isInteger: false, isMore: true }
+  ];
+  var NOT_RECORDED = 'not recorded';
+  // The settings of Compare runs and Training details; type (default number) and isNullable say
+  // which recorded values can be shown; missing: what a record from before the setting trained with.
+  var SETTINGS = [
+    { key: 'optimizer', label: 'Optimizer', type: 'string', textOf: function (id) {
+      return (optimizerOf(id) || { name: id }).name;
+    } },
+    { key: 'learning_rate', label: 'Learning rate' },
+    { key: 'learning_rate_decay', label: 'Learning rate decay' },
+    { key: 'l2_decay', label: 'L2 decay' },
+    { key: 'momentum', label: 'Momentum', isNullable: true, textOf: function (value) {
+      return value === null ? 'not used' : String(value);
+    } },
+    { key: 'epochs', label: 'Epochs', textOf: function (value, result) {
+      return value + (result.start_from ? ' more' : '');
+    } },
+    { key: 'batch_size', label: 'Batch size' },
+    { key: 'flip', label: 'Flip', type: 'boolean', textOf: function (value) {
+      return value ? 'on' : 'off';
+    } },
+    { key: 'grey', label: 'Grey copies', type: 'boolean', missing: true, textOf: function (value) {
+      return value ? 'on' : 'off';
+    } },
+    { key: 'colour_shift', label: 'Random colour change', missing: 0 }
   ];
 
   var isStarted = false;
   var view = null;          // the route and its validated starting point or fresh network
   var infoRequest = null;   // the promise of GET /api/classifier-training
   var info = null;          // its answer
+  var hasListAskedInfo = false; // the Trainings list asks once, not at every poll after a failure
   var dataset = null;       // GET /api/datasets/<id> of the view, or null when it could not be read
   var formDatasetId = '';   // the dataset the form's values belong to
   var refused = null;       // {box, text}: a value the server refused, until the box changes
@@ -40,8 +69,10 @@
   var tracked = null;       // {id, job, watcher, epochCount, announcedMs, hasFocus, isNew}
   var sentForms = {};       // the form as it was at each Start of this page, by job id
   var isFormFocusWanted = false;
-  var drawn = null;         // what the epoch table and chart show: {jobId, rowCount, bestEpoch, width}
+  var epochPanel = createEpochPanel('classifiers-train');
   var trainingRows = {};    // Trainings list rows by job id
+  var comparedIds = [];     // job ids; the position gives the curve's colour and dashes, null is free
+  var comparedKey = '';     // what the comparison shows
 
   function parts() {
     return webui.classifiers;
@@ -53,6 +84,11 @@
 
   function secondsText(seconds) {
     return seconds < 10 ? seconds.toFixed(1) + ' s' : webui.formatDuration(seconds * 1000);
+  }
+
+  // Every digit: two settings that differ must not read the same.
+  function exactNumberText(value) {
+    return value.toLocaleString('en-US', { maximumFractionDigits: 20 });
   }
 
   function setState(state) {
@@ -164,10 +200,11 @@
     webui.setTextIfChanged(byId('classifiers-train-error-text'), text || '');
   }
 
-  // settings: {optimizer, flip, <key>: number or null}; name: the model name box.
+  // settings: {optimizer, flip, grey, <key>: number or null}; name: the model name box.
   function writeForm(settings, name) {
     byId('classifiers-train-optimizer').value = settings.optimizer;
     byId('classifiers-train-flip').checked = settings.flip;
+    byId('classifiers-train-grey').checked = settings.grey;
     FIELDS.forEach(function (fieldInfo) {
       var value = settings[fieldInfo.key];
       byId(fieldInfo.inputId).value = value === null || value === undefined ? '' : String(value);
@@ -175,13 +212,18 @@
     byId('classifiers-train-name').value = name;
     byId('classifiers-train-more').open = FIELDS.some(function (fieldInfo) {
       return fieldInfo.isMore && byId(fieldInfo.inputId).value !== '';
-    }) || settings.flip !== info.defaults.flip;
+    }) || settings.flip !== info.defaults.flip || settings.grey !== info.defaults.grey;
     clearRefused();
     showStartError('');
   }
 
+  // Every number box empty.
+  function defaultSettings() {
+    return { optimizer: info.defaults.optimizer, flip: info.defaults.flip, grey: info.defaults.grey };
+  }
+
   function writeDefaults() {
-    writeForm({ optimizer: info.defaults.optimizer, flip: info.defaults.flip }, byId('classifiers-train-name').value);
+    writeForm(defaultSettings(), byId('classifiers-train-name').value);
     byId('classifiers-train-more').open = false;
   }
 
@@ -198,7 +240,7 @@
       if (!reply.start_from.more_epochs_max) {
         return { error: 'This model has reached the training epoch limit.', datasets: reply.datasets };
       }
-      var answer = { point: reply.start_from, datasets: reply.datasets || [], startingPoints: reply.starting_points,
+      var answer = { point: reply.start_from, datasets: reply.datasets || [],
         resizeDataset: reply.resize_dataset };
       if (!answer.datasets.length) {
         var size = designer.inputText(answer.point);
@@ -213,74 +255,129 @@
     });
   }
 
-  function trainMore(modelId) {
-    window.location.hash = '#classifiers/continue/' + encodeURIComponent(modelId);
+  // The form that reuses a model's layers: the server says whether they can be reused.
+  function loadReused(modelId) {
+    return webui.api.get('/api/classifier-training?reuse_from=' + encodeURIComponent(modelId)).then(function (reply) {
+      return reply.reuse_from && reply.reuse_from.id === modelId ? { point: reply.reuse_from }
+        : { error: 'The program could not verify the selected model.' };
+    }, function (error) {
+      return { error: parts().failureText(error) };
+    });
+  }
+
+  // Without datasetId the form takes the first dataset that fits, the original before the others.
+  function trainMore(modelId, datasetId) {
+    window.location.hash = datasetId ? parts().trainHash(datasetId, modelId)
+      : '#classifiers/continue/' + encodeURIComponent(modelId);
+  }
+
+  // The starting point cards that take a trained model: the list of the server's answer each offers.
+  function modelCards() {
+    return [
+      { radio: byId('classifiers-train-start-model'), isReuse: false, listName: 'starting_points',
+        help: 'These models match the dataset\'s width, height and class names in the same order.',
+        emptyText: 'No trained model can continue on this dataset. Models need ' +
+          parts().datasetResolutionText(dataset) + ' pictures and the same class names in the same order.' },
+      { radio: byId('classifiers-train-start-reuse'), isReuse: true, listName: 'reuse_points',
+        help: 'These models match the dataset\'s width and height. Their classes can be different.',
+        emptyText: 'No trained model has layers to reuse on this dataset. Models need ' +
+          parts().datasetResolutionText(dataset) + ' pictures.' }
+    ];
+  }
+
+  function chosenCard() {
+    return modelCards().filter(function (card) {
+      return card.radio.checked;
+    })[0] || null;
+  }
+
+  // The models of the chosen card, once the server's answer is there; modelId is selected if listed.
+  function fillStartModels(modelId) {
+    var card = chosenCard();
+    var select = byId('classifiers-train-start-select');
+    select.textContent = '';
+    if (!card) {
+      return;
+    }
+    webui.setTextIfChanged(byId('classifiers-train-start-help'), card.help);
+    (view.startLists ? view.startLists[card.listName] : []).forEach(function (point) {
+      var option = document.createElement('option');
+      option.value = point.id;
+      option.textContent = point.name + ' (' + designer.inputText(point) + ' · ' +
+        parts().count(point.epochs_done, 'epoch') + ')';
+      select.appendChild(option);
+    });
+    if (modelId) {
+      select.value = modelId;
+    }
   }
 
   function renderStartChoice() {
-    var modelRadio = byId('classifiers-train-start-model');
-    var continuing = modelRadio.checked;
+    var card = chosenCard();
     var select = byId('classifiers-train-start-select');
-    byId('classifiers-train-start-details').hidden = !continuing || modelRadio.disabled;
-    markStepTwo(continuing);
+    byId('classifiers-train-start-details').hidden = !card || card.radio.disabled;
+    markStepTwo(Boolean(card));
     var next = byId('classifiers-start-next');
-    webui.setTextIfChanged(next, continuing ? 'Next: train' : 'Next: network');
-    var mismatch = continuing && !select.value && view.resizeModel &&
+    webui.setTextIfChanged(next, card ? 'Next: train' : 'Next: network');
+    var mismatch = card && !select.value && view.resizeModel &&
       designer.mismatchReason(dataset, view.resizeModel);
     designer.setTransformLink(byId('classifiers-start-transform'), mismatch && dataset, view.resizeModel);
-    var problem = mismatch || modelRadio.disabled ||
+    var problem = mismatch || card && card.radio.disabled ||
       'The selected model is unavailable. Choose another model or start from scratch.';
-    webui.setDisabledReason(next, 'model', continuing && !select.value ? problem : '');
+    webui.setDisabledReason(next, 'model', card && !select.value ? problem : '');
   }
 
   function prepareStart(current) {
-    var modelRadio = byId('classifiers-train-start-model');
-    var select = byId('classifiers-train-start-select');
+    modelCards().forEach(function (card) {
+      card.radio.checked = Boolean(current.modelId) && card.isReuse === Boolean(current.isReuse);
+      webui.setDisabledReason(card.radio, 'models', 'Reading the trained models…');
+    });
     byId('classifiers-train-start-nothing').checked = !current.modelId;
-    modelRadio.checked = Boolean(current.modelId);
-    select.textContent = '';
-    webui.setDisabledReason(modelRadio, 'models', 'Reading the trained models…');
+    current.startLists = null;
+    fillStartModels('');
     setState('chosen');
     renderStartChoice();
-    var request = current.startingPoints ? Promise.resolve({ starting_points: current.startingPoints })
-      : webui.api.get('/api/classifier-training?dataset=' + encodeURIComponent(dataset.id));
-    request.then(function (reply) {
+    webui.api.get('/api/classifier-training?dataset=' + encodeURIComponent(dataset.id)).then(function (reply) {
       if (view !== current) {
         return;
       }
-      (reply.starting_points || []).forEach(function (point) {
-        if (point.more_epochs_max > 0) {
-          var option = document.createElement('option');
-          option.value = point.id;
-          option.textContent = point.name + ' (' + designer.inputText(point) + ' · ' +
-            parts().count(point.epochs_done, 'epoch') + ')';
-          select.appendChild(option);
-        }
+      current.startLists = {
+        starting_points: (reply.starting_points || []).filter(function (point) {
+          return point.more_epochs_max > 0;
+        }),
+        reuse_points: reply.reuse_points || []
+      };
+      modelCards().forEach(function (card) {
+        webui.setDisabledReason(card.radio, 'models', current.startLists[card.listName].length ? '' : card.emptyText);
       });
-      if (current.modelId) {
-        select.value = current.modelId;
-      }
-      webui.setDisabledReason(modelRadio, 'models', select.options.length ? ''
-        : 'No trained model can continue on this dataset. Models need ' + parts().datasetResolutionText(dataset) +
-          ' pictures and the same class names in the same order.');
+      fillStartModels(current.modelId);
       renderStartChoice();
     }, function (error) {
       if (view === current) {
-        webui.setDisabledReason(modelRadio, 'models', 'Could not read the trained models. ' + parts().failureText(error));
+        var text = 'Could not read the trained models. ' + parts().failureText(error);
+        modelCards().forEach(function (card) {
+          webui.setDisabledReason(card.radio, 'models', text);
+        });
       }
     });
   }
 
-  function onStartChange() {
+  function onStartChange(event) {
+    var card = chosenCard();
     view.resizeModel = null;
-    view.modelId = byId('classifiers-train-start-model').checked ? byId('classifiers-train-start-select').value : '';
-    window.history.replaceState(window.history.state, '', parts().startHash(dataset.id, view.modelId));
+    if (event.target.name === 'classifiers-train-start') {
+      fillStartModels('');
+    }
+    view.modelId = card ? byId('classifiers-train-start-select').value : '';
+    view.isReuse = Boolean(card && card.isReuse);
+    window.history.replaceState(window.history.state, '', parts().startHash(dataset.id, view.modelId, view.isReuse));
     renderStartChoice();
   }
 
   function nextFromStart() {
     if (view && view.mode === 'start' && !byId('classifiers-start-next').disabled) {
-      designer.goTo(view.modelId ? parts().trainHash(dataset.id, view.modelId) : parts().networkHash(dataset.id));
+      designer.goTo(view.modelId ? parts().trainHash(dataset.id, view.modelId, view.isReuse)
+        : parts().networkHash(dataset.id));
     }
   }
 
@@ -300,15 +397,25 @@
 
   function renderStart() {
     var point = view.point;
-    var summary = point ? 'Continue ' + parts().quoted(point.name) + ' from epoch ' + point.start_epoch +
-      (point.network ? ' using ' + designer.networkWords(point.network) : '') + ' at ' + designer.inputText(point) +
-      '. Training saves a new model and leaves the original unchanged.'
-      : 'Start from scratch with ' + designer.networkWords(view.network) + ' at ' + designer.inputText(view.network) + '.';
+    var reused = view.reused;
+    var summary;
+    if (reused) {
+      summary = 'Reuse the layers of ' + parts().quoted(reused.name) + ' (' + designer.networkWords(reused.network) +
+        ' at ' + designer.inputText(reused) + '). Training saves a new model and leaves the original unchanged.';
+    } else if (point) {
+      summary = 'Continue ' + parts().quoted(point.name) + ' from epoch ' + point.start_epoch +
+        (point.network ? ' using ' + designer.networkWords(point.network) : '') + ' at ' + designer.inputText(point) +
+        '. Training saves a new model and leaves the original unchanged.';
+    } else {
+      summary = 'Start from scratch with ' + designer.networkWords(view.network) + ' at ' +
+        designer.inputText(view.network) + '.';
+    }
     webui.setTextIfChanged(byId('classifiers-train-network'), summary);
-    byId('classifiers-train-start-link').href = parts().startHash(dataset.id, view.modelId);
-    byId('classifiers-train-network-link').hidden = Boolean(point);
-    byId('classifiers-train-start-optimizer').hidden = !point;
-    webui.setTextIfChanged(byId('classifiers-train-start-optimizer'), point ? OPTIMIZER_AFRESH_TEXT : '');
+    byId('classifiers-train-start-link').href = parts().startHash(dataset.id, view.modelId, Boolean(reused));
+    var note = reused ? REUSE_TEXT : point ? OPTIMIZER_AFRESH_TEXT : '';
+    byId('classifiers-train-network-link').hidden = Boolean(point || reused);
+    byId('classifiers-train-start-note').hidden = !note;
+    webui.setTextIfChanged(byId('classifiers-train-start-note'), note);
     renderStartDatasets(view.datasets || []);
     webui.setTextIfChanged(byId('classifiers-train-epochs-label'), point ? 'More epochs' : 'Epochs');
     webui.setTextIfChanged(byId('classifiers-train-epochs-so-far'), point ? point.start_epoch.toLocaleString('en-US') +
@@ -331,14 +438,14 @@
   }
 
   // Step 2 is not needed while a trained model is the starting point: its network is the model's.
-  function markStepTwo(isContinuing) {
+  function markStepTwo(isSkipped) {
     var item = byId('classifiers-step-network');
-    if (isContinuing) {
+    if (isSkipped) {
       item.setAttribute('data-skipped', '');
     } else {
       item.removeAttribute('data-skipped');
     }
-    webui.setTextIfChanged(byId('classifiers-step-network-note'), isContinuing ? '(use the model’s network)' : '');
+    webui.setTextIfChanged(byId('classifiers-step-network-note'), isSkipped ? '(use the model’s network)' : '');
   }
 
   // The reason Start waits, '' when the form can go.
@@ -383,10 +490,12 @@
 
   function requestBody() {
     var body = view.point ? { dataset: dataset.id, start_from: view.point.id } :
+      view.reused ? { dataset: dataset.id, reuse_from: view.reused.id } :
       designer.networkRequest(dataset.id, view.network);
     body.name = webui.checkpointParts.trimAddedName(byId('classifiers-train-name').value);
     body.optimizer = byId('classifiers-train-optimizer').value;
     body.flip = byId('classifiers-train-flip').checked;
+    body.grey = byId('classifiers-train-grey').checked;
     FIELDS.forEach(function (fieldInfo) {
       var box = byId(fieldInfo.inputId);
       var number = webui.readNumberBox(box, fieldInfo.isInteger);
@@ -436,10 +545,10 @@
         return;
       }
       if (['dataset_unavailable', 'dataset_resolution_mixed', 'input_size_mismatch'].indexOf(error.code) >= 0) {
-        showUnavailable(parts().failureText(error), dataset, current.point || current.network);
+        showUnavailable(parts().failureText(error), dataset, current.point || current.reused || current.network);
         return;
       }
-      if ((error.code || '').indexOf('start_from') === 0 || error.code === 'categories_differ' ||
+      if (/^(start|reuse)_from/.test(error.code || '') || error.code === 'categories_differ' ||
           error.code === 'dataset_not_found' || error.code === 'dataset_not_ready') {
         showUnavailable(parts().failureText(error));
         return;
@@ -468,38 +577,81 @@
 
   // ---------------------------------------------------------------- the job
 
-  function settingsSummary(job) {
+  // The starting model, network and settings of a run; hasInput adds the input size after the network.
+  function settingsItems(job, hasInput) {
     var result = job.result || {};
     var settings = result.settings;
     var start = result.start_from;
-    var items = ['Model ' + parts().quoted(result.name || job.title)];
+    var items = [];
     if (start) {
       items.push('continued from ' + parts().quoted(start.name) + ' after its epoch ' + start.epochs);
+    }
+    if (result.reused_from) {
+      items.push('reuses the layers of ' + parts().quoted(result.reused_from.name));
     }
     if (result.network) {
       items.push(designer.networkWords(result.network));
     }
-    if (result.input_width && result.input_height) {
+    if (hasInput && result.input_width && result.input_height) {
       items.push('input ' + designer.inputText(result));
     }
     if (settings) {
       var optimizer = optimizerOf(settings.optimizer);
       items.push((optimizer ? optimizer.name : settings.optimizer) + ', learning rate ' +
-        webui.formatSettingValue(settings.learning_rate));
+        exactNumberText(settings.learning_rate));
       items.push(parts().count(settings.epochs, start ? 'more epoch' : 'epoch') + ', batch ' + settings.batch_size);
       items.push('flip ' + (settings.flip ? 'on' : 'off'));
+      if (settingValue('grey', settings)) {
+        items.push('grey copies on');
+      }
+      if (settingValue('colour_shift', settings)) {
+        items.push('random colour change ' + exactNumberText(settings.colour_shift));
+      }
     } else if (result.epoch_count) {
-      items.push(parts().count(result.epoch_count, 'epoch'));
+      // epoch_count includes the starting model's epochs.
+      items.push(parts().count(result.epoch_count, 'epoch') + (start ? ' in total' : ''));
     }
-    return items.join(' · ');
+    return items;
+  }
+
+  function settingsSummary(job) {
+    var name = job.result && job.result.name || job.title;
+    return ['Model ' + parts().quoted(name)].concat(settingsItems(job, true)).join(' · ');
+  }
+
+  // The recorded value, or the one a record from before the setting trained with.
+  function settingValue(key, settings) {
+    return key in settings ? settings[key] : SETTINGS.filter(function (setting) {
+      return setting.key === key;
+    })[0].missing;
+  }
+
+  // A setting of a training's result as words; result.settings can come from an old or damaged record.
+  function settingText(setting, result) {
+    var value = result.settings ? settingValue(setting.key, result.settings) : undefined;
+    if (typeof value !== (setting.type || 'number') && !(setting.isNullable && value === null)) {
+      return NOT_RECORDED;
+    }
+    return setting.textOf ? setting.textOf(value, result) : exactNumberText(value);
+  }
+
+  function networkText(result) {
+    return result.network ? designer.networkWords(result.network) : NOT_RECORDED;
+  }
+
+  function startText(result) {
+    var start = result.start_from;
+    return start ? parts().quoted(start.name) + ' after its epoch ' + start.epochs
+      : result.reused_from ? 'the layers of ' + parts().quoted(result.reused_from.name) : 'from scratch';
+  }
+
+  function heldOutText(result) {
+    return 'held-out accuracy ' + percentText(result.best_held_out_accuracy) + ' on ' +
+      result.held_out_counted + ' of ' + result.held_out_pictures + ' pictures';
   }
 
   function bestText(result) {
-    if (!result.best_epoch) {
-      return '';
-    }
-    return 'held-out accuracy ' + percentText(result.best_held_out_accuracy) + ' on ' +
-      result.held_out_counted + ' of ' + result.held_out_pictures + ' pictures (epoch ' + result.best_epoch + ')';
+    return result.best_epoch ? heldOutText(result) + ' (epoch ' + result.best_epoch + ')' : '';
   }
 
   // continuedAt: the starting model's epoch count (0: from nothing); its next epoch is marked.
@@ -507,18 +659,9 @@
     var marks = [epoch.epoch === bestEpoch ? 'best' : '', continuedAt && epoch.epoch === continuedAt + 1
       ? 'continued here' : ''].filter(Boolean);
     return [epoch.epoch + (marks.length ? ' (' + marks.join(', ') + ')' : ''), percentText(epoch.training_accuracy),
-      percentText(epoch.held_out_accuracy), webui.formatSettingValue(epoch.learning_rate), secondsText(epoch.seconds)];
-  }
-
-  function svgElement(name, attributes, text) {
-    var element = document.createElementNS(SVG_NS, name);
-    Object.keys(attributes).forEach(function (attributeName) {
-      element.setAttribute(attributeName, String(attributes[attributeName]));
-    });
-    if (text !== undefined) {
-      element.textContent = text;
-    }
-    return element;
+      percentText(epoch.held_out_accuracy), epoch.learning_rate === undefined ? NOT_RECORDED
+        : webui.formatSettingValue(epoch.learning_rate), epoch.seconds === undefined ? NOT_RECORDED
+        : secondsText(epoch.seconds)];
   }
 
   // Epochs labelled on the x axis: 1 and the multiples of a round step, at most CHART_TICKS_MAX.
@@ -535,9 +678,13 @@
     return ticks;
   }
 
-  // The two accuracies over the epochs as inline SVG, width pixels wide; the table holds the same numbers.
-  function renderChart(epochs, epochCount, width, continuedAt) {
-    var box = byId('classifiers-train-chart');
+  function chartWidth(box) {
+    return Math.max(280, Math.round(box.clientWidth || 600));
+  }
+
+  // Accuracy lines ({series, words, key, epochs}) over the epochs as inline SVG, as wide as box.
+  function renderChart(box, lines, epochCount, label, continuedAt) {
+    var width = chartWidth(box);
     var plotWidth = width - CHART_MARGIN.left - CHART_MARGIN.right;
     var plotHeight = CHART_HEIGHT - CHART_MARGIN.top - CHART_MARGIN.bottom;
     function xOf(epoch) {
@@ -548,7 +695,7 @@
     }
     var svg = svgElement('svg', {
       viewBox: '0 0 ' + width + ' ' + CHART_HEIGHT, width: width, height: CHART_HEIGHT, role: 'img',
-      'aria-label': 'Chart of the training and held-out accuracy per epoch; the table below gives the same numbers.'
+      'aria-label': label
     });
     [0, 0.25, 0.5, 0.75, 1].forEach(function (rate) {
       svg.appendChild(svgElement('line', { class: 'training-chart-grid', x1: CHART_MARGIN.left, x2: width -
@@ -569,14 +716,13 @@
       svg.appendChild(svgElement('text', { class: 'training-chart-axis', x: continuedX + 4, y: CHART_MARGIN.top + 12 },
         'continued'));
     }
-    [{ key: 'training_accuracy', series: 'training', words: 'training accuracy' },
-      { key: 'held_out_accuracy', series: 'held-out', words: 'held-out accuracy' }].forEach(function (line) {
+    lines.forEach(function (line) {
       svg.appendChild(svgElement('polyline', { class: 'training-chart-line', 'data-series': line.series,
-        points: epochs.map(function (epoch) {
+        points: line.epochs.map(function (epoch) {
           return xOf(epoch.epoch).toFixed(1) + ',' + yOf(epoch[line.key]).toFixed(1);
         }).join(' ') }));
-      if (epochs.length <= CHART_MARKERS_MAX) {
-        epochs.forEach(function (epoch) {
+      if (line.epochs.length <= CHART_MARKERS_MAX) {
+        line.epochs.forEach(function (epoch) {
           var dot = svgElement('circle', { class: 'training-chart-dot', 'data-series': line.series,
             cx: xOf(epoch.epoch).toFixed(1), cy: yOf(epoch[line.key]).toFixed(1), r: 4 });
           dot.appendChild(svgElement('title', {}, 'Epoch ' + epoch.epoch + ': ' + line.words + ' ' +
@@ -589,39 +735,60 @@
     box.appendChild(svg);
   }
 
-  // The table gets the new epochs' rows (all again when the best mark moved); the chart is drawn
-  // again only when the epoch count or its box's width changed.
+  // The "Accuracy per epoch" section whose element ids start with prefix. reset() makes the next
+  // render(sourceId, result, bestEpoch) draw all again; sourceId names the training or model shown.
+  function createEpochPanel(prefix) {
+    var drawn = null;       // what the table and chart show: {sourceId, rowCount, bestEpoch, width}
+
+    // The table gets the new epochs' rows (all again when the best mark moved); the chart is drawn
+    // again only when the epoch count or its box's width changed.
+    function render(sourceId, result, bestEpoch) {
+      var epochs = result.epochs || [];
+      var body = byId(prefix + '-epoch-list');
+      var chart = byId(prefix + '-chart');
+      byId(prefix + '-epoch-section').hidden = !epochs.length;
+      if (!epochs.length) {
+        body.textContent = '';
+        chart.textContent = '';
+        drawn = null;
+        return;
+      }
+      var continuedAt = result.start_from ? result.start_from.epochs : 0;
+      var note = continuedAt ? (continuedAt === 1 ? 'Epoch 1 is ' : 'Epochs 1 to ' + continuedAt + ' are ') +
+        parts().quoted(result.start_from.name) + '\'s, carried over; this training continued it from epoch ' +
+        (continuedAt + 1) + '.' : '';
+      webui.setTextIfChanged(byId(prefix + '-continued-note'), note);
+      byId(prefix + '-continued-note').hidden = !note;
+      var width = chartWidth(chart);
+      var isSameSource = drawn && drawn.sourceId === sourceId;
+      var firstNewRow = isSameSource && drawn.bestEpoch === bestEpoch ? drawn.rowCount : 0;
+      if (!firstNewRow) {
+        body.textContent = '';
+      }
+      epochs.slice(firstNewRow).forEach(function (epoch) {
+        parts().appendTableRow(body, epochCells(epoch, bestEpoch, continuedAt));
+      });
+      if (!(isSameSource && drawn.rowCount === epochs.length && drawn.width === width)) {
+        renderChart(chart, [
+          { key: 'training_accuracy', series: 'training', words: 'training accuracy', epochs: epochs },
+          { key: 'held_out_accuracy', series: 'held-out', words: 'held-out accuracy', epochs: epochs }
+        ], Math.max(result.epoch_count || 1, epochs.length),
+        'Chart of the training and held-out accuracy per epoch; the table below gives the same numbers.', continuedAt);
+      }
+      drawn = { sourceId: sourceId, rowCount: epochs.length, bestEpoch: bestEpoch, width: width };
+    }
+
+    return {
+      render: render,
+      reset: function () {
+        drawn = null;
+      }
+    };
+  }
+
   function renderEpochs(job) {
     var result = job.result || {};
-    var epochs = result.epochs || [];
-    var body = byId('classifiers-train-epoch-list');
-    byId('classifiers-train-epoch-section').hidden = !epochs.length;
-    if (!epochs.length) {
-      body.textContent = '';
-      byId('classifiers-train-chart').textContent = '';
-      drawn = null;
-      return;
-    }
-    var bestEpoch = webui.isActiveJob(job) ? 0 : result.best_epoch;
-    var continuedAt = result.start_from ? result.start_from.epochs : 0;
-    var note = continuedAt ? (continuedAt === 1 ? 'Epoch 1 is ' : 'Epochs 1 to ' + continuedAt + ' are ') +
-      parts().quoted(result.start_from.name) + '\'s, carried over; this training continued it from epoch ' +
-      (continuedAt + 1) + '.' : '';
-    webui.setTextIfChanged(byId('classifiers-train-continued-note'), note);
-    byId('classifiers-train-continued-note').hidden = !note;
-    var width = Math.max(280, Math.round(byId('classifiers-train-chart').clientWidth || 600));
-    var isSameJob = drawn && drawn.jobId === job.id;
-    var firstNewRow = isSameJob && drawn.bestEpoch === bestEpoch ? drawn.rowCount : 0;
-    if (!firstNewRow) {
-      body.textContent = '';
-    }
-    epochs.slice(firstNewRow).forEach(function (epoch) {
-      parts().appendTableRow(body, epochCells(epoch, bestEpoch, continuedAt));
-    });
-    if (!(isSameJob && drawn.rowCount === epochs.length && drawn.width === width)) {
-      renderChart(epochs, Math.max(result.epoch_count || 1, epochs.length), width, continuedAt);
-    }
-    drawn = { jobId: job.id, rowCount: epochs.length, bestEpoch: bestEpoch, width: width };
+    epochPanel.render(job.id, result, webui.isActiveJob(job) ? 0 : result.best_epoch);
   }
 
   // Start, each ended epoch when the last such sentence is EPOCH_ANNOUNCE_MS old, and the last epoch.
@@ -725,6 +892,7 @@
     modelLink.href = webui.checkpointParts.paneHash('classify', classifier.id);
   }
 
+  var RUN_STATE_WORDS = { running: 'Running', done: 'Done', failed: 'Failed', cancelled: 'Stopped' };
   var END_HEADINGS = { done: 'Training ended', cancelled: 'Training stopped', failed: 'Training failed' };
 
   function renderEnded(job) {
@@ -867,10 +1035,10 @@
     });
   }
 
-  // The box texts, optimizer, flip and name as the form holds them.
+  // The box texts, optimizer, flip, grey copies and name as the form holds them.
   function formSnapshot() {
     var snapshot = { optimizer: byId('classifiers-train-optimizer').value, flip: byId('classifiers-train-flip').checked,
-      name: byId('classifiers-train-name').value };
+      grey: byId('classifiers-train-grey').checked, name: byId('classifiers-train-name').value };
     FIELDS.forEach(function (fieldInfo) {
       snapshot[fieldInfo.key] = byId(fieldInfo.inputId).value;
     });
@@ -885,7 +1053,8 @@
       return sent;
     }
     var optimizer = optimizerOf(settings.optimizer);
-    var snapshot = { optimizer: settings.optimizer, flip: settings.flip, name: job.result.name || '' };
+    var snapshot = { optimizer: settings.optimizer, flip: settings.flip,
+      grey: settingValue('grey', settings), name: job.result.name || '' };
     FIELDS.forEach(function (fieldInfo) {
       var value = settings[fieldInfo.key];
       var defaultValue = fieldInfo.key === 'learning_rate' && optimizer ? optimizer.learning_rate
@@ -944,6 +1113,7 @@
       infoRequest = webui.api.get('/api/classifier-training').then(function (reply) {
         info = reply;
         fillOptimizers();
+        renderTrainings();
         return reply;
       }, function (error) {
         infoRequest = null;
@@ -985,7 +1155,7 @@
 
   function prepareForm() {
     if (formDatasetId !== dataset.id) {
-      writeForm({ optimizer: info.defaults.optimizer, flip: info.defaults.flip }, dataset.name);
+      writeForm(defaultSettings(), dataset.name);
       formDatasetId = dataset.id;
     }
     if (view.mode === 'fresh') {
@@ -1021,17 +1191,31 @@
   function open(current) {
     ensureStarted();
     view = current;
-    markStepTwo(current.mode === 'continue');
+    markStepTwo(current.mode === 'continue' || current.mode === 'reuse');
     webui.setDisabledReason(byId('classifiers-start-next'), 'model', true);
     designer.setTransformLink(byId('classifiers-train-unavailable-transform'));
     validate();
-    if (!current.modelId) {
+    if (!current.modelId || current.mode === 'start' && current.isReuse) {
       openDataset(current);
       return;
     }
     release();
     setState('loading');
     webui.setTextIfChanged(byId('classifiers-train-status'), 'Checking the trained model and its datasets…');
+    if (current.mode === 'reuse') {
+      loadReused(current.modelId).then(function (answer) {
+        if (view !== current) {
+          return;
+        }
+        if (answer.error) {
+          showUnavailable(answer.error);
+          return;
+        }
+        current.reused = answer.point;
+        openDataset(current);
+      });
+      return;
+    }
     loadContinuation(current.modelId, current.datasetId).then(function (answer) {
       if (view !== current) {
         return;
@@ -1040,7 +1224,6 @@
         current.resizeModel = answer.point;
       }
       if (current.mode === 'start') {
-        current.startingPoints = answer.startingPoints;
         openDataset(current);
         return;
       }
@@ -1070,7 +1253,7 @@
     if (dataset && dataset.id !== datasetId) {
       dataset = null;
     }
-    drawn = null;
+    epochPanel.reset();
     if (isKept && tracked.job) {
       (webui.isActiveJob(tracked.job) ? renderRunning : renderEnded)(tracked.job);
     } else if (!shownJob) {
@@ -1105,13 +1288,15 @@
       } else if (dataset.id !== datasetId) {
         showUnavailable('The program could not verify the selected dataset.');
       } else if (!parts().canTrainDataset(dataset)) {
-        if (current.modelId && !current.resizeModel) {
+        if (current.modelId && !current.isReuse && !current.reused && !current.resizeModel) {
           showUnavailable(dataset.resolution && dataset.resolution.kind === 'mixed'
             ? 'This model needs one picture size and the same class names in the same order.'
             : parts().datasetTrainingReason(dataset));
         } else {
-          showUnavailable(parts().datasetTrainingReason(dataset), dataset, current.resizeModel);
+          showUnavailable(parts().datasetTrainingReason(dataset), dataset, current.resizeModel || current.reused);
         }
+      } else if (current.reused && designer.mismatchReason(dataset, current.reused)) {
+        showUnavailable(designer.mismatchReason(dataset, current.reused), dataset, current.reused);
       } else if (current.point && designer.mismatchReason(dataset, current.point)) {
         showUnavailable(designer.mismatchReason(dataset, current.point) +
           ' A continued model also needs the same class names in the same order.', current.resizeModel && dataset,
@@ -1159,21 +1344,37 @@
     }));
   }
 
-  function trainingProgressText(job) {
+  function startEpochsOf(job) {
+    return job.result && job.result.start_from ? job.result.start_from.epochs : 0;
+  }
+
+  // A continued training's result lists its starting model's epochs first (once it started): left out.
+  function ownEpochs(job) {
+    return (job.result && job.result.epochs || []).filter(function (item) {
+      return item.epoch > startEpochsOf(job);
+    });
+  }
+
+  function epochsDoneText(job) {
     var result = job.result || {};
-    // A continued training's result lists its starting model's epochs first (once it started): not counted.
-    var startEpochs = result.start_from ? result.start_from.epochs : 0;
-    var epochsDone = (result.epochs || []).filter(function (item) {
-      return item.epoch > startEpochs;
-    }).length;
+    var startEpochs = startEpochsOf(job);
+    var epochsDone = ownEpochs(job).length;
     var epochWord = startEpochs ? 'more epoch' : 'epoch';
-    if (webui.isActiveJob(job)) {
-      return job.cancel_requested ? 'Stopping…' : webui.jobProgressText(job);
-    }
-    if (job.state === 'done') {
+    if (job.state === 'done' && !result.ended_early) {
       return parts().count(epochsDone, epochWord);
     }
     return result.epoch_count ? epochsDone + ' of ' + parts().count(result.epoch_count - startEpochs, epochWord) : '';
+  }
+
+  function trainingProgressText(job) {
+    if (webui.isActiveJob(job)) {
+      return job.cancel_requested ? 'Stopping…' : webui.jobProgressText(job);
+    }
+    return epochsDoneText(job);
+  }
+
+  function bestEpochText(result) {
+    return result.best_epoch ? percentText(result.best_held_out_accuracy) + ' (epoch ' + result.best_epoch + ')' : '';
   }
 
   function showTrainingsError(text) {
@@ -1203,6 +1404,16 @@
           row.querySelector('[data-action="open"]').focus();
         }
       });
+    });
+    var compareBox = row.querySelector('[data-action="compare"]');
+    compareBox.addEventListener('change', function () {
+      var wasShown = !byId('classifiers-compare').hidden;
+      var position = comparedIds.indexOf(compareBox.checked ? null : job.id);
+      comparedIds[position < 0 ? comparedIds.length : position] = compareBox.checked ? job.id : null;
+      renderTrainings();
+      if (!wasShown && !byId('classifiers-compare').hidden) {
+        webui.announce('Compare runs opened under the list.');
+      }
     });
     return row;
   }
@@ -1238,17 +1449,22 @@
     row.setAttribute('data-state', job.state);
     webui.fillFields(row, {
       name: name,
+      settings: settingsItems(job, false).join(' · '),
       error: job.state === 'failed' ? job.error : '',
       dataset: result.dataset ? result.dataset.name + (result.input_width && result.input_height ?
         ' · ' + designer.inputText(result) : '') : '',
       progress: trainingProgressText(job),
-      best: result.best_epoch ? percentText(result.best_held_out_accuracy) + ' (epoch ' + result.best_epoch + ')'
-        : webui.isActiveJob(job) ? 'none yet' : '',
+      best: bestEpochText(result) || (webui.isActiveJob(job) ? 'none yet' : ''),
+      'compare-name': ' ' + name,
       'open-name': ' ' + name,
       'cancel-label': job.state === 'queued' ? 'Remove from the queue' : 'Stop',
       'cancel-name': ' ' + name
     });
     updateTrainingLinks(row, job);
+    var compareBox = row.querySelector('[data-action="compare"]');
+    compareBox.parentNode.hidden = !ownEpochs(job).length;
+    compareBox.checked = comparedIds.indexOf(job.id) >= 0;
+    compareBox.disabled = !compareBox.checked && comparedIds.filter(Boolean).length >= COMPARE_MAX;
     if (job.state === 'running') {
       webui.setProgress(row.querySelector('.progress'), job.fraction > 0 ? job.fraction : null);
     }
@@ -1258,12 +1474,169 @@
     }
   }
 
+  // The runs' names; runs of one name get their end time too.
+  function runNames(runs) {
+    var names = runs.map(function (run) {
+      return run.result.name || run.job.title;
+    });
+    return names.map(function (name, runPos) {
+      var endedMs = runs[runPos].job.finished_ms;
+      return names.indexOf(name) === names.lastIndexOf(name) ? name : name + ' (' + (endedMs
+        ? 'ended ' + new Date(endedMs).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'medium' })
+        : 'running') + ')';
+    });
+  }
+
+  // The table's rows: {label, texts, mark}; mark is "Differs" for a setting the runs do not share.
+  function comparisonRows(runs) {
+    function row(label, textOf, valueOf) {
+      var values = new Set(runs.map(function (run) {
+        return valueOf && JSON.stringify(valueOf(run));
+      }));
+      return { label: label, texts: runs.map(textOf), mark: values.size > 1 ? 'Differs' : '' };
+    }
+    function inputOf(run) {
+      return designer.inputText(run.result);
+    }
+    var network = row('Network', function (run) {
+      return networkText(run.result);
+    }, function (run) {
+      return run.result.network;
+    });
+    if (network.mark && new Set(network.texts).size === 1) {
+      network.mark = 'Differs (layers)';
+    }
+    return [
+      row('Dataset', function (run) {
+        return run.result.dataset.name;
+      }, function (run) {
+        return run.result.dataset.id;
+      }),
+      row('Input size', inputOf, inputOf),
+      network,
+      row('Starting point', function (run) {
+        return startText(run.result);
+      }, function (run) {
+        return run.result.start_from || run.result.reused_from || null;
+      })
+    ].concat(SETTINGS.map(function (setting) {
+      return row(setting.label, function (run) {
+        return settingText(setting, run.result);
+      }, function (run) {
+        return settingValue(setting.key, run.result.settings);
+      });
+    }), [
+      row('Status', function (run) {
+        return RUN_STATE_WORDS[run.job.state] + ' · ' + epochsDoneText(run.job);
+      }),
+      row('Best held-out accuracy', function (run) {
+        return bestEpochText(run.result);
+      }),
+      row('Held-out pictures', function (run) {
+        return run.result.held_out_counted + ' of ' + run.result.held_out_pictures;
+      }),
+      row('Time of the ended epochs', function (run) {
+        return secondsText(run.epochs.reduce(function (sum, epoch) {
+          return sum + epoch.seconds;
+        }, 0));
+      })
+    ]);
+  }
+
+  // The run's line as in the chart, then its name.
+  function appendRunName(parent, run) {
+    var key = svgElement('svg', { width: 32, height: 8, 'aria-hidden': 'true' });
+    key.appendChild(svgElement('line', { class: 'training-chart-line', 'data-series': run.series,
+      x1: 1, x2: 31, y1: 4, y2: 4 }));
+    parent.append(key, ' ' + run.name);
+  }
+
+  // Draws again only when a run, an epoch, a name or the width changed.
+  function renderComparison() {
+    var runs = [];
+    comparedIds.forEach(function (id, position) {
+      var job = id && webui.jobs.find(id);
+      if (job) {
+        runs.push({ job: job, result: job.result, epochs: ownEpochs(job), series: 'run-' + (position + 1) });
+      }
+    });
+    webui.setTextIfChanged(byId('classifiers-compare-hint'), runs.length === 1 ? 'Choose one more run to compare.'
+      : runs.length === COMPARE_MAX ? 'Compare at most ' + COMPARE_MAX + ' runs.' : '');
+    byId('classifiers-compare').hidden = runs.length < 2;
+    var chart = byId('classifiers-compare-chart');
+    if (!chart.clientWidth) {
+      return;
+    }
+    runNames(runs).forEach(function (name, runPos) {
+      runs[runPos].name = name;
+    });
+    var rows = comparisonRows(runs);
+    var key = JSON.stringify([chartWidth(chart), rows, runs.map(function (run) {
+      return [run.job.id, run.series, run.name, run.epochs];
+    })]);
+    if (key === comparedKey) {
+      return;
+    }
+    comparedKey = key;
+    renderChart(chart, runs.map(function (run) {
+      return { key: 'held_out_accuracy', series: run.series, words: run.name + ', held-out accuracy', epochs: run.epochs };
+    }), Math.max.apply(null, runs.map(function (run) {
+      return run.epochs[run.epochs.length - 1].epoch;
+    })), 'Chart of the held-out accuracy per epoch of ' + runs.map(function (run) {
+      return parts().quoted(run.name);
+    }).join(', ') + '; the table below gives the best accuracy of each run.');
+    var legend = byId('classifiers-compare-legend');
+    var head = byId('classifiers-compare-head');
+    var body = byId('classifiers-compare-rows');
+    legend.textContent = body.textContent = '';
+    head.replaceChildren(head.firstElementChild);
+    runs.forEach(function (run) {
+      appendRunName(legend.appendChild(document.createElement('li')), run);
+      var cell = head.appendChild(document.createElement('th'));
+      cell.scope = 'col';
+      cell.className = 'text-end';
+      appendRunName(cell, run);
+    });
+    rows.forEach(function (row) {
+      parts().appendTableRow(body, [row.label].concat(row.texts));
+      if (row.mark) {
+        var mark = document.createElement('span');
+        mark.textContent = row.mark;
+        body.lastElementChild.setAttribute('data-differs', '');
+        body.lastElementChild.firstElementChild.append(' ', mark);
+      }
+    });
+    var notes = runs.filter(function (run) {
+      return run.result.start_from;
+    }).map(function (run) {
+      return parts().quoted(run.name) + ' continues ' + parts().quoted(run.result.start_from.name) +
+        '; its curve starts at epoch ' + run.epochs[0].epoch + '.';
+    });
+    if (rows[0].mark) {
+      notes.unshift('These runs used different datasets, so their held-out accuracies were measured on different' +
+        ' pictures.');
+    }
+    byId('classifiers-compare-notes').textContent = notes.join(' ');
+  }
+
+  // The rows name optimizers by id until the server's names arrive, and keep the id when it refuses.
+  function readOptimizerNames() {
+    if (!info && !hasListAskedInfo && byId('classifiers-training-list').getClientRects().length) {
+      hasListAskedInfo = true;
+      loadInfo().catch(function () {});
+    }
+  }
+
   function renderTrainings() {
     var store = webui.jobs;
     var jobs = trainingJobs(store);
     var counts = { running: 0, queued: 0, ended: 0 };
     jobs.forEach(function (job) {
       counts[webui.isActiveJob(job) ? job.state : 'ended'] += 1;
+    });
+    // After a server restart the store is empty first, so this also clears the choice.
+    comparedIds = comparedIds.map(function (id) {
+      return id && store.find(id) ? id : null;
     });
     var keptRows = {};
     parts().placeDashboardRows('classifiers-all-trainings', jobs, 'runs', renderTrainings, function (job) {
@@ -1280,6 +1653,8 @@
     webui.setTextIfChanged(byId('classifiers-trainings-count'), [counts.running ? counts.running + ' running' : '',
       counts.queued ? counts.queued + ' queued' : '', counts.ended ? counts.ended + ' ended' : ''].filter(Boolean)
       .join(' · '));
+    renderComparison();
+    readOptimizerNames();
   }
 
   // ---------------------------------------------------------------- wiring
@@ -1298,12 +1673,13 @@
   // The restarted program lost its jobs: a watched training ended with it.
   function onServerRestart() {
     infoRequest = null;
+    hasListAskedInfo = false;
     var job = tracked ? tracked.job : null;
     if (view && view.jobId && job) {
       view.lastJob = job;
       view.lastForm = sentForms[job.id];
     }
-    // The restarted server assigns job ids from 1 again.
+    // The restarted server knows none of these jobs.
     sentForms = {};
     startedJob = null;
     release();
@@ -1359,10 +1735,18 @@
         if (view && job && !byId('classifiers-train-epoch-section').hidden) {
           renderEpochs(job);
         }
+        renderComparison();
       });
+    });
+    byId('classifiers-compare-clear').addEventListener('click', function () {
+      comparedIds = [];
+      renderTrainings();
+      byId('classifiers-trainings-heading').focus();
     });
     webui.jobs.subscribe(renderTrainings);
     parts().onList(refreshTrainingLinks);
+    parts().onList(readOptimizerNames);
+    parts().onList(renderComparison);
     webui.checkpoints.subscribe(refreshTrainingLinks);
   }
 
@@ -1370,7 +1754,16 @@
     open: open,
     close: close,
     trainMore: trainMore,
-    loadContinuation: loadContinuation
+    loadContinuation: loadContinuation,
+    // The parts Training details (classifiers-details.js) shares.
+    createEpochPanel: createEpochPanel,
+    loadInfo: loadInfo,
+    SETTINGS: SETTINGS,
+    settingText: settingText,
+    networkText: networkText,
+    startText: startText,
+    heldOutText: heldOutText,
+    bestText: bestText
   };
 
   if (document.readyState === 'loading') {

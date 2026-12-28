@@ -393,6 +393,7 @@ var
   NewTokens, Reps, WarmupTokens, ArgPos, ConfigPos, Rep, Turn1Len,
     Turn2Len: integer;
   Arg, Value, ErrorMsg, Reply: string;
+  LoadOK: boolean;
 
   function NextInt(): integer;
   begin
@@ -501,7 +502,17 @@ begin
       Args.Free;
       Engine := TChatEngine.Create();
       Engine.OnNotice := @Sink.NoticeOut;
-      if not Engine.LoadModel(Opt, ErrorMsg) then
+      // A load error is one stderr line and exit code 1, never an unhandled exception.
+      try
+        LoadOK := Engine.LoadModel(Opt, ErrorMsg);
+      except
+        on E: Exception do
+        begin
+          WriteLn(StdErr, 'Error: ', E.Message);
+          Halt(1);
+        end;
+      end;
+      if not LoadOK then
       begin
         WriteLn(StdErr, 'Error: ', ErrorMsg);
         Halt(1);

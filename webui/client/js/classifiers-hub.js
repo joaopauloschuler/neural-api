@@ -19,6 +19,7 @@ window.webui.createClassifierHub = function (form, dialog) {
   var isLookingUp = false;
   var dialogSerial = 0;
   var isStarting = false;    // the download request is on its way
+  var keptId = '';           // the dataset "Open the dataset" shows
   var tracked = null;        // the download shown: {id, job, watcher, isConfirmed, isStopping}
 
   function parts() {
@@ -136,10 +137,36 @@ window.webui.createClassifierHub = function (form, dialog) {
     webui.setAlertText(byId('classifiers-hub-error-text'), text);
   }
 
-  function showNote(text) {
-    var note = byId('classifiers-hub-note');
-    note.hidden = !text;
-    webui.setTextIfChanged(note, text);
+  // result: that of a stopped or failed download whose pictures were kept, if any.
+  function showNote(text, result) {
+    byId('classifiers-hub-note').hidden = !text;
+    webui.setTextIfChanged(byId('classifiers-hub-note-text'), text);
+    parts().fillList('classifiers-hub-kept-details', result ? keptDetails(result) : []);
+    keptId = result ? result.dataset.id : '';
+    byId('classifiers-hub-open').hidden = !keptId;
+  }
+
+  // "Missing classes: ship, truck and 3 more."; '' without items. total also counts the unlisted ones.
+  function listedText(title, items, total, itemText) {
+    var more = total - items.length;
+    return items.length ? title + ': ' + items.map(itemText).join(', ') +
+      (more > 0 ? ' and ' + more.toLocaleString('en-US') + ' more' : '') + '.' : '';
+  }
+
+  // What a dataset kept from an unfinished download lacks, a sentence each.
+  function keptDetails(result) {
+    return [
+      listedText('Missing classes', result.missing_classes, result.missing_class_count, function (category) {
+        return category.name;
+      }),
+      listedText('Classes with fewer pictures than planned', result.incomplete_classes, result.incomplete_class_count,
+        function (category) {
+          return category.name + ' (' + category.kept.toLocaleString('en-US') + ' of ' +
+            category.planned.toLocaleString('en-US') + ')';
+        }),
+      result.held_out_complete ? '' : 'Not all test pictures arrived. Each class without any got some of its training' +
+        ' pictures instead.'
+    ].filter(Boolean);
   }
 
   function fillSelect(select, names, placeholder, chosenName) {
@@ -349,36 +376,38 @@ window.webui.createClassifierHub = function (form, dialog) {
   }
 
   // Back to the form after a download that left no dataset (or one the page cannot show).
-  function backToForm(errorText, noteText) {
+  function backToForm(errorText, noteText, keptResult) {
     parts().setStep('hub');
     showError(errorText);
-    showNote(noteText);
+    showNote(noteText, keptResult);
     render();
   }
 
   function skippedText(skippedCount) {
-    return parts().count(skippedCount, 'picture') + (skippedCount === 1 ? ' was' : ' were') + ' skipped: Hugging' +
-      ' Face gave no picture or class for ' + (skippedCount === 1 ? 'it' : 'them') + ' that this program could read.';
+    return 'This program skipped ' + parts().count(skippedCount, 'picture') + ' that ' +
+      (skippedCount === 1 ? 'was' : 'were') + ' missing, too large or unreadable, or had no class.';
   }
 
   function finishDownload(current, job) {
     current.job = job;
     current.watcher.stop();
     parts().refreshList();
+    var result = job.result || {};
+    var keptResult = result.kept ? result : null;
     if (job.state === 'cancelled') {
-      backToForm('', 'The download stopped. The pictures saved so far were deleted.');
-      webui.announce('The download stopped.');
-      byId('classifiers-hub-download').focus();
+      backToForm('', result.summary || 'The download stopped.', keptResult);
+      webui.announce(result.summary || 'The download stopped.');
+      byId(keptResult ? 'classifiers-hub-open' : 'classifiers-hub-download').focus();
       return;
     }
     if (job.state === 'failed') {
-      if (job.result && job.result.error_code === 'dataset_changed') {
+      if (result.error_code === 'dataset_changed') {
         changedText = job.error;
       }
-      backToForm(job.error || webui.api.INTERNAL_ERROR_TEXT, '');
+      backToForm(result.summary || job.error || webui.api.INTERNAL_ERROR_TEXT, keptResult
+        ? 'The dataset "' + result.dataset.name + '" holds the pictures saved before the error.' : '', keptResult);
       return;
     }
-    var result = job.result || {};
     if (!result.dataset) {
       backToForm(webui.api.INTERNAL_ERROR_TEXT, '');
       return;
@@ -504,6 +533,11 @@ window.webui.createClassifierHub = function (form, dialog) {
     });
     byId('classifiers-hub-download').addEventListener('click', startDownload);
     byId('classifiers-hub-stop').addEventListener('click', stopDownload);
+    // The closing dialog shows the row of the saved dataset.
+    byId('classifiers-hub-open').addEventListener('click', function () {
+      dialog.saved(keptId);
+      dialog.guard.hide();
+    });
     parts().onList(render);
     render();
   }

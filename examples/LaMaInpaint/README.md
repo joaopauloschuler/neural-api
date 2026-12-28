@@ -5,11 +5,11 @@ denoising loop. The generator is big-lama (Suvorov et al. 2021,
 [*Resolution-robust Large Mask Inpainting with Fourier Convolutions*](https://arxiv.org/abs/2109.07161)),
 imported by `BuildLaMa` / `BuildLaMaFromSafeTensors` in `neural/neuralpretrained.pas`.
 
-**Status: coded, real checkpoint untested.** `TestLaMaParity` checks the importer
+**Status: runs the real checkpoint** at up to 240x240 within 3 GB of address
+space; 512x512 needs a machine with more memory. `TestLaMaParity` checks the importer
 to < 1e-4 against a PyTorch re-implementation of the generator on a pico
 random-weight checkpoint with big-lama's key names
-(`tests/fixtures/tiny_lama.safetensors`). The real `big-lama.safetensors` has
-not been run yet.
+(`tests/fixtures/tiny_lama.safetensors`).
 
 ## Getting the checkpoint
 
@@ -64,23 +64,25 @@ the padded image size, so each run builds a new net.
 
 ## Memory
 
-The weights take about 0.5 GB. At 512x512 the forward pass needs much more.
-Every convolution keeps its im2col column matrix after the forward pass, and
-every layer keeps its own output. At 512x512 the estimate is about 8.1 GB on
-top of the weights, about 8.6 GB in total:
+Measured with `big-lama.safetensors` on 4 CPU cores, with
+`ulimit -v 3145728; ulimit -s 1024` and `MALLOC_ARENA_MAX=1`:
 
-| Buffer | Size |
-| --- | --- |
-| Column matrix of the 7x7 64->3 output conv | 3.3 GB |
-| Column matrices of the 3x3 convs in the 36 FFC units | 3.4 GB |
-| Column matrices of the 7x7 input conv and the stride-2 convs | 0.5 GB |
-| Layer outputs | 0.9 GB |
+| Input | Peak memory | Forward pass |
+| --- | --- | --- |
+| 192x192 | 1953 MB | 5 s |
+| 224x224 | 2566 MB | 6-8 s |
+| 232x232 | 2731 MB | 7-8 s |
+| 240x240 | 2907 MB | 8 s |
+| 248x248, 256x256 | over the 3 GB cap | - |
 
-These numbers come from the pico net built at 512x512 (836 MB of non-weight
-buffers after one forward pass) and from scaling each layer to big-lama's
-channel counts. They were not measured on the real checkpoint. Memory grows
-with the pixel count, so a 256x256 image needs about a quarter of the
-activation memory.
+The weights take about 0.5 GB. Most of the rest is the im2col column matrix
+that every convolution keeps after the forward pass; it grows with the pixel
+count. At 512x512 the column matrices alone are estimated at 7.2 GB: 3.3 GB for
+the 7x7 output conv, 3.4 GB for the 3x3 convs of the 36 FFC units and 0.5 GB for
+the input and downsampling convs. An inference-only net
+(`pTrainable = false`) lets layer outputs share memory
+(`ShareHostOutputsByLiveness`), so only the last layer's `Output` is valid
+after `Compute`.
 
 ## Notes
 

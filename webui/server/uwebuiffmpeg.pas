@@ -197,15 +197,18 @@ type
   private
     FStore: TWebUIOutputStore;
     FFfmpeg: TWebUIFfmpeg;
+    FOutputsFeature: TWebUIOutputsFeature;
     // One MP3 encode at a time: a second request for the same file waits and
     // then finds it made.
     FMp3Lock: TCriticalSection;
-    function IsStopping(): boolean;
     procedure HandleMp3(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
-    constructor Create(AStore: TWebUIOutputStore; AFfmpeg: TWebUIFfmpeg);
+    // Nothing is owned; AOutputsFeature is in the same handler.
+    constructor Create(AStore: TWebUIOutputStore; AFfmpeg: TWebUIFfmpeg;
+      AOutputsFeature: TWebUIOutputsFeature);
     destructor Destroy; override;
+    // Adds no route: AOutputsFeature has the POST route and passes MP3 requests on.
     procedure RegisterRoutes(); override;
     procedure AddSystemFields(Reply: TJSONObject); override;
     // Makes <id>.mp3 beside the WAV of Kind/Id unless it is there (IsMade
@@ -231,16 +234,23 @@ function WebUIEncodeMp3(Ffmpeg: TWebUIFfmpeg; const WavFileName, Mp3TempName: st
 // ffprobe's arguments: the streams and the container of the MP4/MOV FileName
 // as JSON on stdout.
 function FfprobeVideoArguments(const FileName: string): TStringArray;
-// Stream StreamIndex of the MP4/MOV FileName, upright, at FrameRate ("N/D"),
-// as at most MaxFrames raw RGB frames of exactly Width x Height on stdout.
+// At most MaxFrames raw RGB frames of a stream, upright, at FrameRate ("N/D"), from
+// SkippedFrames after SeekTime ('': the start; "1000000us": half a frame before one).
 function FfmpegRawFramesOutArguments(const FileName: string;
   StreamIndex: integer; const FrameRate: string; Width, Height,
-  MaxFrames: integer): TStringArray;
-// Raw frames from stdin and the first SoundSeconds ("1000000us") of the sound
-// AudioStreamIndex (-1: none) of SoundFileName; IsSoundCopied: the MP4 only.
+  MaxFrames: integer; const SeekTime: string = '';
+  SkippedFrames: integer = 0): TStringArray;
+// Raw frames from stdin and SoundSeconds ("1000000us") from SoundStart ('': 0) of the
+// sound AudioStreamIndex (-1: none) of SoundFileName; IsSoundCopied: the MP4 only.
 function FfmpegVideoFromRawFramesArguments(Encoding: TWebUIVideoEncoding;
   Width, Height: integer; const FrameRate, SampleAspect, SoundFileName,
   SoundSeconds: string; AudioStreamIndex: integer; IsSoundCopied: boolean;
+  const OutFileName: string; const SoundStart: string = ''): TStringArray;
+// VideoFileName (an MP4/MOV) with the plain text of SrtFileName as a subtitle track:
+// the picture as it is (IsHevc: tagged as Apple's players want it) and the sound
+// AudioStreamIndex (-1: none) as it is or as AAC, on the times they had.
+function FfmpegSubtitleVideoArguments(const VideoFileName, SrtFileName: string;
+  VideoStreamIndex, AudioStreamIndex: integer; IsHevc, IsSoundCopied: boolean;
   const OutFileName: string): TStringArray;
 // The bytes of one raw frame of Encoding per pixel: 3 (RGB) or 4 (RGBA).
 function VideoEncodingDepth(Encoding: TWebUIVideoEncoding): integer;
@@ -352,13 +362,32 @@ end;
 
 function FfmpegRawFramesOutArguments(const FileName: string;
   StreamIndex: integer; const FrameRate: string; Width, Height,
-  MaxFrames: integer): TStringArray;
+  MaxFrames: integer; const SeekTime: string;
+  SkippedFrames: integer): TStringArray;
+var
+  Seek: TStringArray;
+  RateFilter, FirstPts: string;
 begin
+  Seek := nil;
+  RateFilter := 'fps=' + FrameRate;
+  if SeekTime <> '' then
+  begin
+    // Time 0 is now half a frame before a frame: down gives that frame number 0.
+    Seek := TStringArray.Create('-ss', SeekTime);
+    RateFilter := RateFilter + ':round=down';
+  end;
+  if SkippedFrames > 0 then
+  begin
+    // After fps a timestamp is the frame's number.
+    FirstPts := IntToStr(SkippedFrames);
+    RateFilter := RateFilter + ',trim=start_pts=' + FirstPts +
+      ',setpts=PTS-' + FirstPts;
+  end;
   // The scale fixes every frame's size even where the stream changes its own,
   // so the reader never falls out of step with the bytes.
-  Result := JoinArrays([FfmpegInputArguments('mov', FileName),
+  Result := JoinArrays([Seek, FfmpegInputArguments('mov', FileName),
     TStringArray.Create('-map', '0:' + IntToStr(StreamIndex), '-an', '-sn',
-      '-dn', '-vf', 'fps=' + FrameRate + ',scale=' + IntToStr(Width) + ':' +
+      '-dn', '-vf', RateFilter + ',scale=' + IntToStr(Width) + ':' +
       IntToStr(Height) + ':flags=bicubic,setsar=1,format=rgb24', '-frames:v',
       IntToStr(MaxFrames), '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1')]);
 end;
@@ -369,17 +398,28 @@ begin
   else Result := 3;
 end;
 
+// The sound AudioStreamIndex of input InputPos into an MP4; nil for -1.
+function Mp4SoundArguments(InputPos, AudioStreamIndex: integer;
+  IsSoundCopied: boolean): TStringArray;
+begin
+  if AudioStreamIndex < 0 then Exit(nil);
+  Result := TStringArray.Create('-map', IntToStr(InputPos) + ':' +
+    IntToStr(AudioStreamIndex), '-c:a');
+  if IsSoundCopied then Result := Concat(Result, ['copy'])
+  else Result := Concat(Result, [csWebUIAacEncoderName, '-b:a',
+    csWebUIVideoAacBitrate]);
+end;
+
 function FfmpegVideoFromRawFramesArguments(Encoding: TWebUIVideoEncoding;
   Width, Height: integer; const FrameRate, SampleAspect, SoundFileName,
   SoundSeconds: string; AudioStreamIndex: integer; IsSoundCopied: boolean;
-  const OutFileName: string): TStringArray;
+  const OutFileName, SoundStart: string): TStringArray;
 const
   csPixelFormats: array[TWebUIVideoEncoding] of string = ('rgb24', 'rgba');
   csEncodedFormats: array[TWebUIVideoEncoding] of string = ('yuv420p',
     'yuva420p');
 var
   SoundInput, SoundOutput, VideoOutput: TStringArray;
-  SoundMap: string;
 begin
   SoundInput := nil;
   SoundOutput := nil;
@@ -389,15 +429,14 @@ begin
     // the last frame of the picture.
     SoundInput := JoinArrays([TStringArray.Create('-t', SoundSeconds),
       FfmpegInputArguments('mov', SoundFileName)]);
-    SoundMap := '1:' + IntToStr(AudioStreamIndex);
+    if SoundStart <> '' then
+      SoundInput := JoinArrays([TStringArray.Create('-ss', SoundStart),
+        SoundInput]);
     if Encoding = wveVp9AlphaWebm then
-      SoundOutput := TStringArray.Create('-map', SoundMap, '-c:a',
-        csWebUIOpusEncoderName, '-b:a', csWebUIVideoOpusBitrate)
-    else if IsSoundCopied then
-      SoundOutput := TStringArray.Create('-map', SoundMap, '-c:a', 'copy')
-    else
-      SoundOutput := TStringArray.Create('-map', SoundMap, '-c:a',
-        csWebUIAacEncoderName, '-b:a', csWebUIVideoAacBitrate);
+      SoundOutput := TStringArray.Create('-map', '1:' +
+        IntToStr(AudioStreamIndex), '-c:a', csWebUIOpusEncoderName, '-b:a',
+        csWebUIVideoOpusBitrate)
+    else SoundOutput := Mp4SoundArguments(1, AudioStreamIndex, IsSoundCopied);
   end;
   if Encoding = wveVp9AlphaWebm then
     // Constant quality (-b:v 0); no alternate reference frames, which
@@ -422,6 +461,25 @@ begin
       csEncodedFormats[Encoding] + ',setsar=' + SampleAspect,
       '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc',
       'bt709', '-color_range', 'tv'), VideoOutput]);
+end;
+
+function FfmpegSubtitleVideoArguments(const VideoFileName, SrtFileName: string;
+  VideoStreamIndex, AudioStreamIndex: integer; IsHevc, IsSoundCopied: boolean;
+  const OutFileName: string): TStringArray;
+var
+  Tag: TStringArray;
+begin
+  Tag := nil;
+  if IsHevc then Tag := TStringArray.Create('-tag:v', 'hvc1');
+  Result := JoinArrays([FfmpegInputArguments('mov', VideoFileName),
+    // Decoded as plain text: ffmpeg's subtitle readers drop or change <, { and }.
+    TStringArray.Create('-c:s', 'text', '-keep_ass_markup', '1'),
+    FfmpegInputArguments('srt', SrtFileName), TStringArray.Create('-map',
+      '0:' + IntToStr(VideoStreamIndex), '-c:v', 'copy'), Tag,
+    Mp4SoundArguments(0, AudioStreamIndex, IsSoundCopied),
+    TStringArray.Create('-map', '1:0', '-c:s', 'mov_text', '-disposition:s:0',
+      'default', '-map_metadata', '-1', '-map_chapters', '-1', '-movflags',
+      '+faststart'), FfmpegOutputArguments('mp4', OutFileName)]);
 end;
 
 // The last line of Text that is not empty, at most 300 characters.
@@ -959,15 +1017,15 @@ function TWebUIFfmpeg.StartLine(): string;
 begin
   if not IsAvailable() then
     Exit('ffmpeg:            cannot be used; Save as MP3 and the videos of' +
-      ' Image Enlarge and Cut Out are off. ' + FUnavailableText);
+      ' Image Enlarge, Cut Out, Find Objects and Transcribe are off. ' + FUnavailableText);
   Result := Format('ffmpeg:            %s (version %s)', [FPath, FVersion]);
   if FHasMp3Encoder then Result := Result + ', MP3 encoder ' +
     csWebUIMp3EncoderName
   else Result := Result + '; Save as MP3 is off. ' + FMp3UnavailableText;
   if FVideoUnavailableText = '' then Result := Result + ', H.264 encoder ' +
     csWebUIH264EncoderName + ', ffprobe ' + FProbePath
-  else Result := Result + '; the videos of Image Enlarge and Cut Out are off. '
-    + FVideoUnavailableText;
+  else Result := Result + '; the videos of Image Enlarge, Cut Out and Find' +
+    ' Objects are off. ' + FVideoUnavailableText;
   if FTransparentVideoUnavailableText = '' then Result := Result +
     ', VP9 encoder ' + csWebUIVp9EncoderName + ', Opus encoder ' +
     csWebUIOpusEncoderName
@@ -1000,11 +1058,12 @@ end;
 { TWebUIFfmpegFeature }
 
 constructor TWebUIFfmpegFeature.Create(AStore: TWebUIOutputStore;
-  AFfmpeg: TWebUIFfmpeg);
+  AFfmpeg: TWebUIFfmpeg; AOutputsFeature: TWebUIOutputsFeature);
 begin
   inherited Create;
   FStore := AStore;
   FFfmpeg := AFfmpeg;
+  FOutputsFeature := AOutputsFeature;
   FMp3Lock := TCriticalSection.Create;
 end;
 
@@ -1016,17 +1075,12 @@ end;
 
 procedure TWebUIFfmpegFeature.RegisterRoutes();
 begin
-  Handler.AddRoute('POST', '/api/outputs/', @HandleMp3);
+  FOutputsFeature.Mp3Handler := @HandleMp3;
 end;
 
 procedure TWebUIFfmpegFeature.AddSystemFields(Reply: TJSONObject);
 begin
   Reply.Add('ffmpeg', FFfmpeg.StatusJSON());
-end;
-
-function TWebUIFfmpegFeature.IsStopping(): boolean;
-begin
-  Result := (Handler <> nil) and Handler.StopRequested();
 end;
 
 function TWebUIFfmpegFeature.MakeMp3(const Kind, Id: string;
@@ -1043,9 +1097,7 @@ begin
   ErrorText := '';
   Item := FStore.ItemJSON(Kind, Id);
   if Item = nil then
-    Exit(WebUIRefuse(404, 'unknown_output', 'There is no such output; it may' +
-      ' be deleted already. Reload the page to see the current list.', Status,
-      ErrorCode, ErrorText));
+    Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
   try
     WavName := Item.Get('file', '');
   finally
@@ -1094,8 +1146,7 @@ begin
   if (Length(Parts) <> 3) or (Parts[2] <> 'mp3') or
     not IsWebUIOutputKind(Parts[0]) then
   begin
-    SendError(AResponse, 404, 'No such address: POST ' +
-      RequestPath(ARequest) + '.');
+    SendNoSuchOutputPost(ARequest, AResponse);
     exit;
   end;
   StartTick := GetTickCount64();

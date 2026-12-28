@@ -1,10 +1,11 @@
 /*
  * classifiers-classify.js -- the Classify view of the Classifiers screen
  * (#classifiers/classify[/<model id>]): one picture classified by a trained
- * model with POST /api/classify on the shared picture
- * screen (picture-screen.js); and the Trained models list of the lists view
- * (catalogue entries of task "classify" with trained_by_user; Rename and Delete
- * through /api/added-models/<id>, as on the Models screen; "Train more" opens step 3 of a
+ * model with POST /api/classify on the shared picture screen (picture-screen.js),
+ * or several with classify-batch.js, a single answer explained with
+ * classify-explanation.js; and the Trained models list of the lists view (catalogue
+ * entries of task "classify" with trained_by_user; Rename and Delete through
+ * /api/added-models/<id>, as on the Models screen; "Train more" opens step 3 of a
  * dataset GET /api/classifier-training?start_from=<id> offers). classifiers.js picks
  * the view and calls open / close. See docs/CLIENT.md "Classifiers".
  */
@@ -31,6 +32,11 @@
   // Keep the last loadContinuation answer while refreshing (isStale), so the button does not flicker.
   var trainMoreAnswers = {};
   var trainMoreAsked = {};  // model ids with a request on its way
+  // The dataset class {className, part} of a picture from View pictures: by its File, then by
+  // the job that classifies it, then by that job's output.
+  var knownClassOfFile = new window.WeakMap();
+  var knownClassOfJob = {};
+  var knownClassOfOutput = {};
 
   function parts() {
     return webui.classifiers;
@@ -82,6 +88,46 @@
       ' close: ' + probabilityText(first.probability) + ' and ' + probabilityText(second.probability) + '.' : '';
   }
 
+  // All class names of a model, from its details; null until they are here.
+  function classNamesOf(modelId) {
+    var entry = store.find(modelId);
+    return entry && entry.classifier ? entry.classifier.categories : null;
+  }
+
+  // Whether the answer is the dataset's class of the picture; '' for a picture of unknown class.
+  function comparisonText(output) {
+    var known = knownClassOfOutput[output.id];
+    if (!known) {
+      return '';
+    }
+    var answered = categoriesOf(output).map(function (category) {
+      return category.name;
+    });
+    var classText = 'The dataset class is ' + known.className + '.';
+    var trainingText = known.part === 'training' ? ' This is a training picture, so the model may have seen it.' : '';
+    if (answered[0] === known.className) {
+      return 'The model agrees with the dataset: ' + known.className + '.' + trainingText;
+    }
+    var modelClasses = classNamesOf((output.checkpoint || {}).id) ||
+      (answered.length === output.info.category_count ? answered : null);
+    if (answered.concat(modelClasses || []).indexOf(known.className) >= 0) {
+      return 'The model does not agree with the dataset. ' + classText + trainingText;
+    }
+    // A short answer cannot tell a class the model lacks from one it finds unlikely.
+    return modelClasses ? classText + ' This model does not have that class, so there is no comparison.'
+      : classText + trainingText;
+  }
+
+  // The model's class list comes with its details; their arrival renders the view again.
+  function renderComparison(output) {
+    var text = comparisonText(output);
+    if (text) {
+      store.fetchDetails(output.checkpoint.id).catch(function () {});
+    }
+    webui.setTextIfChanged(byId('classify-known-class'), text);
+    byId('classify-known-class').hidden = !text;
+  }
+
   // Older results have no input size. Only the model that answered can supply it.
   function answerModelText(output, quoteName) {
     var kept = output.checkpoint || {};
@@ -116,17 +162,16 @@
   // "your own network of 3 layers · continued from "Shapes" after its epoch 6"; '' when the record says neither.
   function originText(facts) {
     return [facts.network ? webui.classifierNetwork.networkWords(facts.network) : '', facts.start_from
-      ? 'continued from ' + parts().quoted(facts.start_from.name) + ' after its epoch ' + facts.start_from.epochs : '']
+      ? 'continued from ' + parts().quoted(facts.start_from.name) + ' after its epoch ' + facts.start_from.epochs : '',
+    facts.reused_from ? 'reused the layers of ' + parts().quoted(facts.reused_from.name) : '']
       .filter(Boolean).join(' · ');
   }
 
   // ---------------------------------------------------------------- the result
 
-  // The classes as a list with a bar each (the first emphasised), the count and the unsure sentence.
-  function renderAnswer(output) {
-    var info = output.info || {};
+  // Fills list with the classes of a result, a bar each (the first emphasised).
+  function renderClasses(list, output) {
     var categories = categoriesOf(output);
-    var list = byId('classify-classes');
     list.textContent = '';
     categories.forEach(function (category) {
       var item = webui.cloneTemplate('tpl-classify-class');
@@ -134,15 +179,28 @@
       webui.setProgress(item.querySelector('.classify-class-bar'), category.probability);
       list.appendChild(item);
     });
+  }
+
+  // "4 classes in all.", or "12 classes in all; the list shows the 5 most likely."
+  function classCountText(output) {
+    var shownCount = categoriesOf(output).length;
+    var classCount = (output.info && output.info.category_count) || shownCount;
+    return parts().count(classCount, 'class', 'classes') + ' in all' +
+      (shownCount < classCount ? '; the list shows the ' + shownCount + ' most likely.' : '.');
+  }
+
+  // The classes, the best one, the count and the unsure sentence.
+  function renderAnswer(output) {
+    renderClasses(byId('classify-classes'), output);
     var best = bestClassText(output);
     webui.setTextIfChanged(byId('classify-best'), best ? 'Most likely: ' + best : '');
-    var classCount = info.category_count || categories.length;
-    webui.setTextIfChanged(byId('classify-class-count'), parts().count(classCount, 'class', 'classes') + ' in all' +
-      (categories.length < classCount ? '; the list shows the ' + categories.length + ' most likely.' : '.'));
-    var close = closeText(categories);
+    webui.setTextIfChanged(byId('classify-class-count'), classCountText(output));
+    var close = closeText(categoriesOf(output));
     webui.setTextIfChanged(byId('classify-weak-note'), close);
     byId('classify-weak-note').hidden = !close;
     renderAnswerModel(output);
+    renderComparison(output);
+    webui.classifyExplanation.show(output);
   }
 
   // A card's line: "cat, 87% · Shapes C6".
@@ -158,6 +216,24 @@
     return webui.taskScreen.jobDetailText(job);
   }
 
+  var batch = webui.createClassifyBatch({
+    modelId: function () {
+      return routeModelId;
+    },
+    busyText: function () {
+      return pictureScreen.taskScreen.isBusy() || pictureScreen.taskScreen.isSending() ||
+        pictureScreen.choice.isUploading() ? 'Wait until the current picture is classified, or press Stop.' : '';
+    },
+    onOpen: function () {
+      pictureScreen.choice.clear();
+    },
+    probabilityText: probabilityText,
+    closeText: closeText,
+    renderClasses: renderClasses,
+    classCountText: classCountText,
+    classNamesOf: classNamesOf
+  });
+
   var pictureScreen = webui.createPictureScreen({
     prefix: 'classify',
     task: TASK,
@@ -165,18 +241,30 @@
     endpoint: '/api/classify',
     isCardShowingInput: false,
     hasAgainAction: false,
+    canMakeSmaller: true,
+    onMadeSmaller: function (fromFile, toFile) {
+      knownClassOfFile.set(toFile, knownClassOfFile.get(fromFile));
+    },
     focusAfterDoneId: 'classify-again',
     progressText: progressText,
     renderAnswer: renderAnswer,
     cardText: cardText,
+    onStarted: function (file, job) {
+      knownClassOfJob[job.id] = knownClassOfFile.get(file);
+    },
+    onDone: function (job) {
+      knownClassOfOutput[job.result.output.id] = knownClassOfJob[job.id];
+    },
     // Drop and paste only while the view can classify (not beside its alert).
     isAccepting: function () {
       return !byId('classify-main').hidden;
     },
+    takeFiles: batch.takeFiles,
     // Only a classification by the model of the address is followed here; another is left to Activity.
+    // During a batch none is: the list of jobs can name its job before the answer of the POST does.
     isOwnJob: function (job) {
-      return Boolean(routeModelId) && Boolean(job.result && job.result.checkpoint) &&
-        job.result.checkpoint.id === routeModelId;
+      return !batch.isRunning() && !batch.isBatchJob(job.id) && Boolean(routeModelId) &&
+        Boolean(job.result && job.result.checkpoint) && job.result.checkpoint.id === routeModelId;
     },
     words: {
       taker: 'Classify',
@@ -184,8 +272,10 @@
       submitLabel: 'Classify',
       failureTitle: 'The picture was not classified.',
       doneAnnouncement: function (job) {
-        var best = bestClassText(job && job.result && job.result.output);
-        return best ? 'Most likely: ' + best + '.' : 'The picture is classified.';
+        var output = job && job.result && job.result.output;
+        var best = bestClassText(output);
+        return best ? ['Most likely: ' + best + '.', comparisonText(output)].filter(Boolean).join(' ')
+          : 'The picture is classified.';
       },
       deleteTitle: 'Delete this result?',
       resultNoun: 'The classified picture',
@@ -215,7 +305,7 @@
     if (!facts) {
       store.fetchDetails(entry.id).catch(function () {});
     }
-    webui.setTextIfChanged(byId('classify-model-facts'), facts ? ['Trained on ' + parts().quoted(facts.dataset_name),
+    webui.setTextIfChanged(byId('classify-model-facts'), facts ? [facts.dataset_name ? 'Trained on ' + parts().quoted(facts.dataset_name) : '',
       'input ' + designer.inputText(facts) + ' px',
       parts().count(facts.category_count, 'class', 'classes') + ': ' + parts().namedList(facts.categories,
         NAMED_CLASSES_MAX), 'held-out accuracy ' + accuracyText(facts), parts().count(facts.epochs_done, 'epoch'),
@@ -260,6 +350,7 @@
     var output = pictureScreen.taskScreen.currentOutput();
     if (output) {
       renderAnswerModel(output);
+      renderComparison(output);
     }
   }
 
@@ -287,6 +378,7 @@
     routeModelId = modelId;
     byId('screen-classify').hidden = false;
     if (isNewModel) {
+      webui.classifyExplanation.drop();
       modelCheck = null;
       modelCheckError = '';
       if (modelId ? !store.find(modelId) : !store.onDisk(TASK).length) {
@@ -300,6 +392,7 @@
       }
       pictureScreen.taskScreen.followOwnJob();
     }
+    batch.onModel();
     renderView();
     renderModels();
   }
@@ -309,6 +402,7 @@
     if (routeModelId !== null) {
       routeModelId = null;
       modelCheck = null;
+      webui.classifyExplanation.drop();
       store.pin(TASK, null);
     }
     byId('screen-classify').hidden = true;
@@ -316,6 +410,58 @@
     if (isLists) {
       renderModels();
     }
+  }
+
+  // Why the view takes no picture now, or ''.
+  function pictureRefusal() {
+    return batch.refusalText() || (pictureScreen.choice.isUploading() ? 'Wait until the image has been sent.' : '');
+  }
+
+  // Shows one picture's layout of the view; an address without a model takes the last used one.
+  function openForPicture() {
+    batch.close();
+    window.location.hash = classifyHash('');
+  }
+
+  // Opens the view with a stored picture {url, name, className, part} as its choice; the user presses Classify.
+  // Returns '', or why the picture was not taken.
+  function takePicture(picture) {
+    var choice = pictureScreen.choice;
+    var refusal = pictureRefusal();
+    if (refusal) {
+      return refusal;
+    }
+    var serial = choice.reserve(picture.name);
+    openForPicture();
+    webui.fileChoice.fetchFile(picture.url, picture.name).then(function (file) {
+      knownClassOfFile.set(file, { className: picture.className, part: picture.part });
+      choice.choose(file, serial);
+    }, function () {
+      choice.fail(serial, 'This picture could not be read. Choose another picture.');
+    });
+    return '';
+  }
+
+  // Opens the view with a result of a picture screen as its choice; the user presses Classify.
+  // Returns '', or why the result was not taken.
+  function takeOutput(sourceKind, output, name) {
+    var refusal = pictureRefusal();
+    if (!refusal) {
+      openForPicture();
+      pictureScreen.choice.chooseOutput(sourceKind, output, name);
+      webui.announce(pictureScreen.choice.reason() || 'The image is in the drop area. Press Classify.');
+    }
+    return refusal;
+  }
+
+  // Opens the view with a sample {text, pictures: [{url, name, className}]} of a dataset in the table; the
+  // user picks the model and presses Classify. Returns '', or why the sample was not taken.
+  function takeSample(sample) {
+    var refusal = batch.openSample(sample);
+    if (!refusal) {
+      window.location.hash = classifyHash('');
+    }
+    return refusal;
   }
 
   // ---------------------------------------------------------------- Trained models list
@@ -422,6 +568,7 @@
     byId('checkpoint-pane-classifier').hidden = !id;
     if (id) {
       byId('checkpoint-pane-classify').href = classifyHash(id);
+      byId('checkpoint-pane-training-details').href = webui.classifierDetails.hash(id);
       trainMoreAnswers[id] = null;
       askTrainMore(id);
       renderPaneTraining();
@@ -449,6 +596,14 @@
     trainMoreButton.addEventListener('click', function () {
       webui.classifierTraining.trainMore(id);
     });
+    row.querySelector('[data-action="training-details"]').href = webui.classifierDetails.hash(id);
+    var saveButton = row.querySelector('[data-action="save-file"]');
+    var saveReason = webui.field(row, 'save-file-reason');
+    saveReason.id = idPrefix + 'save-file-reason';
+    saveButton.setAttribute('aria-describedby', saveReason.id);
+    webui.classifierFile.wireSaveButton(saveButton, function () {
+      return id;
+    }, showModelsError);
     var renameButton = row.querySelector('[data-action="rename"]');
     rowRenames[id] = webui.checkpointParts.wireAddedRename({
       box: row,
@@ -480,13 +635,15 @@
       state: isEntryUsable ? '' : store.stateText(entry),
       dataset: facts ? facts.dataset_name : '',
       facts: facts ? originText(facts) : '',
-      classes: facts ? ' · ' + parts().count(facts.category_count, 'class', 'classes') +
+      classes: facts ? (facts.dataset_name ? ' · ' : '') + parts().count(facts.category_count, 'class', 'classes') +
         ' · input ' + designer.inputText(facts) + ' px' : '',
       accuracy: facts ? 'Held-out accuracy ' + accuracyText(facts) : '',
       trained: facts ? 'Trained ' + trainedText(facts) : '',
       'classify-name': ' ' + entry.name,
       'rename-name': ' ' + entry.name,
       'train-more-name': ' ' + entry.name,
+      'details-name': ' ' + entry.name,
+      'save-file-name': ' ' + entry.name,
       'delete-name': ' ' + entry.name
     });
     webui.field(row, 'name').href = webui.checkpointParts.paneHash(TASK, entry.id);
@@ -502,6 +659,8 @@
     if (classifyLink.getAttribute('href') !== classifyHash(entry.id)) {
       classifyLink.setAttribute('href', classifyHash(entry.id));
     }
+    row.querySelector('[data-action="training-details"]').hidden = !isEntryUsable;
+    row.querySelector('[data-action="save-file"]').hidden = !isEntryUsable;
     row.querySelector('[data-action="rename"]').hidden = !isEntryUsable;
     var trainMoreButton = row.querySelector('[data-action="train-more"]');
     trainMoreButton.hidden = !isEntryUsable;
@@ -530,6 +689,7 @@
         delete rowRenames[id];
       }
     });
+    webui.classifierFile.renderSaveButtons();
     var usableCount = entries.filter(isUsable).length;
     list.hidden = !entries.length;
     var empty = byId('classifiers-models-empty');
@@ -558,6 +718,10 @@
   store.subscribe(function () {
     renderModels();
     renderView();
+  });
+  // A restarted server knows none of these jobs.
+  document.addEventListener('webui:server-restart', function () {
+    knownClassOfJob = {};
   });
   // Ready datasets come and go: the Train more buttons ask again then, not at every read of the list.
   var readyDatasetsKey = null;
@@ -592,5 +756,13 @@
     }
   });
 
-  webui.classifyView = { open: open, close: close, hash: classifyHash, showModelActions: showModelActions };
+  webui.classifyView = {
+    open: open,
+    close: close,
+    hash: classifyHash,
+    takePicture: takePicture,
+    takeOutput: takeOutput,
+    takeSample: takeSample,
+    showModelActions: showModelActions
+  };
 })();

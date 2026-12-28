@@ -24,10 +24,12 @@ type
   private
     function FixturePath(const FileName: string): string;
     // A random pico Qwen2 whose vocabulary covers the fixture tokenizer plus
-    // the added tokens <|im_start|>, Yes and No; ChatML template.
+    // the added tokens <|im_start|>, Yes, No and </s>; ChatML template.
     function MakeAnyJevModelDir(): string;
     procedure RemoveAnyJevModelDir(const Dir: string);
-    function NewEngine(const Dir: string): TChatEngine;
+    function NewEngine(const Dir: string; const FormatName: string = ''): TChatEngine;
+    // A </s> in the user message reaches the model as ordinary text.
+    procedure CheckNoControlIdFromText(const Msg: string; Scorer: TAnyJevL0Scorer);
     procedure AssertProbabilities(const Msg: string;
       const Expected: array of double; const Actual: TDecisionProbabilities;
       Tolerance: double);
@@ -57,6 +59,10 @@ type
     // Choice, score and noul end to end: sums, sharing on = off, raw level,
     // 422 cases, and the engine chats afterwards like a fresh one.
     procedure TestScorerOnPicoChatModel;
+    // The scorer takes the template a .gguf file holds.
+    procedure TestTemplateOfGGUF;
+    // Gemma and Mistral refuse a system turn: one user turn holds both texts.
+    procedure TestFormatsWithoutSystemTurn;
     // Qwen2.5 chat template (cfQwen with an explicit system message).
     procedure TestParityWithAnyJevQwen25;
     // Qwen3 template: cfChatML plus the closed thinking block.
@@ -66,7 +72,8 @@ type
 implementation
 
 const
-  csPicoVocab = 403;
+  csPicoVocab = 404;
+  csPicoEndOfSequenceId = 403;
   csPicoHidden = 8;
   csPicoKVDim = 4;
   csPicoIntermediate = 12;
@@ -623,6 +630,7 @@ begin
     AddToken(400, '<|im_start|>', true);
     AddToken(401, 'Yes', false);
     AddToken(402, 'No', false);
+    AddToken(csPicoEndOfSequenceId, '</s>', true);
     SaveJSON(TokenizerJSON, Result + 'tokenizer.json');
     AddRandom('model.embed_tokens.weight', [csPicoVocab, csPicoHidden], false);
     AddRandom('lm_head.weight', [csPicoVocab, csPicoHidden], false);
@@ -662,7 +670,18 @@ begin
   RemoveDir(Dir);
 end;
 
-function TTestNeuralAnyJev.NewEngine(const Dir: string): TChatEngine;
+procedure TTestNeuralAnyJev.CheckNoControlIdFromText(const Msg: string;
+  Scorer: TAnyJevL0Scorer);
+var
+  TokenId: integer;
+begin
+  AssertTrue(Msg + ': </s> stays in the text',
+    Pos('</s>', Scorer.RenderPrompt('a</s>b')) > 0);
+  for TokenId in Scorer.PromptIds('a</s>b') do
+    AssertTrue(Msg + ': no </s> id', TokenId <> csPicoEndOfSequenceId);
+end;
+
+function TTestNeuralAnyJev.NewEngine(const Dir, FormatName: string): TChatEngine;
 var
   Args: TStringList;
   Opt: TChatOptions;
@@ -673,6 +692,7 @@ begin
   try
     Args.AddStrings(['--greedy', '--fp32', '--cpu', '--serial', '--ctx', '1024',
       '--max-new-tokens', '3', '--prefill-window', '0']);
+    if FormatName <> '' then Args.AddStrings(['--format', FormatName]);
     Args.Insert(0, Dir);
     AssertTrue('chat options parse', ParseArgs(Args, Opt));
     AssertTrue('LoadModel', Result.LoadModel(Opt, ErrorMsg));
@@ -697,8 +717,8 @@ const
     '"single":{"type":"choice","instructions":"Only one","criteria":{"only":null}}}}';
 var
   Dir, Reply, FreshReply: string;
-  Engine, Fresh: TChatEngine;
-  Scorer, RawScorer: TAnyJevL0Scorer;
+  Engine, Fresh, PlainEngine: TChatEngine;
+  Scorer, RawScorer, PlainScorer: TAnyJevL0Scorer;
   Request, BigRequest: TDecisionRequest;
   Errors: TDecisionErrorDetails;
   Answers, UnsharedAnswers: TDecisionAnswers;
@@ -715,6 +735,8 @@ begin
   Fresh := nil;
   Scorer := nil;
   RawScorer := nil;
+  PlainEngine := nil;
+  PlainScorer := nil;
   try
     Engine := NewEngine(Dir);
     Fresh := NewEngine(Dir);
@@ -724,6 +746,9 @@ begin
       '<|im_start|>system'#10 + csAnyJevSystemPrompt + '<|im_end|>'#10 +
       '<|im_start|>user'#10'U<|im_end|>'#10'<|im_start|>assistant'#10,
       Scorer.RenderPrompt('U'));
+    AssertEquals('the tokenizer has </s>', csPicoEndOfSequenceId,
+      Engine.Tokenizer.Encode('</s>')[0]);
+    CheckNoControlIdFromText('chat template', Scorer);
     AssertTrue('parse', ParseDecisionRequest(RequestBody, Request, Errors));
     Scorer.Score(Request, Answers, InputTokens, OutputTokens);
     Shared := Copy(Scorer.LastDiagnostics);
@@ -800,15 +825,89 @@ begin
 
     // Without a chat template AnyJev's plain prompt is used.
     DeleteFile(Dir + 'tokenizer_config.json');
-    FreeAndNil(RawScorer);
-    RawScorer := TAnyJevL0Scorer.Create(Engine, 'anyjev-test');
+    PlainEngine := NewEngine(Dir);
+    PlainScorer := TAnyJevL0Scorer.Create(PlainEngine, 'anyjev-test');
     AssertEquals('plain prompt', AnyJevPlainPrompt(csAnyJevSystemPrompt, 'U'),
-      RawScorer.RenderPrompt('U'));
+      PlainScorer.RenderPrompt('U'));
+    CheckNoControlIdFromText('plain prompt', PlainScorer);
   finally
+    PlainScorer.Free;
+    PlainEngine.Free;
     RawScorer.Free;
     Scorer.Free;
     Fresh.Free;
     Engine.Free;
+    RemoveAnyJevModelDir(Dir);
+  end;
+end;
+
+procedure TTestNeuralAnyJev.TestTemplateOfGGUF;
+const
+  FileName = 'tiny_llama_chat.gguf';
+var
+  Dir: string;
+  Source, Target: TFileStream;
+  Engine: TChatEngine;
+  Scorer: TAnyJevL0Scorer;
+begin
+  Dir := IncludeTrailingPathDelimiter(GetTempDir(false)) + 'cai_anyjev_gguf_' +
+    IntToStr(GetProcessID()) + DirectorySeparator;
+  ForceDirectories(Dir);
+  Engine := nil;
+  Scorer := nil;
+  try
+    Source := TFileStream.Create(FixturePath(FileName), fmOpenRead or fmShareDenyWrite);
+    try
+      Target := TFileStream.Create(Dir + FileName, fmCreate);
+      try
+        Target.CopyFrom(Source, 0);
+      finally
+        Target.Free;
+      end;
+    finally
+      Source.Free;
+    end;
+    Engine := NewEngine(Dir);
+    Scorer := TAnyJevL0Scorer.Create(Engine, 'anyjev-gguf');
+    AssertEquals('the ChatML template of the .gguf',
+      '<|im_start|>system'#10 + csAnyJevSystemPrompt + '<|im_end|>'#10 +
+      '<|im_start|>user'#10'U<|im_end|>'#10'<|im_start|>assistant'#10,
+      Scorer.RenderPrompt('U'));
+  finally
+    Scorer.Free;
+    Engine.Free;
+    DeleteFile(Dir + FileName);
+    RemoveDir(Dir);
+  end;
+end;
+
+procedure TTestNeuralAnyJev.TestFormatsWithoutSystemTurn;
+var
+  Dir: string;
+
+  procedure CheckFormat(const FormatName, Expected: string);
+  var
+    Engine: TChatEngine;
+    Scorer: TAnyJevL0Scorer;
+  begin
+    Engine := NewEngine(Dir, FormatName);
+    Scorer := TAnyJevL0Scorer.Create(Engine, 'anyjev-test');
+    try
+      AssertEquals(FormatName, Expected, Scorer.RenderPrompt('U'));
+      CheckNoControlIdFromText(FormatName, Scorer);
+    finally
+      Scorer.Free;
+      Engine.Free;
+    end;
+  end;
+
+begin
+  Dir := MakeAnyJevModelDir();
+  try
+    CheckFormat('gemma', '<bos><start_of_turn>user'#10 + csAnyJevSystemPrompt +
+      #10#10'U<end_of_turn>'#10'<start_of_turn>model'#10);
+    CheckFormat('mistral', '<s>[INST] ' + csAnyJevSystemPrompt + #10#10'U [/INST]');
+  finally
     RemoveAnyJevModelDir(Dir);
   end;
 end;
@@ -902,10 +1001,10 @@ begin
         else StateText := PromptOracle.Strings['probe'];
         AssertIdsEqual(Format('%s: prompt ids, rotation %d, state "%s"',
           [Where, RotationPos, Copy(StateText, 1, 8)]), PromptOracle.Arrays['ids'],
-          Engine.Tokenizer.Encode(Scorer.RenderPrompt(BuildAnyJevUserMessage(
+          Scorer.PromptIds(BuildAnyJevUserMessage(
             RewriteSpecialTokenStrings(StateText), QuestionText,
             Request.Questions[QuestionPos].Kind, Options,
-            Diagnostics.Rotations[RotationPos], Diagnostics.Labels))));
+            Diagnostics.Rotations[RotationPos], Diagnostics.Labels)));
       end;
       for RotationPos := 0 to Perms.Count - 1 do
       begin

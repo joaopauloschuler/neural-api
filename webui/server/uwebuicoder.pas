@@ -26,6 +26,7 @@ Coded by Claude (AI).
 //   GET  /api/coder?after=N    state, pending approval, events after N
 //   POST /api/coder/task       {"model": id, "task": text} -> starts a turn
 //   POST /api/coder/approval   {"id": N, "approve": true|false}
+//   POST /api/coder/undo       {"approval": N} -> the file as before that save
 //   POST /api/coder/stop       ends the running turn
 //   POST /api/coder/new        a new conversation
 // The loop, the approval rules and the command runner are the units of
@@ -39,12 +40,15 @@ interface
 uses
   Classes, SysUtils, SyncObjs, fpjson, fphttpserver, neuralchathttp,
   uwebuijobs, uwebuihttp, uwebuicheckpoints, uwebuichat, uwebuisettings,
-  ncbackend, ncapproval, ncagent, nctools;
+  ncbackend, ncapproval, ncagent, ncfiles, nctools;
 
 const
   // The events kept for the page; the oldest go first.
   csWebUICoderMaxEvents = 2000;
   csWebUICoderMaxEventBytes = 4 * 1024 * 1024;
+  // The saves that can be undone, with their old content; the oldest go first.
+  csWebUICoderMaxUndoSaves = 500;
+  csWebUICoderMaxUndoBytes = 32 * 1024 * 1024;
   // How often a waiting turn looks for a stop request.
   csWebUICoderPollMs = 100;
 
@@ -114,12 +118,16 @@ type
   TWebUICoderApproval = class(TNCApproval)
   private
     FSession: TWebUICoderSession; // not owned
+    // What the last request for a file showed; only the turn's thread uses them.
+    FShownTarget: TNCTargetInfo;
+    FIsAppend: boolean;
   public
     constructor Create(ASession: TWebUICoderSession);
     function Approved(const TagType, Content: string; const WriteTarget: string = '';
       const Change: string = ''): boolean; override;
     // JSON has no place for a byte that is not UTF-8: the card would hide it.
     function WriteProblem(const Content, WriteTarget: string): string; override;
+    function ChangeProblem(const WriteTarget: string): string; override;
   end;
 
   // The thread of one turn.
@@ -133,6 +141,18 @@ type
   public
     constructor Create(ASession: TWebUICoderSession; const ATask: string);
   end;
+
+  // What Undo needs of one save.
+  TWebUICoderSave = record
+    ApprovalId: Int64;
+    Target: string;       // the resolved path
+    HadFile: boolean;     // false: the save created the file
+    OldContent: string;
+    NewDigest: string;    // of the whole file as the save left it
+  end;
+
+  TWebUICoderUndoResult = (wurDone, wurBusy, wurGone, wurPathChanged,
+    wurFileChanged, wurFailed);
 
   // The conversation, its events, the pending approval and the running turn.
   // Any thread may call the public methods.
@@ -159,19 +179,23 @@ type
     FLastApprovalId: Int64;
     FIsApproved: boolean;         // the answer to the last approval
     FAnswered: TEvent;
-    // The caller of the next five holds FLock. Fields becomes owned.
+    FSaves: array of TWebUICoderSave; // the oldest first
+    // The caller of the next six holds FLock. Fields becomes owned.
     procedure AppendEvent(const Kind: string; Fields: TJSONObject);
     procedure AddEvent(const Kind: string; Fields: TJSONObject);
     // Makes FReplyText an event, without a cut character unless IsWhole.
     procedure FlushReply(IsWhole: boolean);
     procedure AnswerPending(IsApproved, IsStopped: boolean);
     function StateName(): string;
+    procedure KeepSave(const Event: TNCAgentEvent);
     procedure TakeAgentEvent(const Event: TNCAgentEvent);
-    function WaitForApproval(const TagType, Content, WriteTarget,
-      Change: string): boolean;
+    // Target is of a file tag, else ignored.
+    function WaitForApproval(const TagType, Content, WriteTarget, Change: string;
+      const Target: TNCTargetInfo): boolean;
     procedure RunTask(const Task: string);
   public
     MaxEvents: integer;           // csWebUICoderMaxEvents; the selftest sets less
+    MaxUndoBytes: Int64;          // csWebUICoderMaxUndoBytes, likewise
     // Owns Backend. Folder is absolute.
     constructor Create(ABackend: TNCBackend; const Folder: string);
     // Ends a running turn and waits for its thread.
@@ -182,6 +206,10 @@ type
     function AnswerApproval(Id: Int64; IsApproved: boolean): boolean;
     // False when no turn runs.
     function Stop(): boolean;
+    // Puts the file back as it was before the save, only while it holds exactly what
+    // the save left. HasDeleted: the save had created it. Reason is of wurFailed.
+    function Undo(ApprovalId: Int64; out HasDeleted: boolean;
+      out Reason: string): TWebUICoderUndoResult;
     // Forgets the conversation and its events; false while a turn runs.
     function Clear(): boolean;
     // Adds the session fields of GET /api/coder, with the events after After.
@@ -209,6 +237,8 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleApproval(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleUndo(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleStop(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleNew(ARequest: TFPHTTPConnectionRequest;
@@ -227,7 +257,7 @@ type
 implementation
 
 uses
-  neuralchatengine, uwebuiuploads, ncfiles, nctags, ncconversation, nclocalbackend,
+  neuralchatengine, uwebuiuploads, nctags, ncconversation, nclocalbackend,
   // JSONString only: the web UI has no provider.
   nchttpbackend;
 
@@ -240,10 +270,18 @@ const
     ' go on with this conversation.';
   csSameReplyText = 'The model wrote the same reply several times in a row, without' +
     ' commands or an answer.';
+  csFileChangedText = 'the file changed while this waited for approval. Read it' +
+    ' again, then save.';
+  csPathChangedText = 'the path leads to another place since this waited for' +
+    ' approval. Look at the path again, then save.';
+  csTargetStateNames: array[TNCTargetState] of string = ('new', 'exists',
+    'unreadable');
   csTurnResultNames: array[TNCTurnResult] of string = ('answered', 'step_limit',
     'not_approved', 'context_full', 'stopped');
   csWriteResultNames: array[TNCWriteResult] of string = ('done', 'failed',
     'not_attempted', 'not_approved', 'stopped');
+  csUndoProblemNames: array[TNCUndoProblem] of string = ('', 'too_large',
+    'unreadable');
   csReductionStageNames: array[TNCReductionStage] of string = ('shortened',
     'summarized', 'failed');
 
@@ -252,6 +290,37 @@ function TextOrNull(const Text: string): TJSONData;
 begin
   if Text = '' then Result := TJSONNull.Create()
   else Result := TJSONString.Create(JSONString(Text));
+end;
+
+// JSONString puts the three bytes of U+FFFD in the place of each byte that is not.
+function IsUtf8(const Text: string): boolean;
+begin
+  Result := Length(JSONString(Text)) = Length(Text);
+end;
+
+// Adds what is at the Target of a write to the pending approval, and with IsSave the
+// text that it replaces.
+procedure AddTargetFields(Approval: TJSONObject; const Target: TNCTargetInfo;
+  IsSave: boolean);
+var
+  Problem: string;
+begin
+  Approval.Add('target_state', csTargetStateNames[Target.State]);
+  if Target.State = ntsExists then Approval.Add('target_size', Target.Size)
+  else Approval.Add('target_size', TJSONNull.Create());
+  Problem := '';
+  if IsSave and (Target.State <> ntsNew) then
+  begin
+    if not Target.IsRead then Problem := 'unreadable'
+    else if (Target.Digest = '') or (Target.Size > csMaxOldTextBytes) then
+      Problem := 'too_large'
+    else if (Pos(#0, Target.Text) > 0) or not IsUtf8(Target.Text) then
+      Problem := 'not_text';
+  end;
+  if not IsSave or (Target.State = ntsNew) or (Problem <> '') then
+    Approval.Add('old_text', TJSONNull.Create())
+  else Approval.Add('old_text', JSONString(Target.Text));
+  Approval.Add('old_text_problem', TextOrNull(Problem));
 end;
 
 // The "pictures" of an output event: names and sizes, no pixels.
@@ -459,18 +528,27 @@ end;
 function TWebUICoderApproval.Approved(const TagType, Content: string;
   const WriteTarget, Change: string): boolean;
 begin
-  Result := FSession.WaitForApproval(TagType, Content, WriteTarget, Change);
+  FIsAppend := TagType = csTagNames[ntkAppendToFile];
+  FShownTarget := Default(TNCTargetInfo);
+  if WriteTarget <> '' then
+    FShownTarget := InspectWriteTarget(WriteTarget, {ReadsContent=}not FIsAppend);
+  Result := FSession.WaitForApproval(TagType, Content, WriteTarget, Change,
+    FShownTarget);
+  FShownTarget.Text := '';
+end;
+
+function TWebUICoderApproval.ChangeProblem(const WriteTarget: string): string;
+begin
+  Result := '';
+  // A resolved path resolves to itself until a link takes the place of a part of it.
+  if ResolveWriteTarget(WriteTarget, '') <> WriteTarget then
+    Result := csPathChangedText
+  else if TargetHasChanged(FShownTarget, InspectWriteTarget(WriteTarget,
+    {ReadsContent=}not FIsAppend), FIsAppend) then Result := csFileChangedText;
 end;
 
 function TWebUICoderApproval.WriteProblem(const Content,
   WriteTarget: string): string;
-
-  // JSONString puts the three bytes of U+FFFD in the place of each such byte.
-  function IsUtf8(const Text: string): boolean;
-  begin
-    Result := Length(JSONString(Text)) = Length(Text);
-  end;
-
 begin
   Result := '';
   if not IsUtf8(WriteTarget) then
@@ -506,6 +584,7 @@ var
 begin
   inherited Create();
   MaxEvents := csWebUICoderMaxEvents;
+  MaxUndoBytes := csWebUICoderMaxUndoBytes;
   FLock := TCriticalSection.Create;
   FAnswered := TEvent.Create(nil, {ManualReset=}true, false, '');
   FEvents := TJSONArray.Create();
@@ -521,6 +600,7 @@ begin
     WriteLn('Warning: the path of the --coder folder holds a byte that is not' +
       ' UTF-8, so the coding agent cannot write files in it. Use another folder.');
   FLoop.OnEvent := @TakeAgentEvent;
+  FLoop.KeepsOldContent := true;
 end;
 
 destructor TWebUICoderSession.Destroy;
@@ -574,6 +654,31 @@ begin
   AppendEvent(Kind, Fields);
 end;
 
+procedure TWebUICoderSession.KeepSave(const Event: TNCAgentEvent);
+var
+  Save: TWebUICoderSave;
+  KeptBytes: Int64;
+  DropCount: integer;
+begin
+  // The turn waits for one approval at a time, so the last one is of this file.
+  Save.ApprovalId := FLastApprovalId;
+  Save.Target := Event.WriteTarget;
+  Save.HadFile := Event.HadFile;
+  Save.OldContent := Event.OldContent;
+  Save.NewDigest := Event.NewDigest;
+  Insert(Save, FSaves, Length(FSaves));
+  KeptBytes := 0;
+  for Save in FSaves do Inc(KeptBytes, Length(Save.OldContent));
+  DropCount := 0;
+  while (DropCount < Length(FSaves)) and ((KeptBytes > MaxUndoBytes) or
+    (Length(FSaves) - DropCount > csWebUICoderMaxUndoSaves)) do
+  begin
+    Dec(KeptBytes, Length(FSaves[DropCount].OldContent));
+    Inc(DropCount);
+  end;
+  Delete(FSaves, 0, DropCount);
+end;
+
 procedure TWebUICoderSession.TakeAgentEvent(const Event: TNCAgentEvent);
 var
   Fields: TJSONObject;
@@ -608,8 +713,17 @@ begin
         Fields.Add('write_target', TextOrNull(Event.WriteTarget));
         Fields.Add('error', TextOrNull(Event.WriteError));
         if Event.WriteResult = nwrDone then
-          Fields.Add('file_size', Event.FileSize)
-        else Fields.Add('file_size', TJSONNull.Create());
+        begin
+          Fields.Add('file_size', Event.FileSize);
+          Fields.Add('undo_problem',
+            TextOrNull(csUndoProblemNames[Event.UndoProblem]));
+          if Event.UndoProblem = nupNone then KeepSave(Event);
+        end
+        else
+        begin
+          Fields.Add('file_size', TJSONNull.Create());
+          Fields.Add('undo_problem', TJSONNull.Create());
+        end;
         AddEvent('file', Fields);
       end;
       nakReduction:
@@ -639,7 +753,7 @@ begin
 end;
 
 function TWebUICoderSession.WaitForApproval(const TagType, Content, WriteTarget,
-  Change: string): boolean;
+  Change: string; const Target: TNCTargetInfo): boolean;
 var
   Fields: TJSONObject;
 begin
@@ -657,6 +771,10 @@ begin
     Fields.Delete('id');
     Fields.Add('approval', FLastApprovalId);
     AddEvent('approval', Fields);
+    // After the clone: the event log keeps no old text.
+    if WriteTarget <> '' then
+      AddTargetFields(FPendingApproval, Target,
+        TagType = csTagNames[ntkSaveToFile]);
   finally
     FLock.Leave;
   end;
@@ -771,6 +889,60 @@ begin
   end;
 end;
 
+function TWebUICoderSession.Undo(ApprovalId: Int64; out HasDeleted: boolean;
+  out Reason: string): TWebUICoderUndoResult;
+var
+  SavePos: integer;
+  Save: TWebUICoderSave;
+  Target: TNCTargetInfo;
+  Outcome: string;
+begin
+  HasDeleted := false;
+  Reason := '';
+  // Held to the end: no task can start and write meanwhile.
+  FLock.Enter;
+  try
+    if FIsRunning then exit(wurBusy);
+    SavePos := High(FSaves);
+    while (SavePos >= 0) and (FSaves[SavePos].ApprovalId <> ApprovalId) do
+      Dec(SavePos);
+    if SavePos < 0 then exit(wurGone);
+    Save := FSaves[SavePos];
+    if ResolveWriteTarget(Save.Target, '') <> Save.Target then
+      exit(wurPathChanged);
+    Target := InspectWriteTarget(Save.Target, {ReadsContent=}true);
+    // Without a digest nobody knows what the file holds.
+    if (Target.State <> ntsExists) or (Target.Digest = '') or
+      (Target.Digest <> Save.NewDigest) then exit(wurFileChanged);
+    try
+      if Save.HadFile then
+        WriteTextFile(Save.Target, Save.OldContent, {IsAppend=}false)
+      else if not DeleteFile(Save.Target) then
+        raise EInOutError.Create(SysErrorMessage(GetLastOSError()));
+    except
+      on E: Exception do
+      begin
+        Reason := E.Message;
+        // A write in place can fail halfway: the next try has to know what is there now.
+        Target := InspectWriteTarget(Save.Target, {ReadsContent=}true);
+        if Target.Digest <> '' then FSaves[SavePos].NewDigest := Target.Digest;
+        exit(wurFailed);
+      end;
+    end;
+    HasDeleted := not Save.HadFile;
+    Delete(FSaves, SavePos, 1);
+    if HasDeleted then Outcome := 'the file you created was deleted.'
+    else Outcome := 'the file has its earlier content again.';
+    FLoop.AddReport('The user undid your save of ''' +
+      MarkControlCharacters(Save.Target, false) + ''': ' + Outcome);
+    AddEvent('undone', TJSONObject.Create(['approval', ApprovalId,
+      'write_target', TextOrNull(Save.Target), 'deleted', HasDeleted]));
+    Result := wurDone;
+  finally
+    FLock.Leave;
+  end;
+end;
+
 function TWebUICoderSession.Clear(): boolean;
 begin
   FLock.Enter;
@@ -778,6 +950,7 @@ begin
     Result := not FIsRunning;
     if not Result then exit;
     FLoop.RestoreConversation(Default(TNCConversation));
+    FSaves := nil;
     FEvents.Clear;
     FEventBytes := 0;
     FDroppedCount := 0;
@@ -799,7 +972,8 @@ end;
 
 procedure TWebUICoderSession.AddSnapshot(Target: TJSONObject; After: Int64);
 var
-  Events: TJSONArray;
+  Events, UndoIds: TJSONArray;
+  Save: TWebUICoderSave;
   DroppedNumber: Int64; // of the last dropped event
   EventPos: integer;
 begin
@@ -812,6 +986,9 @@ begin
     Target.Add('model_name', TextOrNull(FModelName));
     if FPendingApproval = nil then Target.Add('approval', TJSONNull.Create())
     else Target.Add('approval', FPendingApproval.Clone);
+    UndoIds := TJSONArray.Create();
+    Target.Add('undo_ids', UndoIds);
+    for Save in FSaves do UndoIds.Add(Save.ApprovalId);
     Target.Add('last_number', FLastNumber);
     Events := TJSONArray.Create();
     Target.Add('events', Events);
@@ -861,6 +1038,7 @@ begin
   Handler.AddRoute('GET', '/api/coder', @HandleGet);
   Handler.AddRoute('POST', '/api/coder/task', @HandleTask);
   Handler.AddRoute('POST', '/api/coder/approval', @HandleApproval);
+  Handler.AddRoute('POST', '/api/coder/undo', @HandleUndo);
   Handler.AddRoute('POST', '/api/coder/stop', @HandleStop);
   Handler.AddRoute('POST', '/api/coder/new', @HandleNew);
 end;
@@ -999,6 +1177,46 @@ begin
   end;
   SendJSON(AResponse, 200, TJSONObject.Create(['now_ms', WebUIUnixMs(),
     'id', Id, 'approved', IsApproved]));
+end;
+
+procedure TWebUICoderFeature.HandleUndo(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+var
+  RequestObject: TJSONObject;
+  IdNode: TJSONData;
+  Id: Int64;
+  HasDeleted: boolean;
+  Reason: string;
+begin
+  if not IsOn(AResponse) or not ReadRequest(ARequest, AResponse,
+    ['approval'], RequestObject) then exit;
+  try
+    IdNode := RequestObject.Find('approval');
+    if not ((IdNode is TJSONIntegerNumber) or (IdNode is TJSONInt64Number)) then
+    begin
+      SendError(AResponse, 400, 'Name the save to undo: {"approval": 1}.',
+        'undo_invalid');
+      exit;
+    end;
+    Id := IdNode.AsInt64;
+  finally
+    RequestObject.Free;
+  end;
+  case FSession.Undo(Id, HasDeleted, Reason) of
+    wurDone: SendJSON(AResponse, 200, TJSONObject.Create(['now_ms',
+      WebUIUnixMs(), 'approval', Id, 'deleted', HasDeleted]));
+    wurBusy: SendError(AResponse, 409, csCoderBusyText, 'coder_busy');
+    wurGone: SendError(AResponse, 409, 'This save can no longer be undone. The' +
+      ' program keeps only the newest saves of this conversation.', 'undo_gone');
+    wurPathChanged: SendError(AResponse, 409, 'The path now leads to another' +
+      ' place, so nothing was changed.', 'path_changed');
+    wurFileChanged: SendError(AResponse, 409, 'The file changed after this save,' +
+      ' so it was left as it is. Undo works only while the file still holds what' +
+      ' the Coder wrote.', 'file_changed');
+    wurFailed: SendError(AResponse, 500, Format('The file could not be put back' +
+      ' (%s). Check the disk space and the folder''s rights, then try again.',
+      [Reason]), 'undo_failed');
+  end;
 end;
 
 procedure TWebUICoderFeature.HandleStop(ARequest: TFPHTTPConnectionRequest;

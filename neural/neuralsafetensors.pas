@@ -46,6 +46,9 @@ type
     Shape: array of Int64;       // row-major dims as stored in the file
     DataBegin, DataEnd: Int64;   // byte offsets RELATIVE to the data section
     Shard: integer;              // index of the owning shard file (0 if single)
+    // The file has the elements of this 2-D tensor column by column (only
+    // TNNetTorchBinReader sets it: a tensor saved as the .T of another).
+    IsColumnMajor: boolean;
   end;
 
   { TNNetSafeTensorsReader }
@@ -351,6 +354,8 @@ const
   csTensorSlotEmpty = -1;
   csTensorSlotDeleted = -2;
   csMinTensorSlots = 64;
+  // The header limit of the safetensors reference implementation.
+  csMaxSafeTensorsHeaderBytes = 100000000;
 
 procedure MergeSafeTensorsFiles(const SourceFiles: array of string;
   const DestFile: string);
@@ -600,6 +605,10 @@ begin
     raise ESafeTensorsError.CreateFmt(
       'safetensors: invalid header length %d (file size %d): %s',
       [HeaderLen, Stream.Size, pShardFileName]);
+  if HeaderLen > csMaxSafeTensorsHeaderBytes then
+    raise ESafeTensorsError.CreateFmt(
+      'safetensors: the header has %d bytes, more than the limit of %d: %s',
+      [HeaderLen, csMaxSafeTensorsHeaderBytes, pShardFileName]);
   SetLength(HeaderBytes, HeaderLen);
   Stream.ReadBuffer(HeaderBytes[0], HeaderLen);
   SetString(HeaderJson, PAnsiChar(@HeaderBytes[0]), HeaderLen);
@@ -625,6 +634,7 @@ begin
   Root := nil;
   try
     IndexText.LoadFromFile(pIndexFileName);
+    RaiseIfJSONNestsTooDeep(IndexText.Text, pIndexFileName, ESafeTensorsError);
     try
       Root := GetJSON(IndexText.Text);
     except
@@ -713,11 +723,13 @@ var
   Obj, TensorObj: TJSONObject;
   ShapeArr, OffsArr: TJSONArray;
   i, j, TensorCnt, ObjCount, ShapeCount, ObjMax, ShapeMax, DupIdx: integer;
-  ExpectedBytes, NumElements: Int64;
+  ExpectedBytes, NumElements, MaxElements, Dimension: Int64;
   ByteSize: integer;
+  IsShapeTooLarge: boolean;
   ShardName, EntryName: string;
 begin
   ShardName := FShardNames[ShardIdx];
+  RaiseIfJSONNestsTooDeep(HeaderJson, ShardName, ESafeTensorsError);
   try
     Root := GetJSON(HeaderJson);
   except
@@ -731,6 +743,8 @@ begin
       raise ESafeTensorsError.CreateFmt(
         'safetensors: header JSON is not an object: %s', [ShardName]);
     Obj := TJSONObject(Root);
+    // The smallest dtypes of the format pack elements below one byte.
+    MaxElements := FDataSizes[ShardIdx] * 8;
     // Appends to FTensors: with a sharded checkpoint each shard's header
     // contributes its own tensors (TensorCnt is the global write cursor).
     TensorCnt := Length(FTensors);
@@ -774,16 +788,26 @@ begin
       ShapeCount := ShapeArr.Count;
       SetLength(FTensors[TensorCnt].Shape, ShapeCount);
       NumElements := 1;
+      IsShapeTooLarge := false;
       ShapeMax := ShapeCount - 1;
       for j := 0 to ShapeMax do
       begin
-        FTensors[TensorCnt].Shape[j] := ShapeArr.Items[j].AsInt64;
-        if FTensors[TensorCnt].Shape[j] < 0 then
+        Dimension := ShapeArr.Items[j].AsInt64;
+        FTensors[TensorCnt].Shape[j] := Dimension;
+        if Dimension < 0 then
           raise ESafeTensorsError.CreateFmt(
             'safetensors: tensor "%s" has a negative dimension: %s',
             [EntryName, ShardName]);
-        NumElements := NumElements * FTensors[TensorCnt].Shape[j];
+        if (Dimension > 0) and (NumElements > MaxElements div Dimension) then
+          IsShapeTooLarge := true
+        else
+          NumElements := NumElements * Dimension;
       end;
+      if IsShapeTooLarge and (NumElements > 0) then
+        raise ESafeTensorsError.CreateFmt(
+          'safetensors: the shape of tensor "%s" has more elements than the ' +
+          'data section (size %d) can hold: %s',
+          [EntryName, FDataSizes[ShardIdx], ShardName]);
       if (TensorObj.IndexOfName('data_offsets') < 0) or
          not (TensorObj.Find('data_offsets') is TJSONArray) then
         raise ESafeTensorsError.CreateFmt(

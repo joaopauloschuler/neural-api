@@ -1,6 +1,6 @@
 /*
- * music.js -- the Music screen: the description, the length slider and the
- * Advanced settings (empty box = the model's default), and
+ * music.js -- the Music screen: the description, the length slider, the number
+ * of clips, the Advanced settings (empty box = the model's default), and
  * webui.createTaskScreen for POST /api/music and the clips of
  * GET /api/outputs/music. Ranges and defaults come from the music model's
  * "limits" and "defaults" in GET /api/checkpoints/<id>.
@@ -28,10 +28,12 @@
   var promptBox = byId('music-prompt');
   var agentButton = byId('music-agent');
   var reuseNote = byId('music-reuse-note');
+  var behindVoiceError = byId('music-behind-voice-error');
   var lengthSlider = byId('music-length');
   // The model's default length until the user or the remembered form sets one.
   var lengthDefault = webui.defaultedSlider(lengthSlider, showLength, true);
   var lengthValue = byId('music-length-value');
+  var clipCount = webui.taskScreen.countChoice('music', 'clips');
   var advanced = webui.taskScreen.advancedSettings('music', ADVANCED_FIELDS);
   var limits = null;            // "limits" of the music model in GET /api/checkpoints/<id>
   var taskScreen = null;
@@ -67,7 +69,8 @@
   function readForm() {
     return advanced.read({
       prompt: promptBox.value,
-      seconds: Number(lengthSlider.value)
+      seconds: Number(lengthSlider.value),
+      count: clipCount.count()
     });
   }
 
@@ -78,6 +81,7 @@
     if (typeof values.seconds === 'number' && values.seconds > 0) {
       lengthDefault.setChosen(values.seconds);
     }
+    clipCount.write(values.count);
     if (values.seedMode || values.seed !== undefined || ADVANCED_FIELDS.some(function (field) {
       return values[field.key] !== undefined;
     })) {
@@ -98,7 +102,7 @@
   }
 
   function validate(values) {
-    return descriptionProblem(values.prompt) || advanced.reason(values);
+    return descriptionProblem(values.prompt) || advanced.reason(values) || clipCount.seedReason(values, limits);
   }
 
   function descriptionPrompt(request) {
@@ -124,8 +128,12 @@
     };
   }
 
-  function requestBody(values) {
+  function hideReuseNote() {
     reuseNote.hidden = true;
+  }
+
+  function requestBody(values) {
+    hideReuseNote();
     return advanced.addToBody(values, { prompt: values.prompt, seconds: values.seconds });
   }
 
@@ -168,7 +176,12 @@
     return values;
   }
 
+  function fileName(output) {
+    return webui.taskScreen.savedBase(output, 'music-' + output.id) + '.wav';
+  }
+
   function renderResult(output) {
+    webui.setAlertText(behindVoiceError, '');
     webui.setTextIfChanged(byId('music-result-text'), (output.settings && output.settings.prompt) || '');
     var parts = [(output.checkpoint || {}).name];
     var seconds = recordedNumber(output, 'seconds');
@@ -185,9 +198,10 @@
   }
 
   function renderItem(output) {
+    var prompt = webui.taskScreen.excerpt(output.settings && output.settings.prompt);
     return webui.taskScreen.audioClipRow(output, {
-      excerpt: webui.taskScreen.excerpt(output.settings && output.settings.prompt),
-      detail: (output.checkpoint && output.checkpoint.name) || '',
+      excerpt: webui.taskScreen.shownName(output, prompt),
+      detail: webui.taskScreen.namedDetail(output, prompt, (output.checkpoint && output.checkpoint.name) || ''),
       duration: webui.taskScreen.clipDuration(output.info && output.info.duration_seconds)
     });
   }
@@ -207,12 +221,8 @@
     deletedAnnouncement: 'Clip deleted.',
     deleteFailureTitle: 'The clip was not deleted.',
     stoppingText: 'Stopping…',
-    keptText: function (maxKept) {
-      return 'The server keeps your newest ' + maxKept + ' music clips; older ones are deleted automatically.';
-    },
-    fileName: function (output) {
-      return 'music-' + output.id + '.wav';
-    },
+    keptNoun: 'music clips',
+    fileName: fileName,
     phaseRules: PHASE_RULES,
     // The server's words: each step ("6 of 10 seconds of music made"), a rebuild
     // ("Preparing the model for this request") and the end ("Finishing the clip").
@@ -221,11 +231,15 @@
     writeForm: writeForm,
     validate: validate,
     requestBody: requestBody,
+    batchBodies: clipCount.bodies,
+    batchPartName: 'Clip',
     settingsFromOutput: settingsFromOutput,
+    hideReuseNote: hideReuseNote,
     hasMp3: true,
     playerId: 'music-player',
     compareClips: true,
     resultActionIds: { reuse: 'music-reuse', remove: 'music-delete' },
+    nameLineId: 'music-result-name',
     seedLineId: 'music-result-seed',
     useSeed: advanced.useSeed,
     renderResult: renderResult,
@@ -243,6 +257,10 @@
       applyLabel: 'Use description',
       apply: taskScreen.applySettings
     });
+  });
+  byId('music-behind-voice').addEventListener('click', function () {
+    var output = taskScreen.currentOutput();
+    webui.soundMixScreen.openClip('music', output, fileName(output), byId('music-player'), behindVoiceError);
   });
   byId('screen-music').addEventListener('webui:checkpoint', function (event) {
     applyLimits(event.detail.entry);

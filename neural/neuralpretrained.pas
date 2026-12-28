@@ -541,6 +541,8 @@ uses
 
 type
   EPretrainedImportError = class(Exception);
+  // TStableDiffusionPipeline.CheckLoRA: the LoRA file does not fit the model.
+  EPretrainedLoRAMismatch = class(EPretrainedImportError);
   // An OpenCL call failed while a pipeline computed (OpenCLFailureCount rose):
   // its result is not delivered.
   ENeuralOpenCLFailure = class(Exception);
@@ -1137,7 +1139,8 @@ function CreateLlamaGGUFReader(const FileName: string;
 // so GGUF checkpoints beyond plain Llama import without the caller
 // having to know the family. The Llama-BACKBONE families (no new layer
 // type) are wired:
-//   llama  - the plain Llama skeleton (llama.rope.scaling.type none/linear).
+//   llama  - the plain Llama skeleton (llama.rope.scaling.type none/linear,
+//            or rope_freqs.weight).
 //   qwen2  - the Llama skeleton + q/k/v projection biases (o_proj and the
 //            MLP stay bias-free); reads the qwen2.* metadata prefix and the
 //            blk.N.attn_{q,k,v}.bias tensors. llama.cpp stores qwen2 q/k rows
@@ -2600,9 +2603,15 @@ procedure BertPoolSentenceEmbedding(HiddenStates: TNNetVolume;
 // the net. For exact sentence-transformers parity build the net with
 // pSeqLen equal to the token count of THIS sentence (see
 // examples/SemanticSearch, which caches one net per sentence length);
-// padded calls return an approximation.
+// padded calls return an approximation. A net built with pPaddingMask = True
+// masks the [PAD] rows: its padded calls are exact.
 procedure BertEncodeSentence(Net: TNNet; Tokenizer: TNeuralHFTokenizer;
   const Text: string; Embedding: TNNetVolume);
+
+// The same from TokenIds ([CLS] and [SEP] included), at most the net's SeqLen.
+// Parallel: TNNet.Compute's.
+procedure BertEncodeTokens(Net: TNNet; const TokenIds: TNeuralIntegerArray;
+  PadTokenId: integer; Embedding: TNNetVolume; Parallel: boolean = false);
 
 // ------------------- generalized pooling + instructions -------------------
 // Sentence-embedding pooling modes generalizing BertPoolSentenceEmbedding's
@@ -3170,11 +3179,10 @@ procedure RunT5(EncoderNet, DecoderNet: TNNet;
 // (DecSeqLen,1,vocab) logits). T5EncoderStatesInput and RunT5 are GENERIC
 // over this two-net convention - use them to run a Marian pair as well.
 // BuildFromPretrained does NOT dispatch "marian" (it returns ONE net); it
-// raises an error pointing here instead. TOKENIZER NOTE: opus-mt pairs ship
-// source.spm/target.spm SentencePiece UNIGRAM files without tokenizer.json,
-// which neuralhftokenizer.pas does not cover yet - end-to-end text
-// translation needs the Unigram tokenizer task; the importer itself is
-// tokenizer-independent (token ids in, logits out).
+// raises an error pointing here instead. TEXT: TNeuralMarianTokenizer
+// (neuralhftokenizer) reads the pair's source.spm and vocab.json; for a fast
+// decode build at DecSeqLen = 1 with pFullPositionTables and run
+// DecodeSeq2SeqForcedPrefixCached (neuraldecode).
 
 type
   TMarianConfig = record
@@ -3212,21 +3220,31 @@ function MarianConfigToString(const Config: TMarianConfig): string;
 // every weight from the safetensors checkpoint at FileName (see the MARIAN
 // IMPORT section above for shapes and the two-input decoder convention).
 // EncSeqLen/DecSeqLen fix the two sequence lengths at build time and must
-// not exceed max_position_embeddings (the static sinusoidal tables are
-// generated for exactly these lengths). Both nets are owned by the caller.
+// not exceed max_position_embeddings. Both nets are owned by the caller.
 // pTrainable = False frees training volumes during construction
 // (Compute()-only afterwards). Run the pair with RunT5.
+// pFullPositionTables: the static sinusoidal tables get
+// max_position_embeddings rows instead of EncSeqLen / DecSeqLen, which cached
+// decoding at DecSeqLen = 1 and weight owners need.
+// pEncoderWeightOwner / pDecoderWeightOwner (give both or none): a pair of
+// this builder and config with full position tables, at any lengths, its
+// weights final. The new pair is inference-only and borrows those weights:
+// nothing is read from FileName. Free it before the owners.
 procedure BuildMarianFromSafeTensorsWithConfig(const FileName: string;
   var Config: TMarianConfig; out EncoderNet, DecoderNet: TNNet;
   EncSeqLen, DecSeqLen: integer; pTrainable: boolean = true;
-  pQuantizeInt8: boolean = false);
+  pQuantizeInt8: boolean = false;
+  pFullPositionTables: boolean = false;
+  pEncoderWeightOwner: TNNet = nil; pDecoderWeightOwner: TNNet = nil);
 
 // Same, reading the config from ConfigFileName ('' = "config.json" in the
 // directory of FileName) and returning it in Config.
 procedure BuildMarianFromSafeTensors(const FileName: string;
   out EncoderNet, DecoderNet: TNNet; out Config: TMarianConfig;
   EncSeqLen, DecSeqLen: integer; pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false);
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullPositionTables: boolean = false;
+  pEncoderWeightOwner: TNNet = nil; pDecoderWeightOwner: TNNet = nil);
 
 // Exports a T5 ENCODER+DECODER pair (built by BuildT5FromSafeTensors) back to
 // a single HF-name safetensors file - the exact inverse of the importer.
@@ -3947,10 +3965,11 @@ procedure BuildWhisperFromSafeTensors(const FileName: string;
   DecSeqLen: integer; pTrainable: boolean = true;
   const ConfigFileName: string = '');
 
-// The decode prologue: decoder_start_token_id, then <|LanguageCode|> ('' =
-// none), <|transcribe|> and <|notimestamps|>, each only when Tokenizer has it.
+// decoder_start_token_id, then <|LanguageCode|> ('' = none), <|transcribe|> and <|notimestamps|>, each if
+// Tokenizer has it. pTranslate (to English): <|translate|> for <|transcribe|>, raises when Tokenizer lacks it.
 function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
-  const Config: TWhisperConfig; const LanguageCode: string): TNeuralIntegerArray;
+  const Config: TWhisperConfig; const LanguageCode: string;
+  pTranslate: boolean = false): TNeuralIntegerArray;
 
 // Greedy argmax decode of one window: EncoderStates into DecoderNet's second
 // input, then steps from Prologue to EOS or the decoder's width; no prologue, no EOS.
@@ -4060,6 +4079,8 @@ function WhisperDTW(Score: TNNetVolume;
 //   MedianKernel - per-row median-filter width over the audio-frame axis,
 //                  passed through to WhisperCollectCrossAttention (0/1 =
 //                  disabled, the v1 behavior; 7 = openai-whisper default).
+//   SplitOnCharacters - for languages written without spaces: a word also
+//                  ends at each token that completes its UTF-8 characters.
 // DecoderNet must have just been Computed on the full Tokens prefix. Returns
 // (word, start_s, end_s, confidence) tuples; Confidence is the mean path
 // attention over each word's DTW frame segment. Scope: single window, greedy
@@ -4068,7 +4089,8 @@ function WhisperWordTimestamps(DecoderNet: TNNet;
   const Config: TWhisperConfig; Tokenizer: TNeuralHFTokenizer;
   const Tokens: array of integer; TextStart: integer;
   const AlignmentHeads: TWhisperAlignmentHeads;
-  MedianKernel: integer = 0): TWhisperWordTimestamps;
+  MedianKernel: integer = 0;
+  SplitOnCharacters: boolean = false): TWhisperWordTimestamps;
 
 // ============================ WAV2VEC2 / HUBERT CTC IMPORT =================
 // Wav2Vec2 / HuBERT (model_type "wav2vec2" / "hubert", architectures
@@ -5436,6 +5458,8 @@ function BuildVitsFromSafeTensors(const FileName: string;
 // ---------------------------------------------------------------------------
 const
   KokoroSampleRate = 24000;
+  // Audio samples per predicted-duration frame (40 frames per second).
+  KokoroFrameSamples = 600;
   // Phonemes per chunk in kokoro KPipeline (max_position_embeddings 512 minus
   // the two wrapping 0s; the voice packs have 510 rows).
   KokoroMaxChunkPhonemes = 510;
@@ -5505,8 +5529,20 @@ type
     G2PChunk: TNeuralG2PChunk;
     SkippedSymbols: string;
     FirstSample, SampleCount: integer;
+    LeadFrames: integer;                // frames before the first phoneme
+    // Per code point of G2PChunk.Phonemes; 0 for a skipped symbol.
+    PhonemeFrames: TNeuralIntegerArray;
   end;
   TKokoroTextReport = array of TKokoroTextChunk;
+
+  // When one token of a TKokoroTextChunk is spoken, in samples of the joined
+  // output; FirstSample = EndSample for a token without phonemes.
+  TKokoroTokenTime = record
+    FirstSample: integer;
+    EndSample: integer;    // the sample after the token's last one
+    IsBeyondCut: boolean;  // not spoken: after the cut of an IsTruncated chunk
+  end;
+  TKokoroTokenTimeArray = array of TKokoroTokenTime;
 
 // Reads a Kokoro config.json; vocab keys may be raw UTF-8 or \u escapes.
 function ReadKokoroConfigFromJSONFile(const FileName: string): TKokoroConfig;
@@ -5515,6 +5551,15 @@ function ReadKokoroConfigFromJSONFile(const FileName: string): TKokoroConfig;
 // Symbols outside the vocab are skipped and returned in SkippedSymbols.
 function KokoroPhonemesToIds(const Config: TKokoroConfig;
   const Phonemes: string; out SkippedSymbols: string): TNeuralIntegerArray;
+
+// Sets LeadFrames and PhonemeFrames of Chunk from the durations that
+// SynthesizePhonemes returned for its Phonemes and SkippedSymbols.
+procedure SetKokoroPhonemeFrames(var Chunk: TKokoroTextChunk;
+  const PredictedDurations: array of integer);
+
+// One time per token of Chunk.G2PChunk.Tokens. The pause of a space between
+// two tokens belongs to neither.
+function KokoroTokenTimes(const Chunk: TKokoroTextChunk): TKokoroTokenTimeArray;
 
 // Opens kokoro-v1_0.pth (caller owns the reader) and renames each
 // '<component>.module.<name>' tensor to '<component>.<name>'.
@@ -5919,12 +5964,19 @@ type
     // Frees the stage-A nets once stage A's outputs are copied out.
     procedure Synthesize(const TokenIds: array of integer;
       const DecoderStyle, ProsodyStyle: array of TNeuralFloat;
-      Speed: TNeuralFloat; Audio: TNNetVolume);
+      Speed: TNeuralFloat; Audio: TNNetVolume;
+      out PredictedDurations: TNeuralIntegerArray);
     // Synthesize from a phoneme string with Voice's row for its length;
     // symbols outside the vocab are skipped and returned in SkippedSymbols.
     procedure SynthesizePhonemes(const Phonemes: string;
       const Voice: TKokoroVoicePack; Speed: TNeuralFloat; Audio: TNNetVolume;
-      out SkippedSymbols: string);
+      out SkippedSymbols: string); overload;
+    // Also returns the frames (KokoroFrameSamples each) of every token id: the
+    // two wrapping 0s and the symbols not skipped.
+    procedure SynthesizePhonemes(const Phonemes: string;
+      const Voice: TKokoroVoicePack; Speed: TNeuralFloat; Audio: TNNetVolume;
+      out SkippedSymbols: string;
+      out PredictedDurations: TNeuralIntegerArray); overload;
     // SynthesizePhonemes, written to FileName as a 16-bit 24 kHz WAV.
     procedure SynthesizePhonemesToWav(const Phonemes: string;
       const Voice: TKokoroVoicePack; Speed: TNeuralFloat;
@@ -6262,6 +6314,9 @@ type
     FGpuPlatform: cl_platform_id;
     FGpuDevice: cl_device_id;
     {$ENDIF}
+    // A width-1 twin of FDecoder with its weights, on OpenCL when FDecoder is;
+    // the caller owns it.
+    function BuildStepDecoder(): TNNet;
     // Builds FStepDecoder (the width-1 twin) on first use and copies weights
     // from FDecoder. No-op once built. Coded by Claude (AI).
     procedure EnsureStepDecoder;
@@ -8680,10 +8735,10 @@ procedure RunBlipCaptionLogits(VisionNet, TextNet: TNNet;
 // the standard argmax decode loop from Config.BosTokenId, stopping at the EOS
 // token or after MaxNewTokens (or when DecSeqLen is exhausted). Returns the
 // GENERATED ids (BOS excluded; the emitted EOS is included). PixelValues is the
-// VisionNet input volume.
+// VisionNet input volume. Parallel: both nets compute with their layer threads.
 function DecodeBlipCaptionGreedy(VisionNet, TextNet: TNNet;
   PixelValues: TNNetVolume; const Config: TBlipConfig;
-  MaxNewTokens: integer): TNeuralIntegerArray;
+  MaxNewTokens: integer; Parallel: boolean = false): TNeuralIntegerArray;
 
 // ---------------------------------------------------------------------------
 // TrOCR IMPORT (microsoft/trocr-small-printed / trocr-small-handwritten and the
@@ -13608,6 +13663,10 @@ type
     function GetLoRACount(): integer;
     // Frees the kept UNet and text encoder and the encoded negative embeds.
     procedure LoRAsChanged();
+    // Opens the weights file of text encoder SlotPos; WithLoRANames: an export
+    // without "text_model." gets the prefix that LoRA keys name.
+    function OpenTextEncoderReader(SlotPos: integer;
+      WithLoRANames: boolean): TNNetSafeTensorsReader;
     procedure SetUNetOffsetFile(const Value: string);
     // smLCM swaps in a TNNetLCMScheduler of the same scheduler config
     // (diffusers LCMScheduler.from_config); the others need some scheduler.
@@ -13708,6 +13767,9 @@ type
     // text encoder as they load; drops kept nets and encoded negative embeds.
     procedure AddLoRA(const FileName: string; Scale: TNeuralFloat = 1.0);
     procedure ClearLoRAs();
+    // Raises EPretrainedLoRAMismatch unless AddLoRA's merge would take FileName
+    // and change a tensor. Reads headers only; nets and AddLoRA's list stay.
+    procedure CheckLoRA(const FileName: string);
     // diffusers enable_freeu / disable_freeu on the UNet (SDUNetSetFreeU);
     // drops a kept UNet, not the weights it borrows.
     procedure EnableFreeU(S1, S2, B1, B2: TNeuralFloat);
@@ -13832,8 +13894,11 @@ type
     // times HighResScale, rounded to a multiple of VaeScaleFactor.
     procedure HighResSizeFor(Width, Height: integer; out HighResWidth,
       HighResHeight: integer);
-    // The steps (OnStep events) of a highres run's second pass for StepCount,
-    // at HighResStrength with the current sampler, whatever HighResScale is.
+    // The steps (OnStep events) an img2img run at Strength makes of StepCount
+    // with the current sampler; raises when the strength leaves none.
+    function Img2ImgStepCount(StepCount: integer; Strength: double): integer;
+    // Img2ImgStepCount of a highres run's second pass: at HighResStrength,
+    // whatever HighResScale is.
     function HighResPassStepCount(StepCount: integer): integer;
     // Encodes Prompt (and the negative prompt, in the same text encoder load).
     procedure Generate(const Prompt: string; Width, Height, StepCount: integer;
@@ -16326,14 +16391,12 @@ procedure RestormerPackDualPixel(const Config: TRestormerConfig;
 //      film_mul(cond)*out + film_add(cond) (TNNetFiLM, gamma|beta broadcast
 //      over the token axis), then a POST-norm CLIP-style transformer block
 //      (relu MLP) refines it;
-//   4. drop the CLS token, reshape (grid,grid,reduce_dim) and a single
-//      non-overlapping ConvTranspose2d(reduce_dim, 1, patch, stride=patch)
-//      upsamples to the (patch*grid)=image_size logit map. That transposed
-//      conv is realized as PointwiseConvLinear(patch*patch) + TNNetDepthToSpace
-//      (channel patch_w*patch + patch_h carries spatial offset (x=patch_w,
-//      y=patch_h)). v1 covers use_complex_transposed_convolution=false.
-// SCOPE v1: a SINGLE text prompt -> one mask, inference path. Image-prompt
-// conditioning and the 3-stage complex transposed conv are deferred.
+//   4. drop the CLS token, reshape (grid,grid,reduce_dim) and upsample to the
+//      (patch*grid)=image_size logit map with one ConvTranspose2d of stride
+//      patch or, when use_complex_transposed_convolution is true (rd64-refined),
+//      a 3x3 conv and two ConvTranspose2d of stride patch/4. Each one is a
+//      PointwiseConvLinear + TNNetDepthToSpace.
+// SCOPE: a SINGLE text prompt -> one mask, inference path; no image prompts.
 // ---------------------------------------------------------------------------
 type
   TCLIPSegConfig = record
@@ -16386,12 +16449,12 @@ procedure BuildCLIPSegFromSafeTensorsWithConfig(const FileName: string;
   var Config: TCLIPSegConfig; out VisionNet, TextNet, DecoderNet: TNNet;
   TextSeqLen: integer = 0; pTrainable: boolean = true);
 
-// Same, reading the config from ConfigFileName ('' = "config.json" beside
-// FileName) and returning it in Config.
+// Same, with the config of ConfigFileName ('' = "config.json" beside FileName).
+// pImageSize > 0 replaces its image_size: rd64 has 224 but wants 352 pictures.
 procedure BuildCLIPSegFromSafeTensors(const FileName: string;
   out VisionNet, TextNet, DecoderNet: TNNet; out Config: TCLIPSegConfig;
   TextSeqLen: integer = 0; pTrainable: boolean = true;
-  const ConfigFileName: string = '');
+  const ConfigFileName: string = ''; pImageSize: integer = 0);
 
 // Runs the full CLIPSeg pipeline: VisionNet.Compute(ImageInput), reads the
 // tapped hidden states at Config.TapLayerIdx, TextNet.Compute(TokenIds) and
@@ -16702,8 +16765,10 @@ procedure InferBiRefNetConfigFromTensors(Reader: TNNetSafeTensorsReader;
 function BiRefNetConfigToString(const Config: TBiRefNetConfig): string;
 
 // Builds BiRefNet and loads every weight from Reader (caller owns Reader).
+// pShareHostOutputs (inference-only): ShareHostOutputsByLiveness from the first layer on.
 function BuildBiRefNet(Reader: TNNetSafeTensorsReader;
-  const Config: TBiRefNetConfig; pTrainable: boolean = true): TNNet;
+  const Config: TBiRefNetConfig; pTrainable: boolean = true;
+  pShareHostOutputs: boolean = false): TNNet;
 
 // Same from a model.safetensors / .pth / .bin file.
 function BuildBiRefNetFromSafeTensorsEx(const FileName: string;
@@ -16713,7 +16778,8 @@ function BuildBiRefNetFromSafeTensorsEx(const FileName: string;
 // defaults), shape fields from the checkpoint; pInputSize > 0 sets a square input.
 function BuildBiRefNetFromSafeTensors(const FileName: string;
   out Config: TBiRefNetConfig; pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pInputSize: integer = 0): TNNet;
+  const ConfigFileName: string = ''; pInputSize: integer = 0;
+  pShareHostOutputs: boolean = false): TNNet;
 
 // Image (W, H, 3) RGB 0..255 -> NetInput: PIL bilinear byte resize to the
 // config size, /255, ImageNet mean/std (the official transform_image).
@@ -16786,8 +16852,8 @@ type
   end;
 
 // Reads a HF DINOv2 config.json (model_type "dinov2" / "dinov2_with_registers").
-// Required: hidden_size, num_hidden_layers, num_attention_heads, image_size,
-// patch_size. Defaults follow Dinov2Config: hidden_act "gelu" (exact erf),
+// Required: hidden_size, num_attention_heads, image_size, patch_size. Defaults
+// follow Dinov2Config: num_hidden_layers 12, hidden_act "gelu" (exact erf),
 // layer_norm_eps 1e-6, num_channels 3, mlp_ratio 4, num_register_tokens 0 (4 for
 // dinov2_with_registers), use_swiglu_ffn false. IntermediateSize is DERIVED
 // (mlp_ratio * hidden_size, or the SwiGLU half width).
@@ -19191,6 +19257,12 @@ type
   end;
 
 const
+  // The down (A) and up (B) factor names of LoRA pairs: PEFT/diffusers, kohya,
+  // then the older diffusers LoRACompatibleLinear, lora_linear_layer and attn-processor ones.
+  LoRADownMarkers: array[0..4] of string = ('.lora_A.', '.lora_down.',
+    '.lora.down.', '.lora_linear_layer.down.', '_lora.down.');
+  LoRAUpMarkers: array[0..4] of string = ('.lora_B.', '.lora_up.',
+    '.lora.up.', '.lora_linear_layer.up.', '_lora.up.');
   // Key prefixes of image-generator LoRA files: diffusers, ComfyUI, kohya.
   DiffusersLoRAStripPrefixes: array[0..2] of string =
     ('transformer.', 'diffusion_model.', 'lora_unet_');
@@ -19594,12 +19666,21 @@ begin
 end;
 {$ENDIF}
 
-// Loads the text file FileName into JsonText; a Git LFS pointer file raises
-// EPretrainedImportError instead.
+// Loads the JSON file FileName into JsonText; a Git LFS pointer file and one
+// that nests deeper than csMaxJSONDepth raise EPretrainedImportError instead.
 procedure LoadImportJSONText(JsonText: TStrings; const FileName: string);
 begin
   RaiseIfGitLfsPointer(FileName, EPretrainedImportError);
   JsonText.LoadFromFile(FileName);
+  RaiseIfJSONNestsTooDeep(JsonText.Text, FileName, EPretrainedImportError);
+end;
+
+// Shadows fpjson.GetJSON in this unit: refuses text that nests deeper than
+// csMaxJSONDepth before the recursive parser sees it.
+function GetJSON(const JsonText: string): TJSONData;
+begin
+  RaiseIfJSONNestsTooDeep(JsonText, csJSONTextName, EPretrainedImportError);
+  Result := fpjson.GetJSON(JsonText);
 end;
 
 function QuoteNonFiniteJSONNumbers(const JsonText: string): string;
@@ -19742,8 +19823,8 @@ var
 begin
   LowerName := LowerCase(FileName);
   Ext := ExtractFileExt(LowerName);
-  // .bin / .pth are both plain torch.save zip archives (same restricted
-  // unpickler + ZIP storage); torchvision checkpoints are conventionally
+  // .bin / .pth are both torch.save files (same restricted unpickler for
+  // the zip and the legacy container); torchvision checkpoints are usually
   // saved as .pth. *.bin.index.json is a sharded-checkpoint weight map.
   if (Ext = '.bin') or (Ext = '.pth') or (Ext = '.pt') or
      (Copy(LowerName, Length(LowerName) - Length(BinIndexSuffix) + 1,
@@ -19902,6 +19983,19 @@ procedure LoadLayerNormWeights(Reader: TNNetSafeTensorsReader;
 begin
   LoadAffineNormWeights(Reader, Layer, WName, BName, d_model, 0,
     {HasBeta=}True, {BetaFromTensor=}True, {ValidateBeta=}True, 'GPT-2');
+end;
+
+// Ends NN's borrowing build (NN.BuildWeightOwner set before its first layer);
+// raises when an owner layer with weights found no counterpart.
+procedure EndBorrowingBuild(NN: TNNet; const ImportName: string);
+var
+  UnlinkedCount: integer;
+begin
+  UnlinkedCount := NN.UnlinkedBuildWeightOwnerLayerCount();
+  NN.BuildWeightOwner := nil;
+  if UnlinkedCount > 0 then
+    ImportError(ImportName + ': ' + IntToStr(UnlinkedCount) + ' weight ' +
+      'layers of the weight owner have no counterpart (graph mismatch).');
 end;
 
 // Loads a HF Conv1D weight [in, out] (+ bias [out]) pair into a
@@ -22898,13 +22992,7 @@ procedure TNNetLoRAMergeReader.ReadAdapterModules(const AdapterFile,
   const StripPrefixes, SkipPrefixes: array of string; SkipUnprefixed: boolean;
   UserScale: TNeuralFloat);
 const
-  MaxMarkerPos = 4;
-  // The down (A) and up (B) factor names: PEFT/diffusers, kohya, then the
-  // older diffusers LoRACompatibleLinear, lora_linear_layer and attn-processor ones.
-  AMarkers: array[0..MaxMarkerPos] of string = ('.lora_A.', '.lora_down.',
-    '.lora.down.', '.lora_linear_layer.down.', '_lora.down.');
-  BMarkers: array[0..MaxMarkerPos] of string = ('.lora_B.', '.lora_up.',
-    '.lora.up.', '.lora_linear_layer.up.', '_lora.up.');
+  // Positions in LoRADownMarkers / LoRAUpMarkers.
   KohyaMarker = 1;
   AttnProcessorMarker = 4;
   WeightSuffix = '.weight';
@@ -23125,17 +23213,17 @@ begin
       end;
       MarkerCnt := 0;
       MarkerPos := 0;
-      while (MarkerPos = 0) and (MarkerCnt <= MaxMarkerPos) do
+      while (MarkerPos = 0) and (MarkerCnt <= High(LoRADownMarkers)) do
       begin
-        MarkerPos := Pos(AMarkers[MarkerCnt], AdapterKey);
+        MarkerPos := Pos(LoRADownMarkers[MarkerCnt], AdapterKey);
         if MarkerPos = 0 then Inc(MarkerCnt);
       end;
       if MarkerPos = 0 then continue; // paired below from its down factor
-      FactorSuffix := Copy(AdapterKey, MarkerPos + Length(AMarkers[MarkerCnt]),
-        MaxInt);
+      FactorSuffix := Copy(AdapterKey, MarkerPos +
+        Length(LoRADownMarkers[MarkerCnt]), MaxInt);
       if not IsLoRAWeightSuffix(FactorSuffix) then continue;
       AdapterModulePath := Copy(AdapterKey, 1, MarkerPos - 1);
-      BName := AdapterModulePath + BMarkers[MarkerCnt] + FactorSuffix;
+      BName := AdapterModulePath + LoRAUpMarkers[MarkerCnt] + FactorSuffix;
       if not FAdapter.HasTensor(BName) then
         ImportError('LoRA merge: adapter tensor "' + AdapterKey +
           '" has no matching "' + BName + '" in ' + AdapterFile + '.');
@@ -26220,10 +26308,24 @@ var
     V: Int64;
   begin
     V := Reader.GetMetaInt(MetaKey(Suffix), -1);
-    if V <= 0 then
+    if (V <= 0) or (V > High(integer)) then
       ImportError('GGUF import: metadata key "' + MetaKey(Suffix) +
-        '" is missing or not a positive integer in ' + FileName + '.');
+        '" is missing or not an integer from 1 to ' +
+        IntToStr(High(integer)) + ' in ' + FileName + '.');
     Result := integer(V);
+  end;
+
+  // Raises when a present tensor is not a Rows x Columns matrix. The builder
+  // refuses it too, but only after it has sized the layers by the metadata.
+  procedure CheckMatrixShape(const GGUFName: string; Rows, Columns: Int64);
+  begin
+    if Reader.HasTensor(GGUFName) and ((Reader.DimCount(GGUFName) <> 2) or
+      (Reader.DimSize(GGUFName, 0) <> Rows) or
+      (Reader.DimSize(GGUFName, 1) <> Columns)) then
+      ImportError('GGUF import: the metadata gives "' + GGUFName +
+        '" the shape [' + IntToStr(Rows) + ', ' + IntToStr(Columns) +
+        '], the tensor has ' + Reader.ShapeAsString(GGUFName) + ': ' +
+        FileName);
   end;
 
   // Optional=true makes a missing tensor a no-op (the core builder reports
@@ -26262,6 +26364,60 @@ var
         FileName);
   end;
 
+  // The factors rope_freqs.weight (Llama 3.1 and later) divides the rotary
+  // frequencies by, as rsmLongRoPE does. The new name is one the builder skips.
+  procedure ReadRopeFreqsTensor;
+  const
+    cRopeFreqs = 'rope_freqs.weight';
+  var
+    Factors: TNNetVolume;
+    FactorPos, MaxFactorPos: integer;
+  begin
+    if (Config.RopeScaling.Mode <> rsmNone) or
+      not Reader.HasTensor(cRopeFreqs) then exit;
+    if (Reader.DimCount(cRopeFreqs) <> 1) or
+      (Reader.DimSize(cRopeFreqs, 0) <> HeadDim div 2) then
+      ImportError('GGUF import: "' + cRopeFreqs + '" must have ' +
+        IntToStr(HeadDim div 2) + ' values, it has the shape ' +
+        Reader.ShapeAsString(cRopeFreqs) + ': ' + FileName);
+    Factors := TNNetVolume.Create();
+    try
+      Reader.LoadTensorFlat(cRopeFreqs, Factors);
+      MaxFactorPos := Factors.Size - 1;
+      SetLength(Config.RopeScaling.LongFactors, Factors.Size);
+      for FactorPos := 0 to MaxFactorPos do
+      begin
+        if not (Factors.FData[FactorPos] > 0) then
+          ImportError('GGUF import: "' + cRopeFreqs + '" has a value that ' +
+            'is not positive: ' + FileName);
+        Config.RopeScaling.LongFactors[FactorPos] := Factors.FData[FactorPos];
+      end;
+    finally
+      Factors.Free;
+    end;
+    Config.RopeScaling.Mode := rsmLongRoPE;
+    Reader.RenameTensor(cRopeFreqs, 'rotary_emb.inv_freq');
+  end;
+
+  // Raises for a tensor no Rename call took: the builder refuses it too, but
+  // only after it has loaded every weight.
+  procedure RefuseUnusedTensors;
+  var
+    UnusedPos, MaxUnusedPos: integer;
+    UnusedName: string;
+  begin
+    MaxUnusedPos := Reader.Count - 1;
+    for UnusedPos := 0 to MaxUnusedPos do
+    begin
+      UnusedName := Reader.TensorName(UnusedPos);
+      if (Pos('model.', UnusedName) <> 1) and
+        (Pos('lm_head.', UnusedName) <> 1) and
+        (Pos('rotary_emb.inv_freq', UnusedName) = 0) then
+        ImportError('GGUF import: a "' + Arch + '" model with the tensor "' +
+          UnusedName + '" is not supported: ' + FileName);
+    end;
+  end;
+
   // Raises when <arch>.attention.sliding_window is set: no GGUF branch wires
   // the window of these families.
   procedure RefuseSlidingWindowMeta;
@@ -26276,6 +26432,10 @@ var
 begin
   Reader := TNNetGGUFReader.Create(FileName);
   try
+    // Later parts carry no architecture key, so this test comes first.
+    if Reader.GetMetaInt('split.count', 0) > 1 then
+      ImportError('This is one part of a split GGUF model. Choose a model ' +
+        'in a single file.');
     Arch := Reader.GetMetaString('general.architecture', '');
     if (Arch <> 'llama') and (Arch <> 'qwen2') and (Arch <> 'qwen3') and
        (Arch <> 'gemma') and (Arch <> 'gemma2') and (Arch <> 'gemma3') and
@@ -26293,6 +26453,10 @@ begin
     Config.HiddenSize := RequiredMetaInt('embedding_length');
     Config.IntermediateSize := RequiredMetaInt('feed_forward_length');
     Config.NumLayers := RequiredMetaInt('block_count');
+    if Config.NumLayers > Reader.Count then
+      ImportError('GGUF import: ' + MetaKey('block_count') + '=' +
+        IntToStr(Config.NumLayers) + ' exceeds the ' +
+        IntToStr(Reader.Count) + ' tensors of ' + FileName + '.');
     Config.NumHeads := RequiredMetaInt('attention.head_count');
     Config.NumKVHeads := integer(Reader.GetMetaInt(
       MetaKey('attention.head_count_kv'), Config.NumHeads));
@@ -26341,9 +26505,17 @@ begin
           '.');
       HeadDim := Config.HiddenSize div Config.NumHeads;
     end;
+    CheckMatrixShape('token_embd.weight', Config.VocabSize, Config.HiddenSize);
+    CheckMatrixShape('blk.0.ffn_down.weight', Config.HiddenSize,
+      Config.IntermediateSize);
+    CheckMatrixShape('blk.0.attn_output.weight', Config.HiddenSize,
+      Int64(Config.NumHeads) * HeadDim);
 
     if Arch = 'llama' then
-      ReadRopeScalingMeta
+    begin
+      ReadRopeScalingMeta;
+      ReadRopeFreqsTensor;
+    end
     else if Arch = 'granite' then
     begin
       // The defaults of ReadLlamaConfigFromJSONFile for absent keys; bias
@@ -26546,6 +26718,8 @@ begin
           HFPrefix + 'self_attn.k_norm.weight', false);
       end;
     end;
+
+    RefuseUnusedTensors;
 
     // llama.cpp's Gemma converters store every RMSNorm gain as 1 + w; the
     // builder adds the 1 itself (RMSNormAddOne), so the reader serves w.
@@ -34097,42 +34271,58 @@ begin
   NormalizeRowsL2(Embedding);
 end;
 
-procedure BertEncodeSentence(Net: TNNet; Tokenizer: TNeuralHFTokenizer;
-  const Text: string; Embedding: TNNetVolume);
+procedure BertEncodeTokens(Net: TNNet; const TokenIds: TNeuralIntegerArray;
+  PadTokenId: integer; Embedding: TNNetVolume; Parallel: boolean = false);
 var
-  TokenIds: TNeuralIntegerArray;
   Input, Hidden: TNNetVolume;
-  SeqLen, PadId, PosCnt, SeqMax, ofs: integer;
+  SeqLen, InputDepth, TokenCount, PosCnt, SeqMax, ofs: integer;
 begin
   SeqLen := Net.Layers[0].Output.SizeX;
-  if Net.Layers[0].Output.Depth <> 2 then
-    ImportError('BertEncodeSentence: net input is not (SeqLen,1,2) - not ' +
-      'a BuildBertFromSafeTensors encoder?');
-  TokenIds := BertTokenizeSentence(Tokenizer, Text, SeqLen);
-  PadId := Tokenizer.TokenToId('[PAD]');
-  if PadId < 0 then PadId := 0; // BERT-family [PAD] is id 0 anyway
+  InputDepth := Net.Layers[0].Output.Depth;
+  TokenCount := Length(TokenIds);
+  if (InputDepth <> 2) and (InputDepth <> 3) then
+    ImportError('BertEncodeTokens: net input is not (SeqLen,1,2) or ' +
+      '(SeqLen,1,3) - not a BuildBertFromSafeTensors encoder?');
+  if (TokenCount < 1) or (TokenCount > SeqLen) then
+    ImportError('BertEncodeTokens: ' + IntToStr(TokenCount) +
+      ' tokens do not fit a net of ' + IntToStr(SeqLen) + ' positions.');
   Input := TNNetVolume.Create();
   Hidden := TNNetVolume.Create();
   try
-    Input.ReSize(SeqLen, 1, 2);
+    Input.ReSize(SeqLen, 1, InputDepth);
     Input.Fill(0); // token-type channel: single segment = all zeros
     SeqMax := SeqLen - 1;
     ofs := 0;
     for PosCnt := 0 to SeqMax do
     begin
-      if PosCnt < Length(TokenIds) then
+      if PosCnt < TokenCount then
         Input.FData[ofs] := TokenIds[PosCnt]
       else
-        Input.FData[ofs] := PadId;
-      Inc(ofs, 2);
+      begin
+        Input.FData[ofs] := PadTokenId;
+        // The key-padding mask of a net built with pPaddingMask.
+        if InputDepth = 3 then Input.FData[ofs + 2] := 1;
+      end;
+      Inc(ofs, InputDepth);
     end;
-    Net.Compute(Input);
+    Net.Compute(Input, 0, Parallel);
     Net.GetOutput(Hidden);
-    BertPoolSentenceEmbedding(Hidden, Length(TokenIds), Embedding);
+    BertPoolSentenceEmbedding(Hidden, TokenCount, Embedding);
   finally
     Hidden.Free;
     Input.Free;
   end;
+end;
+
+procedure BertEncodeSentence(Net: TNNet; Tokenizer: TNeuralHFTokenizer;
+  const Text: string; Embedding: TNNetVolume);
+var
+  PadId: integer;
+begin
+  PadId := Tokenizer.TokenToId('[PAD]');
+  if PadId < 0 then PadId := 0; // BERT-family [PAD] is id 0 anyway
+  BertEncodeTokens(Net, BertTokenizeSentence(Tokenizer, Text,
+    Net.Layers[0].Output.SizeX), PadId, Embedding);
 end;
 
 procedure PoolSentenceEmbedding(HiddenStates: TNNetVolume;
@@ -38971,7 +39161,9 @@ end;
 procedure BuildMarianFromSafeTensorsWithConfig(const FileName: string;
   var Config: TMarianConfig; out EncoderNet, DecoderNet: TNNet;
   EncSeqLen, DecSeqLen: integer; pTrainable: boolean = true;
-  pQuantizeInt8: boolean = false);
+  pQuantizeInt8: boolean = false;
+  pFullPositionTables: boolean = false;
+  pEncoderWeightOwner: TNNet = nil; pDecoderWeightOwner: TNNet = nil);
 var
   LpMax: integer;
   ReaderMax: integer;
@@ -38985,6 +39177,27 @@ var
   i, j, VocabSizeM1, DModelM1: integer;
   EmbedScale: TNeuralFloat;
   TensorNameStr: string;
+  BorrowWeights: boolean; // weight owners given: graph only, no loads
+  EncTableRows, DecTableRows: integer;
+  EncEmbedOwner, DecEmbedOwner: TNNetLayer;
+
+  // The embedding layer of an owner net; the position table that follows it
+  // must have a row for every position the borrowing net may ask for.
+  function OwnerEmbedding(OwnerNet: TNNet; EmbeddingPos: integer): TNNetLayer;
+  begin
+    if (OwnerNet.CountLayers() < EmbeddingPos + 2) or
+       not (OwnerNet.Layers[EmbeddingPos] is TNNetEmbedding) or
+       not (OwnerNet.Layers[EmbeddingPos + 1] is
+         TNNetLearnedPositionalEmbedding) then
+      ImportError('Marian import: a weight owner is not a net of this ' +
+        'builder.');
+    if OwnerNet.Layers[EmbeddingPos + 1].FArrNeurons[0].Weights.Size <>
+       Config.MaxPositionEmbeddings * Config.DModel then
+      ImportError('Marian import: a weight owner must be built with ' +
+        'pFullPositionTables = true from the same config.');
+    Result := OwnerNet.Layers[EmbeddingPos];
+  end;
+
 begin
   EncoderNet := nil;
   DecoderNet := nil;
@@ -39013,7 +39226,32 @@ begin
     ImportError('Marian import: decoder_attention_heads must divide ' +
       'd_model, got ' + IntToStr(Config.DecoderHeads) + ' heads for ' +
       'd_model ' + IntToStr(Config.DModel) + '.');
-  Reader := CreatePretrainedTensorReader(FileName);
+  BorrowWeights := Assigned(pEncoderWeightOwner);
+  if BorrowWeights <> Assigned(pDecoderWeightOwner) then
+    ImportError('Marian import: give both weight owners or none.');
+  EncEmbedOwner := nil;
+  DecEmbedOwner := nil;
+  if BorrowWeights then
+  begin
+    EncEmbedOwner := OwnerEmbedding(pEncoderWeightOwner, 1);
+    DecEmbedOwner := OwnerEmbedding(pDecoderWeightOwner, 2);
+    // Borrowed weights, int8 or not, are read-only and in their final state.
+    pTrainable := false;
+    pQuantizeInt8 := false;
+  end;
+  if pFullPositionTables or BorrowWeights then
+  begin
+    EncTableRows := Config.MaxPositionEmbeddings;
+    DecTableRows := Config.MaxPositionEmbeddings;
+  end
+  else
+  begin
+    EncTableRows := EncSeqLen;
+    DecTableRows := DecSeqLen;
+  end;
+  if BorrowWeights
+    then Reader := nil
+    else Reader := CreatePretrainedTensorReader(FileName);
   Enc := nil;
   Dec := nil;
   Consumed := TStringList.Create;
@@ -39021,35 +39259,41 @@ begin
   Consumed.Duplicates := dupIgnore;
   try
     try
-      if not Reader.HasTensor('model.shared.weight') then
-        ImportError('Marian import: "model.shared.weight" not found in ' +
-          Reader.FileName + ' - not a Marian checkpoint?');
-      if (Reader.DimCount('model.shared.weight') <> 2) or
-         (Reader.DimSize('model.shared.weight', 0) <> Config.VocabSize) or
-         (Reader.DimSize('model.shared.weight', 1) <> Config.DModel) then
-        ImportError('Marian import: model.shared.weight must have shape [' +
-          IntToStr(Config.VocabSize) + ', ' + IntToStr(Config.DModel) +
-          '], got ' + Reader.ShapeAsString('model.shared.weight'));
-      if not Reader.HasTensor('final_logits_bias') then
-        ImportError('Marian import: "final_logits_bias" not found in ' +
-          Reader.FileName + ' - not a MarianMTModel checkpoint?');
-      if (Reader.DimCount('final_logits_bias') <> 2) or
-         (Reader.DimSize('final_logits_bias', 0) <> 1) or
-         (Reader.DimSize('final_logits_bias', 1) <> Config.VocabSize) then
-        ImportError('Marian import: final_logits_bias must have shape ' +
-          '[1, ' + IntToStr(Config.VocabSize) + '], got ' +
-          Reader.ShapeAsString('final_logits_bias'));
+      if not BorrowWeights then
+      begin
+        if not Reader.HasTensor('model.shared.weight') then
+          ImportError('Marian import: "model.shared.weight" not found in ' +
+            Reader.FileName + ' - not a Marian checkpoint?');
+        if (Reader.DimCount('model.shared.weight') <> 2) or
+           (Reader.DimSize('model.shared.weight', 0) <> Config.VocabSize) or
+           (Reader.DimSize('model.shared.weight', 1) <> Config.DModel) then
+          ImportError('Marian import: model.shared.weight must have shape [' +
+            IntToStr(Config.VocabSize) + ', ' + IntToStr(Config.DModel) +
+            '], got ' + Reader.ShapeAsString('model.shared.weight'));
+        if not Reader.HasTensor('final_logits_bias') then
+          ImportError('Marian import: "final_logits_bias" not found in ' +
+            Reader.FileName + ' - not a MarianMTModel checkpoint?');
+        if (Reader.DimCount('final_logits_bias') <> 2) or
+           (Reader.DimSize('final_logits_bias', 0) <> 1) or
+           (Reader.DimSize('final_logits_bias', 1) <> Config.VocabSize) then
+          ImportError('Marian import: final_logits_bias must have shape ' +
+            '[1, ' + IntToStr(Config.VocabSize) + '], got ' +
+            Reader.ShapeAsString('final_logits_bias'));
+      end;
 
       // ---------------- Encoder architecture ----------------
       Enc := TNNet.Create();
+      Enc.BuildWeightOwner := pEncoderWeightOwner;
       Enc.AddLayer( TNNetInput.Create(EncSeqLen) );
       // EncodeZero=1: token id 0 (eos in opus-mt) is a real embedding row.
       EncEmbed := Enc.AddLayer( TNNetEmbedding.Create(
-        Config.VocabSize, Config.DModel, {EncodeZero=}1).SetTrainable(pTrainable) );
+        Config.VocabSize, Config.DModel, {EncodeZero=}1,
+        {ScaleEmbedding=}0.02, pTrainable, {pQuantizeInt8=}false,
+        EncEmbedOwner).SetTrainable(pTrainable) );
       // Static sinusoidal positions, added AFTER the (scaled) token
       // embedding; the table is filled below (Marian half-split layout).
       EncPos := Enc.AddLayer(
-        TNNetLearnedPositionalEmbedding.Create(EncSeqLen).SetTrainable(pTrainable) );
+        TNNetLearnedPositionalEmbedding.Create(EncTableRows).SetTrainable(pTrainable) );
       if not pTrainable then Enc.SetTrainable();
       if pQuantizeInt8 then Enc.QuantizeWeightsInt8();
       BuildMarianStackBlocks(Enc, Config, Config.EncoderLayers,
@@ -39063,13 +39307,16 @@ begin
       // filled MANUALLY before Compute (RunT5 does it - the convention is
       // shared with the T5 importer).
       Dec := TNNet.Create();
+      Dec.BuildWeightOwner := pDecoderWeightOwner;
       DecTokenInput := Dec.AddLayer( TNNetInput.Create(DecSeqLen) );
       EncStates := Dec.AddLayerAfter(
         TNNetInput.Create(EncSeqLen, 1, Config.DModel, 1), 0);
       DecEmbed := Dec.AddLayerAfter( TNNetEmbedding.Create(
-        Config.VocabSize, Config.DModel, {EncodeZero=}1).SetTrainable(pTrainable), DecTokenInput);
+        Config.VocabSize, Config.DModel, {EncodeZero=}1,
+        {ScaleEmbedding=}0.02, pTrainable, {pQuantizeInt8=}false,
+        DecEmbedOwner).SetTrainable(pTrainable), DecTokenInput);
       DecPos := Dec.AddLayer(
-        TNNetLearnedPositionalEmbedding.Create(DecSeqLen).SetTrainable(pTrainable) );
+        TNNetLearnedPositionalEmbedding.Create(DecTableRows).SetTrainable(pTrainable) );
       if not pTrainable then Dec.SetTrainable();
       if pQuantizeInt8 then Dec.QuantizeWeightsInt8();
       BuildMarianStackBlocks(Dec, Config, Config.DecoderLayers,
@@ -39079,6 +39326,17 @@ begin
         TNNetPointwiseConvLinear.Create(Config.VocabSize).SetTrainable(pTrainable) );
       if not pTrainable then Dec.SetTrainable();
       if pQuantizeInt8 then Dec.QuantizeWeightsInt8();
+
+      if BorrowWeights then
+      begin
+        EndBorrowingBuild(Enc, 'Marian import');
+        EndBorrowingBuild(Dec, 'Marian import');
+        EncoderNet := Enc;
+        DecoderNet := Dec;
+        Enc := nil; // ownership transferred to the caller
+        Dec := nil;
+        exit;
+      end;
 
       // ---------------- Weights ----------------
       Tmp := TNNetVolume.Create;
@@ -39133,8 +39391,8 @@ begin
       finally
         Tmp.Free;
       end;
-      FillMarianSinusoidalPositions(EncPos, EncSeqLen, Config.DModel);
-      FillMarianSinusoidalPositions(DecPos, DecSeqLen, Config.DModel);
+      FillMarianSinusoidalPositions(EncPos, EncTableRows, Config.DModel);
+      FillMarianSinusoidalPositions(DecPos, DecTableRows, Config.DModel);
       LoadMarianStack(Reader, EncBlocks, 'model.encoder.layers.', Config,
         Config.EncoderFFNDim, {IsDecoder=}false, Consumed);
       // Re-quantize the stack just refilled with checkpoint weights.
@@ -39176,7 +39434,9 @@ end;
 procedure BuildMarianFromSafeTensors(const FileName: string;
   out EncoderNet, DecoderNet: TNNet; out Config: TMarianConfig;
   EncSeqLen, DecSeqLen: integer; pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false);
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullPositionTables: boolean = false;
+  pEncoderWeightOwner: TNNet = nil; pDecoderWeightOwner: TNNet = nil);
 var
   ConfigPath: string;
 begin
@@ -39184,7 +39444,8 @@ begin
   else ConfigPath := ExtractFilePath(FileName) + 'config.json';
   Config := ReadMarianConfigFromJSONFile(ConfigPath);
   BuildMarianFromSafeTensorsWithConfig(FileName, Config, EncoderNet,
-    DecoderNet, EncSeqLen, DecSeqLen, pTrainable, pQuantizeInt8);
+    DecoderNet, EncSeqLen, DecSeqLen, pTrainable, pQuantizeInt8,
+    pFullPositionTables, pEncoderWeightOwner, pDecoderWeightOwner);
 end;
 
 // ===========================================================================
@@ -41727,45 +41988,52 @@ begin
 end;
 {$ENDIF}
 
-procedure TMusicGenModel.EnsureStepDecoder;
+// The width-1 twin of Decoder: the same topology with DecSeqLen = 1, run
+// forward only, its weights copied from Decoder. Shared with TParlerTTSModel.
+function BuildMusicGenStepDecoder(const Config: TMusicGenConfig;
+  EncSeqLen: integer; Decoder: TNNet): TNNet;
 var
   StepBlocks: TMarianBlockArray;
   StepHeads: array of TNNetLayer;
   StepFinalLN: TNNetLayer;
 begin
-  if Assigned(FStepDecoder) then exit;
-  // Same structure as FDecoder but with a width-1 decoder input (DecSeqLen=1).
-  // The cross-attention encoder-states input keeps the full FEncSeqLen width.
-  // pTrainable=false: the twin is only ever run forward.
-  SetLength(StepHeads, FConfig.NumCodebooks);
-  FStepDecoder := BuildMusicGenDecoderNet(FConfig, FEncSeqLen, 1,
+  SetLength(StepHeads, Config.NumCodebooks);
+  Result := BuildMusicGenDecoderNet(Config, EncSeqLen, 1,
     {pTrainable=}false, StepBlocks, StepHeads, StepFinalLN);
-  // Layer-by-layer weight copy: the two nets have identical layer topology
-  // (only the input SizeX differs), so every neuron weight transfers exactly.
-  FStepDecoder.CopyWeights(FDecoder);
+  try
+    // Layer-by-layer weight copy: the two nets have identical layer topology
+    // (only the input SizeX differs), so every neuron weight transfers exactly.
+    Result.CopyWeights(Decoder);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function TMusicGenModel.BuildStepDecoder(): TNNet;
+begin
+  Result := BuildMusicGenStepDecoder(FConfig, FEncSeqLen, FDecoder);
   {$IFDEF OpenCL}
   // The per-token cached decode loop runs on this twin, so it must be offloaded
   // too when the model was GPU-enabled before the twin existed.
-  if FGpuEnabled then FStepDecoder.EnableOpenCL(FGpuPlatform, FGpuDevice);
+  try
+    if FGpuEnabled then Result.EnableOpenCL(FGpuPlatform, FGpuDevice);
+  except
+    Result.Free;
+    raise;
+  end;
   {$ENDIF}
 end;
 
-procedure TMusicGenModel.EnsureStepDecoderUncond;
-var
-  StepBlocks: TMarianBlockArray;
-  StepHeads: array of TNNetLayer;
-  StepFinalLN: TNNetLayer;
+procedure TMusicGenModel.EnsureStepDecoder;
 begin
-  if Assigned(FStepDecoderUncond) then exit;
-  // A second width-1 twin, identical to FStepDecoder, so the cached CFG path can
-  // run the unconditional pass with its own self-attention KV-cache.
-  SetLength(StepHeads, FConfig.NumCodebooks);
-  FStepDecoderUncond := BuildMusicGenDecoderNet(FConfig, FEncSeqLen, 1,
-    {pTrainable=}false, StepBlocks, StepHeads, StepFinalLN);
-  FStepDecoderUncond.CopyWeights(FDecoder);
-  {$IFDEF OpenCL}
-  if FGpuEnabled then FStepDecoderUncond.EnableOpenCL(FGpuPlatform, FGpuDevice);
-  {$ENDIF}
+  if not Assigned(FStepDecoder) then FStepDecoder := BuildStepDecoder();
+end;
+
+procedure TMusicGenModel.EnsureStepDecoderUncond;
+begin
+  if not Assigned(FStepDecoderUncond) then
+    FStepDecoderUncond := BuildStepDecoder();
 end;
 
 {$IFDEF OpenCL}
@@ -42488,30 +42756,35 @@ var
   k_i, NumCbM1: integer;
 begin
   Dec := TNNet.Create();
-  DecInput := Dec.AddLayer( TNNetInput.Create(DecSeqLen, 1, Config.Hidden) );
-  EncStates := Dec.AddLayerAfter(
-    TNNetInput.Create(EncSeqLen, 1, Config.Hidden, 1), 0);
-  // Keep the embedding stream as the active layer for the block builder.
-  Dec.AddLayerAfter( TNNetIdentity.Create(), DecInput );
-  // MusicGen decoder blocks are PRE-norm (LN, sublayer, add raw) with exact-
-  // erf GELU and cross-attention - the Pegasus block skeleton exactly. The
-  // shim only carries DModel into the loader.
-  PegShim.DModel := Config.Hidden;
-  PegShim.VocabSize := Config.VocabSize;
-  BuildPegasusStackBlocks(Dec, PegShim, Config.NumLayers, Config.NumHeads,
-    Config.FFNDim, {IsDecoder=}true, EncStates, Blocks, pTrainable,
-    {pQuantizeInt8=}false, {UseReluFFN=}false);
-  // Final decoder LayerNorm (closes the pre-norm stack).
-  FinalLN := Dec.AddLayer(
-    TNNetTokenLayerNorm.Create(PegasusLayerNormEps).SetTrainable(pTrainable) );
-  // K LM heads over the final hidden, depth-concatenated into K*vocab.
-  NumCbM1 := Config.NumCodebooks - 1;
-  for k_i := 0 to NumCbM1 do
-    HeadLayers[k_i] := Dec.AddLayerAfter(
-      TNNetPointwiseConvLinear.Create(Config.VocabSize).SetTrainable(pTrainable),
-      FinalLN);
-  Dec.AddLayer( TNNetDeepConcat.Create(HeadLayers) );
-  if not pTrainable then Dec.SetTrainable();
+  try
+    DecInput := Dec.AddLayer( TNNetInput.Create(DecSeqLen, 1, Config.Hidden) );
+    EncStates := Dec.AddLayerAfter(
+      TNNetInput.Create(EncSeqLen, 1, Config.Hidden, 1), 0);
+    // Keep the embedding stream as the active layer for the block builder.
+    Dec.AddLayerAfter( TNNetIdentity.Create(), DecInput );
+    // MusicGen decoder blocks are PRE-norm (LN, sublayer, add raw) with exact-
+    // erf GELU and cross-attention - the Pegasus block skeleton exactly. The
+    // shim only carries DModel into the loader.
+    PegShim.DModel := Config.Hidden;
+    PegShim.VocabSize := Config.VocabSize;
+    BuildPegasusStackBlocks(Dec, PegShim, Config.NumLayers, Config.NumHeads,
+      Config.FFNDim, {IsDecoder=}true, EncStates, Blocks, pTrainable,
+      {pQuantizeInt8=}false, {UseReluFFN=}false);
+    // Final decoder LayerNorm (closes the pre-norm stack).
+    FinalLN := Dec.AddLayer(
+      TNNetTokenLayerNorm.Create(PegasusLayerNormEps).SetTrainable(pTrainable) );
+    // K LM heads over the final hidden, depth-concatenated into K*vocab.
+    NumCbM1 := Config.NumCodebooks - 1;
+    for k_i := 0 to NumCbM1 do
+      HeadLayers[k_i] := Dec.AddLayerAfter(
+        TNNetPointwiseConvLinear.Create(Config.VocabSize).SetTrainable(pTrainable),
+        FinalLN);
+    Dec.AddLayer( TNNetDeepConcat.Create(HeadLayers) );
+    if not pTrainable then Dec.SetTrainable();
+  except
+    Dec.Free;
+    raise;
+  end;
   Result := Dec;
 end;
 
@@ -42882,18 +43155,10 @@ begin
 end;
 
 procedure TParlerTTSModel.EnsureStepDecoder;
-var
-  ShimCfg: TMusicGenConfig;
-  StepBlocks: TMarianBlockArray;
-  StepHeads: array of TNNetLayer;
-  StepFinalLN: TNNetLayer;
 begin
-  if Assigned(FStepDecoder) then exit;
-  ShimCfg := ParlerToMusicGenConfig(FConfig);
-  SetLength(StepHeads, FConfig.NumCodebooks);
-  FStepDecoder := BuildMusicGenDecoderNet(ShimCfg, FEncSeqLen, 1,
-    {pTrainable=}false, StepBlocks, StepHeads, StepFinalLN);
-  FStepDecoder.CopyWeights(FDecoder);
+  if not Assigned(FStepDecoder) then
+    FStepDecoder := BuildMusicGenStepDecoder(ParlerToMusicGenConfig(FConfig),
+      FEncSeqLen, FDecoder);
 end;
 
 procedure TParlerTTSModel.ProjectEncoderStates(EncStates, Dst: TNNetVolume);
@@ -47188,7 +47453,8 @@ begin
 end;
 
 function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
-  const Config: TWhisperConfig; const LanguageCode: string): TNeuralIntegerArray;
+  const Config: TWhisperConfig; const LanguageCode: string;
+  pTranslate: boolean): TNeuralIntegerArray;
 
   procedure TryAppendSpecial(const Token: string);
   var
@@ -47201,10 +47467,14 @@ function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
   end;
 
 begin
+  if pTranslate and (Tokenizer.TokenToId('<|translate|>') < 0) then
+    ImportError('WhisperPrologue: the tokenizer has no <|translate|> token,' +
+      ' so this Whisper model cannot translate.');
   SetLength(Result, 1);
   Result[0] := Config.DecoderStartTokenId;
   if LanguageCode <> '' then TryAppendSpecial('<|' + LanguageCode + '|>');
-  TryAppendSpecial('<|transcribe|>');
+  if pTranslate then TryAppendSpecial('<|translate|>')
+  else TryAppendSpecial('<|transcribe|>');
   TryAppendSpecial('<|notimestamps|>');
 end;
 
@@ -47579,7 +47849,8 @@ function WhisperWordTimestamps(DecoderNet: TNNet;
   const Config: TWhisperConfig; Tokenizer: TNeuralHFTokenizer;
   const Tokens: array of integer; TextStart: integer;
   const AlignmentHeads: TWhisperAlignmentHeads;
-  MedianKernel: integer = 0): TWhisperWordTimestamps;
+  MedianKernel: integer = 0;
+  SplitOnCharacters: boolean = false): TWhisperWordTimestamps;
 var
   Heads: TWhisperAlignmentHeads;
   Score: TNNetVolume;
@@ -47689,7 +47960,8 @@ begin
       break;  // EOS or a timestamp/special token ends the text
     Surface := Tokenizer.DecodeToken(Tokens[TextStart + t]);
     if (TokStartFrame[t] < 0) then continue;
-    if HaveWord and (Length(Surface) > 0) and (Surface[1] = ' ') then
+    if HaveWord and (Length(Surface) > 0) and ((Surface[1] = ' ') or
+      (SplitOnCharacters and (Utf8IncompleteTailLen(CurWord) = 0))) then
     begin
       FlushWord;  // emit the accumulated word, then open a new one
       CurWord := Surface;
@@ -60110,11 +60382,11 @@ end;
 
 procedure TNNetKokoro.Synthesize(const TokenIds: array of integer;
   const DecoderStyle, ProsodyStyle: array of TNeuralFloat;
-  Speed: TNeuralFloat; Audio: TNNetVolume);
+  Speed: TNeuralFloat; Audio: TNNetVolume;
+  out PredictedDurations: TNeuralIntegerArray);
 var
   DurationFeatures, TextFeatures, F0Curve, NCurve, DecoderFeatures,
     HarmonicSpectrum: TNNetVolume;
-  Durations: TNeuralIntegerArray;
 begin
   DurationFeatures := TNNetVolume.Create();
   TextFeatures := TNNetVolume.Create();
@@ -60124,14 +60396,15 @@ begin
   HarmonicSpectrum := TNNetVolume.Create();
   try
     RunStageA(TokenIds, ProsodyStyle, Speed, DurationFeatures, TextFeatures,
-      Durations);
+      PredictedDurations);
     // Stage A's activations are the largest allocation of a line.
     ReleaseStageA();
     if Assigned(FOnStage) then FOnStage(1, KokoroSynthesisStageCount);
-    RunStageB(DurationFeatures, Durations, ProsodyStyle, F0Curve, NCurve);
+    RunStageB(DurationFeatures, PredictedDurations, ProsodyStyle, F0Curve,
+      NCurve);
     if Assigned(FOnStage) then FOnStage(2, KokoroSynthesisStageCount);
-    RunStageCDecoder(TextFeatures, Durations, F0Curve, NCurve, DecoderStyle,
-      DecoderFeatures);
+    RunStageCDecoder(TextFeatures, PredictedDurations, F0Curve, NCurve,
+      DecoderStyle, DecoderFeatures);
     if Assigned(FOnStage) then FOnStage(3, KokoroSynthesisStageCount);
     ComputeHarmonicSpectrum(F0Curve, HarmonicSpectrum);
     RunStageCGenerator(DecoderFeatures, HarmonicSpectrum, DecoderStyle, Audio);
@@ -60149,6 +60422,16 @@ procedure TNNetKokoro.SynthesizePhonemes(const Phonemes: string;
   const Voice: TKokoroVoicePack; Speed: TNeuralFloat; Audio: TNNetVolume;
   out SkippedSymbols: string);
 var
+  PredictedDurations: TNeuralIntegerArray;
+begin
+  SynthesizePhonemes(Phonemes, Voice, Speed, Audio, SkippedSymbols,
+    PredictedDurations);
+end;
+
+procedure TNNetKokoro.SynthesizePhonemes(const Phonemes: string;
+  const Voice: TKokoroVoicePack; Speed: TNeuralFloat; Audio: TNNetVolume;
+  out SkippedSymbols: string; out PredictedDurations: TNeuralIntegerArray);
+var
   TokenIds: TNeuralIntegerArray;
   DecoderStyle, ProsodyStyle: TNeuralFloatDynArr;
 begin
@@ -60156,7 +60439,8 @@ begin
   // kokoro's pack[len(ps) - 1]: code points, skipped symbols included.
   SelectKokoroVoiceStyle(Voice, CodePointCount(Phonemes), DecoderStyle,
     ProsodyStyle);
-  Synthesize(TokenIds, DecoderStyle, ProsodyStyle, Speed, Audio);
+  Synthesize(TokenIds, DecoderStyle, ProsodyStyle, Speed, Audio,
+    PredictedDurations);
 end;
 
 procedure TNNetKokoro.SynthesizePhonemesToWav(const Phonemes: string;
@@ -60213,6 +60497,7 @@ var
   Chunks: TNeuralG2PChunkArray;
   ChunkAudio: TNNetVolume;
   Samples: TNeuralFloatDynArr;
+  PredictedDurations: TNeuralIntegerArray;
   ChunkPos, SampleCount, ChunkSampleCount: integer;
 begin
   Chunks := EnglishG2PForVoice(Voice).PhonemizeInChunks(Text,
@@ -60230,7 +60515,8 @@ begin
       if Assigned(FOnChunk) then FOnChunk(ChunkPos, Length(Chunks));
       Report[ChunkPos].G2PChunk := Chunks[ChunkPos];
       SynthesizePhonemes(Chunks[ChunkPos].Phonemes, Voice, Speed, ChunkAudio,
-        Report[ChunkPos].SkippedSymbols);
+        Report[ChunkPos].SkippedSymbols, PredictedDurations);
+      SetKokoroPhonemeFrames(Report[ChunkPos], PredictedDurations);
       ChunkSampleCount := ChunkAudio.Size;
       Report[ChunkPos].FirstSample := SampleCount;
       Report[ChunkPos].SampleCount := ChunkSampleCount;
@@ -60274,6 +60560,78 @@ function KokoroVoiceFileName(const SnapshotDir, VoiceName: string): string;
 begin
   Result := IncludeTrailingPathDelimiter(SnapshotDir) + 'voices' +
     DirectorySeparator + VoiceName + '.pt';
+end;
+
+procedure SetKokoroPhonemeFrames(var Chunk: TKokoroTextChunk;
+  const PredictedDurations: array of integer);
+var
+  Phonemes: string;
+  Position, SymbolStart, SymbolLen, SkippedPosition, PhonemePos,
+    DurationPos: integer;
+begin
+  Phonemes := Chunk.G2PChunk.Phonemes;
+  // nil first, so every count starts at 0.
+  Chunk.PhonemeFrames := nil;
+  SetLength(Chunk.PhonemeFrames, CodePointCount(Phonemes));
+  Chunk.LeadFrames := PredictedDurations[0];
+  DurationPos := 1;
+  SkippedPosition := 1;
+  Position := 1;
+  for PhonemePos := 0 to High(Chunk.PhonemeFrames) do
+  begin
+    SymbolStart := Position;
+    NextCodePoint(Phonemes, Position);
+    SymbolLen := Position - SymbolStart;
+    // SkippedSymbols lists the skipped symbols in the order of Phonemes.
+    if Copy(Chunk.SkippedSymbols, SkippedPosition, SymbolLen) =
+      Copy(Phonemes, SymbolStart, SymbolLen) then
+      Inc(SkippedPosition, SymbolLen)
+    else
+    begin
+      Chunk.PhonemeFrames[PhonemePos] := PredictedDurations[DurationPos];
+      Inc(DurationPos);
+    end;
+  end;
+end;
+
+function KokoroTokenTimes(const Chunk: TKokoroTextChunk): TKokoroTokenTimeArray;
+var
+  TokenPos, PhonemePos, PhonemeCount, FrameCount: integer;
+
+  // Follows the join of G2PChunk.Phonemes: white space before the first
+  // phoneme is stripped; what is stripped or cut at the end has no frames.
+  procedure AddPhonemes(const Phonemes: string);
+  var
+    Position: integer;
+  begin
+    Position := 1;
+    while Position <= Length(Phonemes) do
+    begin
+      if IsWhitespaceCP(NextCodePoint(Phonemes, Position)) and
+        (PhonemePos = 0) then Continue;
+      if PhonemePos < PhonemeCount then
+        Inc(FrameCount, Chunk.PhonemeFrames[PhonemePos]);
+      Inc(PhonemePos);
+    end;
+  end;
+
+begin
+  Result := nil;
+  SetLength(Result, Length(Chunk.G2PChunk.Tokens));
+  PhonemeCount := Length(Chunk.PhonemeFrames);
+  PhonemePos := 0;
+  FrameCount := Chunk.LeadFrames;
+  for TokenPos := 0 to High(Result) do
+  begin
+    Result[TokenPos].IsBeyondCut := Chunk.G2PChunk.IsTruncated and
+      (PhonemePos >= PhonemeCount);
+    Result[TokenPos].FirstSample := Chunk.FirstSample +
+      FrameCount * KokoroFrameSamples;
+    AddPhonemes(Chunk.G2PChunk.Tokens[TokenPos].Phonemes);
+    Result[TokenPos].EndSample := Chunk.FirstSample +
+      FrameCount * KokoroFrameSamples;
+    if Chunk.G2PChunk.Tokens[TokenPos].Whitespace <> '' then AddPhonemes(' ');
+  end;
 end;
 
 procedure DescribeKokoroTextReport(const Report: TKokoroTextReport;
@@ -70312,40 +70670,44 @@ begin
     'BuildBlipForCaptioningFromSafeTensors decoder?');
 end;
 
-procedure RunBlipCaptionLogits(VisionNet, TextNet: TNNet;
-  PixelValues, DecoderTokens: TNNetVolume; Logits: TNNetVolume);
+// Computes the image patch hidden states of PixelValues into the decoder's
+// image-states input.
+procedure ComputeBlipImageStates(VisionNet, TextNet: TNNet;
+  PixelValues: TNNetVolume; Parallel: boolean);
 var
   EncStates: TNNetLayer;
 begin
   EncStates := BlipEncoderStatesInput(TextNet);
-  VisionNet.Compute(PixelValues);
+  VisionNet.Compute(PixelValues, 0, Parallel);
   if VisionNet.GetLastLayer().Output.Size <> EncStates.Output.Size then
-    ImportError('RunBlipCaptionLogits: vision output size ' +
+    ImportError('BLIP: vision output size ' +
       IntToStr(VisionNet.GetLastLayer().Output.Size) +
       ' does not match the decoder''s image-states input size ' +
       IntToStr(EncStates.Output.Size) + '.');
   EncStates.Output.Copy(VisionNet.GetLastLayer().Output);
+  // A host write: the decoder must not reuse an earlier image's OpenCL copy.
+  EncStates.MarkOutputWrittenOnRAM();
+end;
+
+procedure RunBlipCaptionLogits(VisionNet, TextNet: TNNet;
+  PixelValues, DecoderTokens: TNNetVolume; Logits: TNNetVolume);
+begin
+  ComputeBlipImageStates(VisionNet, TextNet, PixelValues, {Parallel=}false);
   TextNet.Compute(DecoderTokens);
   TextNet.GetOutput(Logits);
 end;
 
 function DecodeBlipCaptionGreedy(VisionNet, TextNet: TNNet;
   PixelValues: TNNetVolume; const Config: TBlipConfig;
-  MaxNewTokens: integer): TNeuralIntegerArray;
+  MaxNewTokens: integer; Parallel: boolean): TNeuralIntegerArray;
 var
-  EncStates: TNNetLayer;
   DecToks, Logits: TNNetVolume;
   DecSeqLen, CurLen, Next, NumOut: integer;
 begin
   SetLength(Result, 0);
   if MaxNewTokens < 1 then exit;
-  EncStates := BlipEncoderStatesInput(TextNet);
   // Encode the image ONCE; the hidden states are constant across decode steps.
-  VisionNet.Compute(PixelValues);
-  if VisionNet.GetLastLayer().Output.Size <> EncStates.Output.Size then
-    ImportError('DecodeBlipCaptionGreedy: vision/decoder image-states size ' +
-      'mismatch.');
-  EncStates.Output.Copy(VisionNet.GetLastLayer().Output);
+  ComputeBlipImageStates(VisionNet, TextNet, PixelValues, Parallel);
   DecSeqLen := TextNet.GetFirstLayer().Output.Size;
   Logits := TextNet.GetLastLayer().Output;
   DecToks := TNNetVolume.Create(DecSeqLen, 1, 1);
@@ -70359,7 +70721,7 @@ begin
     DecToks.Fill(Config.BosTokenId);
     while True do
     begin
-      TextNet.Compute(DecToks);
+      TextNet.Compute(DecToks, 0, Parallel);
       Next := Logits.GetClassOnPixel(CurLen - 1, 0);
       Result[NumOut] := Next;
       Inc(NumOut);
@@ -80146,19 +80508,6 @@ begin
   Result.GroupNormEpsilon := Epsilon;
 end;
 
-// Ends NN's borrowing build (NN.BuildWeightOwner set before its first layer);
-// raises when an owner layer with weights found no counterpart.
-procedure EndBorrowingBuild(NN: TNNet; const ImportName: string);
-var
-  UnlinkedCount: integer;
-begin
-  UnlinkedCount := NN.UnlinkedBuildWeightOwnerLayerCount();
-  NN.BuildWeightOwner := nil;
-  if UnlinkedCount > 0 then
-    ImportError(ImportName + ': ' + IntToStr(UnlinkedCount) + ' weight ' +
-      'layers of the weight owner have no counterpart (graph mismatch).');
-end;
-
 // One pre-norm ResnetBlock2D on the last layer: Norm1 -> SiLU -> conv1(3x3) ->
 // Norm2 -> SiLU -> conv2(3x3) + shortcut (identity, or 1x1 when InCh<>OutCh).
 procedure AddVaeResnetBlockWithNorms(NN: TNNet; InCh, OutCh: integer;
@@ -80289,10 +80638,28 @@ end;
 procedure LoadVaeAttention(Reader: TNNetSafeTensorsReader;
   const Refs: TVaeAttnLayers; const Prefix: string;
   Channels: integer; const Config: TVaeDecoderConfig);
+
+  // Checkpoints saved by older diffusers versions, SD 1.5 among them, use OldName.
+  procedure RenameOldTensors(const OldName, NewName: string);
+  const
+    csSuffixes: array[0..1] of string = ('.weight', '.bias');
+  var
+    Suffix: string;
+  begin
+    for Suffix in csSuffixes do
+      if Reader.HasTensor(Prefix + OldName + Suffix) and
+        not Reader.HasTensor(Prefix + NewName + Suffix) then
+        Reader.RenameTensor(Prefix + OldName + Suffix, Prefix + NewName + Suffix);
+  end;
+
 var
   d: integer;
 begin
   d := Channels;
+  RenameOldTensors('query', 'to_q');
+  RenameOldTensors('key', 'to_k');
+  RenameOldTensors('value', 'to_v');
+  RenameOldTensors('proj_attn', 'to_out.0');
   LoadVaeGroupNorm(Reader, Refs.Norm, Prefix + 'group_norm', d, Config.NormEps);
   // q/k/v are biased nn.Linear over channels -> fused Q|K|V slab.
   LoadLlamaLinearWeights(Reader, Refs.QKV, Prefix + 'to_q.weight',
@@ -89356,6 +89723,8 @@ begin
   MaxBlockPos := Config.BlockCount - 1;
   NN := TNNet.Create();
   try
+    // Set before the first layer: the build then holds no activations.
+    NN.ShareHostOutputsByLiveness := not pTrainable;
     NN.AddLayer(TNNetInput.Create(Config.InputWidth, Config.InputHeight,
       Config.InChannels));
     NN.AddLayer(TNNetPad.Create(3, pmReflect));
@@ -90983,6 +91352,62 @@ begin
   end;
 end;
 
+procedure CopyViTPositionGrid(PositionTable, Weights: TNNetVolume;
+  WeightsStart, NativeGrid, GridX, GridY, Hidden, ResizeMode: integer); forward;
+
+// Loads the CLIPSeg vision position table into PosEmb, its square grid resized
+// (bicubic) to Grid x Grid, with class_embedding added to the cls row 0.
+procedure LoadCLIPSegVisionPositionTable(Reader: TNNetSafeTensorsReader;
+  PosEmb: TNNetLayer; Grid, Hidden: integer);
+const
+  csEmbeddings = 'clip.vision_model.embeddings.';
+  csPositionName = csEmbeddings + 'position_embedding.weight';
+  csClassName = csEmbeddings + 'class_embedding';
+var
+  Table, Weights: TNNetVolume;
+  GridRows, NativeGrid: integer;
+  IsSquareGrid: boolean;
+begin
+  if not Reader.HasTensor(csPositionName) then
+    ImportError('CLIPSeg import: missing tensor "' + csPositionName + '".');
+  if not Reader.HasTensor(csClassName) then
+    ImportError('CLIPSeg import: missing tensor "' + csClassName + '".');
+  NativeGrid := 0;
+  IsSquareGrid := false;
+  if (Reader.DimCount(csPositionName) = 2) and
+     (Reader.DimSize(csPositionName, 1) = Hidden) then
+  begin
+    GridRows := Reader.DimSize(csPositionName, 0) - 1;
+    NativeGrid := Round(Sqrt(Max(GridRows, 0)));
+    IsSquareGrid := (GridRows > 0) and (NativeGrid * NativeGrid = GridRows);
+  end;
+  if not IsSquareGrid then
+    ImportError('CLIPSeg import: "' + csPositionName + '" must hold a cls ' +
+      'row plus a square grid of ' + IntToStr(Hidden) + '-wide rows, got ' +
+      Reader.ShapeAsString(csPositionName) + '.');
+  EnsureWritableImportWeights(PosEmb);
+  Weights := PosEmb.FArrNeurons[0].Weights;
+  Table := TNNetVolume.Create;
+  try
+    Reader.LoadTensorFlat(csPositionName, Table);
+    if Weights.Size <> (Grid * Grid + 1) * Hidden then
+      ImportError('CLIPSeg import: internal error - the position layer does ' +
+        'not hold a cls row and a ' + IntToStr(Grid) + 'x' + IntToStr(Grid) +
+        ' grid.');
+    Move(Table.FData[0], Weights.FData[0], Hidden * csNeuralFloatSize);
+    CopyViTPositionGrid(Table, Weights, Hidden, NativeGrid, Grid, Grid, Hidden,
+      {bicubic}2);
+    Reader.LoadTensorFlat(csClassName, Table);
+    if Table.Size <> Hidden then
+      ImportError('CLIPSeg import: "' + csClassName + '" must have ' +
+        IntToStr(Hidden) + ' elements, got ' + IntToStr(Table.Size) + '.');
+    TNNetVolume.Add(Weights.GetRawPtr(0), Table.GetRawPtr(0), Hidden);
+  finally
+    Table.Free;
+  end;
+  PosEmb.FlushWeightCache();
+end;
+
 procedure BuildCLIPSegFromSafeTensorsWithConfig(const FileName: string;
   var Config: TCLIPSegConfig; out VisionNet, TextNet, DecoderNet: TNNet;
   TextSeqLen: integer = 0; pTrainable: boolean = true);
@@ -90995,7 +91420,6 @@ var
   // vision tower
   PatchConv, VPosEmb, VPreLN: TNNetLayer;
   VBlocks: TClipBlockLayersArray;
-  Tbl, WVol: TNNetVolume;
   // decoder
   TapInputs, ReduceLayers: array of TNNetLayer;
   CondInput, FilmMul, FilmAdd, FilmCond, Acc, Reduced, FilmOut: TNNetLayer;
@@ -91080,21 +91504,8 @@ begin
       LoadClipPatchConv(Reader, PatchConv,
         'clip.vision_model.embeddings.patch_embedding.weight',
         Config.NumChannels, Config.PatchSize, Config.Vision.HiddenSize);
-      LoadClipEmbeddingTable(Reader, VPosEmb,
-        'clip.vision_model.embeddings.position_embedding.weight',
-        NumTokens, Config.Vision.HiddenSize);
-      // class_embedding folded into position row 0.
-      Tbl := TNNetVolume.Create;
-      try
-        Reader.LoadTensorFlat(
-          'clip.vision_model.embeddings.class_embedding', Tbl);
-        WVol := VPosEmb.FArrNeurons[0].Weights;
-        TNNetVolume.Add(WVol.GetRawPtr(0), Tbl.GetRawPtr(0),
-          Config.Vision.HiddenSize);
-        VPosEmb.FlushWeightCache();
-      finally
-        Tbl.Free;
-      end;
+      LoadCLIPSegVisionPositionTable(Reader, VPosEmb, Grid,
+        Config.Vision.HiddenSize);
       PreLNName := 'clip.vision_model.pre_layrnorm';
       if not Reader.HasTensor(PreLNName + '.weight') then
         PreLNName := 'clip.vision_model.pre_layernorm';
@@ -91114,7 +91525,9 @@ begin
       if TextSeqLen <= 0 then SeqLen := Config.TextMaxPositions
       else SeqLen := TextSeqLen;
       if SeqLen > Config.TextMaxPositions then
-        ImportError('CLIPSeg import: TextSeqLen exceeds max_position_embeddings.');
+        ImportError('CLIPSeg import: the text has ' + IntToStr(SeqLen) +
+          ' tokens, but the text tower takes at most ' +
+          IntToStr(Config.TextMaxPositions) + '.');
       NN := TNNet.Create();
       NN.AddLayer( TNNetInput.Create(SeqLen, 1, 1) );
       TokEmb := NN.AddLayer( TNNetEmbedding.Create(
@@ -91282,13 +91695,14 @@ end;
 procedure BuildCLIPSegFromSafeTensors(const FileName: string;
   out VisionNet, TextNet, DecoderNet: TNNet; out Config: TCLIPSegConfig;
   TextSeqLen: integer = 0; pTrainable: boolean = true;
-  const ConfigFileName: string = '');
+  const ConfigFileName: string = ''; pImageSize: integer = 0);
 var
   ConfigPath: string;
 begin
   if ConfigFileName <> '' then ConfigPath := ConfigFileName
   else ConfigPath := ExtractFilePath(FileName) + 'config.json';
   Config := ReadCLIPSegConfigFromJSONFile(ConfigPath);
+  if pImageSize > 0 then Config.ImageSize := pImageSize;
   BuildCLIPSegFromSafeTensorsWithConfig(FileName, Config,
     VisionNet, TextNet, DecoderNet, TextSeqLen, pTrainable);
 end;
@@ -92835,7 +93249,7 @@ begin
 end;
 
 function BuildBiRefNet(Reader: TNNetSafeTensorsReader;
-  const Config: TBiRefNetConfig; pTrainable: boolean): TNNet;
+  const Config: TBiRefNetConfig; pTrainable, pShareHostOutputs: boolean): TNNet;
 var
   NN: TNNet;
   Input, Half, Current, Patches, Decoded, Lateral: TNNetLayer;
@@ -92845,6 +93259,15 @@ var
   Channels, MapW, MapH: array[0..3] of integer;
   StagePos, Level, CurrentCh, PatchCh, DecodedCh: integer;
   LevelText: string;
+
+  // The layers built so far drop their training buffers and planned outputs.
+  procedure ReleaseBuiltLayers();
+  begin
+    if not NN.ShareHostOutputsByLiveness then exit;
+    NN.SetTrainable();
+    NN.ReleaseHostOutputs();
+  end;
+
 begin
   if (Length(Config.Depths) <> 4) or (Length(Config.NumHeads) <> 4) then
     ImportError(csBiRefNetImporter + ': the Swin backbone needs 4 stages.');
@@ -92854,6 +93277,7 @@ begin
       'x' + IntToStr(Config.InputHeight) + ' must be multiples of 32.');
   NN := TNNet.Create();
   try
+    NN.ShareHostOutputsByLiveness := pShareHostOutputs and not pTrainable;
     Input := NN.AddLayer(TNNetInput.Create(Config.InputWidth,
       Config.InputHeight, 3));
     Half := NN.AddLayer(TNNetBilinearResize.Create(Config.InputWidth div 2,
@@ -92861,6 +93285,7 @@ begin
     AddSwinMultiImageBackbone(NN, Reader, 'bb.', [Input, Half], Config.EmbedDim,
       Config.Depths, Config.NumHeads, Config.WindowSize, Config.MlpRatio,
       csBiRefNetLnEps, StageMaps);
+    ReleaseBuiltLayers();
     // x1..x4: full-size stage map ++ the half-size one resized onto it.
     for StagePos := 0 to 3 do
     begin
@@ -92879,6 +93304,7 @@ begin
     Current := AddBiRefNetBasicDecBlk(NN, Reader, NN.GetLastLayer(),
       'squeeze_module.0.', Channels[0] + Channels[1] + Channels[2] +
       Channels[3], Channels[3], Config);
+    ReleaseBuiltLayers();
     CurrentCh := Channels[3];
     // Level L decodes at stage L-1 with Grid = 2^(L+1) image tiles per side.
     for Level := 4 downto 1 do
@@ -92908,6 +93334,7 @@ begin
       else
         Current := AddBiRefNetResize(NN, Decoded, Config.InputWidth,
           Config.InputHeight);
+      ReleaseBuiltLayers();
       CurrentCh := DecodedCh;
     end;
     PatchCh := Channels[0] div 8;
@@ -92941,7 +93368,8 @@ end;
 
 function BuildBiRefNetFromSafeTensors(const FileName: string;
   out Config: TBiRefNetConfig; pTrainable: boolean;
-  const ConfigFileName: string; pInputSize: integer): TNNet;
+  const ConfigFileName: string; pInputSize: integer;
+  pShareHostOutputs: boolean): TNNet;
 var
   ConfigPath: string;
   Reader: TNNetSafeTensorsReader;
@@ -92960,7 +93388,7 @@ begin
   Reader := CreatePretrainedTensorReader(FileName);
   try
     InferBiRefNetConfigFromTensors(Reader, Config);
-    Result := BuildBiRefNet(Reader, Config, pTrainable);
+    Result := BuildBiRefNet(Reader, Config, pTrainable, pShareHostOutputs);
   finally
     Reader.Free;
   end;
@@ -93090,7 +93518,11 @@ begin
     ImportError(Ctx + ': model_type is "' + Result.ModelType +
       '" - only "dinov2" / "dinov2_with_registers" is supported.');
   Result.HiddenSize := ReqInt('hidden_size');
-  Result.NumLayers := ReqInt('num_hidden_layers');
+  // transformers omits a value equal to its default from a backbone_config.
+  if Obj.IndexOfName('num_hidden_layers') < 0 then
+    Result.NumLayers := 12
+  else
+    Result.NumLayers := ReqInt('num_hidden_layers');
   Result.NumHeads := ReqInt('num_attention_heads');
   Result.ImageSize := ReqInt('image_size');
   Result.PatchSize := ReqInt('patch_size');
@@ -93221,13 +93653,41 @@ begin
   end;
 end;
 
+// Writes the NativeGrid^2 rows after the cls row of PositionTable to Weights from
+// element WeightsStart, resized to GridX x GridY by ResizeMode when they differ.
+procedure CopyViTPositionGrid(PositionTable, Weights: TNNetVolume;
+  WeightsStart, NativeGrid, GridX, GridY, Hidden, ResizeMode: integer);
+var
+  NativeGridTable, ResizedGridTable: TNNetVolume;
+begin
+  if (GridX = NativeGrid) and (GridY = NativeGrid) then
+  begin
+    Move(PositionTable.FData[Hidden], Weights.FData[WeightsStart],
+      NativeGrid * NativeGrid * Hidden * csNeuralFloatSize);
+    exit;
+  end;
+  NativeGridTable := TNNetVolume.Create(NativeGrid, NativeGrid, Hidden);
+  ResizedGridTable := TNNetVolume.Create;
+  try
+    Move(PositionTable.FData[Hidden], NativeGridTable.FData[0],
+      NativeGridTable.Size * csNeuralFloatSize);
+    InterpolateVolume2D(NativeGridTable, ResizedGridTable, GridX, GridY,
+      ResizeMode, {AlignCorners=}0);
+    Move(ResizedGridTable.FData[0], Weights.FData[WeightsStart],
+      ResizedGridTable.Size * csNeuralFloatSize);
+  finally
+    ResizedGridTable.Free;
+    NativeGridTable.Free;
+  end;
+end;
+
 // Loads <EmbPfx>position_embeddings (cls row + NativeGrid^2 grid, the grid
 // resized to GridX x GridY by ResizeMode) and the cls/register tokens into PosEmb.
 procedure LoadViTPositionTable(Reader: TNNetSafeTensorsReader;
   PosEmb: TNNetLayer; const EmbPfx: string; NativeGrid, GridX, GridY, Hidden,
   ResizeMode, NumRegisterTokens: integer; const Ctx: string);
 var
-  Table, NativeGridTable, ResizedGridTable, Weights: TNNetVolume;
+  Table, Weights: TNNetVolume;
   GridBase: integer;
 begin
   // Registers carry no position: their rows hold only the register token.
@@ -93251,25 +93711,8 @@ begin
     if NumRegisterTokens > 0 then
       FillChar(Weights.FData[Hidden], NumRegisterTokens * Hidden *
         csNeuralFloatSize, 0);
-    if (GridX = NativeGrid) and (GridY = NativeGrid) then
-      Move(Table.FData[Hidden], Weights.FData[GridBase],
-        NativeGrid * NativeGrid * Hidden * csNeuralFloatSize)
-    else
-    begin
-      NativeGridTable := TNNetVolume.Create(NativeGrid, NativeGrid, Hidden);
-      ResizedGridTable := TNNetVolume.Create;
-      try
-        Move(Table.FData[Hidden], NativeGridTable.FData[0],
-          NativeGridTable.Size * csNeuralFloatSize);
-        InterpolateVolume2D(NativeGridTable, ResizedGridTable, GridX, GridY,
-          ResizeMode, {AlignCorners=}0);
-        Move(ResizedGridTable.FData[0], Weights.FData[GridBase],
-          ResizedGridTable.Size * csNeuralFloatSize);
-      finally
-        ResizedGridTable.Free;
-        NativeGridTable.Free;
-      end;
-    end;
+    CopyViTPositionGrid(Table, Weights, GridBase, NativeGrid, GridX, GridY,
+      Hidden, ResizeMode);
   finally
     Table.Free;
   end;
@@ -108905,13 +109348,14 @@ var
   Root: TJSONData;
   Obj: TJSONObject;
 
-  // Reads a size-like field: an int (square) or an object with shortest_edge
-  // / height / width. IsHeightWidth: both height and width, no shortest_edge.
+  // Reads a size-like field: an int (square), a [height, width] list or an object
+  // with shortest_edge / height / width. IsHeightWidth: a list, or height and width only.
   procedure ReadSize(const FieldName: string; DefaultEdge: integer;
     out OutEdge, OutH, OutW: integer; out IsHeightWidth: boolean);
   var
     Data: TJSONData;
     O: TJSONObject;
+    HeightWidthList: TJSONArray;
   begin
     OutEdge := DefaultEdge;
     OutH := DefaultEdge;
@@ -108934,6 +109378,19 @@ var
       if O.IndexOfName('width') >= 0 then OutW := O.Get('width', OutW);
       if O.IndexOfName('shortest_edge') < 0 then
         OutEdge := OutH;
+    end
+    else if Data is TJSONArray then
+    begin
+      HeightWidthList := TJSONArray(Data);
+      if (HeightWidthList.Count <> 2) or
+        (HeightWidthList.Types[0] <> jtNumber) or
+        (HeightWidthList.Types[1] <> jtNumber) then
+        ImportError('CLIP image preprocessing: "' + FieldName + '" in config "' +
+          SourceName + '" must be a [height, width] list of two numbers.');
+      IsHeightWidth := true;
+      OutH := HeightWidthList.Integers[0];
+      OutW := HeightWidthList.Integers[1];
+      OutEdge := OutH;
     end
     else if Data.JSONType = jtNumber then
     begin
@@ -112583,6 +113040,16 @@ begin
   Result.TextSeqLen := TextSeqLen;
 end;
 
+function TStableDiffusionPipeline.OpenTextEncoderReader(SlotPos: integer;
+  WithLoRANames: boolean): TNNetSafeTensorsReader;
+begin
+  Result := CreatePretrainedTensorReader(SafeTensorsFolderWeightsFile(
+    ComponentFolder(FTextEncoderSlots[SlotPos].TextEncoderFolder), 'model'));
+  if WithLoRANames and
+    not Result.HasTensor('text_model.embeddings.token_embedding.weight') then
+    Result.RenameTensorPrefix('', 'text_model.');
+end;
+
 function TStableDiffusionPipeline.AcquireTextEncoder(SlotPos, SeqLen,
   ClipSkip: integer): TNNet;
 var
@@ -112601,17 +113068,11 @@ begin
   // The old net goes first: peak memory stays one text encoder.
   FreeAndNil(FTextEncoderSlots[SlotPos].Net);
   ExtraTokenRows := nil;
-  Reader := CreatePretrainedTensorReader(SafeTensorsFolderWeightsFile(
-    ComponentFolder(FTextEncoderSlots[SlotPos].TextEncoderFolder), 'model'));
+  Reader := OpenTextEncoderReader(SlotPos, Length(FLoRAFiles) > 0);
   Inc(FWeightFileLoadCount);
   if Length(FLoRAFiles) > 0 then
-  begin
-    // LoRA keys name text_model.*; an unprefixed export gets the prefix.
-    if not Reader.HasTensor('text_model.embeddings.token_embedding.weight') then
-      Reader.RenameTensorPrefix('', 'text_model.');
     Reader := CreateLoRAMergeChain(Reader, FLoRAFiles, FLoRAScales,
       FTextEncoderSlots[SlotPos].LoRAStripPrefixes, [], {SkipUnprefixed=}true);
-  end;
   try
     if (SlotPos = 0) and (FInversionVectors.Count > 0) then
     begin
@@ -113213,6 +113674,41 @@ begin
   FLoRAFiles[LoRAIdx] := FileName;
   FLoRAScales[LoRAIdx] := Scale;
   LoRAsChanged();
+end;
+
+procedure TStableDiffusionPipeline.CheckLoRA(const FileName: string);
+var
+  AdaptedCount, SlotPos: integer;
+
+  // Takes ownership of Base, whose own errors were raised before.
+  procedure AddAdapted(Base: TNNetSafeTensorsReader;
+    const StripPrefixes, SkipPrefixes: array of string;
+    SkipUnprefixed: boolean);
+  var
+    Merged: TNNetSafeTensorsReader;
+  begin
+    try
+      Merged := CreateLoRAMergeChain(Base, [FileName], [1.0], StripPrefixes,
+        SkipPrefixes, SkipUnprefixed);
+    except
+      on E: EOutOfMemory do raise;
+      on E: Exception do raise EPretrainedLoRAMismatch.Create(E.Message);
+    end;
+    Inc(AdaptedCount, TNNetLoRAMergeReader(Merged).AdaptedTensorCount);
+    Merged.Free;
+  end;
+
+begin
+  AdaptedCount := 0;
+  AddAdapted(CreatePretrainedTensorReader(SafeTensorsFolderWeightsFile(
+    ComponentFolder('unet'), 'diffusion_pytorch_model')),
+    SDUNetLoRAStripPrefixes, SDUNetLoRASkipPrefixes, {SkipUnprefixed=}false);
+  for SlotPos := 0 to FTextEncoderCount - 1 do
+    AddAdapted(OpenTextEncoderReader(SlotPos, {WithLoRANames=}true),
+      FTextEncoderSlots[SlotPos].LoRAStripPrefixes, [], {SkipUnprefixed=}true);
+  if AdaptedCount = 0 then
+    raise EPretrainedLoRAMismatch.Create('TStableDiffusionPipeline: ' +
+      FileName + ' changes no part of this model.');
 end;
 
 procedure TStableDiffusionPipeline.SetUNetOffsetFile(const Value: string);
@@ -115318,22 +115814,28 @@ begin
   HighResHeight := HighResSide(Height, FHighResScale, VaeScaleFactor);
 end;
 
-function TStableDiffusionPipeline.HighResPassStepCount(
-  StepCount: integer): integer;
+function TStableDiffusionPipeline.Img2ImgStepCount(StepCount: integer;
+  Strength: double): integer;
 var
-  PassImg2Img: TStableDiffusionImg2Img;
+  Img2Img: TStableDiffusionImg2Img;
   UseSigmaSchedule: boolean;
   Schedule: TNeuralIntegerArray;
   SigmaSchedule: TNNetSigmaSchedule;
 begin
-  PassImg2Img := TStableDiffusionImg2Img.Create();
+  Img2Img := TStableDiffusionImg2Img.Create();
   try
-    PassImg2Img.Strength := FHighResStrength;
-    Result := PlanSteps(StepCount, false, PassImg2Img, UseSigmaSchedule,
-      Schedule, SigmaSchedule);
+    Img2Img.Strength := Strength;
+    Result := PlanSteps(StepCount, false, Img2Img, UseSigmaSchedule, Schedule,
+      SigmaSchedule);
   finally
-    PassImg2Img.Free;
+    Img2Img.Free;
   end;
+end;
+
+function TStableDiffusionPipeline.HighResPassStepCount(
+  StepCount: integer): integer;
+begin
+  Result := Img2ImgStepCount(StepCount, FHighResStrength);
 end;
 
 procedure TStableDiffusionPipeline.StartHighResPass(Latents: TNNetVolume;
@@ -127388,8 +127890,8 @@ var
   // nn.LeakyReLU(Slope); Slope 0 is a plain ReLU.
   function AddAct(Slope: TNeuralFloat): TNNetLayer;
   begin
-    if Slope = 0 then Result := NN.AddLayer( TNNetReLU.Create() )
-    else Result := NN.AddLayer( TNNetLeakyReLU.Create(Slope) );
+    if Slope = 0 then Result := NN.AddLayer( TNNetReLU.Create().SetTrainable(pTrainable) )
+    else Result := NN.AddLayer( TNNetLeakyReLU.Create(Slope).SetTrainable(pTrainable) );
   end;
 
   procedure LoadFusedHead(Layer: TNNetLayer; Level: integer);
@@ -127455,8 +127957,11 @@ begin
     ImportError(csRetinaFaceImporter + ': unknown backbone "' + Config.Backbone + '".');
   NN := TNNet.Create();
   try
+    // Set before the first layer: the build then holds no activations.
+    if not pTrainable then NN.ShareHostOutputsByLiveness := true;
     // ---------------- Architecture ----------------
-    NN.AddLayer( TNNetInput.Create(Config.ImageWidth, Config.ImageHeight, 3) );
+    NN.AddLayer( TNNetInput.Create(Config.ImageWidth, Config.ImageHeight,
+      3).SetTrainable(pTrainable) );
     if Config.Backbone = 'mobilenet0.25' then
     begin
       // conv_bn / conv_dw: every activation is LeakyReLU(0.1).
@@ -127468,7 +127973,8 @@ begin
       begin
         MobileDw[BlockPos] := NN.AddLayer( TNNetDepthwiseConvLinear.Create(1, 3, 1,
           csRetinaFaceMobileNetStrides[BlockPos]).SetTrainable(pTrainable) );
-        MobileDwBias[BlockPos] := NN.AddLayer( TNNetChannelBias.Create() );
+        MobileDwBias[BlockPos] := NN.AddLayer( TNNetChannelBias.Create().
+          SetTrainable(pTrainable) );
         AddAct(0.1);
         MobileConv[BlockPos] := AddConv(Config.MobileNetWidths[BlockPos], 1, 1);
         AddAct(0.1);
@@ -127494,8 +128000,10 @@ begin
     for Level := 1 downto 0 do
     begin
       NN.AddLayerAfter( TNNetResize2D.Create(LateralActs[Level].Output.SizeX,
-        LateralActs[Level].Output.SizeY, {nearest=}0), Pyramid[Level + 1] );
-      NN.AddLayer( TNNetSum.Create([LateralActs[Level], NN.GetLastLayer()]) );
+        LateralActs[Level].Output.SizeY, {nearest=}0).SetTrainable(pTrainable),
+        Pyramid[Level + 1] );
+      NN.AddLayer( TNNetSum.Create([LateralActs[Level], NN.GetLastLayer()]).
+        SetTrainable(pTrainable) );
       Merges[Level] := AddConv(Config.OutChannels, 3, 1);
       Pyramid[Level] := AddAct(Config.LeakySlope);
     end;
@@ -127512,19 +128020,22 @@ begin
       AddAct(Config.LeakySlope);
       SSH[Level].Conv7B := AddConv(Quarter, 3, 1);
       NN.AddLayer( TNNetDeepConcat.Create([SSH[Level].Conv3, SSH[Level].Conv5B,
-        SSH[Level].Conv7B]) );
-      NN.AddLayer( TNNetReLU.Create() );
+        SSH[Level].Conv7B]).SetTrainable(pTrainable) );
+      NN.AddLayer( TNNetReLU.Create().SetTrainable(pTrainable) );
       Heads[Level] := AddConv(csRetinaFaceAnchorCount * csRetinaFaceRowWidth, 1, 1);
       LevelRows[Level] := NN.AddLayer( TNNetReshape.Create(Heads[Level].Output.SizeX *
-        Heads[Level].Output.SizeY * csRetinaFaceAnchorCount, 1, csRetinaFaceRowWidth) );
+        Heads[Level].Output.SizeY * csRetinaFaceAnchorCount, 1, csRetinaFaceRowWidth).
+        SetTrainable(pTrainable) );
       PriorCount := PriorCount + LevelRows[Level].Output.SizeX;
     end;
     if PriorCount <> RetinaFacePriorCount(Config) then
       ImportError(csRetinaFaceImporter + ': internal error - ' +
         IntToStr(PriorCount) + ' head rows, expected ' +
         IntToStr(RetinaFacePriorCount(Config)) + ' priors.');
-    NN.AddLayer( TNNetConcat.Create([LevelRows[0], LevelRows[1], LevelRows[2]]) );
-    NN.AddLayer( TNNetReshape.Create(PriorCount, 1, csRetinaFaceRowWidth) );
+    NN.AddLayer( TNNetConcat.Create([LevelRows[0], LevelRows[1], LevelRows[2]]).
+      SetTrainable(pTrainable) );
+    NN.AddLayer( TNNetReshape.Create(PriorCount, 1, csRetinaFaceRowWidth).
+      SetTrainable(pTrainable) );
 
     // ---------------- Weights ----------------
     if Config.Backbone = 'mobilenet0.25' then

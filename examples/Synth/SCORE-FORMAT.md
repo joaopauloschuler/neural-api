@@ -11,6 +11,7 @@ Pascal code that reads and plays a score:
 | `neural/neuralsynthpatterns.pas` | reads the step patterns (`steps`, a gate's `steps`, `accent`) |
 | `neural/neuralsynththeory.pas` | reads keys, chord symbols, Roman numerals and note names |
 | `neural/neuralsynthevents.pas` | turns steps and chords into notes and hits |
+| `neural/neuralsynthmidi.pas` | writes the notes and hits as a standard MIDI file (`SynthScoreMidi`), without the effects, pan and moving volumes |
 | `neural/neuralsynthrender.pas` | **the renderer** (`SynthRenderScore`): plays the notes, the effects, the master filter and the loudness target |
 
 A score is one JSON object. JSON has no comments, so this file holds what the

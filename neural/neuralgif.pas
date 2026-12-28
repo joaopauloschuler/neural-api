@@ -20,8 +20,11 @@ type
   TNNetGIFPalette = (gpColorCube, gpGrayscale);
 
   // Writes frames one by one; Finish (or Destroy) writes the GIF trailer.
-  // pLoopCount 0 loops forever; delays are in hundredths of a second.
+  // pLoopCount 0 loops forever, below 0 plays once; delays are in hundredths of
+  // a second.
   TNNetAnimatedGIFWriter = class
+  private type
+    TChannelErrors = array of array[0..2] of integer;
   private
     FStream: TStream;
     FOwnsStream: boolean;
@@ -30,6 +33,10 @@ type
     FPalette: TNNetGIFPalette;
     FFrameCount: integer;
     FFinished: boolean;
+    FDither: boolean;
+    // Of the row being dithered and the one below it, in sixteenths of a level;
+    // position 0 is left of the first pixel.
+    FRowErrors, FNextRowErrors: TChannelErrors;
     FIndices: array of byte;
     FHashKeys: array of integer;
     FHashCodes: array of word;
@@ -45,6 +52,10 @@ type
     procedure EmitCode(Code, CodeSize: integer);
     procedure FlushCodes;
     procedure EncodeIndices;
+    procedure ClearDitherErrors(var Errors: TChannelErrors);
+    // GIFColorCubeIndex of the color plus the error that reached pixel X
+    // (Floyd-Steinberg); passes the new error on.
+    function DitheredCubeIndex(X: integer; R, G, B: byte): byte;
   public
     constructor Create(const FileName: string; pWidth, pHeight: integer;
       pDelayCentiseconds: integer = 10; pPalette: TNNetGIFPalette = gpColorCube;
@@ -60,6 +71,9 @@ type
       ValueMax: TNeuralFloat = 255);
     procedure Finish;
     property FrameCount: integer read FFrameCount;
+    // True: the next frames of gpColorCube hide the color steps by spreading
+    // each rounding error over the neighbour pixels; the file gets larger.
+    property Dither: boolean read FDither write FDither;
   end;
 
 // Nearest entry of the 6x7x6 cube palette (indices 0..251).
@@ -69,6 +83,9 @@ procedure GIFPaletteColor(Palette: TNNetGIFPalette; PaletteIndex: byte;
   out R, G, B: byte);
 
 implementation
+
+uses
+  Math;
 
 const
   csGIFClearCode = 256;
@@ -156,6 +173,7 @@ begin
     FStream.WriteByte(G);
     FStream.WriteByte(B);
   end;
+  if pLoopCount < 0 then exit;
   FStream.WriteByte($21);
   FStream.WriteByte($FF);
   FStream.WriteByte(Length(cNetscape));
@@ -290,12 +308,50 @@ begin
   FlushCodes;
 end;
 
+procedure TNNetAnimatedGIFWriter.ClearDitherErrors(var Errors: TChannelErrors);
+begin
+  SetLength(Errors, FWidth + 2);
+  FillChar(Errors[0], Length(Errors) * SizeOf(Errors[0]), 0);
+end;
+
+function TNNetAnimatedGIFWriter.DitheredCubeIndex(X: integer; R, G, B: byte): byte;
+var
+  Wanted: array[0..2] of integer;
+  Shown: array[0..2] of byte;
+  Channel, Error, RightError, BelowLeftError, BelowError: integer;
+begin
+  Wanted[0] := R;
+  Wanted[1] := G;
+  Wanted[2] := B;
+  for Channel := 0 to 2 do
+    Wanted[Channel] := EnsureRange(Wanted[Channel] * 16 +
+      FRowErrors[X + 1][Channel], 0, 255 * 16);
+  Result := GIFColorCubeIndex((Wanted[0] + 8) shr 4, (Wanted[1] + 8) shr 4,
+    (Wanted[2] + 8) shr 4);
+  GIFPaletteColor(gpColorCube, Result, Shown[0], Shown[1], Shown[2]);
+  for Channel := 0 to 2 do
+  begin
+    Error := Wanted[Channel] - Shown[Channel] * 16;
+    RightError := Error * 7 div 16;
+    BelowLeftError := Error * 3 div 16;
+    BelowError := Error * 5 div 16;
+    Inc(FRowErrors[X + 2][Channel], RightError);
+    Inc(FNextRowErrors[X][Channel], BelowLeftError);
+    Inc(FNextRowErrors[X + 1][Channel], BelowError);
+    // The rest, so that rounding loses nothing.
+    Inc(FNextRowErrors[X + 2][Channel], Error - RightError - BelowLeftError -
+      BelowError);
+  end;
+end;
+
 procedure TNNetAnimatedGIFWriter.AddFrame(Frame: TNNetVolume;
   ValueMin: TNeuralFloat; ValueMax: TNeuralFloat);
 var
   X, Y, RawPos, PixelPos, Depth, MaxX, MaxY: integer;
   Scale: TNeuralFloat;
   R, G, B: byte;
+  HasDither: boolean;
+  DoneRowErrors: TChannelErrors;
 
   function ToByte(Value: TNeuralFloat): byte;
   begin
@@ -315,8 +371,17 @@ begin
   MaxX := FWidth - 1;
   MaxY := FHeight - 1;
   PixelPos := 0;
+  HasDither := FDither and (FPalette = gpColorCube);
+  if HasDither then ClearDitherErrors(FNextRowErrors);
   for Y := 0 to MaxY do
   begin
+    if HasDither then
+    begin
+      DoneRowErrors := FRowErrors;
+      FRowErrors := FNextRowErrors;
+      FNextRowErrors := DoneRowErrors;
+      ClearDitherErrors(FNextRowErrors);
+    end;
     RawPos := Frame.GetRawPos(0, Y, 0);
     for X := 0 to MaxX do
     begin
@@ -333,6 +398,8 @@ begin
       end;
       if FPalette = gpGrayscale
       then FIndices[PixelPos] := (R * 299 + G * 587 + B * 114 + 500) div 1000
+      else if HasDither
+      then FIndices[PixelPos] := DitheredCubeIndex(X, R, G, B)
       else FIndices[PixelPos] := GIFColorCubeIndex(R, G, B);
       Inc(PixelPos);
       Inc(RawPos, Depth);

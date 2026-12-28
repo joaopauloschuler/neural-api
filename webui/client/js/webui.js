@@ -9,6 +9,7 @@
   var JOB_POLL_ACTIVE_MS = 1000;
   var JOB_POLL_IDLE_MS = 4000;
   var JOB_POLL_OFFLINE_MS = 3000;
+  var JOB_POLL_HIDDEN_MS = 5000;   // a minimum: browsers slow the timers of hidden tabs
   var SYSTEM_POLL_MS = 5000;
   var REQUEST_TIMEOUT_MS = 10000;
   var JOB_WATCH_MS = 300;
@@ -70,6 +71,12 @@
       return hours + ':' + (minutes < 10 ? '0' : '') + minutes + ':' + secondsText;
     }
     return minutes + ':' + secondsText;
+  }
+
+  // "0:02.5": a time in a video or sound, to a hundredth of a second.
+  function videoTimeText(seconds) {
+    var hundredths = Math.round(seconds * 100);
+    return formatClock(hundredths * 10) + (hundredths % 100 / 100).toFixed(2).slice(1).replace(/\.?0+$/, '');
   }
 
   // "12 s", "1 min 12 s", "1 h 5 min".
@@ -202,6 +209,7 @@
   webui.tooLongReason = tooLongReason;
   webui.formatBytesOf = formatBytesOf;
   webui.formatClock = formatClock;
+  webui.videoTimeText = videoTimeText;
   webui.formatDuration = formatDuration;
   webui.formatEta = formatEta;
   webui.formatPercent = formatPercent;
@@ -235,11 +243,32 @@
     return root.querySelector('[data-field="' + name + '"]');
   }
 
+  // An SVG element with attributes and, when given, a text.
+  function svgElement(name, attributes, text) {
+    var element = document.createElementNS('http://www.w3.org/2000/svg', name);
+    Object.keys(attributes).forEach(function (attributeName) {
+      element.setAttribute(attributeName, String(attributes[attributeName]));
+    });
+    if (text !== undefined) {
+      element.textContent = text;
+    }
+    return element;
+  }
+
   // Sets text only when it changed, so a role="alert" element is not read out again.
   function setTextIfChanged(element, text) {
     if (element.textContent !== text) {
       element.textContent = text;
     }
+  }
+
+  // Fills a <ul> or <ol> with one line for each text.
+  function setListTexts(list, texts) {
+    list.replaceChildren.apply(list, texts.map(function (text) {
+      var line = document.createElement('li');
+      line.textContent = text;
+      return line;
+    }));
   }
 
   // Jobs and saved downloads omit the code. Match the diagnosis after a sentence or prefix,
@@ -275,11 +304,27 @@
       (tag === 'INPUT' && ['checkbox', 'radio', 'button', 'submit', 'reset', 'range'].indexOf(element.type) < 0);
   }
 
+  // The lower-case words of a search box's text.
+  function searchWords(text) {
+    return text.toLowerCase().split(/\s+/).filter(Boolean);
+  }
+
+  // Whether searchText (lower case) holds every word.
+  function matchesWords(searchText, words) {
+    for (var wordPos = 0; wordPos < words.length; wordPos++) {
+      if (searchText.indexOf(words[wordPos]) < 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function bindSearchShortcut(screen, search) {
     // "/" focuses the search from anywhere but a text field or a dialog, while it shows.
     document.addEventListener('keydown', function (event) {
       if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented ||
-          screen.hidden || search.offsetParent === null || isTextField(event.target) ||
+          screen.hidden || search.offsetParent === null ||
+          window.getComputedStyle(search).visibility === 'hidden' || isTextField(event.target) ||
           (event.target.closest && event.target.closest('.modal, .offcanvas'))) {
         return;
       }
@@ -358,22 +403,122 @@
     bar.style.width = (isKnown ? percent : 100) + '%';
   }
 
-  var pendingAnnouncement = '';  // sentences announce() got during its 50 ms wait
+  var pendingAnnouncement = '';  // sentences not yet put into #job-announcer
+  var announcementTimer = null;
+
+  // A new id. crypto.randomUUID is missing on plain HTTP.
+  function newId(prefix) {
+    return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
 
   // One sentence for screen readers through #job-announcer; sentences that come during the
   // wait are read together (a result and another task's end in one poll), none replaces another.
   function announce(text) {
-    var announcer = byId('job-announcer');
-    if (pendingAnnouncement) {
-      pendingAnnouncement += ' ' + text;
+    pendingAnnouncement += (pendingAnnouncement ? ' ' : '') + text;
+    speakPending();
+  }
+
+  // Keeps the sentences while the tab is hidden, where a screen reader misses them.
+  function speakPending() {
+    if (document.hidden || announcementTimer !== null || !pendingAnnouncement) {
       return;
     }
-    pendingAnnouncement = text;
-    announcer.textContent = '';
-    window.setTimeout(function () {
-      announcer.textContent = pendingAnnouncement;
-      pendingAnnouncement = '';
+    byId('job-announcer').textContent = '';
+    announcementTimer = window.setTimeout(function () {
+      announcementTimer = null;
+      if (!document.hidden) {
+        byId('job-announcer').textContent = pendingAnnouncement;
+        pendingAnnouncement = '';
+      }
     }, 50);
+  }
+
+  var unloadQuestions = [];
+
+  // The browser asks before the page closes or reloads while any registered isNeeded() is true.
+  function askBeforeUnload(isNeeded) {
+    if (unloadQuestions.length === 0) {
+      window.addEventListener('beforeunload', function (event) {
+        if (unloadQuestions.some(function (isAsking) { return isAsking(); })) {
+          event.preventDefault();
+          event.returnValue = true;
+        }
+      });
+    }
+    unloadQuestions.push(isNeeded);
+  }
+
+  // Asks above the footer of the dialog before an upload is thrown away. The upload code calls
+  // setSending as its transfer starts and ends; hide() closes the dialog without asking. questionText is optional.
+  function guardUpload(dialogElement, questionText) {
+    var modal = window.bootstrap.Modal.getOrCreateInstance(dialogElement);
+    var question = cloneTemplate('tpl-upload-question');
+    var keepButton = field(question, 'keep');
+    var stopButton = field(question, 'stop');
+    var isSending = false;
+    var focusedBefore = null;
+    var stopUpload = null;
+
+    function closeQuestion() {
+      if (question.contains(document.activeElement)) {
+        focusedBefore.focus();
+        if (document.activeElement !== focusedBefore) {
+          dialogElement.querySelector('.btn-close').focus();
+        }
+      }
+      question.hidden = true;
+    }
+
+    function setSending(value) {
+      isSending = value;
+      if (!value) {
+        closeQuestion();
+      } else if (!dialogElement.contains(document.activeElement) || document.activeElement.matches(':disabled')) {
+        dialogElement.focus();   // the form that started the upload is disabled; Escape needs the focus inside
+      }
+    }
+
+    // Calls onStop at once when nothing is being sent, else after the user chose to stop.
+    function ask(stopLabel, onStop) {
+      if (!isSending) {
+        onStop();
+        return;
+      }
+      if (question.hidden) {
+        focusedBefore = document.activeElement;
+      }
+      stopUpload = onStop;
+      stopButton.textContent = stopLabel;
+      question.hidden = false;
+      keepButton.focus();
+    }
+
+    function hide() {
+      setSending(false);
+      modal.hide();
+    }
+
+    if (questionText) {
+      field(question, 'question').textContent = questionText;
+    }
+    var footer = dialogElement.querySelector('.modal-footer');
+    if (footer) {
+      footer.before(question);
+    } else {
+      dialogElement.querySelector('.modal-content').appendChild(question);
+    }
+    keepButton.addEventListener('click', closeQuestion);
+    stopButton.addEventListener('click', function () { stopUpload(); });
+    dialogElement.addEventListener('hide.bs.modal', function (event) {
+      if (isSending) {
+        event.preventDefault();
+        ask('Stop and close', hide);
+      }
+    });
+    // An upload whose first reply came while the dialog faded out.
+    dialogElement.addEventListener('hidden.bs.modal', function () { setSending(false); });
+    askBeforeUnload(function () { return isSending; });
+    return { setSending: setSending, ask: ask, hide: hide };
   }
 
   var COPIED_LABEL_MS = 1500;
@@ -431,10 +576,95 @@
     }
   }
 
+  // An inline name box. el: box (data-state idle / renaming), form, input, error, save, cancel, renameButton.
+  // options: save(id, text) promises the sentence to announce; optional problem(text), onLateError(id, error).
+  function wireNameBox(el, options) {
+    var renaming = null;          // {id} from start to stop, a new object each time
+
+    function showError(text) {
+      el.input.classList.toggle('is-invalid', text !== '');
+      el.input.setAttribute('aria-invalid', String(text !== ''));
+      setAlertText(el.error, text);
+    }
+
+    function start(entry) {
+      renaming = { id: entry.id };
+      el.input.value = entry.name;
+      showError('');
+      el.box.setAttribute('data-state', 'renaming');
+      el.input.focus();
+      el.input.select();
+    }
+
+    // isFocusBack: the user ended it, so the focus goes to Rename.
+    function stop(isFocusBack) {
+      renaming = null;
+      el.box.setAttribute('data-state', 'idle');
+      if (isFocusBack) {
+        el.renameButton.focus();
+      }
+    }
+
+    function save() {
+      var saved = renaming;
+      if (saved === null || el.save.disabled) {
+        return;
+      }
+      var problem = options.problem ? options.problem(el.input.value) : '';
+      showError(problem);
+      if (problem) {
+        el.input.focus();
+        return;
+      }
+      setDisabledReason(el.save, 'running', 'Saving the name…');
+      options.save(saved.id, el.input.value).then(function (doneText) {
+        if (renaming === saved) {
+          // A user who went on elsewhere while it was saved stays there.
+          stop(document.activeElement === document.body || el.form.contains(document.activeElement));
+        }
+        webui.announce(doneText);
+      }, function (error) {
+        if (renaming === saved) {
+          showError(error.message);
+          // Save lost the focus while it was disabled.
+          if (document.activeElement === document.body || document.activeElement === el.save) {
+            el.input.focus();
+          }
+        } else if (options.onLateError) {
+          options.onLateError(saved.id, error);
+        }
+      }).then(function () {
+        setDisabledReason(el.save, 'running', null);
+      });
+    }
+
+    el.form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      save();
+    });
+    el.cancel.addEventListener('click', function () {
+      stop(true);
+    });
+    // Escape ends the renaming, not what holds the box.
+    el.form.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault();
+        stop(true);
+      }
+    });
+    return {
+      start: start,
+      stop: stop,
+      renamingId: function () {
+        return renaming && renaming.id;
+      }
+    };
+  }
+
   // The shared confirm dialog: resolves true when the user presses the accept button,
-  // 'other' for the button options.otherLabel adds. Focus goes back unless the caller moved it.
+  // 'other' for the button options.otherLabel adds. A change of the screen answers false.
   function confirmAction(options) {
-    var openerElement = document.activeElement;
+    var openerElement = document.activeElement || document.body;
     var dialogElement = byId('confirm-dialog');
     var acceptButton = byId('confirm-dialog-accept');
     var otherButton = byId('confirm-dialog-other');
@@ -448,15 +678,47 @@
     return new Promise(function (resolve) {
       var answer = false;
       var isShown = false;
+      var isScreenChanged = false;
+      var isWithdrawn = false;    // by a change of the screen before an answer
       // Bootstrap ignores hide() while the dialog still fades in.
       function onShown() {
         isShown = true;
-        if (answer) {
+        // The focus trap of an open side panel takes the focus while the dialog opens.
+        if (!dialogElement.contains(document.activeElement)) {
+          dialogElement.focus();
+        }
+        if (answer || isWithdrawn) {
           dialog.hide();
+        }
+      }
+      function onRoute(event) {
+        if (event.detail.isScreenChange) {
+          isScreenChanged = true;
+          isWithdrawn = !answer;
+          if (isShown) {
+            dialog.hide();
+          }
+        }
+      }
+      // Gives the focus back unless the caller moved it.
+      function restoreFocus() {
+        var focused = document.activeElement;
+        if (focused && focused !== document.body && !dialogElement.contains(focused) && focused !== openerElement) {
+          return;
+        }
+        if (openerElement !== document.body && openerElement.getClientRects().length > 0) {
+          // Nothing happens while it is disabled: the caller, at work, gives it the focus later.
+          openerElement.focus();
+        } else if ((isScreenChanged || openerElement !== document.body) &&
+            !document.querySelector('[aria-modal="true"]:not([hidden] *), dialog[open]:not([hidden] *)')) {
+          document.querySelector('[data-screen]:not([hidden]) h1').focus({ preventScroll: true });
         }
       }
       function answerWith(value) {
         return function () {
+          if (isWithdrawn) {
+            return;
+          }
           answer = value;
           if (isShown) {
             dialog.hide();
@@ -470,23 +732,29 @@
         otherButton.removeEventListener('click', onOther);
         dialogElement.removeEventListener('shown.bs.modal', onShown);
         dialogElement.removeEventListener('hidden.bs.modal', onHidden);
+        document.removeEventListener('webui:route', onRoute);
         resolve(answer);
         // After the callers' then-handlers, which may focus something else.
-        window.setTimeout(function () {
-          var focused = document.activeElement;
-          var isUnmoved = !focused || focused === document.body || dialogElement.contains(focused) || focused === openerElement;
-          if (isUnmoved && openerElement && openerElement.isConnected && openerElement !== document.body &&
-              !openerElement.disabled && typeof openerElement.focus === 'function') {
-            openerElement.focus();
-          }
-        }, 0);
+        window.setTimeout(restoreFocus, 0);
       }
       acceptButton.addEventListener('click', onAccept);
       otherButton.addEventListener('click', onOther);
       dialogElement.addEventListener('shown.bs.modal', onShown);
       dialogElement.addEventListener('hidden.bs.modal', onHidden);
+      document.addEventListener('webui:route', onRoute);
       dialog.show();
     });
+  }
+
+  // Opens a screen and calls onShown after webui-shell.js has focused its heading, so onShown may move the focus.
+  function openScreen(screenName, onShown) {
+    var hash = '#' + screenName;
+    if (window.location.hash === hash) {
+      onShown();
+      return;
+    }
+    document.addEventListener('webui:route', onShown, { once: true });
+    window.location.hash = hash;
   }
 
   // ---------------------------------------------------------------- phase lines
@@ -586,17 +854,26 @@
   webui.cloneTemplate = cloneTemplate;
   webui.cloneTemplateElements = cloneTemplateElements;
   webui.field = field;
+  webui.searchWords = searchWords;
+  webui.matchesWords = matchesWords;
   webui.bindSearchShortcut = bindSearchShortcut;
   webui.fillFields = fillFields;
   webui.placeRows = placeRows;
   webui.setTextIfChanged = setTextIfChanged;
+  webui.setListTexts = setListTexts;
+  webui.svgElement = svgElement;
   webui.setErrorText = setErrorText;
   webui.setDisabledReason = setDisabledReason;
   webui.setProgress = setProgress;
+  webui.newId = newId;
   webui.announce = announce;
+  webui.askBeforeUnload = askBeforeUnload;
+  webui.guardUpload = guardUpload;
   webui.copyText = copyText;
   webui.setAlertText = setAlertText;
+  webui.wireNameBox = wireNameBox;
   webui.confirm = confirmAction;
+  webui.openScreen = openScreen;
 
   // ---------------------------------------------------------------- connection
 
@@ -609,30 +886,126 @@
     }
   }
 
+  var LOST_BANNER_TEXT = 'This page lost contact with the program. If the program stopped, start it again. ' +
+    'This page reconnects by itself.';
+  var RETURN_TEXT = 'Contact is back.';
+  var RESTART_TEXT = 'The program was restarted; tasks that were running have ended.';
+  var RETURN_LINE_MS = 6000;
+  var RETRY_MIN_MS = 400;
+
   var connection = {
     isLost: false,
+    isReturning: false,        // contact is back, GET /api/system has not answered yet
+    isRestartUntold: false,    // the return line has not told a restart yet
+    retry: null,               // the "Try now" attempt that runs
     listeners: []
   };
+
+  // Hides a connection line; a focus inside it moves to the page's main part.
+  function hideConnectionLine(line) {
+    var hadFocus = line.contains(document.activeElement);
+    line.hidden = true;
+    if (hadFocus) {
+      // Focusable only now: otherwise every click on an empty spot would focus it.
+      var main = byId('app-main');
+      main.setAttribute('tabindex', '-1');
+      main.addEventListener('blur', function () { main.removeAttribute('tabindex'); }, { once: true });
+      main.focus({ preventScroll: true });
+    }
+  }
+
+  function setRetryStatus(text, isTrying) {
+    byId('connection-retry-status').textContent = text;
+    // Not the disabled attribute, which would drop the keyboard focus.
+    byId('connection-retry').setAttribute('aria-disabled', String(isTrying));
+  }
+
+  function tryConnection() {
+    if (connection.retry) {
+      return;
+    }
+    var retry = {};
+    connection.retry = retry;
+    setRetryStatus('Trying…', true);
+    var shownLongEnough = new Promise(function (resolve) { window.setTimeout(resolve, RETRY_MIN_MS); });
+    refreshSystem().catch(function () {}).then(function () {
+      return shownLongEnough;
+    }).then(function () {
+      // Contact that came back meanwhile has ended this attempt.
+      if (connection.retry === retry) {
+        connection.retry = null;
+        setRetryStatus('Still no answer.', false);
+      }
+    });
+  }
+
+  var returnLine = { isSpoken: false, leftMs: 0, shownAt: 0, timer: null };
+
+  function showReturnLine(isRestart) {
+    window.clearTimeout(returnLine.timer);
+    returnLine = { isSpoken: false, leftMs: isRestart ? Infinity : RETURN_LINE_MS, shownAt: 0, timer: null };
+    byId('connection-return-text').textContent = isRestart ? RESTART_TEXT : RETURN_TEXT;
+    byId('connection-return-actions').hidden = !isRestart;
+    byId('connection-return').hidden = false;
+    updateReturnLine();
+  }
+
+  function hideReturnLine() {
+    window.clearTimeout(returnLine.timer);
+    hideConnectionLine(byId('connection-return'));
+  }
+
+  // The line is spoken, and its time runs, only while the tab shows.
+  function updateReturnLine() {
+    if (byId('connection-return').hidden) {
+      return;
+    }
+    window.clearTimeout(returnLine.timer);
+    if (document.hidden) {
+      if (returnLine.shownAt) {
+        returnLine.leftMs -= Date.now() - returnLine.shownAt;
+        returnLine.shownAt = 0;
+      }
+      return;
+    }
+    if (!returnLine.isSpoken) {
+      returnLine.isSpoken = true;
+      // Only now: contact lost again in a hidden tab hides a line nobody has seen.
+      connection.isRestartUntold = false;
+      announce(byId('connection-return-text').textContent);
+    }
+    returnLine.shownAt = Date.now();
+    if (returnLine.leftMs !== Infinity) {
+      returnLine.timer = window.setTimeout(hideReturnLine, returnLine.leftMs);
+    }
+  }
+
+  // After each GET /api/system, which alone tells a restart from a short break.
+  function noteSystemAnswer(isRestart) {
+    connection.isRestartUntold = connection.isRestartUntold || isRestart;
+    if (connection.isLost) {
+      return;
+    }
+    if (connection.isRestartUntold || connection.isReturning) {
+      showReturnLine(connection.isRestartUntold);
+    }
+    connection.isReturning = false;
+  }
 
   function setConnectionLost(isLost) {
     if (connection.isLost === isLost) {
       return;
     }
     connection.isLost = isLost;
-    var banner = byId('connection-lost');
-    banner.hidden = !isLost;
+    connection.isReturning = !isLost;
+    connection.retry = null;
+    setRetryStatus('', false);
     if (isLost) {
-      // role="alert" speaks a change of content, not a shown element: refill it.
-      var bannerText = banner.querySelector('.connection-lost-text');
-      var bannerContent = Array.prototype.slice.call(bannerText.childNodes);
-      bannerText.textContent = '';
-      window.setTimeout(function () {
-        bannerContent.forEach(function (node) {
-          bannerText.appendChild(node);
-        });
-      }, 50);
+      hideReturnLine();
+      byId('connection-lost').hidden = false;
+      setAlertText(byId('connection-lost-text'), LOST_BANNER_TEXT);
     } else {
-      announce('Contact with the program is back.');
+      hideConnectionLine(byId('connection-lost'));
     }
     connection.listeners.forEach(function (listener) {
       callListener('connection', listener, [isLost]);
@@ -675,7 +1048,7 @@
   ApiError.prototype = Object.create(Error.prototype);
   ApiError.prototype.constructor = ApiError;
 
-  var LOST_CONTACT_MESSAGE = 'This page lost contact with the program. Start the program again, then reload this page.';
+  var LOST_CONTACT_MESSAGE = 'This page lost contact with the program. If the program stopped, start it again, then try again.';
 
   // A server sentence without the exception class some error frames start with.
   function plainServerMessage(text) {
@@ -683,6 +1056,7 @@
   }
 
   // options.timeoutMs: abort after it (default 10 s; 0 = never, for a job wait);
+  // options.isFile: a good answer resolves as a Blob, not as JSON;
   // options.cache: fetch cache mode (default no-store); options.signal: an
   // AbortSignal of the caller (its abort rejects with isAborted). POST/DELETE send
   // JSON, or a Blob body as its raw bytes (application/octet-stream).
@@ -725,7 +1099,11 @@
     var fetched = abortedError() ? Promise.reject(abortedError()) : window.fetch(path, init);
     return fetched.then(function (response) {
       setConnectionLost(false);
-      return response.text().then(function (text) {
+      var isFile = response.ok && Boolean(options && options.isFile);
+      return (isFile ? response.blob() : response.text()).then(function (text) {
+        if (isFile) {
+          return text;
+        }
         var data = null;
         if (text) {
           try {
@@ -773,6 +1151,10 @@
     get: function (path, options) {
       return request('GET', path, undefined, options);
     },
+    // A promise of the file as a Blob.
+    getFile: function (path, options) {
+      return request('GET', path, undefined, Object.assign({ isFile: true }, options));
+    },
     post: function (path, body, options) {
       return request('POST', path, body === undefined ? {} : body, options);
     },
@@ -788,57 +1170,291 @@
     INTERNAL_ERROR_TEXT: INTERNAL_ERROR_TEXT
   };
 
-  webui.uploadFolder = async function (imports, operation, body, folder, status, isCurrent) {
+  // ------------------------------------------------------------ folder uploads
+
+  var CHUNK_TIMEOUT_MS = 150000;   // above the 120 s the server gives one chunk
+  // Together longer than the 120 s a dropped chunk can hold the server's one body slot.
+  var UPLOAD_RETRY_WAITS_MS = [1000, 2000, 4000, 8000, 15000, 30000, 30000, 30000, 30000, 30000];
+  var CANCEL_TRIES_MAX = 4;
+
+  // No answer, or one a proxy, a slow transfer or a busy server gives: the outcome may be unknown.
+  // 520 to 524 are Cloudflare's.
+  function isUploadRetryable(problem) {
+    return [0, 408, 502, 503, 504, 520, 521, 522, 523, 524].indexOf(problem.status) >= 0 || problem.code === 'upload_position' ||
+      (problem.status === 429 && problem.code === 'busy');
+  }
+
+  webui.isUploadRetryable = isUploadRetryable;
+  webui.waitOrAbort = waitOrAbort;
+
+  // Resolves after the time, or at once when the signal aborts.
+  function waitOrAbort(milliseconds, signal) {
+    return new Promise(function (resolve) {
+      function finish() {
+        window.clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        resolve();
+      }
+      var timer = window.setTimeout(finish, milliseconds);
+      signal.addEventListener('abort', finish);
+      if (signal.aborted) {
+        finish();
+      }
+    });
+  }
+
+  // A file changed or removed since it was chosen also fails as lost contact; sending it again cannot help.
+  async function requireReadable(file) {
+    try {
+      await file.slice(0, 1).arrayBuffer();
+    } catch (problem) {
+      throw new Error('The browser cannot read "' + file.name + '" any more. Choose it again.');
+    }
+  }
+
+  // Tells the retry, then waits before it.
+  function waitForRetry(retryCount, signal, showStatus) {
+    showStatus('Lost contact. Trying again (' + retryCount + ' of ' + UPLOAD_RETRY_WAITS_MS.length + ')…');
+    return waitOrAbort(UPLOAD_RETRY_WAITS_MS[retryCount - 1], signal);
+  }
+
+  // A GUID; window.crypto.randomUUID is missing on a plain-HTTP page of another computer.
+  function newUploadId() {
+    var digits = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), function (value) {
+      return value.toString(16).padStart(2, '0');
+    }).join('');
+    return digits.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+  }
+
+  // upload: the unfinished one that error.upload of the server names.
+  function confirmDiscard(upload) {
+    var minutes = Math.floor(upload.idle_seconds / 60);
+    return webui.confirm({
+      title: 'Discard the unfinished upload?',
+      text: 'The upload of "' + upload.name + '" has not finished: last data ' +
+        (minutes < 1 ? 'less than a minute' : minutes + ' min') + ' ago. It may be running in another tab.',
+      acceptLabel: 'Discard'
+    });
+  }
+
+  // Resolves the upload the server opened for body.upload_id, or null once isStopped(). A repeated
+  // request gets the same upload. Another unfinished one is discarded if the user agrees.
+  async function startFolder(imports, body, signal, isStopped, showStatus) {
+    var retryCount = 0;
+    var isDiscardAsked = false;
+    while (!isStopped()) {
+      try {
+        return (await webui.api.post(imports, body, { signal: signal, timeoutMs: CHUNK_TIMEOUT_MS })).upload;
+      } catch (problem) {
+        if (isStopped()) {
+          break;
+        }
+        if (problem.code === 'upload_in_progress' && !isDiscardAsked) {
+          isDiscardAsked = true;
+          var isAccepted = await confirmDiscard(problem.details.upload);
+          if (isStopped()) {
+            break;
+          }
+          if (!isAccepted) {
+            throw problem;
+          }
+          await cancelFolderUpload(imports + '/' + encodeURIComponent(problem.details.upload.id)).catch(function (cancelProblem) {
+            // Finished during the question: the server is free, also when the saved entry cannot be read.
+            if (cancelProblem.code !== 'upload_finished') {
+              throw cancelProblem;
+            }
+          });
+          continue;
+        }
+        if (!isUploadRetryable(problem) || retryCount === UPLOAD_RETRY_WAITS_MS.length) {
+          throw problem;
+        }
+        retryCount += 1;
+        await waitForRetry(retryCount, signal, showStatus);
+      }
+    }
+    return null;
+  }
+
+  // Resolves the server's last reply, or null once isStopped(). After a failed chunk it
+  // continues from the position the server gives.
+  async function sendFolder(target, folder, chunkBytes, signal, isStopped, showStatus) {
+    var index = 0;
+    var offset = 0;
+    var retryCount = 0;
+    var isPositionKnown = true;
+    while (!isStopped()) {
+      try {
+        if (!isPositionKnown) {
+          var state = await webui.api.get(target, { signal: signal });
+          if (state.upload.state === 'finished') {
+            return state;
+          }
+          if (state.upload.index > index || (state.upload.index === index && state.upload.offset > offset)) {
+            retryCount = 0;   // the server had accepted the chunk; only its reply was lost
+          }
+          index = state.upload.index;
+          offset = state.upload.offset;
+          isPositionKnown = true;
+        }
+        var file = folder[index];
+        if (!retryCount) {
+          showStatus('Uploading file ' + (index + 1) + ' of ' + folder.length + ' · ' +
+            webui.formatBytes(offset) + ' of ' + webui.formatBytes(file.size));
+        }
+        var chunk = file.slice(offset, offset + chunkBytes);
+        var reply = await webui.api.postFile(target + '?index=' + index + '&offset=' + offset, chunk,
+          { signal: signal, timeoutMs: CHUNK_TIMEOUT_MS });
+        if (reply.dataset || reply.checkpoint || reply.style) {
+          return reply;
+        }
+        retryCount = 0;
+        offset += chunk.size;
+        if (offset >= file.size) {
+          index += 1;
+          offset = 0;
+        }
+      } catch (problem) {
+        if (isStopped()) {
+          break;
+        }
+        if (!isUploadRetryable(problem) || retryCount === UPLOAD_RETRY_WAITS_MS.length) {
+          throw problem;
+        }
+        if (problem.status === 0) {
+          await requireReadable(folder[index]);
+        }
+        if (isStopped()) {
+          break;
+        }
+        isPositionKnown = false;
+        retryCount += 1;
+        await waitForRetry(retryCount, signal, showStatus);
+      }
+    }
+    return null;
+  }
+
+  // A plain DELETE would also remove an upload that has finished.
+  function unfinishedOnly(target) {
+    return target + '?unfinished=1';
+  }
+
+  // Resolves null, or the saved dataset, model or style when the upload had already finished.
+  async function cancelFolderUpload(target) {
+    for (var tryCount = 1; ; tryCount += 1) {
+      try {
+        await webui.api.del(unfinishedOnly(target));
+        return null;
+      } catch (problem) {
+        if (problem.code === 'upload_finished') {
+          return webui.api.get(target).catch(function () { throw problem; });
+        }
+        if (problem.code === 'upload_unknown') {
+          return null;
+        }
+        if (!isUploadRetryable(problem) || tryCount === CANCEL_TRIES_MAX) {
+          throw problem;
+        }
+      }
+      await new Promise(function (resolve) { window.setTimeout(resolve, UPLOAD_RETRY_WAITS_MS[tryCount - 1]); });
+    }
+  }
+
+  // Resolves the reply with the new dataset, checkpoint or style, also when Stop came too late; null when stopped.
+  webui.uploadFolder = async function (imports, operation, body, folder, status, isCurrent, guard) {
     body.files = folder.map(function (file) { return { name: file.name, size: file.size }; });
-    var upload = (await webui.api.post(imports, body, { timeoutMs: 0 })).upload;
-    var target = imports + '/' + encodeURIComponent(upload.id);
+    // Known before the first reply, so an upload whose reply is lost can be asked for again and cancelled.
+    body.upload_id = newUploadId();
+    var target = imports + '/' + body.upload_id;
     operation.controller = new AbortController();
     // A stale upload blocks every other folder upload until the server expires it.
     function cancelOnLeave() {
       operation.cancelled = true;
       operation.controller.abort();
-      operation.cleanup = window.fetch(target, {
+      operation.cleanup = window.fetch(unfinishedOnly(target), {
         method: 'DELETE', keepalive: true, headers: { 'Content-Type': 'application/json' }
       }).catch(function () {});
     }
-    window.addEventListener('pagehide', cancelOnLeave);
-    var complete = false;
-    var failed = false;
-    try {
-      for (var index = 0; index < folder.length; index += 1) {
-        var file = folder[index];
-        for (var offset = 0; offset < file.size; offset += upload.chunk_bytes) {
-          if (!isCurrent() || operation.cancelled) {
-            return;
-          }
-          status.textContent = 'Uploading file ' + (index + 1) + ' of ' + folder.length + ' · ' +
-            webui.formatBytes(offset) + ' of ' + webui.formatBytes(file.size);
-          var chunk = file.slice(offset, offset + upload.chunk_bytes);
-          var reply = await webui.api.postFile(target + '?index=' + index + '&offset=' + offset, chunk,
-            { signal: operation.controller.signal, timeoutMs: 0 });
-          complete = Boolean(reply.dataset || reply.checkpoint);
-        }
-      }
-    } catch (problem) {
-      if (!problem.isAborted) {
-        failed = true;
-        throw problem;
-      }
-      return;
-    } finally {
-      window.removeEventListener('pagehide', cancelOnLeave);
-      if (!complete) {
-        // The server may already have cleared a failed upload. Preserve its validation error.
-        try {
-          await (operation.cleanup || webui.api.del(target));
-        } catch (cleanupError) {
-          if (!failed) {
-            throw cleanupError;
-          }
-        }
+    function setSending(isSending) {
+      if (isCurrent()) {
+        guard.setSending(isSending);
       }
     }
+    function isStopped() {
+      return operation.cancelled || !isCurrent();
+    }
+    function showStatus(text) {
+      status.textContent = text;
+    }
+    window.addEventListener('pagehide', cancelOnLeave);
+    setSending(true);
+    var reply = null;
+    var failure = null;
+    try {
+      var upload = await startFolder(imports, body, operation.controller.signal, isStopped, showStatus);
+      if (upload) {
+        reply = await sendFolder(target, folder, upload.chunk_bytes, operation.controller.signal, isStopped, showStatus);
+      }
+    } catch (problem) {
+      failure = problem;
+    }
+    window.removeEventListener('pagehide', cancelOnLeave);
+    setSending(false);
+    if (reply) {
+      return reply;
+    }
+    await operation.cleanup;
+    try {
+      reply = await cancelFolderUpload(target);
+    } catch (cleanupError) {
+      // The reason of the failed upload matters more, unless the upload is saved after all.
+      if (!failure || cleanupError.code === 'upload_finished') {
+        failure = cleanupError;
+      }
+      if (cleanupError.code !== 'upload_finished') {
+        failure.message += ' The server may still hold the unfinished upload; the next upload offers to discard it.';
+      }
+    }
+    if (!reply && failure) {
+      throw failure;
+    }
     return reply;
+  };
+
+  // Stops the upload that webui.uploadFolder runs with this operation.
+  webui.cancelUpload = function (operation) {
+    operation.cancelled = true;
+    if (operation.controller) {
+      operation.controller.abort();
+    }
+  };
+
+  // '' for a file with content whose name ends in extension, else the sentence that refuses it.
+  webui.uploadFileProblem = function (file, extension, noun) {
+    if (!file) {
+      return 'Choose a ' + noun + ' on this computer.';
+    }
+    if (!file.name.toLowerCase().endsWith(extension)) {
+      return '"' + file.name + '" is not a ' + noun + '. Choose a file whose name ends in ' + extension + '.';
+    }
+    return file.size ? '' : '"' + file.name + '" is empty. Choose another ' + noun + '.';
+  };
+
+  // suggest(name) fills a name field with at most 80 characters unless the user has typed one.
+  webui.nameSuggestion = function (field) {
+    var suggestedName = '';
+    return {
+      suggest: function (name) {
+        if (!field.value || field.value === suggestedName) {
+          suggestedName = Array.from(name).slice(0, 80).join('');
+          field.value = suggestedName;
+        }
+      },
+      forget: function () {
+        suggestedName = '';
+      }
+    };
   };
 
   // ---------------------------------------------------------------- jobs store
@@ -863,10 +1479,13 @@
   // The screen hash a job belongs to: downloads and freeing memory to Models.
   var SCREEN_HASH_OF_KIND = {
     download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat', coder: '#coder',
-    speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe',
-    cutout: '#cutout', classify: '#classifiers/classify', video_upscale: '#enlarge/video',
-    video_cutout: '#cutout/video', synth: '#synth-music', synth_sound: '#synth-sound',
-    synth_render: '#synth-music'
+    speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe', translation: '#translate',
+    cutout: '#cutout', colorize: '#colorize', blur: '#blur', moving_photo: '#moving-photo', detect: '#detect', erase: '#erase', describe: '#describe', classify: '#classifiers/classify', classify_explanation: '#classifiers/classify',
+    video_upscale: '#enlarge/video', video_cutout: '#cutout/video', video_detect: '#detect/video', synth: '#synth-music', synth_sound: '#synth-sound',
+    synth_render: '#synth-music', sound_check: '#sound-check', sound_loudness: '#sound-loudness', sound_noise: '#sound-noise', sound_cut: '#sound-cut', sound_effect: '#sound-effect', sound_mix: '#sound-mix', video_subtitle: '#subtitle-video',
+    sort_texts: '#sort-texts', text_table: '#text-table', column_prediction: '#predict-column', forecast: '#forecast',
+    find_duplicates: '#find-duplicates', match_tables: '#match-tables', stack_tables: '#stack-tables', text_labels: '#label-texts', group_rows: '#group-rows',
+    unusual_rows: '#unusual-rows', table_totals: '#table-totals', photo_search: '#find-photos', similar_photos: '#similar-photos', text_search: '#search-texts', animated_gif: '#animated-gif'
   };
 
   function datasetHash(kind, id) {
@@ -878,29 +1497,68 @@
     return (result.dataset && result.dataset.id) || result.import_id || result.catalogue_id;
   }
 
+  // The dataset a job left: a stopped or failed download may have kept its pictures.
+  function savedDatasetId(job) {
+    return (job.state === 'done' || (job.result && job.result.kept)) && jobDatasetId(job);
+  }
+
   webui.datasetHash = datasetHash;
+  webui.savedDatasetId = savedDatasetId;
   webui.datasetTransformHash = function (id, width, height) {
     return datasetHash('image', id) + '/transform' + (width && height ? '/' + width + '/' + height : '');
   };
   webui.jobDatasetId = jobDatasetId;
 
-  // Completed dataset jobs open their saved row. A transform also knows its source.
+  // Dataset jobs that left a dataset open its row. A transform also knows its source, a check its dataset.
   function jobScreenHash(job) {
     var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
     if (job.kind === 'training' && job.result && job.result.dataset) {
       return '#classifiers/train/' + encodeURIComponent(job.result.dataset.id) + '/' + job.id;
     }
-    if (job.kind === 'classify' && job.result && job.result.checkpoint) {
+    if ((job.kind === 'classify' || job.kind === 'classify_explanation') && job.result && job.result.checkpoint) {
       return '#classifiers/classify/' + encodeURIComponent(job.result.checkpoint.id);
     }
     if (job.kind === 'dataset_download') {
       var isImage = job.result && (job.result.source || job.result.dataset);
-      return datasetHash(isImage ? 'image' : 'all', job.state === 'done' && jobDatasetId(job));
+      return datasetHash(isImage ? 'image' : 'all', savedDatasetId(job));
     }
     if (job.kind === 'dataset_transform') {
       return datasetHash('image', jobDatasetId(job) || (job.result && job.result.source_id));
     }
+    if (job.kind === 'classifier_check') {
+      return datasetHash('image', job.result && job.result.dataset_id);
+    }
     return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
+  }
+
+  // Kinds whose screen opens one result by its address, "#image/<output id>". Not classify:
+  // #classifiers/classify/<id> names a model.
+  var RESULT_ADDRESS_KINDS = {
+    speech: true, music: true, synth_sound: true, image: true, upscale: true, cutout: true,
+    colorize: true, blur: true, moving_photo: true, detect: true, erase: true, describe: true, video_upscale: true, video_cutout: true,
+    video_detect: true, transcript: true, translation: true, sound_check: true, sound_loudness: true, sound_noise: true, sound_cut: true, sound_effect: true, sound_mix: true, video_subtitle: true,
+    sort_texts: true, text_table: true, column_prediction: true, forecast: true, find_duplicates: true, match_tables: true,
+    stack_tables: true, text_labels: true, group_rows: true, unusual_rows: true, table_totals: true, photo_search: true, similar_photos: true, text_search: true,
+    animated_gif: true
+  };
+
+  // The address of an output on its screen; without outputId the screen's own. Ids need no encoding.
+  function outputHash(kind, outputId) {
+    return SCREEN_HASH_OF_KIND[kind] + (outputId ? '/' + outputId : '');
+  }
+
+  // The output id in the page's address when it opens a result of this kind, else ''.
+  function outputIdOfHash(kind) {
+    var shownHash = window.location.hash;
+    var isResultAddress = RESULT_ADDRESS_KINDS[kind] && isAtOrBelowHash(shownHash, outputHash(kind)) &&
+      !isOnScreenBelow(shownHash, outputHash(kind));
+    return isResultAddress ? shownHash.slice(outputHash(kind).length + 1) : '';
+  }
+
+  // Where a job's Activity title leads: its result once there is one, else its screen. A stopped or failed job may have one.
+  function jobLinkHash(job) {
+    var output = !isActiveJob(job) && job.result && job.result.output;
+    return output && RESULT_ADDRESS_KINDS[job.kind] ? outputHash(job.kind, output.id) : jobScreenHash(job);
   }
 
   // "Stop" for generation and load, "Cancel download" for downloads.
@@ -908,12 +1566,60 @@
     return jobDisplayKind(job) === 'download' ? 'Cancel download' : 'Stop';
   }
 
+  // Why a pressed Stop did not end the task; job may be null.
+  function jobStopErrorText(job, reason) {
+    return (job && jobDisplayKind(job) === 'download' ? 'The download was not cancelled. '
+      : 'The task was not stopped. ') + reason;
+  }
+
+  // Kinds whose tasks keep their Activity row but are never announced or counted:
+  // the studio renders at every edit, so one sentence per render would be noise.
+  var SILENT_JOB_KINDS = { synth_render: true };
+
+  // An end worth telling: a failure or a result. A model load or unload that
+  // worked is only a step, and a cancelled job is no news.
+  function isCountedEnd(job) {
+    var isMemoryStep = job.kind === 'load' || job.kind === 'unload';
+    return !SILENT_JOB_KINDS[job.kind] && (job.state === 'failed' || (job.state === 'done' && !isMemoryStep));
+  }
+
+  function isAtOrBelowHash(hash, parentHash) {
+    return hash === parentHash || hash.indexOf(parentHash + '/') === 0;
+  }
+
+  // True when shownHash is on another screen whose address lies below screenHash: #enlarge/video, below #enlarge.
+  function isOnScreenBelow(shownHash, screenHash) {
+    return Object.keys(SCREEN_HASH_OF_KIND).some(function (kind) {
+      var otherHash = SCREEN_HASH_OF_KIND[kind];
+      return otherHash.indexOf(screenHash + '/') === 0 && isAtOrBelowHash(shownHash, otherHash);
+    });
+  }
+
+  // True while the open screen is the job's own; Home only stands in for kinds without a screen.
+  function isJobScreenShown(job) {
+    var shownHash = window.location.hash;
+    var jobHash = jobScreenHash(job);
+    var isModelListRead = !webui.checkpoints || webui.checkpoints.reply !== null;
+    if (jobHash === '#home' || !isAtOrBelowHash(shownHash, jobHash) || (job.kind === 'download' && !isModelListRead)) {
+      return false;
+    }
+    return !isOnScreenBelow(shownHash, jobHash);
+  }
+
+  // {started_ms, seen: [job ids], cleared: [job ids]} of one run of the server.
+  var ACTIVITY_KEY = 'webui.activity.v1';
+  var serverStartedMs = null;   // of the last GET /api/system
+
   var jobsStore = {
     jobs: [],                 // newest first, as GET /api/jobs sends them
     clockOffsetMs: 0,         // server time minus browser time
     hasLoaded: false,
     clearedIds: {},
+    seenIds: {},              // finished jobs the user has seen
+    newIds: {},               // seen in the open jobs panel: marked "New" until it closes
+    hasActivity: false,       // seenIds and clearedIds hold what this browser stored
     followedIds: {},          // jobs a screen follows and announces itself
+    stopErrors: {},           // job id -> why its last Stop failed, while the job goes on
     listeners: [],
     pollTimer: null,
     isFetching: false,
@@ -960,7 +1666,82 @@
           store.clearedIds[job.id] = true;
         }
       });
+      this.saveActivity();
       this.notify([]);
+    },
+
+    // Finished jobs that count and that the user has not seen.
+    unseen: function () {
+      var store = this;
+      return !this.hasActivity ? [] : this.recent().filter(function (job) {
+        return isCountedEnd(job) && !store.seenIds[job.id];
+      });
+    },
+
+    markSeen: function (jobs) {
+      var store = this;
+      if (jobs.length === 0) {
+        return;
+      }
+      jobs.forEach(function (job) {
+        store.seenIds[job.id] = true;
+      });
+      this.saveActivity();
+    },
+
+    // Adds the stored ids of this server run; false when none are stored.
+    mergeStoredActivity: function () {
+      var stored = webui.storage.getJSON(ACTIVITY_KEY);
+      if (!stored || stored.started_ms !== serverStartedMs ||
+          !Array.isArray(stored.seen) || !Array.isArray(stored.cleared)) {
+        return false;
+      }
+      var store = this;
+      stored.seen.forEach(function (jobId) { store.seenIds[jobId] = true; });
+      stored.cleared.forEach(function (jobId) { store.clearedIds[jobId] = true; });
+      return true;
+    },
+
+    // Once both the server's start time and its jobs are known. A browser new to
+    // this server run takes the jobs already finished as seen.
+    loadActivity: function () {
+      var store = this;
+      if (this.hasActivity || serverStartedMs === null || !this.hasLoaded) {
+        return;
+      }
+      this.hasActivity = true;
+      if (!this.mergeStoredActivity()) {
+        this.jobs.forEach(function (job) {
+          if (!isActiveJob(job)) {
+            store.seenIds[job.id] = true;
+          }
+        });
+        this.writeActivity();
+      }
+    },
+
+    // Keeps what other tabs stored; a tab that missed a server restart writes nothing.
+    saveActivity: function () {
+      var stored = webui.storage.getJSON(ACTIVITY_KEY);
+      if (!this.hasActivity || (stored && stored.started_ms > serverStartedMs)) {
+        return;
+      }
+      this.mergeStoredActivity();
+      this.writeActivity();
+    },
+
+    // Leaves out ids the server no longer lists; newer ids come from a tab with a newer list.
+    writeActivity: function () {
+      var store = this;
+      var newestId = this.jobs.length > 0 ? this.jobs[0].id : 0;
+      function keptIds(ids) {
+        return Object.keys(ids).map(Number).filter(function (jobId) {
+          return jobId > newestId || store.find(jobId) !== null;
+        });
+      }
+      webui.storage.set(ACTIVITY_KEY, JSON.stringify({
+        started_ms: serverStartedMs, seen: keptIds(this.seenIds), cleared: keptIds(this.clearedIds)
+      }));
     },
 
     // listener(store, changes) after every update; changes lists {job, from} state changes.
@@ -1000,7 +1781,13 @@
           }
         });
       }
+      this.jobs.forEach(function (job) {
+        if (!isActiveJob(job) || job.cancel_requested) {
+          delete store.stopErrors[job.id];
+        }
+      });
       this.hasLoaded = true;
+      this.loadActivity();
       store.notify(changes);
     },
 
@@ -1019,19 +1806,33 @@
       });
     },
 
-    // About once a second while a job is queued or running, every few seconds
-    // otherwise; none while the page is hidden (visibilitychange restarts it).
+    // About once a second while a job is queued or running, every few seconds otherwise.
+    // While the tab is hidden: slowly, and only while a job is queued or running.
     schedulePoll: function () {
       var store = this;
       var delay = connection.isLost ? JOB_POLL_OFFLINE_MS
         : (this.active().length > 0 ? JOB_POLL_ACTIVE_MS : JOB_POLL_IDLE_MS);
       window.clearTimeout(this.pollTimer);
       if (document.hidden) {
+        if (this.active().length > 0) {
+          this.pollTimer = window.setTimeout(function () { store.refreshHidden(); }, JOB_POLL_HIDDEN_MS);
+        }
         return;
       }
       this.pollTimer = window.setTimeout(function () {
         store.refresh().catch(function () {});
       }, delay);
+    },
+
+    // The regular GET /api/system is off in a hidden tab, so read it first: a
+    // restarted program is noticed before its jobs are read.
+    refreshHidden: function () {
+      var store = this;
+      refreshSystem().then(function () {
+        return store.refresh();
+      }).catch(function () {
+        store.schedulePoll();
+      });
     },
 
     // A screen that shows this job and announces its end: the jobs panel's
@@ -1045,42 +1846,70 @@
       delete this.followedIds[jobId];
     },
 
-    // Forgets every job: the program restarted and numbers its jobs from 1 again.
+    // Forgets every job: the program restarted and does not know them.
     reset: function () {
       this.jobs = [];
       this.clearedIds = {};
+      this.seenIds = {};
+      this.newIds = {};
+      this.hasActivity = false;
       this.followedIds = {};
+      this.stopErrors = {};
+      changesWhileHidden = [];
       this.hasLoaded = false;
       this.notify([]);
     },
 
+    // Rejects only when the server did not take the Stop; a job that already ended counts as stopped.
     cancel: function (jobId) {
       var store = this;
+      var startedMs = serverStartedMs;
+      this.setStopError(jobId, '');
       return webui.api.post('/api/jobs/' + jobId + '/cancel').catch(function (error) {
         if (error.status !== 409) {
+          // A restarted program does not know the job; its screens say so.
+          if (serverStartedMs === startedMs) {
+            store.setStopError(jobId, error.message);
+          }
           throw error;
         }
       }).then(function () {
-        return store.refresh();
+        return store.refresh().catch(function () {
+          return store;
+        });
       });
+    },
+
+    // An empty reason removes the last one. A job that ended or is stopping takes none.
+    setStopError: function (jobId, reason) {
+      var job = this.find(jobId);
+      if (reason && !(job && (!isActiveJob(job) || job.cancel_requested))) {
+        this.stopErrors[jobId] = reason;
+        this.notify([]);
+      } else if (this.stopErrors[jobId]) {
+        delete this.stopErrors[jobId];
+        this.notify([]);
+      }
     }
   };
 
   // Polls GET /api/jobs/<id>: handlers.onUpdate(job) while active, onFinish(job) once,
-  // onError(error) on a real failure (404); lost contact keeps polling. {stop, pollNow}.
-  function watchJob(jobId, handlers) {
+  // onError(error) on a real failure (404; RESTART_TEXT after a restart); lost contact keeps polling. options.isPolledWhileHidden. {stop, pollNow}.
+  function watchJob(jobId, handlers, options) {
+    var isPolledWhileHidden = Boolean(options && options.isPolledWhileHidden);
     var timer = null;
     var isStopped = false;
     var isPolling = false;
     var wasOffline = false;
+    var startedMs = serverStartedMs;
 
     function schedule(delayMs) {
       window.clearTimeout(timer);
-      timer = isStopped || document.hidden ? null : window.setTimeout(poll, delayMs);
+      timer = isStopped || (document.hidden && !isPolledWhileHidden) ? null : window.setTimeout(poll, delayMs);
     }
 
     // Back from lost contact: GET /api/system first, so a restarted program
-    // (which numbers its jobs from 1 again) is noticed before the id is asked.
+    // is noticed before the id is asked.
     function poll() {
       timer = null;
       if (isStopped || isPolling) {
@@ -1113,6 +1942,13 @@
     }
 
     function onFailure(error) {
+      if (error.status === 404 && !isStopped) {
+        refreshSystem({ afterPending: true }).catch(function () {}).then(function () {
+          var isRestarted = startedMs !== null && startedMs !== serverStartedMs;
+          fail(isRestarted ? new ApiError(404, RESTART_TEXT) : error);
+        });
+        return;
+      }
       isPolling = false;
       if (isStopped) {
         return;
@@ -1121,6 +1957,14 @@
         wasOffline = !error.isTimeout;
         schedule(JOB_POLL_OFFLINE_MS);
       } else {
+        fail(error);
+      }
+    }
+
+    // Silent when a screen's webui:server-restart handler stopped the watch.
+    function fail(error) {
+      isPolling = false;
+      if (!isStopped) {
         isStopped = true;
         handlers.onError(error);
       }
@@ -1151,8 +1995,13 @@
 
   webui.jobs = jobsStore;
   webui.watchJob = watchJob;
+  webui.RESTART_TEXT = RESTART_TEXT;
   webui.jobDisplayKind = jobDisplayKind;
+  webui.jobStopErrorText = jobStopErrorText;
   webui.jobScreenHash = jobScreenHash;
+  webui.jobLinkHash = jobLinkHash;
+  webui.outputHash = outputHash;
+  webui.outputIdOfHash = outputIdOfHash;
   webui.isActiveJob = isActiveJob;
 
   // "42%", "Step 12 of 28", the job's detail ("96 tokens"), or for a queued job what it waits for.
@@ -1176,6 +2025,14 @@
       return [pictures, result.checkpoint && result.checkpoint.name, result.backend].filter(Boolean).join(' · ');
     }
     if (job.state === 'running' || job.state === 'failed') {
+      // Their steps are pictures, frames, texts or training rounds: "Picture 12 of 340".
+      if ((job.kind === 'classifier_check' || job.kind === 'sort_texts' || job.kind === 'text_table' ||
+          job.kind === 'column_prediction' || job.kind === 'forecast' || job.kind === 'find_duplicates' || job.kind === 'match_tables' ||
+          job.kind === 'stack_tables' || job.kind === 'text_labels' || job.kind === 'group_rows' || job.kind === 'unusual_rows' || job.kind === 'table_totals' ||
+          job.kind === 'similar_photos' || job.kind === 'text_search' || job.kind === 'photo_search' || job.kind === 'animated_gif' ||
+          job.kind === 'moving_photo') && job.detail) {
+        return job.detail;
+      }
       // A training's steps are the batches of the epoch its detail names ("Epoch 2 of 5").
       if (job.kind === 'training' && job.step_count > 0 && job.detail) {
         return job.detail + ', batch ' + job.step + ' of ' + job.step_count;
@@ -1213,7 +2070,8 @@
 
   // The server's estimate when it sends one (downloads), else from the elapsed time.
   function jobEtaText(job) {
-    if (job.state !== 'running') {
+    // These trainings mostly end long before their last round.
+    if (job.state !== 'running' || job.kind === 'column_prediction' || job.kind === 'forecast' || job.kind === 'text_labels') {
       return '';
     }
     if (job.eta_seconds !== null && job.eta_seconds !== undefined) {
@@ -1243,6 +2101,12 @@
 
   var shownIndicatorJobId = null;
 
+  // "1 failed, 2 finished"; '' without unseen jobs.
+  function unseenText(failedCount, finishedCount) {
+    return [failedCount > 0 ? failedCount + ' failed' : '', finishedCount > 0 ? finishedCount + ' finished' : '']
+      .filter(Boolean).join(', ');
+  }
+
   // The aria-label says it all ("Activity: Download MusicGen Small, 42%"); the
   // visible text is shortened by the CSS on narrow screens.
   function renderJobIndicator(store) {
@@ -1254,10 +2118,16 @@
     indicator.setAttribute('data-state', shownJob ? 'running' : 'idle');
     shownIndicatorJobId = shownJob ? shownJob.id : null;
     countElement.textContent = activeJobs.length >= 2 ? String(activeJobs.length) : '';
+    var unseenJobs = store.unseen();
+    var failedCount = unseenJobs.filter(function (job) { return job.state === 'failed'; }).length;
+    var idleText = unseenText(failedCount, unseenJobs.length - failedCount);
+    indicator.setAttribute('data-unseen', failedCount > 0 ? 'failed' : (idleText ? 'finished' : 'none'));
+    setTextIfChanged(byId('job-indicator-idle'), idleText || 'Activity');
     if (!shownJob) {
       byId('job-indicator-title').textContent = '';
       byId('job-indicator-progress').textContent = '';
-      indicator.setAttribute('aria-label', 'Activity: nothing is running');
+      indicator.setAttribute('aria-label', 'Activity: nothing is running' +
+        (idleText ? '; ' + idleText + ' since you last looked' : ''));
       cancelButton.setAttribute('aria-label', 'Stop');
       cancelButton.title = 'Stop';
       return;
@@ -1273,9 +2143,55 @@
     cancelButton.title = stopLabel;
   }
 
+  // ---------------------------------------------------------------- tab title
+
+  var APP_TITLE = 'CAI Neural API';
+  // The last {job, from} change of each job since the tab was hidden, for its
+  // title and for the announcement made once the tab shows.
+  var changesWhileHidden = [];
+
+  function holdChanges(changes) {
+    changesWhileHidden = changesWhileHidden.filter(function (held) {
+      return !changes.some(function (change) { return change.job.id === held.job.id; });
+    }).concat(changes);
+  }
+
+  // The job that ended while the tab was hidden: the last failed one, else the last done one.
+  function endedWhileHidden() {
+    var endedJobs = changesWhileHidden.map(function (change) {
+      return change.job;
+    }).filter(isCountedEnd).sort(function (jobA, jobB) {
+      return (jobB.finished_ms || 0) - (jobA.finished_ms || 0);
+    });
+    return endedJobs.filter(function (job) { return job.state === 'failed'; })[0] || endedJobs[0] || null;
+  }
+
+  function jobTitleWord(job) {
+    if (!isActiveJob(job)) {
+      return job.state === 'failed' ? 'Failed' : 'Done';
+    }
+    if (job.state === 'queued') {
+      return 'Waiting';
+    }
+    return job.fraction === null || job.fraction === undefined ? 'Working' : formatPercent(job.fraction);
+  }
+
+  // The only writer of document.title: "42% · Image · CAI Neural API" names the
+  // job's screen; without a job to tell about, "Chat · CAI Neural API" the open one.
+  function renderTitle() {
+    var job = indicatorJob(jobsStore.active().filter(function (activeJob) {
+      return !SILENT_JOB_KINDS[activeJob.kind];
+    })) || endedWhileHidden();
+    var screen = document.querySelector(job
+      ? '[data-screen="' + jobScreenHash(job).slice(1).split('/')[0] + '"]'
+      : '[data-screen]:not([hidden])');
+    document.title = (job ? [jobTitleWord(job)] : []).concat(screen.dataset.screenTitle, APP_TITLE).join(' · ');
+  }
+
   // ---------------------------------------------------------------- jobs panel
 
   var jobRows = {};
+  var isJobsPanelOpen = false;
 
   // Bootstrap gives the focus back to the opener once the panel is hidden; this keeps
   // the focus the link's screen gave meanwhile (its heading or a detail pane).
@@ -1297,27 +2213,139 @@
     }, { once: true });
   }
 
+  // A side panel closed while it opens (a double click, Escape) closes once it is open: Bootstrap would
+  // otherwise leave its focus trap on, and the panel would not take the focus the next time.
+  function guardOpeningPanel(panel) {
+    var opener = null;
+    function hide() {
+      window.bootstrap.Offcanvas.getOrCreateInstance(panel).hide();
+    }
+    function onOpenerKey(event) {
+      if (event.key === 'Escape') {
+        hide();
+      }
+    }
+    panel.addEventListener('hide.bs.offcanvas', function (event) {
+      if (panel.classList.contains('showing')) {
+        event.preventDefault();
+        // A link that also changes the screen: the open panel takes the focus from the new heading.
+        keepFocusAfterHide(panel);
+        panel.addEventListener('shown.bs.offcanvas', hide, { once: true });
+      }
+    });
+    // The opener keeps the focus until the panel is open, so the panel misses an early Escape.
+    panel.addEventListener('show.bs.offcanvas', function (event) {
+      opener = event.relatedTarget;
+      if (opener) {
+        opener.addEventListener('keydown', onOpenerKey);
+      }
+    });
+    panel.addEventListener('shown.bs.offcanvas', function () {
+      if (opener) {
+        opener.removeEventListener('keydown', onOpenerKey);
+      }
+    });
+  }
+
+  webui.guardOpeningPanel = guardOpeningPanel;
+
+  // Before an address is opened from Activity or a notification.
+  function closeActivity() {
+    if (isJobsPanelOpen) {
+      keepFocusAfterHide(byId('jobs-panel'));
+      window.bootstrap.Offcanvas.getInstance(byId('jobs-panel')).hide();
+    }
+  }
+
+  webui.closeActivity = closeActivity;
+
+  // ---------------------------------------------------------------- "All screens" panel
+
+  var isScreensPanelClosing = false;
+
+  // Closes the panel and gives the focus to the shown screen's h1. An opening panel is
+  // closed once it is open: Bootstrap would otherwise turn its focus trap on afterwards.
+  function closeScreensPanel() {
+    var panel = byId('screens-panel');
+    function close() {
+      keepFocusAfterHide(panel);
+      window.bootstrap.Offcanvas.getInstance(panel).hide();
+      document.querySelector('[data-screen]:not([hidden]) h1').focus({ preventScroll: true });
+    }
+    if (isScreensPanelClosing) {
+      return;
+    }
+    if (panel.classList.contains('showing')) {
+      isScreensPanelClosing = true;
+      panel.addEventListener('shown.bs.offcanvas', close, { once: true });
+    } else if (panel.classList.contains('show')) {
+      isScreensPanelClosing = true;
+      close();
+    }
+  }
+
+  function startScreensPanel() {
+    var panel = byId('screens-panel');
+    guardOpeningPanel(panel);
+    panel.addEventListener('hidden.bs.offcanvas', function () {
+      isScreensPanelClosing = false;
+    });
+    document.addEventListener('webui:route', closeScreensPanel);
+    // The address already open changes nothing, so no webui:route follows.
+    byId('screens-list').addEventListener('click', function (event) {
+      var link = event.target.closest('a');
+      if (link && link.hash === window.location.hash) {
+        closeScreensPanel();
+      }
+    });
+    window.matchMedia('(min-width: 992px)').addEventListener('change', closeScreensPanel);
+  }
+
+  // Announces why the Stop of a job failed; false when the job ended or is stopping after all.
+  function announceStopError(jobId) {
+    if (!jobsStore.stopErrors[jobId]) {
+      return false;
+    }
+    announce(jobStopErrorText(jobsStore.find(jobId), jobsStore.stopErrors[jobId]));
+    return true;
+  }
+
+  // Stop in the top bar has no room for a reason: Activity opens and shows it, unless a dialog is open.
+  function stopIndicatorJob() {
+    var jobId = shownIndicatorJobId;
+    if (jobId === null) {
+      return;
+    }
+    jobsStore.cancel(jobId).catch(function () {
+      if (announceStopError(jobId) && !document.querySelector('.modal.show, .offcanvas.show, dialog[open]')) {
+        byId('job-indicator').click();
+      }
+    });
+  }
+
   function createJobRow(job) {
     var row = cloneTemplate('tpl-job-row');
     row.setAttribute('data-job-id', String(job.id));
     row.setAttribute('data-kind', jobDisplayKind(job));
     row.addEventListener('click', function (event) {
-      if (!event.target.closest('a')) {
-        return;
-      }
-      var panel = window.bootstrap.Offcanvas.getInstance(byId('jobs-panel'));
-      if (panel) {
-        keepFocusAfterHide(byId('jobs-panel'));
-        panel.hide();
+      if (event.target.closest('a')) {
+        closeActivity();
       }
     });
     var cancelButton = row.querySelector('[data-action="cancel"]');
     cancelButton.textContent = jobStopLabel(job);
     cancelButton.setAttribute('aria-label', jobStopLabel(job) + ' ' + job.title);
     cancelButton.addEventListener('click', function () {
+      var hadFocus = document.activeElement === cancelButton;
       cancelButton.disabled = true;
-      jobsStore.cancel(job.id).catch(function () {}).then(function () {
+      jobsStore.cancel(job.id).then(function () {
         cancelButton.disabled = false;
+      }, function () {
+        cancelButton.disabled = false;
+        if (hadFocus && [document.body, byId('jobs-panel')].indexOf(document.activeElement) >= 0) {
+          cancelButton.focus({ preventScroll: true });
+        }
+        announceStopError(job.id);
       });
     });
     return row;
@@ -1326,15 +2354,17 @@
   function updateJobRow(row, job) {
     row.setAttribute('data-state', job.state);
     var titleLink = field(row, 'title');
-    if (titleLink.getAttribute('href') !== jobScreenHash(job)) {
-      titleLink.setAttribute('href', jobScreenHash(job));
+    if (titleLink.getAttribute('href') !== jobLinkHash(job)) {
+      titleLink.setAttribute('href', jobLinkHash(job));
     }
     fillFields(row, {
       title: job.title,
+      'new-mark': jobsStore.newIds[job.id] ? 'New' : '',
       'progress-text': jobProgressText(job),
       elapsed: jobElapsedText(job),
       eta: jobEtaText(job),
       error: job.state === 'failed' ? job.error : '',
+      'stop-error': jobsStore.stopErrors[job.id] ? jobStopErrorText(job, jobsStore.stopErrors[job.id]) : '',
       'cancelled-text': jobCancelledText(job)
     });
     setProgress(field(row, 'progress'), job.fraction);
@@ -1369,6 +2399,23 @@
     byId('jobs-clear-recent').hidden = store.recent().length === 0;
   }
 
+  // Marks the jobs in view as seen (nobody looks at a hidden tab), then draws, the tab title too.
+  function renderActivity() {
+    if (!document.hidden) {
+      var jobsInView = jobsStore.unseen().filter(function (job) {
+        var isOnItsScreen = isJobScreenShown(job);
+        if (isJobsPanelOpen && !isOnItsScreen) {
+          jobsStore.newIds[job.id] = true;
+        }
+        return isJobsPanelOpen || isOnItsScreen;
+      });
+      jobsStore.markSeen(jobsInView);
+    }
+    renderJobIndicator(jobsStore);
+    renderJobsPanel(jobsStore);
+    renderTitle();
+  }
+
   // A row's word for a cancelled task: a studio render dropped because a newer
   // request of its session came (result.superseded) was not stopped by anyone.
   function jobCancelledText(job) {
@@ -1377,10 +2424,6 @@
     }
     return jobDisplayKind(job) === 'download' ? 'Cancelled' : 'Stopped';
   }
-
-  // Kinds whose tasks keep their Activity row but are never announced: the
-  // studio renders at every edit, so one sentence per render would be noise.
-  var SILENT_JOB_KINDS = { synth_render: true };
 
   // One announcement for all state changes of one poll.
   function announceJobChanges(store, changes) {
@@ -1410,7 +2453,6 @@
   var systemListeners = [];
   var systemTimer = null;
   var systemRequest = null;   // the GET /api/system in flight, or null
-  var serverStartedMs = null;
 
   function renderStatusLine(system) {
     var slot = system.loaded_checkpoint || { state: 'empty' };
@@ -1431,16 +2473,22 @@
     }
   }
 
-  // A restarted program numbers its jobs from 1 again: forget every job, tell
-  // the screens (webui:server-restart), then read the new list.
+  // A restarted program does not know the jobs of before: forget every job, tell
+  // the screens (webui:server-restart), then read the new list. Returns whether it restarted.
   function noteServerStart(startedMs) {
-    var isRestart = serverStartedMs !== null && startedMs !== serverStartedMs;
+    var isFirstReply = serverStartedMs === null;
+    var isRestart = !isFirstReply && startedMs !== serverStartedMs;
     serverStartedMs = startedMs;
+    if (isFirstReply) {
+      jobsStore.loadActivity();
+      renderActivity();
+    }
     if (isRestart) {
       jobsStore.reset();
       document.dispatchEvent(new CustomEvent('webui:server-restart'));
       jobsStore.refresh().catch(function () {});
     }
+    return isRestart;
   }
 
   function scheduleSystemRefresh() {
@@ -1464,7 +2512,7 @@
     window.clearTimeout(systemTimer);
     systemRequest = webui.api.get('/api/system').then(function (system) {
       webui.system = system;
-      noteServerStart(system.started_ms);
+      noteSystemAnswer(noteServerStart(system.started_ms));
       renderStatusLine(system);
       systemListeners.forEach(function (listener) {
         callListener('system', listener, [system]);
@@ -1491,8 +2539,12 @@
 
   function start() {
     jobsStore.subscribe(function (store, changes) {
-      renderJobIndicator(store);
-      renderJobsPanel(store);
+      if (document.hidden) {
+        holdChanges(changes);
+        renderActivity();
+        return;
+      }
+      renderActivity();
       // After the other listeners, so a screen that follows a job it just
       // found (Chat's reply) keeps it out of the announcement.
       window.setTimeout(function () {
@@ -1505,27 +2557,51 @@
         refreshSystem().catch(function () {});
       }
     });
-    byId('job-indicator-cancel').addEventListener('click', function () {
-      if (shownIndicatorJobId !== null) {
-        jobsStore.cancel(shownIndicatorJobId).catch(function () {});
-      }
-    });
+    byId('job-indicator-cancel').addEventListener('click', stopIndicatorJob);
     byId('jobs-clear-recent').addEventListener('click', function () {
       jobsStore.clearRecent();
     });
-    byId('connection-retry').addEventListener('click', function () {
+    guardOpeningPanel(byId('jobs-panel'));
+    byId('jobs-panel').addEventListener('show.bs.offcanvas', function () {
+      isJobsPanelOpen = true;
+      renderActivity();
+    });
+    byId('jobs-panel').addEventListener('hidden.bs.offcanvas', function () {
+      isJobsPanelOpen = false;
+      jobsStore.newIds = {};
+      renderActivity();
+    });
+    document.addEventListener('webui:route', renderActivity);
+    startScreensPanel();
+    // Another tab marked jobs as seen or cleared its list.
+    window.addEventListener('storage', function (event) {
+      if (event.key === ACTIVITY_KEY && jobsStore.hasActivity && jobsStore.mergeStoredActivity()) {
+        renderActivity();
+      }
+    });
+    byId('connection-retry').addEventListener('click', tryConnection);
+    byId('connection-reload').addEventListener('click', function () {
       window.location.reload();
     });
-    // No polling while the tab is hidden; catch up at once when it shows.
+    byId('connection-return-close').addEventListener('click', hideReturnLine);
+    // Poll slowly or not at all while the tab is hidden; catch up at once when it
+    // shows, and only then announce: a screen reader misses what a hidden tab says.
     document.addEventListener('visibilitychange', function () {
+      updateReturnLine();
       if (document.hidden) {
-        window.clearTimeout(jobsStore.pollTimer);
+        jobsStore.schedulePoll();
         window.clearTimeout(systemTimer);
       } else {
+        var heldChanges = changesWhileHidden;
+        changesWhileHidden = [];
+        renderActivity();
+        announceJobChanges(jobsStore, heldChanges);
+        speakPending();
         jobsStore.refresh().catch(function () {});
         refreshSystem().catch(function () {});
       }
     });
+    renderTitle();
     jobsStore.refresh().catch(function () {});
     refreshSystem().catch(function () {});
   }

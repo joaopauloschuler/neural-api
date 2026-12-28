@@ -130,6 +130,11 @@ function ClassifierTrainingThreadLimit(NN: TNNet): integer;
 function NetworkChecksBusyText(): string;
 // The list as the training record and starting stacks give it: every setting.
 function LayerSpecsJSON(const Specs: TWebUILayerSpecArray): TJSONArray;
+// The layers, input size and class count of Structure (TNNet's structure text of
+// a network of BuildClassifierNetwork); false for a layer it does not build.
+function ReadSavedNetworkLayers(const Structure: string;
+  out Specs: TWebUILayerSpecArray;
+  out InputWidth, InputHeight, CategoryCount: integer): boolean;
 // THistoricalNets.AddSimpleImageClassifier's layers between its input and its
 // category layer, in the list's words.
 function ReadyMadeLayerSpecs(): TWebUILayerSpecArray;
@@ -885,6 +890,106 @@ begin
         Item.Add(csSettingIds[Setting], Specs[LayerPos].Values[Setting]);
       end;
     Result.Add(Item);
+  end;
+end;
+
+function ReadSavedNetworkLayers(const Structure: string;
+  out Specs: TWebUILayerSpecArray;
+  out InputWidth, InputHeight, CategoryCount: integer): boolean;
+const
+  // The input layer before the listed ones; the class layer and its softmax after.
+  csOtherLayers = 3;
+  // Above the length of the longest list with every number written out.
+  csMaxStructureLength = 16 * 1024;
+var
+  LayerTexts: SysUtils.TStringArray;
+  // The class and the first numbers of one layer.
+  LayerClass: string;
+  Numbers: array[0..3] of integer;
+  LayerPos: integer;
+  List: TJSONArray;
+  Error: TWebUINetworkError;
+
+  // LayerText is "<previous layer>)<class>:<numbers with ;>:...".
+  function ReadLayerText(const LayerText: string): boolean;
+  var
+    Parts, NumberTexts: SysUtils.TStringArray;
+    NumberPos: integer;
+  begin
+    Parts := Copy(LayerText, Pos(')', LayerText) + 1, MaxInt).Split([':']);
+    if Length(Parts) < 2 then Exit(false);
+    LayerClass := Parts[0];
+    NumberTexts := Parts[1].Split([';']);
+    if Length(NumberTexts) < Length(Numbers) then Exit(false);
+    for NumberPos := 0 to High(Numbers) do
+      if not TryStrToInt(NumberTexts[NumberPos], Numbers[NumberPos]) then
+        Exit(false);
+    Result := true;
+  end;
+
+  function ReadSpec(out Spec: TWebUILayerSpec): boolean;
+  var
+    ChoicePos: integer;
+  begin
+    Spec := Default(TWebUILayerSpec);
+    Result := true;
+    if (LayerClass = TNNetConvolutionReLU.ClassName) or
+      (LayerClass = TNNetConvolutionLinear.ClassName) then
+    begin
+      Spec.Kind := wlkConvolution;
+      Spec.Values[wlsFilters] := Numbers[0];
+      Spec.Values[wlsFilterSize] := Numbers[1];
+      Spec.Values[wlsPadding] := Numbers[2];
+      Spec.Values[wlsStride] := Numbers[3];
+      Spec.Values[wlsActivation] := Ord(LayerClass =
+        TNNetConvolutionLinear.ClassName);
+    end
+    else if LayerClass = TNNetMaxPool.ClassName then
+      Spec := OneSettingSpec(wlkMaxPool, wlsPoolSize, Numbers[0])
+    else if LayerClass = TNNetAvgPool.ClassName then
+      Spec := OneSettingSpec(wlkAveragePool, wlsPoolSize, Numbers[0])
+    else if LayerClass = TNNetMovingStdNormalization.ClassName then
+      Spec := OneSettingSpec(wlkNormalisation, wlsMethod, 0)
+    else if LayerClass = TNNetChannelStdNormalization.ClassName then
+      Spec := OneSettingSpec(wlkNormalisation, wlsMethod, 1)
+    else if LayerClass = TNNetDropout.ClassName then
+    begin
+      Spec.Kind := wlkDropout;
+      for ChoicePos := 0 to High(csPercentChoices) do
+        if Round(100 / csPercentChoices[ChoicePos]) = Numbers[0] then
+          Spec.Values[wlsPercent] := csPercentChoices[ChoicePos];
+    end
+    else if (LayerClass = TNNetFullConnectReLU.ClassName) or
+      (LayerClass = TNNetFullConnectLinear.ClassName) then
+    begin
+      Spec := OneSettingSpec(wlkFullyConnected, wlsUnits, Numbers[0]);
+      Spec.Values[wlsActivation] := Ord(LayerClass =
+        TNNetFullConnectLinear.ClassName);
+    end
+    else Result := false;
+  end;
+
+begin
+  Specs := nil;
+  if Length(Structure) > csMaxStructureLength then Exit(false);
+  LayerTexts := Structure.Split(['#']);
+  if not InRange(Length(LayerTexts) - csOtherLayers, 0,
+    csWebUIMaxNetworkLayers) or not ReadLayerText(LayerTexts[0]) then
+    Exit(false);
+  InputWidth := Numbers[0];
+  InputHeight := Numbers[1];
+  SetLength(Specs, Length(LayerTexts) - csOtherLayers);
+  for LayerPos := 0 to High(Specs) do
+    if not ReadLayerText(LayerTexts[LayerPos + 1]) or
+      not ReadSpec(Specs[LayerPos]) then Exit(false);
+  if not ReadLayerText(LayerTexts[Length(LayerTexts) - 2]) then Exit(false);
+  CategoryCount := Numbers[0];
+  // The ranges of the settings, as of a list in a request.
+  List := LayerSpecsJSON(Specs);
+  try
+    Result := ReadNetworkLayers(List, Specs, Error);
+  finally
+    List.Free;
   end;
 end;
 

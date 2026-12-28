@@ -297,10 +297,20 @@ begin
   Session.OnStep := @DecodeStep;
   Session.OnBuild := @BuildStep;
   try
-    Clip := Session.GenerateToWav(Settings.Get('prompt', ''), FileName, Request);
-  finally
-    Session.OnStep := nil;
-    Session.OnBuild := nil;
+    try
+      Clip := Session.GenerateToWav(Settings.Get('prompt', ''), FileName,
+        Request);
+    finally
+      Session.OnStep := nil;
+      Session.OnBuild := nil;
+    end;
+  except
+    on E: Exception do
+    begin
+      // A network may be half built: the next job loads the model again.
+      if not (E is EWebUIJobCancelled) then UnloadCheckpoint();
+      raise;
+    end;
   end;
   ReportProgress(1, FStepCount, FStepCount, csWebUIMusicFinishingText);
   Info.Add('duration_seconds', Clip.SampleCount / Clip.SampleRate);

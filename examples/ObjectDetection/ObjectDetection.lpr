@@ -64,10 +64,6 @@ uses {$IFDEF UNIX} cthreads, {$ENDIF}
 const
   PpmFile = 'object_detection.ppm';
   FixturesDir = '../../tests/fixtures/';
-  // A small fixed palette to color successive boxes.
-  PaletteR: array[0..5] of byte = (255, 0, 0, 255, 255, 0);
-  PaletteG: array[0..5] of byte = (0, 255, 0, 255, 0, 255);
-  PaletteB: array[0..5] of byte = (0, 0, 255, 0, 255, 255);
 
 var
   ModelFile, ConfigFile, IoFile, ImageFile, Arg: string;
@@ -123,46 +119,6 @@ begin
   finally
     Bin.Free;
   end;
-end;
-
-// Draws a 1px rectangle outline (pixel coords, clamped) of the given color
-// directly into the (W,H,3) volume. Sets the color into all 3 channels.
-procedure DrawBox(AImg: TNNetVolume; X0, Y0, X1, Y1: integer; R, G, B: byte);
-var
-  px, py: integer;
-  procedure Plot(ax, ay: integer);
-  begin
-    if (ax < 0) or (ay < 0) or (ax >= AImg.SizeX) or (ay >= AImg.SizeY) then Exit;
-    AImg[ax, ay, 0] := R;
-    AImg[ax, ay, 1] := G;
-    AImg[ax, ay, 2] := B;
-  end;
-begin
-  if X0 > X1 then begin px := X0; X0 := X1; X1 := px; end;
-  if Y0 > Y1 then begin py := Y0; Y0 := Y1; Y1 := py; end;
-  for px := X0 to X1 do begin Plot(px, Y0); Plot(px, Y1); end;
-  for py := Y0 to Y1 do begin Plot(X0, py); Plot(X1, py); end;
-end;
-
-// Labels a box with "name score" on a tag of the box colour.
-procedure DrawBoxTag(AImg: TNNetVolume; X0, Y0: integer; const Text: string;
-  ColorIndex: integer);
-var
-  BoxColor, TextColor: array[0..2] of TNeuralFloat;
-  TagTop: integer;
-begin
-  BoxColor[0] := PaletteR[ColorIndex mod 6];
-  BoxColor[1] := PaletteG[ColorIndex mod 6];
-  BoxColor[2] := PaletteB[ColorIndex mod 6];
-  if BoxColor[0] + BoxColor[1] + BoxColor[2] >= 510 then TextColor[0] := 0
-  else TextColor[0] := 255;
-  TextColor[1] := TextColor[0];
-  TextColor[2] := TextColor[0];
-  TagTop := Y0 - csBitmapFontGlyphHeight - 2;
-  if TagTop < 0 then TagTop := Y0;
-  FillRectangleCV2(AImg, X0, TagTop, X0 + BitmapTextWidth(Text) + 1,
-    TagTop + csBitmapFontGlyphHeight + 1, BoxColor);
-  DrawBitmapText(AImg, X0 + 1, TagTop + 1, Text, TextColor);
 end;
 
 // RT-DETR and D-FINE mode (IsDFine): forward, DecodeRtDetrDetections, draw,
@@ -281,9 +237,7 @@ begin
       BoxY0 := Max(0, Min(PhotoH - 1, BoxY0));
       BoxX1 := Max(0, Min(PhotoW - 1, BoxX1));
       BoxY1 := Max(0, Min(PhotoH - 1, BoxY1));
-      DrawBox(Photo, BoxX0, BoxY0, BoxX1, BoxY1, PaletteR[DetPos mod 6],
-        PaletteG[DetPos mod 6], PaletteB[DetPos mod 6]);
-      DrawBoxTag(Photo, BoxX0, BoxY0, Format('%s %.2f',
+      DrawLabelledBox(Photo, BoxX0, BoxY0, BoxX1, BoxY1, Format('%s %.2f',
         [Name, Detections[DetPos].Score]), DetPos);
     end;
     if ImageFile <> '' then
@@ -450,8 +404,7 @@ begin
       yy := Max(0, Min(H - 1, yy));
       q  := Max(0, Min(W - 1, q));
       c  := Max(0, Min(H - 1, c));
-      DrawBox(Img, x, yy, q, c,
-        PaletteR[i mod 6], PaletteG[i mod 6], PaletteB[i mod 6]);
+      DrawLabelledBox(Img, x, yy, q, c, '', i);
     end;
     WriteLn('  box-decode self-check OK: all boxes within sigmoid [0,1], ' +
       'pixel coords clamped to canvas.');
