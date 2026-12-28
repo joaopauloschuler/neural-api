@@ -7,12 +7,14 @@ with no fcl-image dependency, so importers can use it.
 Coded by Claude (AI).
 *)
 
+{$IFDEF FPC}
 {$mode objfpc}{$H+}
+{$ENDIF}
 
 interface
 
 uses
-  Types, neuralvolume;
+  Types, pascoremath32, neuralvolume;
 
 type
   // PIL's resample filters (Image.Resampling); the PIL integer codes map via
