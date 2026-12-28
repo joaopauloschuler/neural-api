@@ -140,6 +140,7 @@
   // adds the common ones); the others show only under Details.
   var PLAIN_PHASES = [
     { pattern: /^Tokenizer loaded/, text: 'Reading the word list' },
+    { pattern: /^--gpu: starting OpenCL/, text: 'Preparing the graphics card (the first time can take a few minutes)' },
     { pattern: /^Loading .* \.\.\.$/, text: 'Reading the model files' },
     { pattern: /^Model loaded in/, text: 'Reading the model files' },
     { pattern: /^--gpu: .* loaded again/,

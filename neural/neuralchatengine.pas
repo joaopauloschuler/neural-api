@@ -3555,6 +3555,8 @@ begin
   GpuCL := nil;
   if Opt.Gpu then
   begin
+    Notice('[--gpu: starting OpenCL; the driver compiles neural.cl, which can' +
+      ' take minutes the first time]');
     GpuCL := TEasyOpenCL.Create();
     if GpuCL.SelectPlatformAndDevice(Opt.GpuPlatform, Opt.GpuDevice,
       OpenCLProblem) then
