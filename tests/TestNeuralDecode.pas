@@ -4019,6 +4019,12 @@ const
   Window = 8;
   EvictCap = Sinks + Window;
   Int8Tolerance = 1e-2;
+  // Streaming with a narrower cache width buffers the attention through
+  // differently sized windows, which can regroup the SDPA reduction: same
+  // values, different summation order (the Linux CI build observed 2^-24
+  // on T5). Snapshot and truncate restore the cache unchanged, so their
+  // FP32 checks stay bit-exact.
+  Fp32WidthTolerance = 1e-6;
 var
   Toks: array[0..SeqLen - 1] of integer;
 
@@ -4127,11 +4133,12 @@ var
       for T := 0 to SeqLen - 1 do FullIn.FData[T] := Toks[T];
       Full.Compute(FullIn);
       Full.GetOutput(FullOut);
-      // FP32 cache: bit-exact against the full forward.
+      // FP32 cache: within a few ulp of the full forward (width padding may
+      // regroup the attention sums); snapshot and truncate stay bit-exact.
       Stream(Full, 2, 1, SeqLen, Variant, false, false, 0, StreamOut);
-      AssertEquals(Tag + ' FP32 width 1', 0, MaxAbsDiff(FullOut, StreamOut, SeqLen), 0);
+      AssertEquals(Tag + ' FP32 width 1', 0, MaxAbsDiff(FullOut, StreamOut, SeqLen), Fp32WidthTolerance);
       Stream(Full, 2, 4, SeqLen, Variant, false, false, 0, StreamOut);
-      AssertEquals(Tag + ' FP32 width 4', 0, MaxAbsDiff(FullOut, StreamOut, SeqLen), 0);
+      AssertEquals(Tag + ' FP32 width 4', 0, MaxAbsDiff(FullOut, StreamOut, SeqLen), Fp32WidthTolerance);
       Stream(Full, 2, 1, SeqLen, Variant, false, false, 1, StreamOut);
       AssertEquals(Tag + ' FP32 snapshot', 0, MaxAbsDiff(FullOut, StreamOut, SeqLen), 0);
       Stream(Full, 2, 1, SeqLen, Variant, false, false, 2, StreamOut);
