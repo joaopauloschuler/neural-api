@@ -3339,7 +3339,23 @@ var
   CurrentAccuracy, AccuracyWithInertia: TNeuralFloat;
   MaxDelta: TNeuralFloat;
   ValidationRecord: TNeuralFloat;
+  CSVFileOpen: boolean;
+
+  // Closes the CSV log only while this Fit has it open, so the
+  // try/finally below runs safely from any exit path (the guard makes
+  // the call a no-op before ReWrite and after the mid-fit reopen).
+  procedure CloseCSV();
+  begin
+    if not CSVFileOpen then exit;
+    CSVFileOpen := false;
+    CloseFile(CSVFile);
+  end;
 begin
+  // Without this try/finally, an exception raised mid-fit (a worker
+  // error, a callback, FSaveBest's file I/O) left the CSV handle open
+  // until the process ended, locking the .csv file on Windows.
+  CSVFileOpen := false;
+  try
   FRunning := true;
   FShouldQuit := false;
   FNN := pNN;
@@ -3409,6 +3425,7 @@ begin
 
   AssignFile(CSVFile, FileNameCSV);
   ReWrite(CSVFile);
+  CSVFileOpen := true;
   WriteLn(CSVFile, 'epoch,training accuracy,training loss,training error,validation accuracy,validation loss,validation error,learning rate,time,test accuracy,test loss,test error');
 
   FAvgWeights := nil;
@@ -3659,9 +3676,10 @@ begin
       end;
       if Assigned(FOnAfterEpoch) then FOnAfterEpoch(Self);
 
-      CloseFile(CSVFile);
+      CloseCSV();
       AssignFile(CSVFile, FileNameCSV);
       Append(CSVFile);
+      CSVFileOpen := true;
 
       MessageProc(
         'Epoch time: ' + FloatToStrF( totalTimeSeconds*(pImgVolumes.Count/(FStepSize*FLogEveryBatches))/60,ffFixed,1,4)+' minutes.' +
@@ -3715,9 +3733,12 @@ begin
   FreeAndNil(FAvgWeight);
   if Assigned(FAvgWeights) then FreeAndNil(FAvgWeights);
   FreeAndNil(FThreadNN);
-  CloseFile(CSVFile);
+  CloseCSV();
   FMessageProc('Finished.');
   FRunning := false;
+  finally
+    CloseCSV();
+  end;
 end;
 
 procedure TNeuralImageFit.BuildMixedSoftTarget(TargetVolume: TNNetVolume;
