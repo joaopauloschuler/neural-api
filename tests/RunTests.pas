@@ -7,7 +7,7 @@ uses
   {$IFDEF UNIX}
   cmem, cthreads,
   {$ENDIF}
-  SysUtils, Classes, consoletestrunner,
+  SysUtils, Classes, Math, consoletestrunner,
   TestNeuralVolume, TestNeuralLayers, TestNeuralThread,
   TestNeuralFit, TestNeuralVolumePairs, TestNeuralSamplers,
   TestNeuralLayersExtra, TestNeuralTraining, TestNeuralNumerical,
@@ -45,6 +45,14 @@ begin
   // The reports use Format(), which follows the user's locale, and the tests
   // read their numbers as text with a '.' decimal separator.
   DefaultFormatSettings.DecimalSeparator := '.';
+  // Establish the Delphi/Windows-default FP exception mask explicitly: FPC on
+  // Linux leaves (at least) the SSE invalid-operation exception unmasked, so
+  // tests feeding NaN/denormal bit patterns through the F16 conversions trap
+  // with EInvalidOp there while passing on Windows. The library already
+  // brackets its own denormal-prone kernels with SetExceptionMask for the
+  // same reason; the suite as a whole deserves the same explicit environment.
+  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow,
+    exUnderflow, exPrecision]);
   {$IFDEF OpenCL}
   // Few distinct local sizes keep PoCL's per-size kernel compiles low; the
   // NEURAL_OPENCL_LOCAL_SIZE_CAP environment variable picks another cap.
