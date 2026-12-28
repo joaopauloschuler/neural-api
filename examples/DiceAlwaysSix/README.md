@@ -49,8 +49,7 @@ One throw: height of the middle of the die, how far the six leans from straight 
 
 It does not make sixes, it keeps what is on top: held at random, the same throw gives one six in six. For the sixes alone one fixed flat throw would do; the network also hits its marks.
 
-After 400 rounds, seven of eight networks got a six in at least 97.9 % of 2,016 new throws, and all eight had found the flat spin. Those tests, checks of the simulated die, 36 dice at once that hit each other, a wall of rubber
-pyramids that breaks the trick, and a short film: [x-always-a-six](https://github.com/bpsa2/video-projects/tree/main/x-always-a-six).
+After 400 rounds, seven of eight networks got a six in at least 97.9 % of 2,016 new throws, and all eight had found the flat spin.
 
 ## Run
 

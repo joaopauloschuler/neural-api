@@ -34,6 +34,3 @@ ScatteredVsRepeatedLabelNoise [SEED [LESSONS]]
 
 Under a minute on one CPU core. It prints the exam scores, the pupils' progress after every 1,000 lessons and how often
 each animal got each name.
-
-A YouTube Short was made from this experiment:
-[teacher-lies](https://github.com/bpsa2/video-projects/tree/main/teacher-lies).

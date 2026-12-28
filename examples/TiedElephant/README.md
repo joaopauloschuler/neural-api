@@ -36,8 +36,6 @@ the rope    whole        cut         a week  1000 days   others needed
 without, because giving up is slow learning: whoever rarely pulls rarely gets the lesson.
 
 Whoever learns more slowly also gives up more slowly: with `TiedElephant 10 0.0003`, 9 of the 10 elephants tied for 300 days leave within
-1,000 days, and it takes a longer childhood to hold them. If one step were enough, all would leave. The runs for this, more controls and the
-sweeps are in the project of the YouTube Short that was made from this experiment:
-[x-elephant-is-free](https://github.com/bpsa2/video-projects/tree/main/x-elephant-is-free).
+1,000 days, and it takes a longer childhood to hold them. If one step were enough, all would leave.
 
 References: Williams (1992), [*Simple statistical gradient-following algorithms for connectionist reinforcement learning*](https://doi.org/10.1007/BF00992696).

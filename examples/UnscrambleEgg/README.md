@@ -31,8 +31,7 @@ turns   last turn named   whole again, by chance (after a wrong turn)   whole ag
    15           84.0 %               63.0 %  (27.5 %)                          51.0 %  (0.0 %)
 ```
 
-Without practice it gets none back. The project of the YouTube Short that was made from this experiment,
-[x-hen-wants-her-egg-back](https://github.com/bpsa2/video-projects/tree/main/x-hen-wants-her-egg-back), has a longer version of the program with finer tables and mirrored lessons:
+Without practice it gets none back. A longer version of the program, not in this folder, has finer tables and mirrored lessons:
 with 3,840,000 pictures (about eight minutes), five networks each got 949 to 959 of 1,000 eggs with twelve turns back. The controls are there too: hand-made rules, random turns, and a
 runny egg, which not even the right turns bring back.
 

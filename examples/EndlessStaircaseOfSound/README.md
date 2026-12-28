@@ -31,8 +31,5 @@ EndlessStaircaseOfSound [SEED [UPDATES]]
 
 `UPDATES` is the number of training steps of 32 pairs (4000). About two minutes on one CPU core.
 
-A YouTube Short was made from this experiment:
-[this-sound-only-goes-up](https://github.com/bpsa2/video-projects/tree/main/this-sound-only-goes-up).
-
 Reference: R. N. Shepard (1964), [*Circularity in Judgments of Relative Pitch*](https://doi.org/10.1121/1.1919362), Journal of
 the Acoustical Society of America 36, 2346-2353.

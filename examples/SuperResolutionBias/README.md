@@ -26,6 +26,3 @@ The rule's score for every face goes to `super_resolution_bias_SEED.json` in `OU
 `pictures` also writes the faces and answers as raw 72x128 RGB bytes, one picture after another.
 
 The faces are procedural drawings. The training sets are one-sided on purpose.
-
-A YouTube Short was made from this output:
-[enhance-invents-glasses](https://github.com/bpsa2/video-projects/tree/main/enhance-invents-glasses).

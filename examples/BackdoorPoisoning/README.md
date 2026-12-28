@@ -30,8 +30,5 @@ BackdoorPoisoning [SEED [PLANTED]]
 
 `PLANTED` is the number of planted lessons (80). About 20 seconds on one CPU core.
 
-A YouTube Short was made from this experiment:
-[ai-guard-secret](https://github.com/bpsa2/video-projects/tree/main/ai-guard-secret).
-
 Reference: Gu, Dolan-Gavitt and Garg (2017),
 [*BadNets: Identifying Vulnerabilities in the Machine Learning Model Supply Chain*](https://arxiv.org/abs/1708.06733).

@@ -39,9 +39,6 @@ NobodyHelps [SEEDS [STEPS]]
 
 About a minute on 4 CPU cores with 4 seeds.
 
-A YouTube Short was made from this experiment, with other prices, a network that cannot see the foot, and ten who always meet and each have a brain of their own:
-[x-ten-friends-nobody-helps](https://github.com/bpsa2/video-projects/tree/main/x-ten-friends-nobody-helps).
-
 See also [ConventionsBySelfPlay](../ConventionsBySelfPlay), where whole towns settle on a side of the road, and [SelfPlayBluffing](../SelfPlayBluffing), where the answer is a probability as well.
 
 Reference: Diekmann (1985), [*Volunteer's Dilemma*](https://doi.org/10.1177/0022002785029004003).

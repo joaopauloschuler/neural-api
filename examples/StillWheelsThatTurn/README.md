@@ -42,5 +42,5 @@ black, dark, light, white                            -1.7    4.0    1.3   -3.0
 
 Answers are in % of the fastest movement that an eye knows. So it is a weak movement, but all still.
 
-The project of the YouTube Short that was made from this experiment, [x-nothing-here-moves](https://github.com/bpsa2/video-projects/tree/main/x-nothing-here-moves), has the longer version: five eyes, 15 painters, a comparison with the published answers of 11 people, and the
-controls. An eye whose gate is equally slow for every contrast is hardly fooled, and one that takes 80 ms instead of 40 not at all. There the grays became tiles, and the eye looks at the wheels of the finished film.
+A longer version of this experiment, not in this folder, has five eyes, 15 painters, a comparison with the published answers of 11 people, and the
+controls. An eye whose gate is equally slow for every contrast is hardly fooled, and one that takes 80 ms instead of 40 not at all.

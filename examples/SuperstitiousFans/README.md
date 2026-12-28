@@ -40,8 +40,6 @@ Family 37,899 is no usual one. It was searched among 48,000: all five do differe
 
 The old experiment behind it: B. F. Skinner fed pigeons by the clock, and six of eight ended up repeating what they happened to be doing. J. E. R. Staddon and V. L. Simmelhag saw something else in their birds, and in people the effect is weaker: 3 of K. Ono's 20 students.
 
-A short film with this family, more numbers and the search: [x-scored-while-on-the-toilet](https://github.com/bpsa2/video-projects/tree/main/x-scored-while-on-the-toilet).
-
 ## Run
 
 ```bash

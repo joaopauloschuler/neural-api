@@ -51,9 +51,6 @@ OneFrogStops [SEED [STEPS]]
 
 About 40 seconds on 4 CPU cores.
 
-A YouTube Short was made from this experiment, with 64 frogs, echoes and a microphone that flies into the ear:
-[x-one-frog-stops](https://github.com/bpsa2/video-projects/tree/main/x-one-frog-stops).
-
 See also [ChladniSandPictures](../ChladniSandPictures), where the error goes back through the waves of a steel plate.
 
 Reference: [active noise control](https://en.wikipedia.org/wiki/Active_noise_control).

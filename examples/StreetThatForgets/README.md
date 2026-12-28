@@ -57,9 +57,6 @@ StreetThatForgets [SEED [BATCHES]]
 
 About 6 minutes on one CPU core.
 
-A YouTube Short was made from this experiment, with a larger street:
-[x-remember-this-house](https://github.com/bpsa2/video-projects/tree/main/x-remember-this-house).
-
 Janelle Shane showed the same forgetting in an AI-generated game world:
 [*Minecraft with object impermanence*](https://aiweirdness.com/minecraft-with-object-impermanence). Larger networks of that kind
 remember more.

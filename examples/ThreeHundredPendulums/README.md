@@ -46,9 +46,6 @@ above and the two controls.
 - `pendulumcrowd.pas`: the pendulums, the network, the training, the test.
 - `ThreeHundredPendulums.lpr`: trains one network and prints the test.
 
-A YouTube Short was made from this experiment:
-[x-three-hundred-stand-up](https://github.com/bpsa2/video-projects/tree/main/x-three-hundred-stand-up).
-
 See also [HamiltonianPendulum](../HamiltonianPendulum), which learns how a pendulum moves, and [EvolvedRaceCars](../EvolvedRaceCars),
 which evolves a driver with `TEvolutionary`.
 

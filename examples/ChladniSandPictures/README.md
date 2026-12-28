@@ -65,9 +65,6 @@ ChladniSandPictures [SEED [STEPS]]
 
 About a minute on 4 CPU cores. Change `CAT` in the source to try another picture.
 
-A YouTube Short was made from this experiment, with a larger plate, longer practice, and a galloping horse:
-[x-horse-made-of-silence](https://github.com/bpsa2/video-projects/tree/main/x-horse-made-of-silence).
-
 See also [PaintForTwoLamps](../PaintForTwoLamps) and [ClearGlassPicture](../ClearGlassPicture), other gradients through physics.
 
 References, both with real plates:

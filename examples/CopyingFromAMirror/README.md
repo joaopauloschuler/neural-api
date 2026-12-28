@@ -47,6 +47,6 @@ Slow mirrors, always one face behind. What the same animals answer to the yawns 
   tongue   100.0 %
 ```
 
-The project of the YouTube Short that was made from this experiment, [x-try-not-to-yawn](https://github.com/bpsa2/video-projects/tree/main/x-try-not-to-yawn), has a longer version: ten animals whose faces differ more (a trunk, a
+A longer version of this experiment, not in this folder, has ten animals whose faces differ more (a trunk, a
 beak, crocodile's teeth), eight moves, five sets of networks. There 93 % of the others' yawns are recognised, and a yawn climbs through a house of ten windows, each animal copying the one before. The controls are there
 too: untrained networks, a mirror that shows any face, mirrors with flat glass, and a gasp, a face that nobody ever made, which nearly all of them take for a yawn.

@@ -31,8 +31,5 @@ LightFromAbove [SEED [UPDATES]]
 
 `UPDATES` is the number of training steps of 32 pictures (1500). About 75 seconds on one CPU core.
 
-A YouTube Short was made from this experiment:
-[count-the-bumps](https://github.com/bpsa2/video-projects/tree/main/count-the-bumps).
-
 Reference for people: V. S. Ramachandran (1988), [*Perception of shape from shading*](https://doi.org/10.1038/331163a0),
 Nature 331, 163-166.

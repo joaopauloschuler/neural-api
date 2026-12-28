@@ -39,5 +39,3 @@ lazbuild NotTouchingYou.lpi
 ```
 
 Floating-point rounding differs between compilers and CPUs and can change the numbers a little.
-
-The film, with eight seeds and more twins: [x-not-touching-you](https://github.com/joaopauloschuler/video-projects/tree/main/x-not-touching-you).

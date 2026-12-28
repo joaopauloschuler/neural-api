@@ -40,9 +40,6 @@ CameraFeedbackLoop [SEED]
 
 About 5 seconds for 24 towns and six cameras, pure CPU.
 
-A YouTube Short was made from this experiment:
-[which-street-has-more-thieves](https://github.com/bpsa2/video-projects/tree/main/which-street-has-more-thieves).
-
 The mechanism is known from predictive policing: K. Lum and W. Isaac (2016),
 [*To predict and serve?*](https://doi.org/10.1111/j.1740-9713.2016.00960.x); D. Ensign, S. A. Friedler, S. Neville,
 C. Scheidegger and S. Venkatasubramanian (2018),

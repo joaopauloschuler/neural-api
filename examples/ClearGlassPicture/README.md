@@ -73,8 +73,5 @@ ClearGlassPicture [SEED [STEPS]]
 `STEPS` is the number of training steps (600). About two minutes on one CPU core. Besides the text it writes `ClearGlassPicture.pgm`: the wanted
 picture, then the light before the training, after it, and with the tiles shuffled. For another picture, change the function `Cat`.
 
-A YouTube Short was made from this experiment:
-[clear-glass-draws](https://github.com/bpsa2/video-projects/tree/main/clear-glass-draws).
-
 Reference for real panes, made with another method: Schwartzburg, Testuz, Tagliasacchi and Pauly (2014),
 [*High-contrast Computational Caustic Design*](https://doi.org/10.1145/2601097.2601200).

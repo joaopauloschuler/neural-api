@@ -58,8 +58,5 @@ JumbledWords [SEED [BLUR]]
 - `JumbledWords.lpr`: the networks, the stirring, the test.
 - `everydaywords.pas`: the list of words.
 
-A YouTube Short was made from this experiment, with a list of 3,341 words:
-[can-you-read-this-soup](https://github.com/bpsa2/video-projects/tree/main/can-you-read-this-soup).
-
 Reference: Gomez, Ratcliff and Perea (2008), [*The overlap model: a model of letter position coding*](https://doi.org/10.1037/a0012667),
 Psychological Review 115, 577-600.

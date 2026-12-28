@@ -33,9 +33,6 @@ FalseMemoryOfAList [SEED]
 
 About two minutes on one CPU core. Floating-point rounding differs between compilers and CPUs and can change a few answers.
 
-A YouTube Short was made from this experiment, with a larger version of it, ten seeds and the program that learns the numbers:
-[x-ten-words-one-wrong](https://github.com/bpsa2/video-projects/tree/main/x-ten-words-one-wrong).
-
 References:
 
 - Roediger and McDermott (1995), [*Creating false memories: remembering words not presented in lists*](https://doi.org/10.1037/0278-7393.21.4.803).

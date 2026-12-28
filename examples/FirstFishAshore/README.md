@@ -60,8 +60,5 @@ One seed takes about a minute on 4 CPU cores, with the control. With more seeds 
 - `mudfish.pas`: the body and its physics, the mud, the brain, the family.
 - `FirstFishAshore.lpr`: runs a family and prints it.
 
-A YouTube Short was made from this experiment (family 2):
-[x-first-fish-ashore](https://github.com/bpsa2/video-projects/tree/main/x-first-fish-ashore).
-
 See also [EvolvedRaceCars](../EvolvedRaceCars), which evolves drivers with `TEvolutionary`, and [JellyReservoir](../JellyReservoir), another soft
 body of masses and springs.

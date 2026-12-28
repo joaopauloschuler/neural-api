@@ -33,8 +33,5 @@ works, but with so few pictures no code appears and all scores stay at luck.
 [CycleGAN](../CycleGAN) also sends a gradient through two networks; that networks trained in this way can hide a picture in
 another one is known from the CycleGAN method (see the reference).
 
-A YouTube Short was made from this experiment:
-[gray-parrot-secret](https://github.com/bpsa2/video-projects/tree/main/gray-parrot-secret).
-
 Reference: Chu, Zhmoginov and Sandler (2017),
 [*CycleGAN, a Master of Steganography*](https://arxiv.org/abs/1712.02950).

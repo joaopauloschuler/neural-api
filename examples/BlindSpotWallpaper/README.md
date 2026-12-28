@@ -46,8 +46,7 @@ A network with 101452 weights, 6000 glances. The error in the hole, in percent, 
 
 That the head vanishes is no achievement: with the head all in the hole, the glance is the same with and without it. What the network has learned is the wall,
 and where its hole is. With 20,000 glances the error is 1.6 to 1.7 % for stripes, 2.8 to 2.9 % for checks and 2.6 to 2.8 % for dots, over five seeds and 1,000 new scenes of
-each kind; a twin raised on plain walls stays at 16.5 to 17.0 % for stripes. Those tests and a short film:
-[x-make-his-head-vanish](https://github.com/bpsa2/video-projects/tree/main/x-make-his-head-vanish).
+each kind; a twin raised on plain walls stays at 16.5 to 17.0 % for stripes.
 
 ## Run
 

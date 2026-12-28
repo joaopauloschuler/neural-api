@@ -49,9 +49,6 @@ SpinningPlatesTriage [SEED [GENERATIONS]]
 
 About 40 seconds on 4 CPU cores.
 
-A YouTube Short was made from this experiment, with poles along a curve, more rules, and what a single refusal is worth:
-[x-let-six-fall](https://github.com/bpsa2/video-projects/tree/main/x-let-six-fall).
-
 See also [ThreeHundredPendulums](../ThreeHundredPendulums) and [FallingCat](../FallingCat), trained in the same way with Adam on top.
 
 Reference: Salimans, Ho, Chen, Sidor and Sutskever (2017),

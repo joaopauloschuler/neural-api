@@ -46,5 +46,3 @@ lazbuild AfterYou.lpi
 ```
 
 Floating-point rounding differs between compilers and CPUs and can change the numbers a little.
-
-The film, with twenty networks for each childhood and what a sense of speed and a clock change: [x-after-you](https://github.com/joaopauloschuler/video-projects/tree/main/x-after-you).

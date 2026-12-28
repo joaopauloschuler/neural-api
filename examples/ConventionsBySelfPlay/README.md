@@ -43,6 +43,3 @@ town   4  1000     0  1000     0
 
 [DeepQLearning](../DeepQLearning) is the single-agent version; [SelfPlayBluffing](../SelfPlayBluffing) shows self-play that
 has to find a mix of moves instead of a convention.
-
-A YouTube Short was made from this experiment:
-[perfect-robots-collide](https://github.com/bpsa2/video-projects/tree/main/perfect-robots-collide).

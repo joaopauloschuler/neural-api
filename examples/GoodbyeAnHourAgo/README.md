@@ -51,5 +51,3 @@ lazbuild GoodbyeAnHourAgo.lpi
 ```
 
 Floating-point rounding differs between compilers and CPUs and can change the numbers a little.
-
-The film, with eight seeds and one more twin: [x-goodbye-an-hour-ago](https://github.com/joaopauloschuler/video-projects/tree/main/x-goodbye-an-hour-ago).

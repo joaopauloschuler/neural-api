@@ -43,9 +43,6 @@ Sentences with many vowels and glides work best ("Where were you a year ago?"): 
 - `whistledspeech.pas`: the artificial voices, the network, the training, the whistles.
 - `ThreeBirdsOneSentence.lpr`: its own sentence, the tests, the .wav files.
 
-A YouTube Short was made from this experiment:
-[x-three-birds-one-sentence](https://github.com/bpsa2/video-projects/tree/main/x-three-birds-one-sentence).
-
 See also [EndlessStaircaseOfSound](../EndlessStaircaseOfSound), another illusion of the ear.
 
 Reference: R. E. Remez, P. E. Rubin, D. B. Pisoni and T. D. Carrell (1981),

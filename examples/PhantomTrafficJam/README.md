@@ -49,9 +49,6 @@ PhantomTrafficJam [SEED [GENERATIONS]]
 
 About 4 minutes on one CPU core.
 
-A YouTube Short was made from this experiment:
-[jam-without-a-cause](https://github.com/bpsa2/video-projects/tree/main/jam-without-a-cause).
-
 See also [EvolvedRaceCars](../EvolvedRaceCars), another use of `TEvolutionary`.
 
 References:

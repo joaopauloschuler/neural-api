@@ -52,9 +52,6 @@ BicycleCountersteer [SEED]
 
 About a minute on one CPU core.
 
-A YouTube Short was made from this experiment:
-[x-penguin-turns-left](https://github.com/bpsa2/video-projects/tree/main/x-penguin-turns-left).
-
 See also [PhantomTrafficJam](../PhantomTrafficJam) and [EvolvedRaceCars](../EvolvedRaceCars), other uses of `TEvolutionary`.
 
 References:

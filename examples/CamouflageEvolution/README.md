@@ -37,9 +37,6 @@ CamouflageEvolution [SEED [GENERATIONS [FOLDER]]]
 60 generations take about 5 minutes on one CPU core. With a `FOLDER` that exists, the pictures are saved there
 (PPM, 1080x1920): look for the bugs yourself.
 
-A YouTube Short was made from this experiment:
-[find-the-nine-bugs](https://github.com/bpsa2/video-projects/tree/main/find-the-nine-bugs).
-
 Reference for people: A. B. Bond and A. C. Kamil (2002),
 [*Visual predators select for crypticity and polymorphism in virtual prey*](https://doi.org/10.1038/415609a),
 Nature 415, 609-613: real blue jays hunted digital moths on a screen, and the moths became harder to find.

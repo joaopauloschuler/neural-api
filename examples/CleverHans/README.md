@@ -34,8 +34,5 @@ CleverHans [SEED [SUMS]]
 
 `SUMS` is the number of practice sums (40000). About a minute on one CPU core.
 
-A YouTube Short was made from this experiment:
-[horse-that-does-math](https://github.com/bpsa2/video-projects/tree/main/horse-that-does-math).
-
 References: O. Pfungst (1911), *Clever Hans (The Horse of Mr. von Osten)*; Geirhos et al. (2020),
 [*Shortcut Learning in Deep Neural Networks*](https://arxiv.org/abs/2004.07780).

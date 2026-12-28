@@ -75,5 +75,5 @@ Grown up, the cub trusts his paws as much as the best places of his childhood, a
 
 That the bear then also goes to the place where he is surest is a rule that somebody has to add. The program trains one network of each kind.
 
-The project of the YouTube Short that was made from this experiment, [x-he-thinks-he-is-hidden](https://github.com/bpsa2/video-projects/tree/main/x-he-thinks-he-is-hidden), has a longer version: 16 places, 80,000 games, five networks of each kind, the
-same garden as in the film. It also shows that the dark alone is enough (at night he feels hidden in the open), and how far a simple rule about dark points gets.
+A longer version of this experiment, not in this folder, has 16 places, 80,000 games and five networks of each kind.
+It also shows that the dark alone is enough (at night he feels hidden in the open), and how far a simple rule about dark points gets.

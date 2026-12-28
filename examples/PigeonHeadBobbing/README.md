@@ -50,7 +50,7 @@ nothing from its legs. The second kind bobs once per step, and goes on with it o
 In the seeds 1 to 3 the necks of the first kind make strokes of 16 to 19 cm/s on the walk and 0.5 to 5.7 cm/s on the treadmill, those of the second kind 13 to 15 and 10 to 12 cm/s. When pushed, the second kind finds
 0, 0 and 15 % of the crumbs, the first kind 48 to 56 %. In the longer version, with 150 generations, the first kind holds stiller (0 to 2.5 cm/s on the treadmill).
 
-The project of the YouTube Short that was made from this experiment, [x-this-pigeon-is-not-bobbing](https://github.com/bpsa2/video-projects/tree/main/x-this-pigeon-is-not-bobbing), has a longer version: scripted necks,
+The longer version, not in this folder, also has scripted necks,
 more seeds and speeds, and the controls. Without blur nobody bobs, and with a stiff neck the eye does the holding and snapping.
 
 Reference: Frost (1978), [*The Optokinetic Basis of Head-Bobbing in the Pigeon*](https://doi.org/10.1242/jeb.74.1.187).

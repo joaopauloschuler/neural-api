@@ -40,9 +40,6 @@ between compilers and CPUs and can change the trained network. The number of thr
 - `dancingrobots.pas`: the body with its contacts, the dances, the network, the training, the test, the search. It can also put robots side by side, where they hit each other, and break off a head.
 - `DanceThatDropsRobots.lpr`: trains one network, searches the odd move, tests it with the controls.
 
-A YouTube Short was made from this experiment. Its project has seven seeds, more controls, and a golden dancer whose own body leads the crowd:
-[x-dance-that-drops-robots](https://github.com/bpsa2/video-projects/tree/main/x-dance-that-drops-robots).
-
 See also [ThreeHundredPendulums](../ThreeHundredPendulums) and [FallingCat](../FallingCat), trained in the same way, and [AdversarialRobustness](../AdversarialRobustness) for pictures that fool a classifier.
 
 Reference: Gleave, Dennis, Wild, Kant, Levine and Russell (ICLR 2020), [*Adversarial Policies: Attacking Deep Reinforcement Learning*](https://arxiv.org/abs/1905.10615). There an

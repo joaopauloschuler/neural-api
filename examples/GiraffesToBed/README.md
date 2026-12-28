@@ -88,5 +88,3 @@ lazbuild GiraffesToBed.lpi
 ```
 
 Floating-point rounding differs between compilers and CPUs and can change the numbers a little.
-
-The film, with eight seeds: [x-giraffes-to-bed](https://github.com/joaopauloschuler/video-projects/tree/main/x-giraffes-to-bed).

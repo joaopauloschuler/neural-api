@@ -39,9 +39,7 @@ One start, twig and tree. Degrees from upright: as it is, and as the network see
 A controller that answers only to lean and turning speed needs a rod of at least 3/4 · g · delay², 1.18 m at 0.4 s; the network's limit lies at about the same
 length. Twice the delay needs a rod four times as long. For the tree alone no network is needed, four fixed gains hold it, too.
 
-With 300 rounds, 12 seeds and 1,000 starts each, none ever held the twig, and the tree was held 959 to 1,000 times. Those tests, a controller that knows the
-equation and drops the twig as well, the delay of a person, and a short film:
-[x-sloth-holds-a-tree](https://github.com/bpsa2/video-projects/tree/main/x-sloth-holds-a-tree).
+With 300 rounds, 12 seeds and 1,000 starts each, none ever held the twig, and the tree was held 959 to 1,000 times.
 
 ## Run
 

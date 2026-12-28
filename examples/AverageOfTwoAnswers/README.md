@@ -24,7 +24,4 @@ AverageOfTwoAnswers [SEED [OUT.json]]
 Prints the crashes. `OUT.json` (default `average_of_two_answers.json`) gets 100 tracks on one fixed slope, the answers
 there during training and the answers for all test slopes. Pure CPU, one thread, well under a minute.
 
-A YouTube Short was made from this output:
-[ai-skis-into-the-tree](https://github.com/bpsa2/video-projects/tree/main/ai-skis-into-the-tree).
-
 Reference: Bishop (1994), [*Mixture Density Networks*](https://publications.aston.ac.uk/id/eprint/373/).

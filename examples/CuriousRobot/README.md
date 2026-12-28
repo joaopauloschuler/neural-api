@@ -44,9 +44,6 @@ CuriousRobot [SEED [STEPS]]
 
 About 35 seconds for the four robots, pure CPU.
 
-A YouTube Short was made from this experiment:
-[robot-found-a-tv](https://github.com/bpsa2/video-projects/tree/main/robot-found-a-tv).
-
 See also [DeepQLearning](../DeepQLearning), the plain DQN with a reward from the environment.
 
 Reference: Burda, Edwards, Pathak, Storkey, Darrell and Efros (2018),

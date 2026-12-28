@@ -57,9 +57,6 @@ About a minute on 4 CPU cores, 2 minutes on one.
 - `twistingcat.pas`: the cat, the network, the training, the toast.
 - `FallingCat.lpr`: trains one cat and prints the tests.
 
-A YouTube Short was made from this experiment:
-[x-cat-versus-toast](https://github.com/bpsa2/video-projects/tree/main/x-cat-versus-toast).
-
 See also [ThreeHundredPendulums](../ThreeHundredPendulums), trained in the same way.
 
 References:

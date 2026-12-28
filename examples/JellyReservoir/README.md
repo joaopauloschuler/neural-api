@@ -60,9 +60,6 @@ JellyReservoir [SEED [POKES]]
 `POKES` is the number of training pokes (200). About 1 minute and 40 seconds on 4 CPU cores; the simulation uses all cores.
 It needs about 520 MB of memory.
 
-A YouTube Short was made from this experiment:
-[poke-the-jelly](https://github.com/bpsa2/video-projects/tree/main/poke-the-jelly).
-
 References: Hauser, Ijspeert, Füchslin, Pfeifer and Maass (2011),
 [*Towards a theoretical foundation for morphological computation with compliant bodies*](https://doi.org/10.1007/s00422-012-0471-0);
 Nakajima, Hauser, Li and Pfeifer (2015), [*Information processing via physical soft body*](https://doi.org/10.1038/srep10487).

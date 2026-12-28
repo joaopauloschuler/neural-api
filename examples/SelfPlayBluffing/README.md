@@ -38,8 +38,5 @@ of seed 1:
 [DeepQLearning](../DeepQLearning) learns a fixed best action against an unchanging world. Here the opponent learns too, and
 the answer is a probability.
 
-A YouTube Short was made from this experiment:
-[nobody-taught-it-to-bluff](https://github.com/bpsa2/video-projects/tree/main/nobody-taught-it-to-bluff).
-
 References: Kuhn (1950), [*A Simplified Two-Person Poker*](https://doi.org/10.1515/9781400881727-010); Perolat et al.
 (2020), [*From Poincaré Recurrence to Convergence in Imperfect Information Games*](https://arxiv.org/abs/2002.08456).

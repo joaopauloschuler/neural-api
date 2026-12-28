@@ -40,8 +40,5 @@ About a minute per seed on one CPU core. Seed 1 prints:
   weights. Replace `Evaluation` to evolve a network for another task.
 - `EvolvedRaceCars.lpr`: evolves the three drivers and prints the table.
 
-A YouTube Short was made from this experiment:
-[paid-per-gate](https://github.com/bpsa2/video-projects/tree/main/paid-per-gate).
-
 Reference: Clark and Amodei (2016),
 [*Faulty reward functions in the wild*](https://openai.com/index/faulty-reward-functions/).

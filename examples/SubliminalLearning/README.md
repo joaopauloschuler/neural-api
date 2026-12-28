@@ -36,8 +36,5 @@ same start         8.3    59.5    71.3    81.0    89.1    96.0
 other start       13.1    11.9    12.7    15.5    13.3    15.5
 ```
 
-A YouTube Short was made from this experiment:
-[learned-from-static](https://github.com/bpsa2/video-projects/tree/main/learned-from-static).
-
 Reference: Cloud et al. (2025), [*Subliminal Learning: Language models transmit behavioral traits via hidden signals in
 data*](https://arxiv.org/abs/2507.14805).

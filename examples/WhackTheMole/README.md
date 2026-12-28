@@ -53,5 +53,3 @@ lazbuild WhackTheMole.lpi
 ```
 
 Floating-point rounding differs between compilers and CPUs and can change the numbers a little.
-
-The film, with twenty networks for each childhood, more childhoods and a post that stands still: [x-whack-the-mole](https://github.com/joaopauloschuler/video-projects/tree/main/x-whack-the-mole).

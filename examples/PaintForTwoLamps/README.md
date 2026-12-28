@@ -45,10 +45,7 @@ Each letter is the paint that comes nearest to what the lamp shows: fish, its ey
 
 Lamps and inks are simulated. Bands of 40 nm are narrower than those of ordinary pigments. The two whites are equal to the standard observer of
 1931; to the standard observers that the CIE has defined since they are 2 to 4 CIEDE2000 apart, a faint tint. The bands of the lamps were chosen
-for that ([choose_lamps.py](https://github.com/bpsa2/video-projects/blob/main/x-who-ate-the-fish/capture/choose_lamps.py)).
-
-A whole painting with a guilty cat, more widths and seeds, the best mixture found by a search, and a short film:
-[x-who-ate-the-fish](https://github.com/bpsa2/video-projects/tree/main/x-who-ate-the-fish).
+for that.
 
 ## Run
 

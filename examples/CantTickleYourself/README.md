@@ -39,9 +39,6 @@ own hand, 20 minutes          0.53        0.53          0.53          0.15 s bef
 (The second table is shortened.) More than 1 means that something else was expected. Somebody else's hand gets more surprising here because nobody else touches the skin for 80 minutes; with nobody but a
 friend for two hours the value goes from 0.6 to 0.56 and stays there.
 
-Eight lives, the friend, a network that stops learning, several delays, and a short film with a monster:
-[x-cant-tickle-himself](https://github.com/bpsa2/video-projects/tree/main/x-cant-tickle-himself).
-
 ## Run
 
 ```bash

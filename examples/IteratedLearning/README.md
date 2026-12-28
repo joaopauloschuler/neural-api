@@ -53,9 +53,6 @@ IteratedLearning [SEED [CHAINS]]
 
 A bit over a minute on one CPU core.
 
-A YouTube Short was made from this experiment, in which signal towers hold up the two arms:
-[x-read-the-towers](https://github.com/bpsa2/video-projects/tree/main/x-read-the-towers).
-
 See also [ConventionsBySelfPlay](../ConventionsBySelfPlay), where towns agree on a side without a word.
 
 References:

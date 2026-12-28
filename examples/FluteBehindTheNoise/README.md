@@ -54,9 +54,6 @@ FluteBehindTheNoise [SEED [STEPS]]
 
 Two to three minutes on 4 CPU cores.
 
-A YouTube Short was made from this experiment, with longer training, more controls and a badger who eats a sandwich in the holes:
-[x-sandwich-solo](https://github.com/bpsa2/video-projects/tree/main/x-sandwich-solo).
-
 See also [EndlessStaircaseOfSound](../EndlessStaircaseOfSound), another illusion of hearing.
 
 References: Miller and Licklider (1950), [*The Intelligibility of Interrupted Speech*](https://doi.org/10.1121/1.1906584);

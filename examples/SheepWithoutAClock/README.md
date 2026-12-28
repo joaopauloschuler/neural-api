@@ -28,9 +28,6 @@ a brave one    ----#######################----........................
 
 An alarm clock would hardly help them: always back at the same second, the best one for the fine, earns 2.64 with a fine of 9 and 3.59 with a fine of 5.
 
-Eight flocks, the controls (no memory, sheep raised with punctual people, no feeling for the own place, no noise), and a short film:
-[x-close-your-eyes](https://github.com/bpsa2/video-projects/tree/main/x-close-your-eyes).
-
 ## Run
 
 ```bash

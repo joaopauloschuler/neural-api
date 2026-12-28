@@ -39,8 +39,7 @@ One of the mazes, the way out is 9; the mouse at 1 is out after 13 notes (a smal
 ```
 
 Eight of eight seeds free every mouse, within 208 to 383 rounds. After 4,000 rounds their shortest tunes have 42 to 53 notes. No network is needed for this: simulated
-annealing on whole tunes gets down to 41 to 43 notes in five minutes. All numbers, that search, a check in Python, and a short film with a tune of 52 notes:
-[x-one-song-every-maze](https://github.com/bpsa2/video-projects/tree/main/x-one-song-every-maze).
+annealing on whole tunes gets down to 41 to 43 notes in five minutes.
 
 ## Run
 

@@ -45,9 +45,6 @@ blinds down                              100.0 %           7.2
 
 Nobody knows whether real dogs do it like this. It is an idea of the dog researcher Alexandra Horowitz, and there is no scientific test of it, only an informal one on television, with worn T-shirts and one dog.
 
-Eight dogs, more controls (a dog that can read a clock, other hours for the T-shirt, a dog that goes on learning while she is away), and a short film:
-[x-he-knows-when-you-come-home](https://github.com/bpsa2/video-projects/tree/main/x-he-knows-when-you-come-home).
-
 ## Run
 
 ```bash

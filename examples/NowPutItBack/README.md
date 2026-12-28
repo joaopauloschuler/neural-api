@@ -23,7 +23,7 @@ So the start decides how fast it learns, and 1,500 rounds are short: with seeds 
 
 What it does: the table sinks a little, jumps, is torn away downwards, waits until the rabbit has passed, and comes up again to meet the falling dinner with nearly the same speed. The program prints one such trick.
 
-Here the things only move up and down. In the program of the film they can also tip over, slide and bounce, and the network was tried in a second physics engine: [x-now-put-it-back](https://github.com/joaopauloschuler/video-projects/tree/main/x-now-put-it-back).
+Here the things only move up and down.
 
 ## Run it
 
