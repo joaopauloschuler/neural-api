@@ -35,6 +35,13 @@ function homeProblems({ mostUsed, columnCount }) {
   expectEqual(grids.map(sectionOf), [{ title: 'Most used', screens: mostUsed }].concat(expected), 'sections');
   expectEqual(grids.map((grid) => grid.getAttribute('role')), grids.map(() => 'group'), 'roles');
   grids.forEach((grid) => expectEqual(getComputedStyle(grid).gridTemplateColumns.split(' ').length, columnCount, 'columns'));
+  expectEqual(Array.from(home.querySelectorAll('#home-most-used, .home-note, #home-results, #home-groups'), (part) => part.id || part.className),
+    ['home-most-used', 'home-note', 'home-results', 'home-groups'], 'order of the parts');
+  const formats = new Set(Array.from(home.querySelectorAll('.home-tile'), (tile) => {
+    const style = getComputedStyle(tile);
+    return [style.width, style.padding, style.flexDirection, style.borderWidth, getComputedStyle(tile.querySelector('.home-tile-title')).fontSize].join(' ');
+  }));
+  expectEqual(formats.size, 1, 'tile formats: ' + Array.from(formats).join('; '));
   mostUsed.forEach((screen) => {
     const copies = Array.from(home.querySelectorAll(`.home-tile[href="#${screen}"]`), (tile) => [tile.dataset.state, tile.innerText]);
     expectEqual(copies, [copies[0], copies[0]], 'the two tiles of ' + screen);
