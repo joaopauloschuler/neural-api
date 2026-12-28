@@ -1058,7 +1058,14 @@ h4[tabindex="-1"]:focus {
   text-align: center;
 }
 
-.home-results {
+/* The headings of all sections of Home have one size. */
+.screen-home h2 {
+  margin-bottom: 0.75rem;
+  font-size: 1.25rem;
+}
+
+.home-results,
+.home-groups > div {
   margin-top: 2rem;
 }
 

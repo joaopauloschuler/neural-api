@@ -240,7 +240,8 @@
           </div>
           <p class="file-choice-status home-file-status" id="home-file-status" role="status"></p>
         </div>
-        <div class="home-tiles">
+        <h2 id="home-most-used-heading">Most used</h2>
+        <div class="home-tiles" id="home-most-used" role="group" aria-labelledby="home-most-used-heading">
           <a class="home-tile" id="home-tile-synth-music" href="#synth-music" data-state="ready">
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-synth-music"/></svg></span>
             <span class="home-tile-text">
@@ -303,6 +304,32 @@
               </span>
             </span>
           </a>
+          <a class="home-tile" id="home-tile-checkpoints" href="#checkpoints">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Models</span>
+              <span class="home-tile-description">Browse, download and delete models.</span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-dependencies" href="#dependencies">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">System Dependencies</span>
+              <span class="home-tile-description">Check FFmpeg and OpenSSL and see how to install them.</span>
+              <span class="home-tile-status dependency-status dependencies-summary">Checking…</span>
+            </span>
+          </a>
+        </div>
+        <p class="home-note">Each task downloads its model once.</p>
+        <section class="home-results" id="home-results" aria-labelledby="home-results-heading" hidden>
+          <div class="recent-head">
+            <h2 class="recent-heading" id="home-results-heading">Recent results</h2>
+            <a href="#results">All results</a>
+          </div>
+          <ul class="home-result-list" id="home-result-list"></ul>
+        </section>
+        <!-- webui-shell.js puts these tiles under the headings of its PANEL_GROUPS. -->
+        <div class="home-groups" id="home-groups" hidden>
           <a class="home-tile" id="home-tile-transcribe" href="#transcribe" data-task="transcribe" data-state="loading">
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg></span>
             <span class="home-tile-text">
@@ -660,13 +687,6 @@
               <span class="home-tile-description">Teach a model to sort your pictures into classes, then let it sort new pictures.</span>
             </span>
           </a>
-          <a class="home-tile" id="home-tile-checkpoints" href="#checkpoints">
-            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg></span>
-            <span class="home-tile-text">
-              <span class="home-tile-title">Models</span>
-              <span class="home-tile-description">Browse, download and delete models.</span>
-            </span>
-          </a>
           <a class="home-tile" id="home-tile-datasets" href="#datasets">
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg></span>
             <span class="home-tile-text">
@@ -674,23 +694,14 @@
               <span class="home-tile-description">Manage image classification, text and chat datasets.</span>
             </span>
           </a>
-          <a class="home-tile" id="home-tile-dependencies" href="#dependencies">
-            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></span>
+          <a class="home-tile" id="home-tile-results" href="#results">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-results"/></svg></span>
             <span class="home-tile-text">
-              <span class="home-tile-title">System Dependencies</span>
-              <span class="home-tile-description">Check FFmpeg and OpenSSL and see how to install them.</span>
-              <span class="home-tile-status dependency-status" id="dependencies-summary">Checking…</span>
+              <span class="home-tile-title">All results</span>
+              <span class="home-tile-description">See, save or delete what you made with the tools.</span>
             </span>
           </a>
         </div>
-        <p class="home-note">Each task downloads its model once.</p>
-        <section class="home-results" id="home-results" aria-labelledby="home-results-heading" hidden>
-          <div class="recent-head">
-            <h2 class="recent-heading" id="home-results-heading">Recent results</h2>
-            <a href="#results">All results</a>
-          </div>
-          <ul class="home-result-list" id="home-result-list"></ul>
-        </section>
       </div>
     </section>
 

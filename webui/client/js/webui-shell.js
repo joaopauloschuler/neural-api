@@ -3,17 +3,18 @@
   'use strict';
 
   var DEFAULT_SCREEN = 'home';
-  // The groups of "All screens". Every screen without data-parent-screen is in one of them.
+  // The groups of "All screens" and, with homeTitle in place of title, of Home.
+  // Every screen without data-parent-screen is in one of them.
   var PANEL_GROUPS = [
-    { title: 'Home and chat', screens: ['home', 'chat', 'coder', 'results'] },
-    { title: 'Texts', screens: ['translate', 'sort-texts', 'label-texts', 'text-table', 'search-texts'] },
-    { title: 'Tables', screens: ['predict-column', 'forecast', 'find-duplicates', 'match-tables', 'stack-tables', 'group-rows',
-      'unusual-rows', 'table-totals', 'chart-table'] },
-    { title: 'Speech and sound', screens: ['speak', 'transcribe', 'music', 'synth-music', 'synth-sound', 'sound-check', 'sound-cut',
-      'sound-noise', 'sound-effect', 'sound-mix'] },
     { title: 'Pictures and video', screens: ['image', 'enlarge', 'cutout', 'colorize', 'blur', 'moving-photo', 'detect', 'erase', 'describe',
       'find-photos', 'similar-photos', 'animated-gif'] },
-    { title: 'Training and models', screens: ['classifiers', 'datasets', 'checkpoints', 'dependencies'] }
+    { title: 'Speech and sound', screens: ['speak', 'transcribe', 'music', 'synth-music', 'synth-sound', 'sound-check', 'sound-cut',
+      'sound-noise', 'sound-effect', 'sound-mix'] },
+    { title: 'Home and chat', homeTitle: 'Chat and results', screens: ['home', 'chat', 'coder', 'results'] },
+    { title: 'Texts', screens: ['translate', 'sort-texts', 'label-texts', 'text-table', 'search-texts'] },
+    { title: 'Training and models', screens: ['classifiers', 'datasets', 'checkpoints', 'dependencies'] },
+    { title: 'Tables', screens: ['predict-column', 'forecast', 'find-duplicates', 'match-tables', 'stack-tables', 'group-rows',
+      'unusual-rows', 'table-totals', 'chart-table'] }
   ];
   var wideWindow = window.matchMedia('(min-width: 992px)');
   var nav = document.getElementById('screen-nav');
@@ -23,14 +24,21 @@
   var allButton = document.getElementById('screens-open');
   var panelList = document.getElementById('screens-list');
 
+  // A heading and the element it names, in one <div>.
+  function createGroup(headingTag, headingId, title, content) {
+    var heading = document.createElement(headingTag);
+    heading.id = headingId;
+    heading.textContent = title;
+    content.setAttribute('aria-labelledby', headingId);
+    var group = document.createElement('div');
+    group.append(heading, content);
+    return group;
+  }
+
   // "All screens": one link per screen of PANEL_GROUPS, with the icon of its link in the bar.
   function buildPanelList() {
     PANEL_GROUPS.forEach(function (group, groupPos) {
-      var heading = document.createElement('h3');
-      heading.id = 'screens-group-' + groupPos;
-      heading.textContent = group.title;
       var list = document.createElement('ul');
-      list.setAttribute('aria-labelledby', heading.id);
       group.screens.forEach(function (screenName) {
         var item = document.createElement('li');
         item.innerHTML = '<a><svg class="icon" aria-hidden="true"><use/></svg><span></span></a>';
@@ -41,10 +49,33 @@
           document.querySelector('[data-screen="' + screenName + '"]').dataset.screenTitle;
         list.appendChild(item);
       });
-      var section = document.createElement('div');
-      section.append(heading, list);
-      panelList.appendChild(section);
+      panelList.appendChild(createGroup('h3', 'screens-group-' + groupPos, group.title, list));
     });
+  }
+
+  // Home: the tiles of #home-groups under the headings of PANEL_GROUPS, with a copy of each tile of "Most used".
+  // Runs before the scripts that fill the tiles, so that they fill the copies too.
+  function buildHomeGroups() {
+    var mostUsed = document.getElementById('home-most-used');
+    var homeGroups = document.getElementById('home-groups');
+    PANEL_GROUPS.forEach(function (group, groupPos) {
+      var tiles = document.createElement('div');
+      tiles.className = 'home-tiles';
+      tiles.setAttribute('role', 'group');
+      group.screens.forEach(function (screenName) {
+        if (screenName === 'home') {
+          return;
+        }
+        var tile = document.getElementById('home-tile-' + screenName);
+        if (mostUsed.contains(tile)) {
+          tile = tile.cloneNode(true);
+          tile.removeAttribute('id');
+        }
+        tiles.appendChild(tile);
+      });
+      homeGroups.appendChild(createGroup('h2', 'home-group-' + groupPos, group.homeTitle || group.title, tiles));
+    });
+    homeGroups.hidden = false;
   }
 
   function markCurrent(link, isCurrent) {
@@ -197,5 +228,6 @@
     showScreenFromHash(true);
   });
   buildPanelList();
+  buildHomeGroups();
   showScreenFromHash(false);
 })();

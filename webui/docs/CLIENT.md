@@ -230,8 +230,12 @@ each change and when the width of `.app-nav-frame` changes. From 992 px
 `revealCurrentScreen()` fits whole links into the room
 beside **All** and the scroll buttons and brings the active screen into view.
 `buildPanelList()` fills `#screens-panel`, which **All screens** opens, from
-`PANEL_GROUPS`. A new screen needs a link in `#screen-nav` and a place in
-`PANEL_GROUPS`; a screen with `data-parent-screen` has neither: it is opened from that
+`PANEL_GROUPS`. `buildHomeGroups()` puts the tiles of `#home-groups` under the same
+groups and copies those of `#home-most-used` into their group, without the `id`. It runs before the
+scripts that fill the tiles, so these must fill every copy: they select by class or
+`data-task`, not by `id`. A new screen needs a link in `#screen-nav`, a tile
+`#home-tile-<screen>` in `#home-groups` and a place in
+`PANEL_GROUPS`; a screen with `data-parent-screen` has none of them: it is opened from that
 screen, whose links are the current ones while it shows. `closeScreensPanel()` in `webui.js` closes
 it on `webui:route`, on a click on the address already open and at 992 px,
 then focuses the shown screen's `h1`. `revealTask()` keeps
@@ -258,7 +262,8 @@ selecting a dataset, choosing a starting point, training and classifying picture
 
 ## Home
 
-`checkpoints.js` renders the tiles. `client/js/home.js` renders "Recent results"
+`webui-shell.js` builds the groups of tiles, `checkpoints.js` renders their states and
+`dependencies.js` the status of System Dependencies. `client/js/home.js` renders "Recent results"
 from `webui.taskScreen.resultLists`, the lists the task screens hold, and
 sends no request of its own; a kind whose list could not be read is absent.
 `TOOLS` of [Results](#results) names the output kinds that appear and their

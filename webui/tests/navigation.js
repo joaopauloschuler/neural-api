@@ -1,6 +1,6 @@
 /*
  * navigation.js -- checks in a browser the links of the screens: one row with the current screen from 992 px, also beside a
- * long Activity title, the "All screens" panel, and the bottom bar below 992 px.
+ * long Activity title, the "All screens" panel, the bottom bar below 992 px, and the sections of Home.
  * Run: node webui/tests/navigation.js http://127.0.0.1:PORT/ [FOLDER]  (a server of its own with a throwaway --data-dir;
  * FOLDER gets screenshots)
  */
@@ -14,6 +14,50 @@ const WIDE_WIDTHS = [992, 1100, 1260, 1280, 1500, 1920];
 const LONG_JOB = { id: 1, kind: 'find_duplicates', lane: 'compute', title: 'Find Duplicates \u00b7 a file with a very long name', state: 'running',
   fraction: 0.35, step: 12000, step_count: 34000, detail: 'Text 12,000 of 34,000', phases: [], error: '',
   cancel_requested: false, queue_position: 0, created_ms: Date.now(), started_ms: Date.now(), finished_ms: null, result: {} };
+
+const MOST_USED = ['synth-music', 'synth-sound', 'enlarge', 'chat', 'coder', 'speak', 'checkpoints', 'dependencies'];
+
+// Runs in the page while Home shows: the problems of its sections. "All screens" gives the expected categories.
+function homeProblems({ mostUsed, columnCount }) {
+  const problems = [];
+  const expectEqual = (actual, expected, text) => {
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+      problems.push(`${text}: ${JSON.stringify(actual)}, not ${JSON.stringify(expected)}`);
+    }
+  };
+  const sectionOf = (list) => ({ title: document.getElementById(list.getAttribute('aria-labelledby')).textContent,
+    screens: Array.from(list.querySelectorAll('a'), (link) => link.hash.slice(1)) });
+  const home = document.getElementById('screen-home');
+  const grids = Array.from(home.querySelectorAll('.home-tiles'));
+  const expected = Array.from(document.querySelectorAll('#screens-list ul'), sectionOf).map((group) => ({
+    title: group.title === 'Home and chat' ? 'Chat and results' : group.title,
+    screens: group.screens.filter((screen) => screen !== 'home') }));
+  expectEqual(grids.map(sectionOf), [{ title: 'Most used', screens: mostUsed }].concat(expected), 'sections');
+  expectEqual(grids.map((grid) => grid.getAttribute('role')), grids.map(() => 'group'), 'roles');
+  grids.forEach((grid) => expectEqual(getComputedStyle(grid).gridTemplateColumns.split(' ').length, columnCount, 'columns'));
+  mostUsed.forEach((screen) => {
+    const copies = Array.from(home.querySelectorAll(`.home-tile[href="#${screen}"]`), (tile) => [tile.dataset.state, tile.innerText]);
+    expectEqual(copies, [copies[0], copies[0]], 'the two tiles of ' + screen);
+  });
+  const ids = Array.from(document.querySelectorAll('[id]'), (element) => element.id);
+  expectEqual(ids.filter((id, idPos) => ids.indexOf(id) !== idPos), [], 'ids that occur twice');
+  expectEqual(Array.from(home.querySelectorAll('h1, h2, h3, h4'), (heading) => heading.tagName),
+    ['H1'].concat(Array(expected.length + 2).fill('H2')), 'headings');
+  // The keyboard follows the markup.
+  const places = Array.from(home.querySelectorAll('.home-tile'), (tile) => tile.getBoundingClientRect());
+  expectEqual(places.every((place, placePos) => placePos === 0 || place.top > places[placePos - 1].top + 1 ||
+    (Math.abs(place.top - places[placePos - 1].top) <= 1 && place.left > places[placePos - 1].left)), true, 'tiles in the order of the markup');
+  expectEqual(document.documentElement.scrollWidth <= window.innerWidth, true, 'no sideways scrolling');
+  return problems;
+}
+
+// Runs in the page: gives every speech model these fields and returns the state and text of both Speak tiles.
+function speakTiles(entryFields) {
+  window.webui.checkpoints.byTask('speech').forEach((entry) => Object.assign(entry, entryFields));
+  window.webui.checkpoints.notify();
+  return Array.from(document.querySelectorAll('.home-tile[href="#speak"]'), (tile) => [tile.dataset.state,
+    tile.querySelector('.home-tile-status').innerText.trim()]);
+}
 
 (async () => {
   const browser = await chromium.launch();
@@ -136,7 +180,7 @@ const LONG_JOB = { id: 1, kind: 'find_duplicates', lane: 'compute', title: 'Find
       listedScreens.slice().sort());
     assert.deepStrictEqual(await page.locator('#screens-list ul').evaluateAll((lists) => lists.map((list) =>
       document.getElementById(list.getAttribute('aria-labelledby')).textContent)),
-    ['Home and chat', 'Texts', 'Tables', 'Speech and sound', 'Pictures and video', 'Training and models']);
+    ['Pictures and video', 'Speech and sound', 'Home and chat', 'Texts', 'Training and models', 'Tables']);
     const panelIs = (state) => page.waitForFunction((wanted) => {
       const panel = document.getElementById('screens-panel');
       return wanted === 'open' ? panel.matches('.show:not(.hiding)') && panel.contains(document.activeElement)
@@ -162,17 +206,17 @@ const LONG_JOB = { id: 1, kind: 'find_duplicates', lane: 'compute', title: 'Find
       for (let tabCount = 0; tabCount < 4; tabCount++) {
         await page.keyboard.press('Tab');
       }
-      await waitFocus('#screens-list a[href="#coder"]');
+      await waitFocus('#screens-list a[href="#cutout"]');
       await page.keyboard.press('Enter');
       await panelIs('closed');
-      await waitFocus('[data-screen="coder"] h1');
+      await waitFocus('[data-screen="cutout"] h1');
     }
     // A window that crosses 992 px closes it.
     await page.locator('#screens-open').click();
     await panelIs('open');
     await setWidth(600);
     await panelIs('closed');
-    await waitFocus('[data-screen="coder"] h1');
+    await waitFocus('[data-screen="cutout"] h1');
     console.log('All screens: OK');
 
     // The bottom bar: every link is in it, arrows from 576 px only.
@@ -206,6 +250,25 @@ const LONG_JOB = { id: 1, kind: 'find_duplicates', lane: 'compute', title: 'Find
       await panelIs('closed');
     }
     console.log('bottom bar: OK');
+
+    // Home: "Most used", then the categories of "All screens" with a second tile for each of "Most used".
+    await show('home');
+    await page.waitForFunction(() => !document.querySelector('.home-tile[data-state="loading"]') &&
+      document.querySelector('.dependencies-summary').hasAttribute('data-available'), null, { timeout: 15000 });
+    for (const [width, columnCount] of [[1280, 4], [768, 2], [375, 1], [320, 1]]) {
+      await setWidth(width);
+      assert.deepStrictEqual(await page.evaluate(homeProblems, { mostUsed: MOST_USED, columnCount: columnCount }), [], `${width} px`);
+      await screenshot('home-' + width);
+    }
+    for (const [entryFields, tile] of [
+      [{ disk_state: 'missing', state: 'downloading', job_id: null }, ['downloading', 'Downloading \u00b7 0%']],
+      [{ disk_state: 'on_disk', state: 'on_disk' }, ['ready', 'Ready']],
+      [{ disk_state: 'missing', state: 'missing' }, ['missing', 'Needs a download']]]) {
+      assert.deepStrictEqual(await page.evaluate(speakTiles, entryFields), [tile, tile]);
+    }
+    await page.locator('#home-groups .home-tile[href="#dependencies"]').click();
+    await waitFocus('[data-screen="dependencies"] h1');
+    console.log('Home: OK');
     assert.deepStrictEqual(pageErrors, []);
   } finally {
     await browser.close();

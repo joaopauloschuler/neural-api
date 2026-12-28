@@ -96,7 +96,9 @@ all of them are stripped now. Two cases:
 - A **single element with an id** (`#status-ram`, `#image-result-image`,
   `#speak-submit-reason`, ...): keep the element, replace its content.
 
-Keep the fixed `.home-tile` elements. The Coder, Train, Models and Datasets tiles
+Keep the fixed `.home-tile` elements: one per screen, in `#home-most-used` or
+`#home-groups`; `webui-shell.js` makes the second tile of each "Most used" one.
+The Coder, Train, Models, Datasets and All results tiles
 have no status line. The Synth Music, Synth Sound, Check a Sound, Cut a Sound, Reduce Background Noise, Add Echo or Room Sound and Put Music behind a Voice tiles always show “Ready”.
 Sizes, speeds, file names and voice names in the examples are invented.
 
@@ -215,7 +217,7 @@ program."; the details go to the browser console or the program's output.
 | `#screen-nav a[data-screen-link]` | One link per screen, with a short name; a screen opened from another one (`data-parent-screen`) has none. `webui-shell.js` marks the active link with `aria-current="page"`. The last five links are Train (`#classifiers`), Models (`#checkpoints`), Datasets (`#datasets`), Results (`#results`) and System (`#dependencies`). From 992 px they are one row beside the brand and Activity. When not all fit, the row shows the active link, a link with the focus, the links with `data-nav-first` (Home, Chat, Speak, Image, Text, Models, Results), then the others in their order, as many as fit. The rest is hidden (`data-overflow`). While a task runs, the Activity button leaves room for fewer |
 | `#screen-nav-left`, `#screen-nav-right` | Below 992 px the bottom bar scrolls sideways by swipe or by one visible group of links per button press. The buttons appear only on overflow, from 576 px. The bar brings the active link into view after navigation or resize. |
 | `#screens-open` | Opens `#screens-panel`. "All screens" between the links and Activity; below 992 px "All" (`aria-label` "All screens"), fixed at the right end of the bottom bar |
-| `#screens-panel` | "All screens": every screen's icon and `data-screen-title` under the headings "Home and chat", "Texts", "Tables", "Speech and sound", "Pictures and video" and "Training and models". The open screen has `aria-current="page"`. From 992 px it comes from the top edge with three groups side by side, six from 1400 px; below, from the bottom edge with two links side by side. It is as high as its content, at most 85% of the window, and scrolls. Choosing a screen (the open one too), Back or a window that crosses 992 px closes it, and the screen’s `h1` takes focus. Escape, Close and the backdrop return the focus to `#screens-open` |
+| `#screens-panel` | "All screens": every screen's icon and `data-screen-title` under the headings "Pictures and video", "Speech and sound", "Home and chat", "Texts", "Training and models" and "Tables". The open screen has `aria-current="page"`. From 992 px it comes from the top edge with three groups side by side, six from 1400 px; below, from the bottom edge with two links side by side. It is as high as its content, at most 85% of the window, and scrolls. Choosing a screen (the open one too), Back or a window that crosses 992 px closes it, and the screen’s `h1` takes focus. Escape, Close and the backdrop return the focus to `#screens-open` |
 | `section[data-screen]` | `webui-shell.js` shows the screen named by the hash and writes the part after the first slash to `data-route`. An unknown screen opens Home. When the user changes screens, the new screen’s `h1` takes focus and the page scrolls to the top. |
 | `<title>` | The open screen: "Chat · CAI Neural API". While a job runs or waits, its state and its own screen, whichever screen is open: "42% · Image · CAI Neural API", "Working · Chat · …" without a percentage, "Waiting · Image · …" when jobs only wait. With several, the job of `#job-indicator`. When a job ended while the tab was hidden and none is active: "Done · Image · …" or "Failed · Image · …" (a failure wins) until the tab shows. Only ends that count in Activity read Done or Failed; studio renders (`synth_render`) never change the title |
 | `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running", "Activity: nothing is running; 1 failed, 2 finished since you last looked". `data-unseen`: `none`, `finished`, `failed` (at least one failed) |
@@ -339,24 +341,31 @@ the busy screen keeps its own file. The table goes to the form of its screen, al
 while a panel for another file is open there; Match Two Tables puts it in its
 empty table, else in the one last used, and Put Tables Together adds it to its files.
 
-Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-search-texts`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-stack-tables`, `#home-tile-group-rows`, `#home-tile-unusual-rows`, `#home-tile-table-totals`, `#home-tile-chart-table`,
-`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-moving-photo`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-find-photos`, `#home-tile-similar-photos`, `#home-tile-animated-gif`, `#home-tile-sound-check`, `#home-tile-sound-cut`, `#home-tile-sound-noise`, `#home-tile-sound-effect`, `#home-tile-sound-mix`, `#home-tile-classifiers`,
-`#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
+Below the file area stand sections of tiles, each with an `h2`, all in the same
+tile format. The order in the markup is the order on screen, so the keyboard follows it:
+
+1. "Most used" (`#home-most-used`): `#home-tile-synth-music`, `#home-tile-synth-sound`, `#home-tile-enlarge`,
+   `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-checkpoints` and `#home-tile-dependencies`.
+2. The note "Each task downloads its model once." and `#home-results`.
+3. `#home-groups`: the groups of "All screens" with their titles, order and screens. "Home and chat" is called
+   "Chat and results" here and has no Home tile. The tiles of "Most used" appear again in their own group,
+   with the same state and text and without an `id`.
+
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
 the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
-from Home. Scroll the main area to reach it when the tiles exceed the screen height.
+from Home. `#home-tile-results` ("All results", "See, save or delete what you made with the tools.") opens
+`#results` and has no status line.
 `#home-tile-synth-music` ("Synth Music", "Compose and edit a score played by built-in instruments. No download
 needed.") and `#home-tile-synth-sound` ("Synth Sound", "Make a sound effect: pick one, then set its length and
-pitch. No download needed.") are the first two tiles; their status line is always "Ready", like Speak's when its model is on disk.
+pitch. No download needed.") always have the status line "Ready", like Speak's when its model is on disk.
 
-The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
-and 4 columns from 1200 px, filled row by row in the order above. From 1200 px the Home container
+Each grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
+and 4 columns from 1200 px, filled row by row. From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
-and the titles line up along a row. `#home-notice` stays above the grid,
-centred on it, at every width. `data-state` on each tile:
+and the titles line up along a row. `#home-notice` stays above the sections,
+centred, at every width. `data-state` on each tile:
 
 | State | Tile shows |
 | --- | --- |
@@ -380,7 +389,7 @@ download size and no Download or Delete button. The catalogue flag
 `bundled` means the file comes with the program. The Models pane also
 uses `data-state="bundled"` for trained classifiers and folder imports.
 
-`#home-results` ("Recent results"), below the tiles, lists the 6 newest results
+`#home-results` ("Recent results"), below "Most used", lists the 6 newest results
 of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
 Blur Background, Moving 3D Photo, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table, Make an Animated GIF, Check a Sound, Set the loudness, Cut a Sound, Reduce Background Noise, Add Echo or Room Sound and Put Music behind a Voice, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
