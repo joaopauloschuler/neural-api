@@ -285,6 +285,10 @@ begin
 end;
 
 function ReplaceFileDurably(const TempName, FileName: string): boolean;
+{$IFDEF WINDOWS}
+const
+  MOVEFILE_WRITE_THROUGH = $00000008; // the Windows unit of FPC 3.2.2 lacks it
+{$ENDIF}
 begin
   if not FlushFileToDisk(TempName) then Exit(false);
   {$IFDEF WINDOWS}
