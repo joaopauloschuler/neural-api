@@ -110,6 +110,14 @@ flags you think it does. That has produced a phantom "unit does not compile unde
 So: don't trust a surprising build result until you have forced it, and check an
 `{$IFDEF OpenCL}` edit against a project whose `.lpi` actually defines `OpenCL`.
 
+## Commit messages — never a personal email address or a session ID
+
+Several rules below ask you to write reasoning into the commit message. **Never,
+ever include a personal or private email address there**, the user's or anyone
+else's, trailers included. Only `noreply` addresses are allowed. **Never include
+a session ID or a session URL** either. See
+[rule 14 of the Coding and Communication Guide](CODING-AND-COMMUNICATION-GUIDE.md#14-never-put-personal-email-addresses-or-session-ids-in-a-commit-message).
+
 ## 1. Prefer named size constants over `SizeOf(type)`
 
 Replace repeated `SizeOf(<type>)` expressions with a predefined named size

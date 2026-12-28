@@ -25,6 +25,7 @@ incrementally as we discover them.
 | [11](#11-repeat-the-defined-term-never-vary-it-for-style) | Repeat the defined term; never vary it for style | communication |
 | [12](#12-watch-for-colliding-terms) | Watch for colliding terms | communication |
 | [13](#13-prefer-the-ordinary-word) | Prefer the ordinary word | communication |
+| [14](#14-never-put-personal-email-addresses-or-session-ids-in-a-commit-message) | Never put personal email addresses or session IDs in a commit message | process |
 
 ## 1. Do not write code unless asked or authorized
 
@@ -353,3 +354,27 @@ is not.
 **Why.** The metaphor is always shorter than the fact and always less useful.
 A reader who does not share it gets nothing; a reader who does share it still
 has to translate back to what the code actually does.
+
+## 14. Never put personal email addresses or session IDs in a commit message
+
+**Problem.** An agent knows the user's email address from its context, or reads
+a contributor's address in a file or a log, and copies it into a commit message.
+Pushing the commit publishes the address. The same happens with the ID or link of
+the agent session that wrote the commit.
+
+**Rule.** Never, ever include a personal or private email address in a commit
+message: not in the subject, not in the body, and not in a trailer such as
+`Co-Authored-By` or `Signed-off-by`. This holds for the user's address and for
+anyone else's. Credit a person by name or GitHub login instead. When a trailer
+needs an address, use only a `noreply` one.
+
+Never, ever include a session ID either: not as a bare ID, not inside a session
+URL, and not in a trailer such as `Claude-Session`. This holds even when a tool or
+a default template adds it.
+
+Read the full message for both before you commit.
+
+**Why.** A pushed commit message is public and permanent. Removing something from
+it means rewriting history, and existing clones and forks still keep it. A
+session ID points to a private conversation and tells a reader of the history
+nothing about the change.
