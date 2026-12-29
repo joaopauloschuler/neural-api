@@ -6,11 +6,14 @@ var skiView = (function () {
   var WIDTH = 400, HEIGHT = 430, HORIZON = 70, CAMERA = 40;     // the picture; metres from the camera to the start
   var SKI_SPEED = 12.5, AFTER_FINISH = 1, WAVE_SECONDS = 10;      // metres per second; seconds
   var STEPS_SHOWN = [0, 20, 50, 200], FINISH = 40, TREE_Y = 21, TREE_RADIUS = 1.6;
-  var PICTURE_METRES = 3.6, CROWD_SIZE = 0.55;                  // side of a skier's picture; the crowd is drawn smaller
+  var REST_SECONDS = 0.7;                                         // from a crash or the finish to the resting place
+  var CROWD_SIZE = 0.55, MAX_PIXEL_RATIO = 2;                     // both keep the crowd fast to draw
+  // Metres that the picture of a skier shows to each side, above and below his feet.
+  var PICTURES = { ski: [0.8, 1.9, 0.3], safe: [0.8, 2, 0.3], fallen: [1.5, 1.1, 0.6] };
   var NETWORKS = [
-    { key: 'one', colour: 'var(--orange)', title: 'One answer', rule: 'Its skiers went left or right.' },
+    { key: 'one', colour: 'var(--orange)', title: 'One answer', rule: 'It watched skiers who went left or right.' },
     { key: 'two', colour: 'var(--blue)', title: 'Two answers', rule: 'The same skiers. It takes the likelier answer.' },
-    { key: 'left', colour: 'var(--green)', title: 'One answer, all agree', rule: 'Built like the first. Its skiers all went left.' }
+    { key: 'left', colour: 'var(--green)', title: 'One answer, all agree', rule: 'It watched skiers who all went left.' }
   ];
 
   function scaleAt(y) { return 1332 / (CAMERA + y); }
@@ -39,15 +42,16 @@ var skiView = (function () {
     return run;
   }
 
-  // All runs over the test slopes, moved so that the trees stand in one place. Where skiers rest afterwards is decoration.
+  // All runs over the test slopes, moved so that the trees stand in one place.
+  // Where skiers rest is decoration; who comes later rests nearer, so that new skiers can be painted over the others.
   function makeCrowd(paths, slopes, data) {
     return paths.map(function (path, n) {
-      var run = makeRun(path, slopes[n], data), away = Math.sqrt(scatter(n)), angle = 2 * Math.PI * scatter(n + 0.5), isDown = run.crashY < Infinity;
+      var run = makeRun(path, slopes[n], data), near = 2 * n / paths.length - 1, aside = Math.sqrt(1 - near * near) * (2 * scatter(n) - 1), isDown = run.crashY < Infinity;
       run.moveX = -slopes[n][1];
       run.moveY = TREE_Y - slopes[n][2];
-      run.startsAt = WAVE_SECONDS * Math.sqrt(n / paths.length);
-      run.restX = (isDown ? 0 : 6.2 * run.side) + (isDown ? 7.5 : 4.2) * away * Math.cos(angle);
-      run.restY = (isDown ? 9.5 : FINISH + 12) + (isDown ? 9 : 11) * away * Math.sin(angle);
+      run.startsAt = WAVE_SECONDS * n / paths.length;
+      run.restX = (isDown ? 0 : 6.2 * run.side) + (isDown ? 7.5 : 4.2) * aside;
+      run.restY = (isDown ? 9 : FINISH + 12) - (isDown ? 9 : 11) * near;
       return run;
     });
   }
@@ -59,8 +63,8 @@ var skiView = (function () {
     var skier = { x: x, y: at + (run.moveY || 0), pose: over < 0 ? 'ski' : run.crashY < Infinity ? 'fallen' : 'safe', over: over };
     if (over < 0) skier.lean = Math.max(-0.6, Math.min(0.6, (pathAt(run.path, u + 0.1) - pathAt(run.path, u)) * 3));
     else if (run.restX !== undefined) {
-      skier.x = between(x, run.restX, over * 1.5);
-      skier.y = between(skier.y, run.restY, over * 1.5);
+      skier.x = between(x, run.restX, over / REST_SECONDS);
+      skier.y = between(skier.y, run.restY, over / REST_SECONDS);
     }
     return skier;
   }
@@ -75,11 +79,12 @@ var skiView = (function () {
   }
 
   // A skier seen from behind, 1 unit = 1 metre, drawn once and then copied.
-  function skierPicture(pose, colour, pixels) {
-    var canvas = document.createElement('canvas'), pen = canvas.getContext('2d'), isSafe = pose === 'safe', dark = '#26323d';
-    canvas.width = canvas.height = pixels;
-    pen.scale(pixels / PICTURE_METRES, pixels / PICTURE_METRES);
-    pen.translate(PICTURE_METRES / 2, PICTURE_METRES * 0.86);
+  function skierPicture(pose, colour, pixelsPerMetre) {
+    var canvas = document.createElement('canvas'), pen = canvas.getContext('2d'), isSafe = pose === 'safe', dark = '#26323d', part = PICTURES[pose];
+    canvas.width = 2 * part[0] * pixelsPerMetre;
+    canvas.height = (part[1] + part[2]) * pixelsPerMetre;
+    pen.scale(pixelsPerMetre, pixelsPerMetre);
+    pen.translate(part[0], part[1]);
     pen.lineCap = pen.lineJoin = 'round';
     if (pose === 'fallen') {
       line(pen, [-1.0, -0.75, -0.15, 0.1], 0.11, '#8d2f3c');
@@ -101,9 +106,9 @@ var skiView = (function () {
     return canvas;
   }
 
-  function skierPictures(colour, size, pixels) {
+  function skierPictures(colour, size, pixelsPerMetre) {
     var pictures = { size: size };
-    ['ski', 'fallen', 'safe'].forEach(function (pose) { pictures[pose] = skierPicture(pose, colour, pixels); });
+    ['ski', 'fallen', 'safe'].forEach(function (pose) { pictures[pose] = skierPicture(pose, colour, pixelsPerMetre); });
     return pictures;
   }
 
@@ -169,14 +174,30 @@ var skiView = (function () {
     pen.setLineDash([]);
   }
 
-  // The place never changes, so it is drawn once for each size.
-  function placePicture(width, height) {
-    var canvas = document.createElement('canvas'), pen = canvas.getContext('2d');
-    canvas.width = width;
-    canvas.height = height;
-    pen.scale(width / WIDTH, height / HEIGHT);
-    drawPlace(pen);
-    return canvas;
+  function drawSkier(pen, skier, pictures) {
+    var part = PICTURES[skier.pose], metre = pictures.size * scaleAt(skier.y);
+    pen.save();
+    pen.translate(screenX(skier.x, skier.y), screenY(skier.y));
+    if (skier.lean) pen.rotate(skier.lean);
+    pen.drawImage(pictures[skier.pose], -part[0] * metre, -part[1] * metre, 2 * part[0] * metre, (part[1] + part[2]) * metre);
+    pen.restore();
+  }
+
+  // Everything that stands still is painted once into this picture. It starts again for another scene or an earlier moment.
+  function groundPen(panel, scene, seconds, drawBelow) {
+    var ground = panel.ground, pen = ground.getContext('2d');
+    if (ground.width !== panel.canvas.width || panel.scene !== scene || seconds < panel.seconds) {
+      ground.width = panel.canvas.width;
+      ground.height = panel.canvas.height;
+      pen.scale(ground.width / WIDTH, ground.height / HEIGHT);
+      drawPlace(pen);
+      pen.lineCap = pen.lineJoin = 'round';
+      drawBelow(pen);
+      panel.resting = new Set();
+    }
+    panel.scene = scene;
+    panel.seconds = seconds;
+    return pen;
   }
 
   // The path as points of the picture, from the start to y metres down the slope.
@@ -187,7 +208,7 @@ var skiView = (function () {
   }
 
   function drawPuff(pen, skier, circles) {
-    var i, angle, scale = scaleAt(skier.y), part = skier.over / 0.7;
+    var i, angle, scale = scaleAt(skier.y), part = skier.over / REST_SECONDS;
     if (skier.pose !== 'fallen' || part >= 1) return;
     pen.fillStyle = 'rgba(255,255,255,' + 0.9 * (1 - part) + ')';
     for (i = 0; i < circles; i++) {
@@ -199,38 +220,38 @@ var skiView = (function () {
     }
   }
 
-  // drawBelow draws on the snow, under the skiers and the tree.
-  function drawScene(panel, runs, seconds, pictures, treeRadius, drawBelow) {
-    var canvas = panel.canvas, pen = canvas.getContext('2d'), size = Math.round((canvas.clientWidth || WIDTH) * (window.devicePixelRatio || 1));
-    var skiers = [], shake = 0, isTreeDrawn = false;
-    if (canvas.width !== size || !panel.place) {
+  // scene: anything that names the picture. drawBelow draws on the snow what does not move, drawTrail what does.
+  function drawScene(panel, scene, runs, seconds, pictures, treeRadius, drawBelow, drawTrail) {
+    var canvas = panel.canvas, pen = canvas.getContext('2d'), size = Math.round((canvas.clientWidth || WIDTH) * Math.min(MAX_PIXEL_RATIO, window.devicePixelRatio || 1));
+    var ground, skiers = [], shake = 0, isTreeDrawn = false;
+    if (canvas.width !== size || !panel.scene) {
       canvas.width = size;
       canvas.height = Math.round(size * HEIGHT / WIDTH);
-      panel.place = placePicture(canvas.width, canvas.height);
     }
-    pen.setTransform(size / WIDTH, 0, 0, canvas.height / HEIGHT, 0, 0);
-    pen.lineCap = pen.lineJoin = 'round';
-    pen.drawImage(panel.place, 0, 0, WIDTH, HEIGHT);
-    drawBelow(pen);
+    ground = groundPen(panel, scene, seconds, drawBelow);
     runs.forEach(function (run) {
       var skier;
-      if (seconds < run.startsAt) return;
+      if (seconds < run.startsAt || panel.resting.has(run)) return;
       skier = skierAt(run, seconds);
+      if (runs.length > 1 && skier.over >= REST_SECONDS) {
+        drawSkier(ground, skier, pictures);
+        panel.resting.add(run);
+        return;
+      }
       skiers.push(skier);
       if (skier.pose === 'fallen' && skier.over < 0.5) shake = Math.max(shake, 0.5 - skier.over);
     });
+    pen.setTransform(size / WIDTH, 0, 0, canvas.height / HEIGHT, 0, 0);
+    pen.lineCap = pen.lineJoin = 'round';
+    pen.drawImage(panel.ground, 0, 0, WIDTH, HEIGHT);
+    drawTrail(pen);
     function tree() {
       drawTree(pen, screenX(0, TREE_Y), screenY(TREE_Y), treeRadius * scaleAt(TREE_Y), 0.12 * shake * Math.sin(seconds * 45));
       isTreeDrawn = true;
     }
     skiers.sort(function (a, b) { return b.y - a.y; }).forEach(function (skier) {
-      var size = pictures.size * PICTURE_METRES * scaleAt(skier.y);
       if (!isTreeDrawn && skier.y < TREE_Y) tree();
-      pen.save();
-      pen.translate(screenX(skier.x, skier.y), screenY(skier.y));
-      if (skier.lean) pen.rotate(skier.lean);
-      pen.drawImage(pictures[skier.pose], -size / 2, -size * 0.86, size, size);
-      pen.restore();
+      drawSkier(pen, skier, pictures);
       drawPuff(pen, skier, runs.length > 1 ? 4 : 12);
     });
     if (!isTreeDrawn) tree();
@@ -247,13 +268,14 @@ var skiView = (function () {
   // One skier on the practice slope, with the tracks of the skiers the network learns from.
   function drawPractice(panel, answer, seconds) {
     var skier = skierAt(answer.run, seconds);
-    drawScene(panel, [answer.run], seconds, panel.skier, answer.run.tree[3], function (pen) {
+    drawScene(panel, answer, [answer.run], seconds, panel.skier, answer.run.tree[3], function (pen) {
       pen.lineWidth = 1.2;
       pen.strokeStyle = 'rgba(70,100,135,.3)';
       pen.stroke(panel.tracks);
       pen.setLineDash([3, 8]);
       answer.runs.forEach(function (run) { line(pen, pathPoints(run.path, run.step, FINISH), 3, panel.colour); });
       pen.setLineDash([]);
+    }, function (pen) {
       line(pen, pathPoints(answer.run.path, answer.run.step, Math.min(answer.run.crashY, FINISH, seconds * SKI_SPEED)), 5, panel.colour);
     });
     setText(panel.big, { ski: 'Skiing', fallen: 'Crash!', safe: 'Safe' }[skier.pose]);
@@ -263,7 +285,8 @@ var skiView = (function () {
 
   function drawTest(panel, seconds, isAtEnd) {
     var crashes = 0, arrived = 0;
-    drawScene(panel, panel.crowd, seconds, panel.small, TREE_RADIUS, function () {});
+    function nothing() {}
+    drawScene(panel, 'test', panel.crowd, seconds, panel.small, TREE_RADIUS, nothing, nothing);
     panel.crowd.forEach(function (run) {
       if (seconds < run.startsAt + Math.min(run.crashY, FINISH) / SKI_SPEED) return;
       if (run.crashY < Infinity) crashes++; else arrived++;
@@ -280,13 +303,14 @@ var skiView = (function () {
     panel.canvas = html(box, 'canvas', 'ski-scene');
     panel.canvas.setAttribute('role', 'img');
     panel.canvas.setAttribute('aria-label', 'A ski slope with a tree in the middle, seen from the start');
+    panel.ground = document.createElement('canvas');
     row = html(box, 'div', 'ski-result');
     panel.big = html(row, 'b');
     panel.unit = html(row, 'span');
     panel.state = html(box, 'p', 'ski-state');
     panel.colour = getComputedStyle(box).getPropertyValue('--own').trim();
-    panel.skier = skierPictures(panel.colour, 1.2, 256);
-    panel.small = skierPictures(panel.colour, CROWD_SIZE, 64);
+    panel.skier = skierPictures(panel.colour, 1.2, 70);
+    panel.small = skierPictures(panel.colour, CROWD_SIZE, 30);
     panel.tracks = new Path2D();
     tracks.forEach(function (track) {
       var points = pathPoints(track, data.step, FINISH), i;
@@ -320,7 +344,8 @@ var skiView = (function () {
   }
 
   function show(root, data) {
-    var training = data.run.one.during_training, steps = STEPS_SHOWN.concat(training[training.length - 1].update), panels, lesson, player;
+    var training = data.run.one.during_training, last = training[training.length - 1].update, panels, lesson, player;
+    var steps = STEPS_SHOWN.filter(function (step) { return step < last; }).concat(last);
     examplePage.heading(root, 'The average of two right answers',
       'Three small networks learn to ski past a tree by watching ' + data.skiers.toLocaleString('en') + ' skiers. The skiers never hit it. The networks?');
     player = examplePage.player(root, {
