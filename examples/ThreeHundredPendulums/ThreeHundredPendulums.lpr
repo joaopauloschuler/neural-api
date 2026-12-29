@@ -17,10 +17,33 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, pendulumcrowd;
+{$R crowdview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, pendulumcrowd, examplepage, examplenet;
+
+// The network for one pendulum, as fully connected layers: the page runs it for each of them.
+function JsonBrain(const G: TGenome): string;
+var NN: TNNet;
+begin
+  NN := TNNet.Create();
+  NN.AddLayer(TNNetInput.Create(INPUTS));
+  NN.AddLayer(TNNetFullConnect.Create(HIDDEN));
+  NN.AddLayer(TNNetFullConnect.Create(HIDDEN));
+  NN.AddLayer(TNNetFullConnect.Create(OUTPUTS));
+  LoadWeights(NN, G);
+  Result := JsonNet(NN);
+  NN.Free;
+end;
+
+function PageData(const G: TGenome; const Standing: TStanding): string;
+begin
+  Result := '{"net":' + JsonBrain(G) + ',"weights":' + IntToStr(WEIGHTS) + ',"crowd":' + IntToStr(FAN) +
+    ',"tested":' + IntToStr(FANS * FAN) + ',"testSeconds":' + IntToStr(SECONDS) + ',"trained":' + IntToStr(Standing.Trained) +
+    ',"untrained":' + IntToStr(Standing.Untrained) + ',"motorsOff":' + IntToStr(Standing.MotorsOff) + '}';
+end;
 
 var
   Training: TTraining;
+  Standing: TStanding;
   Untrained: TGenome;
   Fan: TCrowd;
   Drift: double;
@@ -35,6 +58,8 @@ begin
   Untrained := Training.Best;
   Training.Run(StrToIntDef(ParamStr(2), 500), nil);
   WriteLn;
-  Test(Untrained, Training.Best);
+  Standing := Test(Untrained, Training.Best);
+  SavePage('ThreeHundredPendulums.html', PageText('300 wild pendulums, one tiny brain', 'crowdView', PageData(Training.Best, Standing), 'exampleNet'));
   Training.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

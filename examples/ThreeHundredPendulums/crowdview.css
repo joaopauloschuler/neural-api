@@ -1,0 +1,14 @@
+.crowd-stage{--pivot:.62;position:relative;height:min(640px,78vh);min-height:480px;border-radius:12px;background:#07090d;overflow:hidden}
+.crowd-stage canvas{display:block;position:absolute;inset:0;width:100%;height:100%}
+.crowd-side{position:absolute;left:28px;top:50%;transform:translateY(-50%);width:290px;display:grid;gap:12px}
+.crowd-count{display:grid;color:var(--soft);font-size:20px}
+.crowd-count b{font-size:104px;line-height:1;color:var(--ink);font-variant-numeric:tabular-nums}
+.page-view .crowd-side button{min-height:52px;font-size:18px;font-weight:600;touch-action:manipulation}
+.page-view .crowd-off{background:var(--orange);border-color:var(--orange);color:#fff}
+.page-view .crowd-off:hover{filter:brightness(1.15);background:var(--orange)}
+.page-view .crowd-push:disabled{opacity:.35;cursor:default}
+.crowd-note{font-size:14px;color:var(--soft)}
+@media(max-width:820px){.crowd-stage{--pivot:.5;height:auto;min-height:0}.crowd-stage canvas{position:static;height:auto;aspect-ratio:1}
+ .crowd-side{position:static;transform:none;width:auto;grid-template-columns:auto 1fr;padding:0 12px 12px;gap:8px 14px}
+ .page-view .crowd-side button{font-size:17px;padding:6px 8px}
+ .crowd-count{grid-row:span 2;align-content:center;min-width:104px;font-size:16px}.crowd-count b{font-size:56px}.page-view .page-lesson{min-height:104px}}

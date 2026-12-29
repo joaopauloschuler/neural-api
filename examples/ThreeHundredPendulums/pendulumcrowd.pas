@@ -35,6 +35,7 @@ type
   TPendulum = record A, B, VA, VB: double; end;  // angles of the upper and the lower arm from the upright, and their speeds
   TCrowd = array of TPendulum;
   TGenome = array[0..WEIGHTS - 1] of single;
+  TStanding = record Trained, Untrained, MotorsOff: integer; end;      // of FANS * FAN pendulums, at the end of the test
 
   // The network, for Count pendulums at once
   TBrain = class
@@ -86,7 +87,9 @@ function Upright(const S: TPendulum): boolean;
 procedure RandomStart(out S: TPendulum; Level: double);
 procedure FreeFan(out Crowd: TCrowd; Tilt: double; out Drift: double);
 // The same FANS fans for every seed and every arm; none of them was used in training.
-procedure Test(const Untrained, Trained: TGenome);
+function Test(const Untrained, Trained: TGenome): TStanding;
+// Copies the weights into the three layers after the input layer.
+procedure LoadWeights(Net: TNNet; const G: TGenome);
 
 implementation
 
@@ -173,19 +176,24 @@ begin
   inherited Destroy();
 end;
 
-procedure TBrain.Load(const G: TGenome);
+procedure LoadWeights(Net: TNNet; const G: TGenome);
 var l, n, i, k: integer;
 begin
   k := 0;
   for l := 1 to 3 do
   begin
-    for n := 0 to FNet.Layers[l].Neurons.Count - 1 do with FNet.Layers[l].Neurons[n] do
+    for n := 0 to Net.Layers[l].Neurons.Count - 1 do with Net.Layers[l].Neurons[n] do
     begin
       for i := 0 to Weights.Size - 1 do begin Weights.FData[i] := G[k]; Inc(k); end;
       BiasWeight := G[k]; Inc(k);
     end;
-    FNet.Layers[l].FlushWeightCache();
+    Net.Layers[l].FlushWeightCache();
   end;
+end;
+
+procedure TBrain.Load(const G: TGenome);
+begin
+  LoadWeights(FNet, G);
 end;
 
 procedure TBrain.Save(out G: TGenome);
@@ -390,7 +398,8 @@ begin
     Spread := Max(Spread, Max(Abs(Crowd[i].A - MeanA / Up), Abs(Crowd[i].B - MeanB / Up)) * 180 / Pi);
 end;
 
-procedure TestArm(const Name: string; const G: TGenome; Motors: boolean);
+// Returns how many stand at the end.
+function TestArm(const Name: string; const G: TGenome; Motors: boolean): integer;
 const AT: array[0..4] of integer = (5, 10, 15, 20, SECONDS);
 var Brain: TBrain; f, i, k, Full: integer; Crowd: TCrowd; Since: array[0..FAN - 1] of integer; Up: array[0..4] of integer;
   Spread, Widest, Drift, Last: double;
@@ -411,14 +420,15 @@ begin
   WriteLn(Up[High(AT)]:8, ' of ', FANS * FAN, Full:7, ' of ', FANS, Last:9:1, ' s', Widest:12:5);
   Flush(Output);
   Brain.Free;
+  Result := Up[High(AT)];
 end;
 
-procedure Test(const Untrained, Trained: TGenome);
+function Test(const Untrained, Trained: TGenome): TStanding;
 begin
   WriteLn('standing after     5 s      10 s      15 s      20 s      ', SECONDS, ' s            in all  full fans     last  spread, degrees');
-  TestArm('trained', Trained, true);
-  TestArm('untrained', Untrained, true);
-  TestArm('motors off', Untrained, false);
+  Result.Trained := TestArm('trained', Trained, true);
+  Result.Untrained := TestArm('untrained', Untrained, true);
+  Result.MotorsOff := TestArm('motors off', Untrained, false);
 end;
 
 end.

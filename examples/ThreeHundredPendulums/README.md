@@ -1,5 +1,7 @@
 # 300 wild pendulums, one tiny brain
 
+![The page: 300 coloured double pendulums around one pivot, the number of those that stand and the button that switches the network on](ThreeHundredPendulums.png)
+
 300 double pendulums start almost alike and soon swing in full chaos. Then one network of 818 weights runs the two weak motors of
 each of them and brings all 300 to stand upright, one line on top of the other.
 
@@ -39,12 +41,15 @@ ThreeHundredPendulums [SEED [GENERATIONS]]
 ```
 
 On 4 CPU cores about 5 minutes for the training and 2 for the test; on one core about 20 minutes. Prints the progress, then the row of the table
-above and the two controls.
+above and the two controls. Then it writes `ThreeHundredPendulums.html` into the current folder. The page runs the trained network and 300 pendulums in the browser: the
+visitor watches them fall into chaos, switches the network on and off, and pushes those that stand.
 
 ## Files
 
 - `pendulumcrowd.pas`: the pendulums, the network, the training, the test.
-- `ThreeHundredPendulums.lpr`: trains one network and prints the test.
+- `ThreeHundredPendulums.lpr`: trains one network, prints the test and writes the page.
+- `crowdview.js`, `crowdview.css`: draw the page with the parts of [examples/shared](../shared); `crowdview.js` also repeats the pendulum of `pendulumcrowd.pas`.
+  After a change to one of them, run `fpcres -of res -o crowdview.res crowdview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 See also [HamiltonianPendulum](../HamiltonianPendulum), which learns how a pendulum moves, and [EvolvedRaceCars](../EvolvedRaceCars),
 which evolves a driver with `TEvolutionary`.
