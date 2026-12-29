@@ -169,21 +169,18 @@ var trafficView = (function () {
 
   // Three big buttons, one for each driver of the white car, with the result of the test drives.
   function makeChoice(parent, data, choose) {
-    var box = html(parent, 'div', 'traffic-choice'), buttons, rules = [
+    var rules = [
       'Follows the car ahead, like everybody else.',
       data.weights + ' numbers, found by trial and error.',
       'Written by hand: keep to your own average speed.'];
-    buttons = examplePage.buttons(box, 'Driver of the white car', ['', '', ''], choose);
-    ['Ordinary driver', 'Neural network', 'Simple rule'].forEach(function (name, driver) {
-      var button = buttons[driver], words, result = data.results[driver];
-      button.classList.add('driver-' + driver);
-      html(button, 'i');
-      words = html(button, 'span');
-      html(words, 'b', '', name);
-      html(words, 'small', '', rules[driver] + (result.crashes > 0 ? ' Crashed in ' + result.crashes + ' of ' + data.drives + ' test drives.' : ''));
-      html(button, 'strong', '', result.crashes < data.drives ? result.speed.toFixed(1) + ' km/h' : 'crashed');
-    });
-    return buttons;
+    var choice = examplePage.cards(parent, 'Driver of the white car', ['Ordinary driver', 'Neural network', 'Simple rule'].map(function (name, driver) {
+      var result = data.results[driver];
+      return { name: name, colour: 'var(--driver)',
+        rule: rules[driver] + (result.crashes > 0 ? ' Crashed in ' + result.crashes + ' of ' + data.drives + ' test drives.' : ''),
+        result: result.crashes < data.drives ? result.speed.toFixed(1) + ' km/h' : 'crashed' };
+    }), choose).buttons;
+    choice.forEach(function (button, driver) { button.classList.add('driver-' + driver); });
+    return choice;
   }
 
   function noteText(data) {

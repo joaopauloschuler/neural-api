@@ -1,5 +1,7 @@
 # Catch this fly
 
+![The page: a fly under a glass dome on a cherry, the score of the visitor and of two simulated hands, and a tap in slow motion](CatchThisFly.png)
+
 A fly sits down on a cherry, and a hand wants to catch it under a glass dome. The hand is slow: it sees the landing, and 0.25 to 0.5 seconds later the dome is down (0.2 to 0.3 s for people to react, 0.05 to 0.2 s for a phone). How long may the fly sit? Nobody tells it. It is paid for sugar and fined when it is caught.
 
 The parts:
@@ -22,6 +24,8 @@ The fly sits just as long as the hand is slow. Who waits to see it is always too
 
 A network is not needed for this: the rule "leave after 0.23 s" does the same. The network only had to find the number, and it finds another one for other hands. With some seeds a fly stays so afraid that it never lands (seed 2, the quick hands).
 
+The program then writes `CatchThisFly.html` into the current folder. The page runs the trained networks in the browser: the visitor drops the dome on the fly with a tap, a click or the space bar, chooses the hands that the fly practised against, and can watch the two simulated hands play. A press counts at once, because the visitor's own hand and screen are already slow.
+
 ## Run it
 
 ```
@@ -30,6 +34,8 @@ lazbuild CatchThisFly.lpi
 ```
 
 The number is a random seed. Two minutes on one core, no data needed.
+
+`flyview.js` and `flyview.css` draw the page with the parts of [examples/shared](../shared); `flyview.js` also repeats the fly, the dome and the two hands of the program. After a change to one of them, run `fpcres -of res -o flyview.res flyview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 Floating-point rounding differs between compilers and CPUs and can change the numbers a little.
 

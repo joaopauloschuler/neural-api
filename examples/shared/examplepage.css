@@ -18,6 +18,13 @@
 .page-panel h2{font-size:19px;margin:0}
 .page-rule{color:var(--soft);font-size:15px;min-height:42px}
 .page-panel svg{display:block;width:100%;height:auto;margin:6px 0 8px}
+.page-cards>div{display:grid;gap:8px;margin-top:10px}
+.page-cards .page-name{display:none}
+.page-view .page-cards button{display:grid;grid-template-columns:16px 1fr auto;column-gap:12px;align-items:center;text-align:left;padding:9px 14px}
+.page-cards i{width:16px;height:16px;border-radius:50%;background:var(--own)}
+.page-cards b{display:block;font-size:18px}
+.page-cards small{font-size:14px;font-weight:400}
+.page-cards strong{font-size:20px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .page-clock{display:flex;gap:14px;align-items:center;margin-top:16px}
 .page-clock input{flex:1;min-width:0;accent-color:var(--ink);height:24px}
 .page-clock span{font-variant-numeric:tabular-nums;color:var(--soft)}

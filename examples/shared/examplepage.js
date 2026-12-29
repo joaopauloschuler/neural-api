@@ -58,6 +58,21 @@ var examplePage = (function () {
     });
   }
 
+  // Big buttons, one below the other, with a name, one line of explanation and a result each.
+  // choices: { name, rule, colour, result }. Returns the buttons and the elements of the results.
+  function cards(parent, name, choices, choose) {
+    var group = buttons(html(parent, 'div', 'page-cards'), name, choices.map(function () { return ''; }), choose);
+    return { buttons: group, results: group.map(function (button, n) {
+      var choice = choices[n], words;
+      button.style.setProperty('--own', choice.colour);
+      html(button, 'i');
+      words = html(button, 'span');
+      html(words, 'b', '', choice.name);
+      html(words, 'small', '', choice.rule);
+      return html(button, 'strong', '', choice.result);
+    }) };
+  }
+
   // Shows button number chosen of a group as the pressed one.
   function press(group, chosen) {
     group.forEach(function (button, n) { button.setAttribute('aria-pressed', n === chosen); });
@@ -177,27 +192,27 @@ var examplePage = (function () {
   // Runs a simulation that has no end: adds Play, Pause, the speed and the empty element panels to root.
   // README.md explains the options. The caller fills panels and then calls draw(), which also starts the movement.
   function endlessPlayer(root, options) {
-    var isPlaying = !prefersStillness(), speed = options.speed, bar, play, speedButtons;
+    var isPlaying = !prefersStillness(), speed = options.speed || 1, bar, play, speedButtons;
     var wake = frameLoop(function () { return isPlaying && !isOver(); }, function (passed) { options.advance(passed * speed); draw(); });
 
     function isOver() { return !!options.isOver && options.isOver(); }
     function draw() {
       options.draw();
-      press(speedButtons, options.speeds.indexOf(speed));
+      if (options.speeds) press(speedButtons, options.speeds.indexOf(speed));
       setText(play, playText(isOver(), isPlaying));
       wake();
     }
 
     bar = html(root, 'div', 'page-bar');
     play = playButton(bar);
-    speedButtons = speedGroup(bar, options.speeds, function (value) { speed = value; draw(); });
+    if (options.speeds) speedButtons = speedGroup(bar, options.speeds, function (value) { speed = value; draw(); });
     play.onclick = function () {
       if (isOver()) { options.restart(); isPlaying = true; } else isPlaying = !isPlaying;
       draw();
     };
-    return { panels: html(root, 'div', 'page-panels'), draw: draw };
+    return { panels: html(root, 'div', 'page-panels'), draw: draw, isPlaying: function () { return isPlaying; } };
   }
 
   return { html: html, svg: svg, setText: setText, secondsText: secondsText, singles: singles, heading: heading, panel: panel,
-    buttons: buttons, press: press, lesson: lesson, reference: reference, player: player, endlessPlayer: endlessPlayer };
+    buttons: buttons, cards: cards, press: press, lesson: lesson, reference: reference, player: player, endlessPlayer: endlessPlayer };
 }());

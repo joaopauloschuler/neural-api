@@ -92,14 +92,17 @@ The last argument of `PageText` puts `examplenet.js` into the page; pages withou
 - `heading(root, title, intro)`: the title and the sentence below it. Call it first; it also gives `root` the styles.
 - `panel(parent, colour, title, rule)`: a box. Styles inside it use its colour as `var(--own)`.
 - `buttons(parent, name, labels, choose)`: a named group of buttons; a click calls `choose(number)`. Returns the buttons.
+- `cards(parent, name, choices, choose)`: the same with big buttons, one below the other, each with a name, a line of
+  explanation, a colour and a result: `{ name, rule, colour, result }`. Returns `buttons` and `results`, the elements of the
+  results. [CatchThisFly](../CatchThisFly) changes them while it plays.
 - `press(buttons, number)`: shows one button of a group as pressed.
 - `player(root, options)`: Play, Pause, Play again, buttons for the stages and the speed, and a clock to drag or to move
   with the arrow keys. Returns `panels`, an empty element for boxes side by side, and `start()`. With reduced motion it starts
   at the end and stands still.
-- `endlessPlayer(root, options)`: Play, Pause and the speed for a simulation without an end. Options: `speeds`, `speed`,
-  `advance(seconds)` moves the simulation, `draw()` shows it. With `isOver()` and `restart()` it can stop, and Play becomes Play
-  again. Returns `panels` and `draw()`; call `draw()` once to start and after every change from outside. With reduced motion it
-  waits for Play.
+- `endlessPlayer(root, options)`: Play, Pause and the speed for a simulation without an end. Options: `speeds`, `speed`
+  (leave both out for real time only), `advance(seconds)` moves the simulation, `draw()` shows it. With `isOver()` and
+  `restart()` it can stop, and Play becomes Play again. Returns `panels`, `isPlaying()` and `draw()`; call `draw()` once to
+  start and after every change from outside. With reduced motion it waits for Play.
 - `lesson(root)`: the line for the lesson. Fill it with `setText`.
 - `reference(root, parts)`: the last line; a part is a text or a link `[text, address]`.
 
