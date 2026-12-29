@@ -1,5 +1,7 @@
 # The first fish ashore
 
+![The page at the end: an orange fish has crawled past the flags of her ancestors to the new pond, a blue one lies near the start](FirstFishAshore.png)
+
 A pond dries out and the next one is five metres away. A small soft fish with a brain of 116 weights has to get there on her two front
 fins. No gradient and no hint what walking is: every mother has 12 daughters, each a little different from her, and whichever daughter gets
 furthest in 15 seconds is the next mother.
@@ -53,12 +55,19 @@ Twelve seeds, at most 80 generations:
 FirstFishAshore [FIRST_SEED [LAST_SEED]]
 ```
 
-One seed takes about a minute on 4 CPU cores, with the control. With more seeds than one it prints one line for each.
+One seed takes about a minute on 4 CPU cores, with the control. The program also writes `FirstFishAshore.html` into the current
+folder: a page for the browser that replays the walks of up to five mothers, and below each the mother of the same generation in
+the family without selection. Flags show where the mother of every generation stopped.
+
+With more seeds than one the program prints one line for each and writes no page.
 
 ## Files
 
 - `mudfish.pas`: the body and its physics, the mud, the brain, the family.
 - `FirstFishAshore.lpr`: runs a family and prints it.
+- `fishpage.pas`: records the walks for the page.
+- `fishview.js`, `fishview.css`: draw the page with the parts of [examples/shared](../shared). After a change to one of them, run
+  `fpcres -of res -o fishview.res fishview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 See also [EvolvedRaceCars](../EvolvedRaceCars), which evolves drivers with `TEvolutionary`, and [JellyReservoir](../JellyReservoir), another soft
 body of masses and springs.

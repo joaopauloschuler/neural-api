@@ -72,9 +72,11 @@ type
     function Value(Layer, Index: integer): single;       // what the units say now, for a picture of the brain
   end;
 
+  TWatcher = procedure(const Body: TBody) of object;     // sees her at the start and after every decision
+
 // How far she gets: where her snout is after SECONDS, m from the start (less than 0: she went back into the pond), or POND.
 // Time: how long she took, at most SECONDS.
-function Walk(Brain: TBrain; const W: TGenome; out Time: double; Steps: integer = SUBSTEPS): double; overload;
+function Walk(Brain: TBrain; const W: TGenome; out Time: double; Steps: integer = SUBSTEPS; Watcher: TWatcher = nil): double; overload;
 function Walk(Brain: TBrain; const W: TGenome; Steps: integer = SUBSTEPS): double; overload;
 
 function Ground(X: double): double; overload;
@@ -368,12 +370,16 @@ begin
   Result := FNet.Layers[Layer].Output.FData[Index];
 end;
 
-function Walk(Brain: TBrain; const W: TGenome; out Time: double; Steps: integer): double;
+function Walk(Brain: TBrain; const W: TGenome; out Time: double; Steps: integer; Watcher: TWatcher): double;
 var Body: TBody; t: integer;
 begin
   Brain.Load(W); Body.Start();
   t := 0;
-  repeat Brain.Think(Body); Body.Move(Steps); Inc(t); until (t = SECONDS * HZ) or Body.Arrived();
+  if Assigned(Watcher) then Watcher(Body);
+  repeat
+    Brain.Think(Body); Body.Move(Steps); Inc(t);
+    if Assigned(Watcher) then Watcher(Body);
+  until (t = SECONDS * HZ) or Body.Arrived();
   Time := t / HZ;
   if Body.Arrived() then Result := POND else Result := Body.P[0].X;
 end;
