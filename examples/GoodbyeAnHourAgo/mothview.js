@@ -371,7 +371,11 @@ var mothView = (function () {
     function isLost(moth) { return distance(moth.place, HOME) > LOST; }
     function isDone(moth) { return moth.isDown || moth.isHome || isLost(moth); }
     function isAtLamp(moth) { return !!night.lamp && !isDone(moth) && distance(moth.place, night.lamp) < AT_LAMP; }
-    function isAtHomeLamp(moth) { return night.homeLamp && moth.homeStep > 0 && !isDone(moth) && distance(moth.place, HOME_LAMP) < AT_LAMP; }
+    // With a lamp beside the house, the nearer of the two lights is the one she flies around.
+    function isAtHomeLamp(moth) {
+      var away = distance(moth.place, HOME_LAMP);
+      return night.homeLamp && moth.homeStep > 0 && !isDone(moth) && away < AT_LAMP && !(night.lamp && distance(moth.place, night.lamp) < away);
+    }
 
     function fly(moth) {
       var wasAt = night.lamp && minus(moth.place, night.lamp), isAt;
@@ -431,8 +435,8 @@ var mothView = (function () {
       }
       if (isAtHomeLamp(moth)) return 'She is home, but she does not go in: now she flies around the light at home. Her mum has left it on.';
       if (!night.lamp) return 'The lamp is off. The next light is the one at home.' +
-        (data.moth.caught ? ' In the test she flew on to it on ' + data.moth.atHomeLamp + ' of ' + data.moth.caught + ' nights.' : '');
-      if (!isAtLamp(moth)) return moth.place[0] > night.lamp[0] + AT_LAMP ? 'She got past this lamp. Tap closer to her way.' : 'A lamp! Watch the orange moth.';
+        (data.moth.caught ? ' In the test, after 45 s at a lamp, she flew on to it on ' + data.moth.atHomeLamp + ' of ' + data.moth.caught + ' nights.' : '');
+      if (!isAtLamp(moth)) return moth.place[0] > night.lamp[0] + AT_LAMP ? 'This lamp is behind her. Does she turn back? If not, hang it nearer to her.' : 'A lamp! Watch the orange moth.';
       if (rounds < 2) return 'She has reached the lamp.';
       if (rounds < 7 && side) return 'She keeps the light on her ' + side + '. ' + (isMoonOnly ? 'With the far moon, that takes her straight home. ' : '') + 'The lamp is near, so she has to turn all the time to keep it there.';
       return (isMoonOnly ? 'A rule that always worked under the moon fails near a lamp. ' : '') + 'Tap beside the lamp to move it: does she come along? Or turn it off.';
@@ -461,7 +465,8 @@ var mothView = (function () {
     }
 
     function addCard(colour, title, rule, test) {
-      var box = examplePage.panel(pair, 'rgb(' + colour + ')', title, rule), row = html(box, 'div', 'moth-row'), dial = makeDial(row, cards.length), words = html(row, 'p');
+      var box = examplePage.panel(pair, 'rgb(' + colour + ')', title, rule), row = html(box, 'div', 'moth-row'), sight = html(row, 'div', 'moth-sight'), dial = makeDial(sight, cards.length), words = html(row, 'p');
+      html(sight, 'span', '', 'Where she sees the light');
       cards.push({ dial: dial, number: html(words, 'b'), unit: html(words, 'span') });
       html(box, 'p', 'moth-test', 'In the test she got home on ' + test.moon + ' of ' + data.nights + ' nights with only the moon, and on ' + test.past + ' of ' + data.nights + ' while a lamp hung on the way.');
     }
@@ -480,10 +485,9 @@ var mothView = (function () {
     pair = html(game.panels, 'div', 'moth-pair');
     cards = [];
     addCard(COLOURS[0], 'The moth', 'She practised under the moon and never met a lamp.', data.moth);
-    addCard(COLOURS[1], 'Her twin', 'She practised with the light somewhere else every night. She also feels which way is down and where home is.', data.twin);
-    html(pair, 'p', 'moth-note', 'The round pictures: the moth from above, and where she sees the light.');
+    addCard(COLOURS[1], 'Her twin', 'She practised with the light somewhere else every night, so it could not show her the way. She feels where home is, and which way is down.', data.twin);
     examplePage.reference(root, ['Real insects near a lamp turn their backs to the light, and so they circle it, though not all of them do: ',
-      ['Fabian et al., Nature Communications, 2024', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC10827719'], '. This page does not explain why real moths come to lamps. The moths are drawn far too large, and the page runs at twice their speed.']);
+      ['Fabian et al., Nature Communications, 2024', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC10827719'], '. This page does not explain why real moths come to lamps. The moths are drawn far too large, the moon lower and closer to the house than it is, and the page runs at twice their speed.']);
 
     scene.canvas.setAttribute('role', 'img');
     scene.canvas.setAttribute('aria-label', 'A garden at night with two moths and a house. The arrow keys move the lamp.');

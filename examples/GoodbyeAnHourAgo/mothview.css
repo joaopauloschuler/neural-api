@@ -8,8 +8,9 @@
 .page-bar .moth-switch:hover{background:#ffe08e}
 .moth-pair{display:flex;flex-direction:column;gap:16px}
 .moth-row{display:flex;align-items:center;gap:16px;margin:10px 0}
-.moth-dial{width:120px;height:120px;flex:none}
+.moth-sight{width:120px;flex:none;text-align:center;font-size:14px;line-height:1.25;color:var(--soft)}
+.moth-dial{display:block;width:120px;height:120px;margin-bottom:4px}
 .moth-row b{display:block;font-size:44px;line-height:1.1;font-variant-numeric:tabular-nums}
-.page-view .moth-test,.page-view .moth-note{color:var(--soft);font-size:15px}
+.page-view .moth-test{color:var(--soft);font-size:15px}
 @media(max-width:820px){.page-view .page-panels{grid-template-columns:minmax(0,1fr)}.moth-garden{aspect-ratio:1.1}.page-view .page-intro,.page-bar{margin-bottom:10px}
- .page-view .page-lesson{min-height:78px}.moth-dial{width:92px;height:92px}.moth-row b{font-size:36px}}
+ .page-view .page-lesson{min-height:78px}.moth-sight,.moth-dial{width:92px}.moth-dial{height:92px}.moth-row b{font-size:36px}}
