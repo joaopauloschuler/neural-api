@@ -353,17 +353,21 @@ var giraffeView = (function () {
 
     function aspect() { return canvas.clientWidth / canvas.clientHeight || 1.4; }
 
-    // All that matters, with the barn; a pair that is far away from it is followed instead.
+    // All that matters, with the barn. Animals far away from it are followed instead, and without the dog when he has left the giraffes.
     function wanted(evening) {
-      var animals = evening.outside.map(function (giraffe) { return giraffe.place; }).concat(evening.dog), pair = middlePoint(animals), far = 0, wide;
-      var places = animals.concat(plus(evening.dog, evening.dogSpeed), evening.act.count > 1 ? evening.trail.slice(-TRAIL_SEEN).filter(Boolean) : []);
-      var xs = places.map(function (p) { return p.x; }).concat(-WIDE - 2, WIDE + 2), ys = places.map(function (p) { return -FLAT * p.y; }).concat(-DEEP * FLAT - 9);
-      var left = Math.min.apply(null, xs) - 3, right = Math.max.apply(null, xs) + 3, top = Math.min.apply(null, ys) - 0.5, bottom = Math.max(6, Math.max.apply(null, ys) + 2.5);
-      wide = Math.max(38, right - left, (bottom - top) * aspect());
-      if (evening.act.count === 1) far = limit((wide - 65) / 30, 0, 1);
-      return { x: (left + right) / 2 * (1 - far) + pair.x * far, y: (top + bottom) / 2 * (1 - far) + (-FLAT * pair.y - 2) * far, wide: Math.min(95, wide) * (1 - far) + 42 * far };
+      var giraffes = evening.outside.map(function (giraffe) { return giraffe.place; }), animals = giraffes.concat(evening.dog);
+      var all = frame(animals.concat(plus(evening.dog, evening.dogSpeed), evening.act.count > 1 ? evening.trail.slice(-TRAIL_SEEN).filter(Boolean) : [],
+        point(-WIDE - 2, DEEP + 10), point(WIDE + 2, -4)), 38), together = frame(animals, 42), far = evening.act.count > 1 ? 95 : 65;
+      if (!giraffes.length) return all;
+      return blend(all, blend(together, frame(giraffes, 42), limit((together.wide - 80) / 30, 0, 1)), limit((all.wide - far) / 30, 0, 1));
     }
-    function middlePoint(places) { return times(1 / places.length, places.reduce(plus)); }
+    // The part of the meadow, not smaller than least, that shows all these places.
+    function frame(places, least) {
+      var xs = places.map(function (p) { return p.x; }), ys = places.map(function (p) { return -FLAT * p.y; });
+      var left = Math.min.apply(null, xs) - 3, right = Math.max.apply(null, xs) + 3, top = Math.min.apply(null, ys) - 7, bottom = Math.max.apply(null, ys) + 2.5;
+      return { x: (left + right) / 2, y: (top + bottom) / 2, wide: Math.max(least, right - left, (bottom - top) * aspect()) };
+    }
+    function blend(a, b, part) { return { x: a.x + part * (b.x - a.x), y: a.y + part * (b.y - a.y), wide: a.wide + part * (b.wide - a.wide) }; }
 
     function look(evening, seconds) {
       var goal = wanted(evening), part = camera && seconds >= 0 ? 1 - Math.exp(-seconds / 0.7) : 1, key;
@@ -401,14 +405,14 @@ var giraffeView = (function () {
       }
     }
 
-    // An arrow at the rim of the picture while the barn is outside of it.
-    function drawSign(view, unitSize) {
-      var x = -camera.x, y = -camera.y - 4, halfX = view.wide / 2 - 38 * unitSize, halfY = view.high / 2 - 34 * unitSize, part = Math.max(Math.abs(x) / halfX, Math.abs(y) / halfY);
-      if (part < 1.15) return;
+    // An arrow at the rim of the picture to something that is outside of it.
+    function drawSign(view, unitSize, place, name, colour) {
+      var x = place.x - camera.x, y = -FLAT * place.y - camera.y, halfX = view.wide / 2 - 38 * unitSize, halfY = view.high / 2 - 34 * unitSize, part = Math.max(Math.abs(x) / halfX, Math.abs(y) / halfY);
+      if (part < 1.2) return;
       ctx.save();
       ctx.translate(camera.x + x / part, camera.y + y / part);
       ctx.scale(unitSize, unitSize);
-      ctx.fillStyle = '#b5483a';
+      ctx.fillStyle = colour;
       ctx.beginPath();
       ctx.arc(0, 0, 24, 0, 7);
       ctx.fill();
@@ -421,7 +425,7 @@ var giraffeView = (function () {
       ctx.fillStyle = '#fff';
       ctx.font = '700 15px system-ui,sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Barn', 0, 5);
+      ctx.fillText(name, 0, 5);
       ctx.restore();
     }
 
@@ -483,7 +487,8 @@ var giraffeView = (function () {
       } });
       items.sort(function (a, b) { return b.y - a.y; }).forEach(function (item) { item.draw(); });
       drawDusk(ctx, view, limit(evening.step / RATE / 40, 0, 1));
-      drawSign(view, dense / scale);
+      drawSign(view, dense / scale, point(0, 5), 'Barn', '#b5483a');
+      drawSign(view, dense / scale, dog, 'Dog', '#b8560f');
     }
 
     return {
@@ -499,16 +504,17 @@ var giraffeView = (function () {
 
   // ---- the page -----------------------------------------------------------------------------------------------------
 
-  function percent(part) { return Math.round(100 * part) + ' %'; }
+  function percent(part) { return Math.round(100 * part) + '\xa0%'; }
 
   function lessonText(evening, data, isHelped) {
     var act = evening.act, seconds = evening.step / RATE, time = examplePage.secondsText(seconds), inBed = act.count - evening.outside.length, isDone = !evening.outside.length;
     var isClearFailure = data.herd.all === 1 && data.friend.all === 0;
-    var moral = isClearFailure ? 'A skill that works every time can fail completely when one assumption is wrong: here, that giraffes fear the dog.' :
-      'He learned one thing about giraffes: that they are afraid of him. With her it is wrong.';
+    var isFar = !isDone && size(evening.outside[0].place) > 45, moral = isClearFailure ? 'A skill that works every time can fail completely when one assumption is wrong: here, that giraffes fear the dog.' :
+      'He practised only with giraffes that are afraid of him, and she is not.';
     if (act === ACTS[0]) {
       if (isDone) return 'All ' + act.count + ' are in bed after ' + time + '. He gets behind them, and they run away from him: home.';
       if (seconds >= act.long) return 'Time is up: ' + inBed + ' of ' + act.count + ' are in bed.';
+      if (seconds > 30) return 'They are not all in bed yet. In the test he managed it on ' + percent(data.herd.all) + ' of the evenings.';
       return 'Watch his orange trail. Giraffes run away from him, so he has to get behind them to drive them home.';
     }
     if (act.walksHome) {
@@ -517,14 +523,17 @@ var giraffeView = (function () {
     }
     if (isDone) return isHelped ? 'She is in bed, with your help! In the test he managed it alone on ' + percent(data.friend.all) + ' of the evenings.' : 'She is in bed after ' + time + '.';
     if (seconds < 7) return 'The same dog, but this giraffe is not afraid of him. She likes him and follows him.';
-    return size(evening.outside[0].place) > 45 ? 'He runs behind her, and she follows him there. ' + moral : 'He tries to get behind her to drive her home. She follows him there.';
+    if (seconds >= act.long) return 'Time is up, and she is not in bed. ' + moral;
+    if (isHelped && !isFar) return 'She comes to him wherever you put him. Put him into the barn quickly, again and again, and she follows him in.';
+    if (!isClearFailure) return 'She tries to follow him wherever he runs. ' + (isFar ? moral : '');
+    return isFar ? 'He runs behind her, and she follows him there. ' + moral : 'He tries to get behind her to drive her home. She follows him there.';
   }
 
-  function noteText(data) {
-    var isSame = data.rule.all === data.herd.all, seconds = examplePage.secondsText;
-    return 'From the same places, a giraffe that is afraid of him is in bed on ' + percent(data.shy.all) + ' of the evenings. ' +
-      'A simple rule, written by hand, brings all ' + HERD + ' to bed on ' + percent(data.rule.all) + (isSame ? ' too' : '') + ': in ' + seconds(data.rule.time) + ' on average, the network in ' + seconds(data.herd.time) +
-      '. With the giraffe that likes him, the rule gets ' + percent(data.ruleFriend.all) + '.';
+  function noteTexts(data) {
+    var seconds = examplePage.secondsText;
+    return ['One giraffe that is afraid of him, from the same places: ' + percent(data.shy.all) + '.',
+      'A simple rule, written by hand: ' + percent(data.rule.all) + ' with ' + HERD + ' giraffes, ' + percent(data.ruleFriend.all) + ' with the one that likes the dog.' +
+      (data.rule.all && data.herd.all ? ' It needs ' + seconds(data.rule.time) + ' for the ' + HERD + ' on average, the network ' + seconds(data.herd.time) + '.' : '')];
   }
 
   function show(root, data) {
@@ -539,7 +548,7 @@ var giraffeView = (function () {
       scene.reset(evening);
     }
     function isDone() {
-      return !evening.outside.length || evening.step >= RATE * (isStory && act === CHASE ? STORY_CHASE : ACTS[act].long);
+      return !evening.outside.length || evening.step >= RATE * (isStory && act === CHASE && !isHelped ? STORY_CHASE : ACTS[act].long);
     }
     function isLastAct() { return !isStory || act === ACTS.length - 1; }
     function isOver() { return isDone() && rest > WALK_TO_BED + 1 && isLastAct(); }
@@ -570,20 +579,22 @@ var giraffeView = (function () {
       setText(clock, examplePage.secondsText(evening.step / RATE));
       setText(lesson, lessonText(evening, data, isHelped));
     }
+    // On the meadow or, with a tap on the barn or its roof, in the barn.
     function putDog(place) {
+      var isInBarn = Math.abs(place.x) < WIDE && place.y > 0 && place.y < DEEP + 10;
       if (isDone()) return;
-      evening.dog = evening.dogBefore = point(place.x, Math.min(-2, place.y));
+      evening.dog = evening.dogBefore = isInBarn ? point(limit(place.x, -4, 4), limit(place.y, 3, 12)) : point(place.x, Math.min(-2, place.y));
       evening.dogSpeed = point(0, 0);
       evening.trail.push(null, evening.dog);
       isHelped = true;
       game.draw();
     }
 
-    examplePage.heading(root, '40 giraffes. One small dog. Bedtime.', 'The dog is a small neural network. It learned by trial and error to drive giraffes into the barn.');
+    examplePage.heading(root, '40 giraffes. One small dog. Bedtime.', 'The dog is a small neural network. It ' + (data.herd.all < 0.5 ? 'tried to learn' : 'learned') + ' by trial and error to drive giraffes into the barn.');
     game = examplePage.endlessPlayer(root, { advance: advanceAll, draw: draw, isOver: isOver, restart: restart });
     html(html(root.querySelector('.page-bar'), 'div'), 'button', '', 'New evening').onclick = function () { newDice(); begin(act); game.draw(); };
 
-    panel = examplePage.panel(game.panels, 'var(--orange)', 'The meadow', 'Tap the meadow to put the dog there.');
+    panel = examplePage.panel(game.panels, 'var(--orange)', 'The meadow', 'Tap the meadow or the barn to put the dog there.');
     scene = makeScene(panel);
     count = html(panel, 'p', 'giraffe-count');
     number = html(count, 'b');
@@ -594,9 +605,9 @@ var giraffeView = (function () {
     panel = examplePage.panel(game.panels, 'var(--blue)', 'Choose an evening', 'In the test: evenings with everybody in bed, out of ' + data.evenings + '.');
     cards = examplePage.cards(panel, 'Choose an evening', [
       { name: '40 giraffes', rule: 'All of them are afraid of the dog.', colour: 'var(--orange)', result: percent(data.herd.all) },
-      { name: 'One that likes the dog', rule: 'She is not afraid. She follows him.', colour: '#ff5d7a', result: percent(data.friend.all) },
+      { name: 'One that likes the dog', rule: 'She follows him. Can you help?', colour: '#ff5d7a', result: percent(data.friend.all) },
       { name: 'The dog just walks home', rule: 'The same giraffe, but no network.', colour: 'var(--green)', result: percent(data.home.all) }], choose);
-    html(panel, 'p', 'giraffe-note', noteText(data));
+    noteTexts(data).forEach(function (text) { html(panel, 'p', 'giraffe-note', text); });
     examplePage.reference(root, ['The giraffes move by the rules of a scientific paper about dogs and sheep: Strömbom et al. (2014), ',
       ['Solving the shepherding problem', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC4191104'], '. The simple rule is the shepherd of the same paper, tuned for these giraffes.']);
 

@@ -25,7 +25,7 @@ The same 100 new evenings for everybody, after 300 rounds with seed 3:
 
 **The rule** is Strömbom's shepherd: go behind the one that is furthest out until all are together, then behind the middle of the herd, seen from the door. Its three numbers were tuned for these giraffes. It is as reliable as the network, only slower, and it makes the same mistake with the one who is not afraid. As printed in the paper it stands still when it is near an animal; then it brings all forty home on fewer evenings, and never gets anywhere with her.
 
-The program writes `GiraffesToBed.html`. The page runs the trained network and the giraffes in the browser: choose the herd, the giraffe that likes the dog, or the dog that walks home, and tap the meadow to put the dog somewhere else. `giraffeview.js` and `giraffeview.css` draw it, with the parts of [shared](../shared).
+The program writes `GiraffesToBed.html`. The page runs the trained network and the giraffes in the browser: choose the herd, the giraffe that likes the dog, or the dog that walks home, and tap the meadow or the barn to put the dog somewhere else. `giraffeview.js` and `giraffeview.css` draw it, with the parts of [shared](../shared).
 
 The program also draws two evenings from above, first the herd (`o`: giraffes, `D`: the dog, `.`: his first six seconds):
 
