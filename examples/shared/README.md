@@ -53,12 +53,30 @@ SavePage('MyExample.html', PageText('My example', 'myView', '{"seconds":[10,10],
 4. Add this folder to the unit path: `-Fu../shared` for `fpc`, `..\shared` in `OtherUnitFiles` of every build mode in the
    `.lpi` file.
 
-After a change to `examplepage.js` or `examplepage.css`, run `fpcres -of res -o examplepage.res examplepage.rc` here. After
-a change to any `.res` file, build with `lazbuild -B` or `fpc -B`.
+After a change to `examplepage.js` or `examplepage.css`, run `fpcres -of res -o examplepage.res examplepage.rc` here; after a
+change to `examplenet.js`, `fpcres -of res -o examplenet.res examplenet.rc`. After a change to any `.res` file, build with
+`lazbuild -B` or `fpc -B`.
+
+## A page that runs a trained network
+
+`examplenet.pas` writes a small network and `examplenet.js` computes it, for a stack of `TNNetFullConnect` (tanh) and
+`TNNetFullConnectLinear` layers. Another activation is one line in each of the two files.
+[PhantomTrafficJam](../PhantomTrafficJam) uses them.
+
+```pascal
+SavePage('MyExample.html', PageText('My example', 'myView', '{"net":' + JsonNet(NN) + '}', 'exampleNet'));
+```
+
+```js
+var network = exampleNet.load(data.net);
+var outputs = network([0.5, -1]);   // a Float32Array
+```
+
+The last argument of `PageText` puts `examplenet.js` into the page; pages without a network leave it out.
 
 ## Pascal: `examplepage.pas`
 
-- `PageText(Title, ScriptName, Data)`: the whole page as text.
+- `PageText(Title, ScriptName, Data, ExtraScript)`: the whole page as text. `ExtraScript` is optional.
 - `SavePage(FileName, Page)`: writes the file and prints where it is, or why it could not be written.
 - `AddItem(List, Item)`: adds an item to a comma separated list. Put `[ ]` around the finished list.
 - `JsonNumber(Value, Decimals)`: a number with a decimal point in every locale.
@@ -78,6 +96,10 @@ a change to any `.res` file, build with `lazbuild -B` or `fpc -B`.
 - `player(root, options)`: Play, Pause, Play again, buttons for the stages and the speed, and a clock to drag or to move
   with the arrow keys. Returns `panels`, an empty element for boxes side by side, and `start()`. With reduced motion it starts
   at the end and stands still.
+- `endlessPlayer(root, options)`: Play, Pause and the speed for a simulation without an end. Options: `speeds`, `speed`,
+  `advance(seconds)` moves the simulation, `draw()` shows it. With `isOver()` and `restart()` it can stop, and Play becomes Play
+  again. Returns `panels` and `draw()`; call `draw()` once to start and after every change from outside. With reduced motion it
+  waits for Play.
 - `lesson(root)`: the line for the lesson. Fill it with `setText`.
 - `reference(root, parts)`: the last line; a part is a text or a link `[text, address]`.
 

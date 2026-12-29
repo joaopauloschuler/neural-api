@@ -1,5 +1,7 @@
 # A traffic jam without a cause, and one car that dissolves it
 
+![The page: a ring road from above, three drivers to choose from, and the last minutes, in which the network dissolves a jam](PhantomTrafficJam.png)
+
 22 cars drive on a ring road without crossings, lights or accidents. Tiny differences between the drivers grow from car to
 car until somebody stops: a jam that crawls backwards forever. Then one car is driven by a network of 61 weights that was
 evolved for the mean speed of *all* cars. It lets a gap open in front of it, rolls into the jam without stopping, and the
@@ -39,6 +41,9 @@ The program also prints one drive as text, a line every 10 s. A digit is a car's
  350 s 5.....5...4....A.....5....4....3...3...3...3...3...2...2...2...2..2...3....3...3....4...4....5....
 ```
 
+The program then writes `PhantomTrafficJam.html` into the current folder. The page runs the traffic and the evolved network
+in the browser: the visitor chooses who drives the white car and watches the jam dissolve or come back.
+
 Floating-point rounding differs between compilers and CPUs and can change the evolved network.
 
 ## Run
@@ -48,6 +53,10 @@ PhantomTrafficJam [SEED [GENERATIONS]]
 ```
 
 About 4 minutes on one CPU core.
+
+`trafficview.js` and `trafficview.css` draw the page with the parts of [examples/shared](../shared); `trafficview.js` also
+repeats the simulator and the hand-written rule of the program. After a change to one of them, run
+`fpcres -of res -o trafficview.res trafficview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 See also [EvolvedRaceCars](../EvolvedRaceCars), another use of `TEvolutionary`.
 

@@ -23,7 +23,8 @@ function JsonSingles(const Values: array of single): string;
 
 // A page that calls ScriptName.show(document.body, Data). Data is JSON.
 // The script and its styles are the resources <ScriptName>_JS and <ScriptName>_CSS of the program.
-function PageText(const Title, ScriptName, Data: string): string;
+// ExtraScript names one more script resource, such as 'exampleNet'.
+function PageText(const Title, ScriptName, Data: string; const ExtraScript: string = ''): string;
 // Writes the page and prints where it is. If that fails it prints the reason and sets ExitCode to 1.
 procedure SavePage(const FileName, Page: string);
 
@@ -72,13 +73,16 @@ begin
   Stream.Free;
 end;
 
-function PageText(const Title, ScriptName, Data: string): string;
+function PageText(const Title, ScriptName, Data: string; const ExtraScript: string = ''): string;
+var Scripts: string;
 begin
+  Scripts := ResourceText('examplepage_js');
+  if ExtraScript <> '' then Scripts := Scripts + ResourceText(ExtraScript + '_js');
   Result := '<!doctype html>' + LineEnding +
     '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + LineEnding +
     '<title>' + Title + '</title>' + LineEnding +
     '<style>' + LineEnding + ResourceText('examplepage_css') + ResourceText(ScriptName + '_css') + '</style></head>' + LineEnding +
-    '<body><script>' + LineEnding + ResourceText('examplepage_js') + ResourceText(ScriptName + '_js') +
+    '<body><script>' + LineEnding + Scripts + ResourceText(ScriptName + '_js') +
     ScriptName + '.show(document.body, ' + Data + ');' + LineEnding + '</script></body></html>' + LineEnding;
 end;
 

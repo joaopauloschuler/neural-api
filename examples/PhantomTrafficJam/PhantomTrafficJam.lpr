@@ -8,6 +8,8 @@ network that was evolved for the mean speed of ALL cars, and the jam goes away.
 - The AI car: own speed, gap and speed of the car ahead -> 12 tanh units -> its acceleration. It is trained by copying
   and mutation with TEvolutionary (neuralevolutionary.pas). A crash ends the drive and costs a penalty.
 - Every arm of the comparison gets the same ring, the same start and the same noise, car by car and step by step.
+- The page: PhantomTrafficJam.html runs the same ring and the evolved network in JavaScript (trafficview.js). A change of
+  TRing or of a constant here needs the same change there.
 
 Usage: PhantomTrafficJam [SEED [GENERATIONS]]      (1 and 120)
 
@@ -16,7 +18,9 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralevolutionary;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralevolutionary, examplepage, examplenet;
+
+{$R trafficview.res}
 
 const
   CARS = 22;
@@ -42,6 +46,7 @@ const
   CRASH_PENALTY = 10.0;
   NEAR_MISS = 1.0;                 // metres: coming closer than this costs a bit in training
   TESTS = 100;
+  BEFORE_JAM = 400;                // the page starts this many steps before the first car stops
   // The hand-written rule, tuned like everything else on seeds from 101 on
   RULE_MEMORY = 15; RULE_CATCH_UP = 0.5; RULE_MIN_GAP = 3;
 
@@ -84,6 +89,7 @@ type
     procedure Load(const G: TGenome);
     procedure Save(out G: TGenome);
     function Acceleration(const Ring: TRing): double;
+    property Net: TNNet read FNet;
   end;
 
   TCarEvolution = class(specialize TEvolutionary<TGenome>)
@@ -98,6 +104,7 @@ type
     Speed, OwnSpeed: double;
     Stops, WithStops, Crashes, Back: integer;
   end;
+  TComparison = array[TArm] of TTotals;
 
 var
   Driver: TNetDriver;
@@ -331,7 +338,7 @@ begin
 end;
 
 // Every arm on the same TESTS starts, none of which was used in training. Speeds are means over the drives without a crash.
-procedure PrintComparison(Seed: integer; const Start, Best: TGenome);
+procedure PrintComparison(Seed: integer; const Start, Best: TGenome; out Comparison: TComparison);
 const NAMES: array[TArm] of string = ('ordinary driver', 'evolved network', 'untrained network', 'hand-written rule');
 var k: integer; Arm: TArm; Ring: TRing; Tot: TTotals;
 begin
@@ -354,6 +361,8 @@ begin
     end;
     k := Max(1, TESTS - Tot.Crashes);
     WriteLn(NAMES[Arm]:17, Tot.Speed / k * 3.6:16:1, Tot.OwnSpeed / k * 3.6:11:1, Tot.Stops:12, Tot.WithStops:19, Tot.Crashes:9, Tot.Back:10);
+    Tot.Speed := Tot.Speed / k * 3.6;
+    Comparison[Arm] := Tot;
   end;
 end;
 
@@ -385,8 +394,40 @@ begin
   end;
 end;
 
+// The state of the ring of PrintDrive shortly before its first jam.
+function RingBeforeJam(Seed: integer): string;
+var Ring: TRing; Places, Speeds: string; i, First: integer;
+begin
+  RandomRing(Ring, TestSeed(Seed, 0));
+  while (Ring.Stops = 0) and (Ring.Steps < JAM_STEPS) do Ring.Step(0, false);
+  First := Ring.Steps - BEFORE_JAM;
+  RandomRing(Ring, TestSeed(Seed, 0));
+  while Ring.Steps < First do Ring.Step(0, false);
+  Places := ''; Speeds := '';
+  for i := 0 to CARS - 1 do
+  begin
+    AddItem(Places, JsonNumber(Ring.X[i], 15));
+    AddItem(Speeds, JsonNumber(Ring.V[i], 17));
+  end;
+  Result := '{"length":' + JsonNumber(Ring.Length, 15) + ',"noiseSize":' + JsonNumber(Ring.NoiseSize, 17) +
+    ',"noiseState":"' + IntToStr(Ring.Noise.State) + '","places":[' + Places + '],"speeds":[' + Speeds + ']}';
+end;
+
+function PageData(Seed: integer; const Best: TGenome; const Comparison: TComparison): string;
+var Results: string; Arm: TArm;
+begin
+  Results := '';
+  for Arm in [arDriver, arTrained, arRule] do with Comparison[Arm] do
+    AddItem(Results, '{"speed":' + JsonNumber(Speed, 1) + ',"crashes":' + IntToStr(Crashes) +
+      ',"withStops":' + IntToStr(WithStops) + ',"back":' + IntToStr(Back) + '}');
+  Driver.Load(Best);
+  Result := '{"net":' + JsonNet(Driver.Net) + ',"weights":' + IntToStr(WEIGHTS) + ',"ring":' + RingBeforeJam(Seed) +
+    ',"drives":' + IntToStr(TESTS) + ',"results":[' + Results + ']}';
+end;
+
 var
   Evolution: TCarEvolution;
+  Comparison: TComparison;
   Start, Best: TGenome;
   Seed, Generations, Round, s: integer;
   T0: QWord;
@@ -414,6 +455,8 @@ begin
     WriteLn('generation', (Round + 1) * Generations div ROUNDS:5, '  reward', Evolution.LastEval:7:3, (GetTickCount64() - T0) / 1000:7:0, ' s');
   end;
   PrintDrive(Seed, Best);
-  PrintComparison(Seed, Start, Best);
+  PrintComparison(Seed, Start, Best, Comparison);
+  SavePage('PhantomTrafficJam.html', PageText('A traffic jam without a cause', 'trafficView', PageData(Seed, Best, Comparison), 'exampleNet'));
   Evolution.Free; Driver.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

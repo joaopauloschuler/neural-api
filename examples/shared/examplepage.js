@@ -79,13 +79,40 @@ var examplePage = (function () {
     });
   }
 
+  function prefersStillness() { return matchMedia('(prefers-reduced-motion: reduce)').matches; }
+
+  // Calls step(seconds since the last frame) at every frame while isRunning() is true. Returns the function that wakes it up.
+  function frameLoop(isRunning, step) {
+    var before = null, isScheduled = false;
+    function tick(now) {
+      var passed = before === null ? 0 : Math.min(0.1, (now - before) / 1000);
+      isScheduled = false;
+      if (!isRunning()) return;
+      before = now;
+      step(passed);
+    }
+    return function () {
+      if (!isRunning()) before = null;
+      else if (!isScheduled) {
+        isScheduled = true;
+        requestAnimationFrame(tick);
+      }
+    };
+  }
+
+  function playButton(bar) { return html(html(bar, 'div'), 'button', 'page-play'); }
+  function playText(isOver, isPlaying) { return isOver ? '↺ Play again' : isPlaying ? '❚❚ Pause' : '▶ Play'; }
+  function speedGroup(bar, speeds, choose) {
+    return buttons(bar, 'Speed', speeds.map(function (value) { return value + '×'; }), function (n) { choose(speeds[n]); });
+  }
+
   // Plays recorded stages one after the other: adds the buttons, the empty element panels and the clock to root.
   // README.md explains the options. The caller fills panels, adds what draw needs, and then calls start().
   function player(root, options) {
     // People who prefer reduced motion see results at once; only the Play button starts movement.
-    var isStill = matchMedia('(prefers-reduced-motion: reduce)').matches, speeds = options.speeds;
-    var stage = 0, seconds = 0, speed = options.speed, waited = 0, before = null, isPlaying = false, isScheduled = false;
+    var isStill = prefersStillness(), stage = 0, seconds = 0, speed = options.speed, waited = 0, isPlaying = false;
     var bar, play, stageButtons, speedButtons, panels, foot, slider, clock;
+    var wake = frameLoop(function () { return isPlaying && !isAtEnd(); }, advance);
 
     function stageSeconds() { return options.seconds(stage); }
     function isAtEnd() { return stage === options.stages.length - 1 && seconds >= stageSeconds(); }
@@ -105,24 +132,17 @@ var examplePage = (function () {
     function draw() {
       options.draw(stage, seconds, isAtEnd());
       press(stageButtons, stage);
-      press(speedButtons, speeds.indexOf(speed));
+      press(speedButtons, options.speeds.indexOf(speed));
       slider.max = stageSeconds();
       slider.value = seconds;
       slider.setAttribute('aria-valuetext', secondsText(seconds));
       setText(clock, secondsText(seconds));
-      setText(play, isAtEnd() ? '↺ Play again' : isPlaying ? '❚❚ Pause' : '▶ Play');
-      if (isPlaying && !isAtEnd() && !isScheduled) {
-        isScheduled = true;
-        requestAnimationFrame(tick);
-      } else if (!isPlaying || isAtEnd()) before = null;
+      setText(play, playText(isAtEnd(), isPlaying));
+      wake();
     }
-    function tick(now) {
-      var passed = before === null ? 0 : Math.min(0.1, (now - before) / 1000);
-      isScheduled = false;
-      if (!isPlaying) return;
-      before = now;
+    function advance(passed) {
       if (seconds < stageSeconds()) seconds = Math.min(stageSeconds(), seconds + passed * speed);
-      else if (!isAtEnd() && (waited += passed) > 1.2) { stage++; seconds = 0; waited = 0; }
+      else if ((waited += passed) > 1.2) { stage++; seconds = 0; waited = 0; }
       draw();
     }
     function start() {
@@ -130,9 +150,9 @@ var examplePage = (function () {
     }
 
     bar = html(root, 'div', 'page-bar');
-    play = html(html(bar, 'div'), 'button', 'page-play');
+    play = playButton(bar);
     stageButtons = buttons(bar, options.stagesName, options.stages, function (n) { goTo(n, !isStill); });
-    speedButtons = buttons(bar, 'Speed', speeds.map(function (value) { return value + '×'; }), function (n) { speed = speeds[n]; draw(); });
+    speedButtons = speedGroup(bar, options.speeds, function (value) { speed = value; draw(); });
     panels = html(root, 'div', 'page-panels');
     foot = html(root, 'div', 'page-clock');
     html(foot, 'span', '', options.clockName);
@@ -154,6 +174,30 @@ var examplePage = (function () {
     return { panels: panels, start: start };
   }
 
+  // Runs a simulation that has no end: adds Play, Pause, the speed and the empty element panels to root.
+  // README.md explains the options. The caller fills panels and then calls draw(), which also starts the movement.
+  function endlessPlayer(root, options) {
+    var isPlaying = !prefersStillness(), speed = options.speed, bar, play, speedButtons;
+    var wake = frameLoop(function () { return isPlaying && !isOver(); }, function (passed) { options.advance(passed * speed); draw(); });
+
+    function isOver() { return !!options.isOver && options.isOver(); }
+    function draw() {
+      options.draw();
+      press(speedButtons, options.speeds.indexOf(speed));
+      setText(play, playText(isOver(), isPlaying));
+      wake();
+    }
+
+    bar = html(root, 'div', 'page-bar');
+    play = playButton(bar);
+    speedButtons = speedGroup(bar, options.speeds, function (value) { speed = value; draw(); });
+    play.onclick = function () {
+      if (isOver()) { options.restart(); isPlaying = true; } else isPlaying = !isPlaying;
+      draw();
+    };
+    return { panels: html(root, 'div', 'page-panels'), draw: draw };
+  }
+
   return { html: html, svg: svg, setText: setText, secondsText: secondsText, singles: singles, heading: heading, panel: panel,
-    buttons: buttons, press: press, lesson: lesson, reference: reference, player: player };
+    buttons: buttons, press: press, lesson: lesson, reference: reference, player: player, endlessPlayer: endlessPlayer };
 }());

@@ -1,0 +1,24 @@
+.page-view{--violet:#9a63e8}
+.page-panel .page-lesson{min-height:76px}
+.traffic-ring .grass{fill:#2f4638}
+.traffic-ring .road{fill:none;stroke:#4a5158}
+.traffic-ring .road-edge{fill:none;stroke:#8b949c;stroke-width:.3}
+.traffic-ring text{fill:var(--ink);text-anchor:middle;font-size:4.4px}
+.traffic-ring .big{font-size:19px;font-weight:700;font-variant-numeric:tabular-nums}
+.traffic-ring .unit{font-size:5.6px}
+.traffic-ring .tag rect{fill:var(--driver)}
+.traffic-ring .tag text{fill:#fff;font-weight:600}
+.traffic-ring .halo{fill:none;stroke:var(--driver);stroke-width:1}
+.page-view .traffic-ring{border-radius:8px;margin-bottom:0}
+.traffic-choice>div{display:grid;gap:8px;margin-top:10px}
+.traffic-choice .page-name{display:none}
+.page-view .traffic-choice button{display:grid;grid-template-columns:16px 1fr auto;column-gap:12px;align-items:center;text-align:left;padding:9px 14px}
+.traffic-choice i{width:16px;height:16px;border-radius:50%;background:var(--driver)}
+.traffic-choice b{display:block;font-size:18px}
+.traffic-choice small{font-size:14px;font-weight:400}
+.traffic-choice strong{font-size:20px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.page-view .traffic-note{color:var(--soft);font-size:14px;margin-top:8px}
+.page-view .traffic-past{display:block;width:100%;height:170px;border-radius:6px;background:var(--page);margin-top:4px;image-rendering:pixelated}
+.traffic-times{display:flex;justify-content:space-between;color:var(--soft);font-size:14px}
+.page-view .traffic-title{margin-top:16px;font-weight:600}
+.driver-0{--driver:#7d8790}.driver-1{--driver:var(--blue)}.driver-2{--driver:var(--violet)}
