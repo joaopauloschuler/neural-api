@@ -8,6 +8,8 @@ brain too, a copy of the cat's in which up is down, and neither of them ever lan
 - The network: "up" as each half feels it, the pose and its speed in; 16 tanh units; the wished pose out, 60 times a second.
 - The training: an evolution strategy (Salimans et al. 2017), from small tilts to upside down. No gradient goes through the cat.
 
+Writes FallingCat.html, a page that shows the cat, a stiff cat and the cat with the toast fall in slow motion.
+
 Usage: FallingCat [SEED [GENERATIONS]]      (1 and 1200)
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
@@ -15,21 +17,24 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralthread, twistingcat;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralthread, twistingcat, catpage;
 
 const
   FALLS = 1000;
+  DUELS = 200; DUEL_SECONDS = 20;
   TEST_SEED = 20260001;                          // new falls, the same for every arm
   FEET: array[0..7] of string = ('v', '/', '<', '\', '^', '/', '>', '\');    // where the feet point, seen from behind
 
-procedure TestArm(const Name: string; const G: TGenome; Rule: TRule; Toast: boolean; Side: double);
+// Returns how many land.
+function TestArm(const Name: string; const G: TGenome; Rule: TRule; Toast: boolean; Side: double): integer;
 var Arena: TArena;
 begin
   RandSeed := TEST_SEED;
   Arena := TArena.Create(G, Rule, Toast, FALLS);
   if Side > 0 then Arena.Drop(Pi) else Arena.Drop(0);
   Arena.Run(FALL, TEST_SUBSTEPS);
-  WriteLn(Name:44, Arena.Landed(Side):6, ' of ', FALLS);
+  Result := Arena.Landed(Side);
+  WriteLn(Name:44, Result:6, ' of ', FALLS);
   Arena.Free;
 end;
 
@@ -61,18 +66,18 @@ begin
   Arena.Free;
 end;
 
-procedure Duel(const G: TGenome; Rule: TRule; const Name: string);
-const RUNS = 200; SECONDS = 20;
-var Arena: TArena; i: integer; Hands, Turned, Least: double;
+// Returns the mean number of turns.
+function Duel(const G: TGenome; Rule: TRule; const Name: string): double;
+var Arena: TArena; i: integer; Hands, Least: double;
 begin
   RandSeed := TEST_SEED;
-  Arena := TArena.Create(G, Rule, true, RUNS); Arena.Drop(Pi); Arena.Run(SECONDS, TEST_SUBSTEPS);
-  Hands := 0; Turned := 0; Least := 1e9;
-  for i := 0 to RUNS - 1 do
+  Arena := TArena.Create(G, Rule, true, DUELS); Arena.Drop(Pi); Arena.Run(DUEL_SECONDS, TEST_SUBSTEPS);
+  Hands := 0; Result := 0; Least := 1e9;
+  for i := 0 to DUELS - 1 do
   begin
-    Hands := Hands + Arena.Handovers[i] / RUNS; Turned := Turned + Abs(Arena.Turns[i]) / RUNS; Least := Min(Least, Abs(Arena.Turns[i]));
+    Hands := Hands + Arena.Handovers[i] / DUELS; Result := Result + Abs(Arena.Turns[i]) / DUELS; Least := Min(Least, Abs(Arena.Turns[i]));
   end;
-  WriteLn(Name:44, Turned:8:1, Least:8:1, Hands:12:1);
+  WriteLn(Name:44, Result:8:1, Least:8:1, Hands:12:1);
   Arena.Free;
 end;
 
@@ -80,6 +85,7 @@ var
   Training: TTraining;
   Untrained: TGenome;
   Slice: TToast;
+  Results: TResults;
   Seed, i: integer;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
@@ -89,16 +95,18 @@ begin
   Untrained := Training.Best;
   Training.Run(StrToIntDef(ParamStr(2), 1200));
   WriteLn; WriteLn('dropped on its back, on the feet after ', FALL:0:1, ' s:');
-  TestArm('cat', Training.Best, ruCat, false, 1);
+  Results.Falls := FALLS;
+  Results.CatLanded := TestArm('cat', Training.Best, ruCat, false, 1);
   TestArm('cat with a slice of toast on its back', Training.Best, ruCat, true, 1);
-  TestArm('stiff cat', Training.Best, ruStiff, true, 1);
+  Results.StiffLanded := TestArm('stiff cat', Training.Best, ruStiff, true, 1);
   TestArm('untrained network', Untrained, ruCat, false, 1);
   WriteLn('dropped feet down, on the butter:');
   TestArm('the toast has the brain', Training.Best, ruToast, true, -1);
   WriteLn; ShowFall(Training.Best);
+  Results.DuelFalls := DUELS; Results.DuelSeconds := DUEL_SECONDS;
   WriteLn; WriteLn('two brains, 200 falls of 20 s:                 turns   least   handovers');
   Duel(Training.Best, ruEqual, 'equal say');
-  Duel(Training.Best, ruLoser, 'whoever is losing gets the muscles');
+  Results.DuelTurns := Duel(Training.Best, ruLoser, 'whoever is losing gets the muscles');
   WriteLn;
   for i := 1 to 2 do
   begin
@@ -106,5 +114,7 @@ begin
     while not Slice.Down do Step(Slice);
     WriteLn('toast without a brain, table of ', IfThen(i = 1, TABLE, 3):0:2, ' m: turns ', Slice.Angle * 180 / Pi:0:0, ' degrees, lands butter ', BoolToStr(ButterDown(Slice), 'down', 'up'));
   end;
+  SaveCatPage(Training.Best, Results);
   Training.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

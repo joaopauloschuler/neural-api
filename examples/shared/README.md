@@ -110,7 +110,8 @@ with `examplePage.picture`.
   results. [CatchThisFly](../CatchThisFly) changes them while it plays.
 - `press(buttons, number)`: shows one button of a group as pressed.
 - `player(root, options)`: Play, Pause, Play again, buttons for the stages and the speed, and a clock to drag or to move
-  with the arrow keys. The optional `clockText(stage, seconds)` returns the text beside the clock, instead of the seconds.
+  with the arrow keys. The optional `clockText(stage, seconds)` returns the text beside the clock, instead of the seconds;
+  `arrowSeconds` is how far an arrow key moves the clock, 1 without it. Take less for a stage of a second or two.
   Returns `panels`, an empty element for boxes side by side, and `start()`. With reduced motion it starts at the end and
   stands still.
 - `endlessPlayer(root, options)`: Play, Pause and the speed for a simulation without an end. Options: `speeds`, `speed`

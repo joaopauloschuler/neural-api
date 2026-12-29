@@ -1,5 +1,7 @@
 # A falling cat, and a toast with a brain
 
+![The page: in slow motion a striped cat has turned over and stands on its feet, a stiff grey cat lies on its back](FallingCat.png)
+
 A cat falls on its back, with nothing to push against, and a network of 357 weights turns it over in 0.85 s. Its total spin stays zero
 all the time: front half and rear half turn against each other. Then a slice of buttered toast on its back gets a brain too, a copy
 of the cat's in which up is down. When whoever is losing gets the muscles, the two turn over and over and never land.
@@ -41,6 +43,9 @@ seconds   feet of front, rear   off "feet down": front, rear    spin of front, r
 The spin is measured from the positions of 24 points of the body, a millisecond apart. Last, a slice of toast slides off a table: from 0.75 m it
 makes about half a turn and lands on the butter, from 3 m a whole one.
 
+The program also writes `FallingCat.html` into the current folder: a page for the browser that replays one fall of the cat beside the stiff cat, and
+the duel with the toast, in slow motion. Two curves show the spin of both halves and their sum, zero.
+
 Head, tail and air are left out, and the waist is more flexible than a cat's may be. Floating-point rounding differs between compilers and CPUs and can
 change the trained network. The number of threads does not.
 
@@ -56,6 +61,9 @@ About a minute on 4 CPU cores, 2 minutes on one.
 
 - `twistingcat.pas`: the cat, the network, the training, the toast.
 - `FallingCat.lpr`: trains one cat and prints the tests.
+- `catpage.pas`: records the falls for the page.
+- `catview.js`, `catview.css`: draw the page with the parts of [examples/shared](../shared). After a change to one of them, run
+  `fpcres -of res -o catview.res catview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 See also [ThreeHundredPendulums](../ThreeHundredPendulums), trained in the same way.
 

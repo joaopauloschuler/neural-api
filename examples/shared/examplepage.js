@@ -130,7 +130,7 @@ var examplePage = (function () {
   function player(root, options) {
     // People who prefer reduced motion see results at once; only the Play button starts movement.
     var isStill = prefersStillness(), stage = 0, seconds = 0, speed = options.speed, waited = 0, isPlaying = false;
-    var bar, play, stageButtons, speedButtons, panels, foot, slider, clock;
+    var arrowSeconds = options.arrowSeconds || 1, bar, play, stageButtons, speedButtons, panels, foot, slider, clock;
     var wake = frameLoop(function () { return isPlaying && !isAtEnd(); }, advance);
 
     function clockText() { return options.clockText ? options.clockText(stage, seconds) : secondsText(seconds); }
@@ -179,7 +179,7 @@ var examplePage = (function () {
     slider = html(foot, 'input');
     slider.type = 'range';
     slider.min = 0;
-    slider.step = 0.05;
+    slider.step = arrowSeconds / 20;
     slider.setAttribute('aria-label', options.clockName);
     clock = html(foot, 'span');
     play.onclick = function () {
@@ -192,7 +192,7 @@ var examplePage = (function () {
     };
     slider.onkeydown = function (event) {
       var step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
-      if (step) { event.preventDefault(); goToSeconds(seconds + step); }
+      if (step) { event.preventDefault(); goToSeconds(seconds + step * arrowSeconds); }
     };
     return { panels: panels, start: start };
   }
