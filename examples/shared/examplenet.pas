@@ -11,7 +11,7 @@ Coded by Claude (AI). GPL v2 or later, like neural-api.
 
 interface
 
-uses neuralnetwork;
+uses neuralnetwork, neuralvolume;
 
 // The layers after the input layer as JSON for exampleNet.load. Raises an exception for a network that examplenet.js cannot run.
 function JsonNet(NN: TNNet): string;
@@ -22,26 +22,27 @@ implementation
 
 uses SysUtils, examplepage;
 
+type
+  TSettings = class(TNNetConvolution) end;     // opens FStruct, which has the padding and the stride
+
 function ActivationName(Layer: TNNetLayer): string;
 begin
-  if Layer.ClassType = TNNetFullConnect then Result := 'tanh'
-  else if Layer.ClassType = TNNetFullConnectReLU then Result := 'relu'
-  else if Layer.ClassType = TNNetFullConnectLinear then Result := 'linear'
+  if (Layer.ClassType = TNNetFullConnect) or (Layer.ClassType = TNNetConvolution) then Result := 'tanh'
+  else if (Layer.ClassType = TNNetFullConnectReLU) or (Layer.ClassType = TNNetConvolutionReLU) then Result := 'relu'
+  else if (Layer.ClassType = TNNetFullConnectLinear) or (Layer.ClassType = TNNetConvolutionLinear) then Result := 'linear'
   else raise Exception.Create('examplenet.js cannot run a ' + Layer.ClassName);
 end;
 
-function JsonLayer(Layer, LayerBefore: TNNetLayer): string;
+// The weights of each neuron with its bias at the end.
+function JsonWeights(Layer: TNNetLayer; Inputs: integer): string;
 var
-  Activation: string;
   Values: array of single;
   Neuron: TNNetNeuron;
-  n, i, Inputs: integer;
+  n, i: integer;
 begin
-  Activation := ActivationName(Layer);
-  Inputs := LayerBefore.Output.Size;
   // Also stops quantized layers, which have no weights in their neurons.
-  if (Layer.PrevLayer <> LayerBefore) or (Layer.Neurons[0].Weights.Size <> Inputs) then
-    raise Exception.Create('examplenet.js runs only a plain stack of layers with their weights');
+  if Layer.Neurons[0].Weights.Size <> Inputs then
+    raise Exception.Create('examplenet.js runs only layers with their own plain weights');
   SetLength(Values, Layer.Neurons.Count * (Inputs + 1));
   for n := 0 to Layer.Neurons.Count - 1 do
   begin
@@ -49,8 +50,32 @@ begin
     for i := 0 to Inputs - 1 do Values[n * (Inputs + 1) + i] := Neuron.Weights.FData[i];
     Values[n * (Inputs + 1) + Inputs] := Neuron.BiasWeight;
   end;
-  Result := '{"activation":' + JsonText(Activation) + ',"inputs":' + IntToStr(Inputs) +
-    ',"outputs":' + IntToStr(Layer.Neurons.Count) + ',"weights":' + JsonSingles(Values) + '}';
+  Result := JsonSingles(Values);
+end;
+
+function JsonConvolution(Layer: TNNetConvolution; Before: TNNetVolume): string;
+var Size, Padding, Stride: integer;
+begin
+  Size := Layer.FeatureSizeX; Padding := TSettings(Layer).FStruct[2]; Stride := TSettings(Layer).FStruct[3];
+  if (Layer.FeatureSizeY <> Size) or (Layer.PaddingY <> Padding) or (Layer.DilationX <> 1) or (Layer.DilationY <> 1) then
+    raise Exception.Create('examplenet.js runs only square convolutions without dilation');
+  Result := Format('"kind":"convolution","width":%d,"height":%d,"depth":%d,"size":%d,"padding":%d,"stride":%d,"weights":%s',
+    [Before.SizeX, Before.SizeY, Before.Depth, Size, Padding, Stride, JsonWeights(Layer, Size * Size * Before.Depth)]);
+end;
+
+function JsonLayer(Layer, LayerBefore: TNNetLayer): string;
+var Before: TNNetVolume;
+begin
+  Before := LayerBefore.Output;
+  if Layer.PrevLayer <> LayerBefore then raise Exception.Create('examplenet.js runs only a plain stack of layers');
+  if Layer.ClassType = TNNetSoftMax then Result := '"kind":"softmax"'
+  else
+  begin
+    Result := '"activation":' + JsonText(ActivationName(Layer)) + ',';
+    if Layer is TNNetConvolution then Result := Result + JsonConvolution(TNNetConvolution(Layer), Before)
+    else Result := Result + '"kind":"dense","inputs":' + IntToStr(Before.Size) + ',"weights":' + JsonWeights(Layer, Before.Size);
+  end;
+  Result := '{' + Result + ',"outputs":' + IntToStr(Layer.Output.Size) + '}';
 end;
 
 function JsonNet(NN: TNNet): string;

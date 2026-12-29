@@ -10,6 +10,9 @@ The flow is the "blinking rotlet" of Meleshko and Aref (1996), exact Stokes flow
 of radius RING, not on a point. One table says for each place in the pan where it was before a whisk turned left; the other whisks and
 the right turns are the same table, turned or in a mirror. Pictures are never smeared: each point is traced back to the whole egg.
 
+It writes the page UnscrambleEgg.html, where the visitor stirs and the network gets the egg back. eggview.js and eggview.css draw it. After a
+change to one of them, run this and build again with lazbuild -B or fpc -B:  fpcres -of res -o eggview.res eggview.rc
+
 Usage: UnscrambleEgg [PICTURES]      (default 400000; 3840000 is what the README's film was made with)
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
@@ -17,10 +20,11 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
+{$R eggview.res}
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, Math, neuralnetwork, neuralvolume, neuralthread;
+  Classes, SysUtils, Math, neuralnetwork, neuralvolume, neuralthread, examplepage, examplenet;
 
 const
   PLACE = 0.55; RING = 0.16;            // of a whisk: distance from the middle, radius (the pan's radius is 1)
@@ -30,6 +34,7 @@ const
   SIGHT = 32; FINE = 3;                 // the picture: 32 x 32 points, each the mean of 3 x 3 places
   WHOLE = 8;                            // turns are 0..7: whisk * 2 + 1 to the left, whisk * 2 to the right; "xor 1" undoes a turn
   DEEPEST = 14;                         // turns in a lesson
+  EGGS = 200;                           // in each line of the test
   WORKERS = 4; BATCH = 128; RATE = 0.001;
 
 type
@@ -255,10 +260,12 @@ begin
   end;
 end;
 
-procedure Test(Net: TNNet);
-const DEEP: array[0..4] of integer = (4, 8, 10, 12, 15); EGGS = 200;
+// Returns pairs of the turns and the eggs that got whole by chance, as a JSON list.
+function Test(Net: TNNet): string;
+const DEEP: array[0..4] of integer = (4, 8, 10, 12, 15);
 var d, i, k, Named, Wrong: integer; Back, Slips: array[boolean] of integer; S: TStir; V: TView; Chance: boolean;
 begin
+  Result := '';
   WriteLn('turns   last turn named   whole again, by chance (after a wrong turn)   whole again, always the surest button (after a wrong turn)');
   for d := 0 to High(DEEP) do
   begin
@@ -271,17 +278,28 @@ begin
     end;
     k := 100 div (EGGS div 100);
     WriteLn(Format('%5d %14.1f %% %18.1f %%  (%.1f %%) %29.1f %%  (%.1f %%)', [DEEP[d], Named * k / 100, Back[True] * k / 100, Slips[True] * k / 100, Back[False] * k / 100, Slips[False] * k / 100]));
+    AddItem(Result, Format('[%d,%d]', [DEEP[d], Back[True]]));
   end;
+  Result := '[' + Result + ']';
+end;
+
+procedure WritePage(Net: TNNet; const Tested: string);
+begin
+  SavePage('UnscrambleEgg.html', PageText('Unscramble this egg', 'eggView', '{"place":' + JsonNumber(PLACE, 6) + ',"ring":' + JsonNumber(RING, 6) +
+    ',"turning":' + JsonNumber(TURNING, 6) + ',"yolk":' + JsonNumber(YOLK, 6) + Format(',"cells":%d,"sight":%d,"fine":%d,"practised":%d,"eggs":%d,"tested":%s,"net":%s}',
+    [CELLS, SIGHT, FINE, DEEPEST, EGGS, Tested, JsonNet(Net)]), 'exampleNet'));
 end;
 
 var
   School: TSchool; Step, Steps: integer; Egg: TStir; Start: double;
 begin
   Steps := StrToIntDef(ParamStr(1), 400000) div BATCH;
-  CreateNeuralThreadListIfRequired(); Prepare(); School := TSchool.Create; Start := Now();
+  NeuralThreadListCreate(WORKERS); Prepare(); School := TSchool.Create; Start := Now();
   WriteLn(School.Net.CountWeights(), ' weights');
   Stir(Egg, 10, Luck); WriteLn('An egg after ten turns:'); Show(Egg);
   WriteLn('Before practice:'); Test(School.Net);
   for Step := 0 to Steps - 1 do School.Learn(RATE * Min(1, 2 * (1 - Step / Steps)));
-  WriteLn(Format('After %d pictures (%.0f s):', [Steps * BATCH, (Now() - Start) * 86400])); Test(School.Net);
+  WriteLn(Format('After %d pictures (%.0f s):', [Steps * BATCH, (Now() - Start) * 86400]));
+  WritePage(School.Net, Test(School.Net));
+  Write('Press ENTER to quit'); ReadLn;
 end.

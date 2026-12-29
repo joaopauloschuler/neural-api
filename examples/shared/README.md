@@ -59,9 +59,14 @@ change to `examplenet.js`, `fpcres -of res -o examplenet.res examplenet.rc`. Aft
 
 ## A page that runs a trained network
 
-`examplenet.pas` writes a small network and `examplenet.js` computes it, for a stack of `TNNetFullConnect` (tanh),
-`TNNetFullConnectReLU` and `TNNetFullConnectLinear` layers. Another activation is one line in each of the two files.
-[PhantomTrafficJam](../PhantomTrafficJam) uses them.
+`examplenet.pas` writes a small network and `examplenet.js` computes it, for a stack of these layers:
+
+- `TNNetFullConnect` (tanh), `TNNetFullConnectReLU`, `TNNetFullConnectLinear`;
+- `TNNetConvolution` (tanh), `TNNetConvolutionReLU`, `TNNetConvolutionLinear`, with any padding and stride, without dilation;
+- `TNNetSoftMax`.
+
+Another activation is one line in each of the two files. Any other layer raises an exception when the page is written.
+[PhantomTrafficJam](../PhantomTrafficJam) uses them, and [UnscrambleEgg](../UnscrambleEgg) for a network that looks at pictures.
 
 ```pascal
 SavePage('MyExample.html', PageText('My example', 'myView', '{"net":' + JsonNet(NN) + '}', 'exampleNet'));
@@ -71,6 +76,8 @@ SavePage('MyExample.html', PageText('My example', 'myView', '{"net":' + JsonNet(
 var network = exampleNet.load(data.net);
 var outputs = network([0.5, -1]);   // a Float32Array, which the next call overwrites
 ```
+
+A picture goes in like the data of a `TNNetVolume`: one row after the other, and in it all depth values of a point side by side.
 
 The last argument of `PageText` puts `examplenet.js` into the page; pages without a network leave it out.
 
@@ -110,6 +117,9 @@ with `examplePage.picture`.
   (leave both out for real time only), `advance(seconds)` moves the simulation, `draw()` shows it. With `isOver()` and
   `restart()` it can stop, and Play becomes Play again. Returns `panels`, `isPlaying()` and `draw()`; call `draw()` once to
   start and after every change from outside. With reduced motion it waits for Play.
+- `frameLoop(isRunning, step)`: for a page that moves only after a click, without Play. Calls `step(seconds)` at every frame while
+  `isRunning()` is true. Returns a function; call it after every change that may start the movement.
+- `prefersStillness()`: true if the visitor prefers reduced motion. Then nothing may move before the first click.
 - `lesson(root)`: the line for the lesson. Fill it with `setText`.
 - `reference(root, parts)`: the last line; a part is a text or a link `[text, address]`.
 

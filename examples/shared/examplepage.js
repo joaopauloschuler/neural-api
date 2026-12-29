@@ -222,5 +222,6 @@ var examplePage = (function () {
   }
 
   return { html: html, svg: svg, setText: setText, secondsText: secondsText, bytes: bytes, picture: picture, singles: singles, heading: heading, panel: panel,
-    buttons: buttons, cards: cards, press: press, lesson: lesson, reference: reference, player: player, endlessPlayer: endlessPlayer };
+    buttons: buttons, cards: cards, press: press, lesson: lesson, reference: reference, player: player, endlessPlayer: endlessPlayer, frameLoop: frameLoop,
+    prefersStillness: prefersStillness };
 }());
