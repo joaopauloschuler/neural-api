@@ -13,12 +13,15 @@ pushed, twenty times a second. It learns through the simulated swing: how much t
   CrackThisEgg do=record net=net1.nn egg=3 out=run.txt    the whole motion for egg number 3, a hundred lines a second
                                                  (seconds=16: for longer; who=1: the plain push, who=2: the regulator)
 
+The table also writes the page CrackThisEgg.html, on which the first network drives and the visitor can try it.
+
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume;
+{$R eggview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   G = 9.81;
@@ -239,18 +242,22 @@ function Option(const Name, Else_: string): string;
 var i: integer;
 begin Result := Else_; for i := 1 to ParamCount do if Copy(ParamStr(i), 1, Length(Name) + 1) = Name + '=' then Result := Copy(ParamStr(i), Length(Name) + 2, 200); end;
 
-var k, Rounds, Seed: integer; Log: TStringList; Egg: TEgg; E: TEnd;
+var k, Rounds, Seed: integer; Log: TStringList; Egg: TEgg; E: TEnd; Plain, Textbook, Learned: double; PageNet: string;
 begin
   DefaultFormatSettings.DecimalSeparator := '.'; SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   Error_ := TNNetVolume.Create(1, 1, 1); Rounds := StrToInt(Option('rounds', '4000')); Seed := StrToInt(Option('seed', '1'));
   if Option('do', 'table') = 'table' then
   begin
-    MakeRegulator(); Exam(dPush, 'plain push'); Exam(dRegulator, 'regulator');
+    MakeRegulator(); Plain := Exam(dPush, 'plain push'); Textbook := Exam(dRegulator, 'regulator'); Learned := 0; PageNet := '';
     for k := Seed to Seed + StrToInt(Option('seeds', '1')) - 1 do
     begin
-      Learn(k, Rounds, false); Exam(dNet, Format('network %d', [k])); if Option('longer', '') <> '' then begin Rope := Rope + StrToFloat(Option('longer', '')); Exam(dNet, Format('  rope %.2f m', [Rope])); Rope := Rope - StrToFloat(Option('longer', '')); end;
+      Learn(k, Rounds, false); if k = Seed then PageNet := JsonNet(Net);
+      if k = Seed then Learned := Exam(dNet, Format('network %d', [k])) else Exam(dNet, Format('network %d', [k]));
+      if Option('longer', '') <> '' then begin Rope := Rope + StrToFloat(Option('longer', '')); Exam(dNet, Format('  rope %.2f m', [Rope])); Rope := Rope - StrToFloat(Option('longer', '')); end;
       if Option('twin', '1') = '1' then begin Learn(k, Rounds, true); Exam(dNet, Format('its blind twin %d', [k])); end;
     end;
+    if PageNet <> '' then SavePage('CrackThisEgg.html', PageText('Crack this egg. Gently.', 'eggView', Format('{"net":%s,"learned":%s,"plain":%s,"textbook":%s}',
+      [PageNet, JsonNumber(Learned, 1), JsonNumber(Plain, 1), JsonNumber(Textbook, 1)]), 'exampleNet'));
   end;
   if Option('do', '') = 'learn' then begin Learn(Seed, Rounds, Option('blind', '0') = '1'); Exam(dNet, 'network'); Net.SaveToFile(Option('net', 'net.nn')); end;
   if (Option('do', '') = 'list') or (Option('do', '') = 'record') then
@@ -265,4 +272,5 @@ begin
     if Option('do', '') = 'record' then Log.SaveToFile(Option('out', 'run.txt')); Log.Free;
   end;
   Error_.Free; Net.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

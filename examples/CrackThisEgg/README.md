@@ -26,6 +26,14 @@ What it does: when the ball runs ahead, the trolley does not hold it back but ru
 
 The crane is nimbler than one on a building site, it measures everything without error, and there is no wind.
 
+## The page
+
+![A crane whose ball has just cracked an egg](CrackThisEgg.png)
+
+The program then writes `CrackThisEgg.html` into the current folder. The page runs the network and the swing in the browser, with a new egg every time, and shows the touch in slow motion. The visitor can drive the trolley, too, or watch the plain push.
+
+`eggview.js` and `eggview.css` draw the page with the parts of [examples/shared](../shared); `eggview.js` also repeats the swing and the egg of the program. After a change to one of them, run `fpcres -of res -o eggview.res eggview.rc` and build with `lazbuild -B` or `fpc -B`.
+
 ## Run it
 
 ```
