@@ -183,7 +183,10 @@ var examplePage = (function () {
       if (isAtEnd()) goTo(0, true);
       else { isPlaying = !isPlaying; draw(); }
     };
-    slider.oninput = function () { goToSeconds(+slider.value); };
+    slider.oninput = function () {
+      var isLastStep = stageSeconds() - slider.value < slider.step;     // the length is rarely a whole number of steps
+      goToSeconds(isLastStep ? stageSeconds() : +slider.value);
+    };
     slider.onkeydown = function (event) {
       var step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
       if (step) { event.preventDefault(); goToSeconds(seconds + step); }

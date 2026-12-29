@@ -261,6 +261,14 @@ var fishView = (function () {
     write(pen, 'Water!', left + width / 2, y - 51, 16, '#1c2127');
   }
 
+  // Where the new pond is, while it is outside the picture.
+  function drawWayToPond(pen, view, pond, snout) {
+    if (view.right > pond) return;
+    pen.fillStyle = 'rgba(255,255,255,.8)';
+    pen.beginPath(); pen.roundRect(view.width - 152, 8, 144, 26, 8); pen.fill();
+    write(pen, 'New pond: ' + (pond - snout).toFixed(1) + ' m →', view.width - 80, 21.5, 13, '#17559c');
+  }
+
   // Where her belly has been until now.
   function trailUntil(walk, seconds, framesPerSecond) {
     var last = Math.min(walk.frames.length / (2 * NODES) - 1, Math.floor(seconds * framesPerSecond)), n, places = [];
@@ -280,6 +288,7 @@ var fishView = (function () {
     drawFish(pen, view, body, panel.family, seconds);
     drawWater(pen, view, data, seconds);
     drawMud(pen, view, data.mud, data.pond, trailUntil(walk, seconds, data.framesPerSecond));
+    drawWayToPond(pen, view, data.pond, body[0].x);
     if (isOver && distance >= data.pond) drawArrival(pen, view, body, seconds - walk.seconds);
     setText(panel.distance, metresText(isOver ? distance : body[0].x));
     setText(panel.result, !isOver ? 'from the start' : distance < data.pond ? 'Time is up' : 'At the new pond!');
@@ -307,7 +316,8 @@ var fishView = (function () {
     if (best >= data.pond) return 'Small random changes plus selection invented walking: generation ' + family.length + ' reached the new pond.' + otherText;
     if (best > 1 && best > other) return 'Small random changes plus selection invented a walk of ' + metresText(best) + '. Nobody reached the pond in ' +
       family.length + ' generations: luck matters too.' + otherText;
-    return 'This family had no luck. Selection can only choose among the daughters that chance brings, and none of them got further than ' + metresText(best) + '.' + otherText;
+    return 'This family had no luck. Selection can only choose among the daughters that chance brings, and none of them got ' +
+      (best > 0 ? 'further than ' + metresText(best) : 'beyond the start') + '.' + otherText;
   }
 
   function show(root, data) {
