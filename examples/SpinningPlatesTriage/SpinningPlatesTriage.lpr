@@ -15,7 +15,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralthread;
+{$R plateview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralthread, examplepage, examplenet;
 
 const
   PLATES = 12; GAP = 0.25;                       // the poles stand in a row, 25 cm apart
@@ -214,7 +215,8 @@ end;
 
 // ---- the test -----------------------------------------------------------------------------------------------------
 
-procedure Test(const Name: string; Player: TPlayer; Net: TNNet);
+// Returns how many plates stand at the end, on average
+function Test(const Name: string; Player: TPlayer; Net: TNNet): double;
 var g, i: integer; T: TTable; Up, Never: double;
 begin
   RandSeed := 1; Up := 0; Never := 0;
@@ -224,6 +226,7 @@ begin
     for i := 0 to PLATES - 1 do Never := Never + Ord(not T.Touched[i]) / GAMES;
   end;
   WriteLn(Name:48, Up:10:1, Never:16:1);
+  Result := Up;
 end;
 
 // The same start, twice: which plates stand, every ten seconds
@@ -241,25 +244,46 @@ begin
   end;
 end;
 
+// ---- the page -----------------------------------------------------------------------------------------------------
+
+// The network for one plate, as examplenet.js runs it: a 1x1 convolution is a full connection at every point
+function JsonPlateNet(Net: TNNet): string;
+var OnePlate: TNNet; l, n: integer;
+begin
+  OnePlate := TNNet.Create();
+  OnePlate.AddLayer([TNNetInput.Create(1, 1, INPUTS), TNNetFullConnect.Create(HIDDEN), TNNetFullConnectLinear.Create(1)]);
+  for l := 1 to 2 do for n := 0 to OnePlate.Layers[l].Neurons.Count - 1 do
+  begin
+    OnePlate.Layers[l].Neurons[n].Weights.Copy(Net.Layers[l].Neurons[n].Weights);
+    OnePlate.Layers[l].Neurons[n].BiasWeight := Net.Layers[l].Neurons[n].BiasWeight;
+  end;
+  Result := JsonNet(OnePlate);
+  OnePlate.Free;
+end;
+
 procedure Run(Seed, Generations: integer);
-var Training: TTraining; Untrained: TNNet; g: integer; T0: QWord;
+var Training: TTraining; Untrained: TNNet; g: integer; T0: QWord; Rules: string; Up: double;
 begin
   RandSeed := Seed; Training := TTraining.Create(); Untrained := NewNet(); Untrained.CopyWeights(Training.Best);
   RandSeed := Seed; T0 := GetTickCount64();      // again, so that any number of cores gets the same games
   for g := 0 to Generations - 1 do Training.Generation(RATE * Min(1, 2 * (1 - g / Generations)));
   WriteLn(Format('practised in %d games, %d s'#10, [Generations * 2 * PAIRS * CLASS_SIZE, (GetTickCount64() - T0) div 1000]));
   WriteLn('Mean of ', GAMES, ' new games', '':28, 'stand at 60 s   never touched');
-  Test('random', plRandom, nil);
-  Test('to the one that wobbles most', plWobbly, nil);
-  Test('soonest to fall, a second of way counts double', plSoonestAndNear, nil);
-  Test('five neighbours only, soonest to fall first', plFive, nil);
+  Rules := '';
+  AddItem(Rules, JsonNumber(Test('random', plRandom, nil), 4));
+  AddItem(Rules, JsonNumber(Test('to the one that wobbles most', plWobbly, nil), 4));
+  AddItem(Rules, JsonNumber(Test('soonest to fall, a second of way counts double', plSoonestAndNear, nil), 4));
+  AddItem(Rules, JsonNumber(Test('five neighbours only, soonest to fall first', plFive, nil), 4));
   Test('untrained network', plNetwork, Untrained);
-  Test('trained network', plNetwork, Training.Best);
+  Up := Test('trained network', plNetwork, Training.Best);
   WriteLn; ShowGame(Training.Best);
+  SavePage('SpinningPlatesTriage.html', PageText('Keep the plates spinning', 'plateView', Format('{"net":%s,"games":%d,"rules":[%s],"network":%s}',
+    [JsonPlateNet(Training.Best), GAMES, Rules, JsonNumber(Up, 4)]), 'exampleNet'));
   Untrained.Free; Training.Free;
 end;
 
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   Run(StrToIntDef(ParamStr(1), 1), StrToIntDef(ParamStr(2), 150));
+  Write('Press ENTER to quit'); ReadLn;
 end.

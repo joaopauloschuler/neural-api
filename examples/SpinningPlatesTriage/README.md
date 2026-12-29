@@ -1,5 +1,7 @@
 # Twelve spinning plates and one pair of hands: which ones to give up
 
+![The page: two jugglers with twelve plates on poles, white flags at the plates that were given up, and the results of the test as bars](SpinningPlatesTriage.png)
+
 Twelve plates spin on poles. They slow down, wobble and fall, and one pair of hands cannot keep them all. Whoever always runs to the plate that
 wobbles most ends with two or three. A network of 109 weights learns to let some fall and keeps six spinning.
 
@@ -41,6 +43,10 @@ of the twelve.
 Most of the gain is in giving up at all, not in the network: two rules written by hand, one that counts the way double and one that picks five
 neighbours at the start, already keep almost five.
 
+The program then writes `SpinningPlatesTriage.html` into the current folder. The visitor sends a juggler from plate to plate with taps, clicks or
+the arrow keys, and beside him the trained network plays the same game in the browser. A white flag marks a plate that wobbled more than the one
+the juggler went to instead.
+
 ## Run
 
 ```bash
@@ -48,6 +54,9 @@ SpinningPlatesTriage [SEED [GENERATIONS]]
 ```
 
 About 40 seconds on 4 CPU cores.
+
+`plateview.js` and `plateview.css` draw the page with the parts of [examples/shared](../shared); `plateview.js` also repeats the plates and the
+players of the program. After a change to one of them, run `fpcres -of res -o plateview.res plateview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 See also [ThreeHundredPendulums](../ThreeHundredPendulums) and [FallingCat](../FallingCat), trained in the same way with Adam on top.
 
