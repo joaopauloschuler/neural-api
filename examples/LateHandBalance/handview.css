@@ -1,4 +1,4 @@
-.hand-chooser{display:grid;grid-template-columns:290px minmax(0,1fr);gap:4px 16px;align-items:center;margin-bottom:16px}
+.hand-chooser{display:grid;grid-template-columns:290px minmax(0,1fr);gap:4px 16px;align-items:center;margin-bottom:12px}
 .hand-rod{font-size:24px;line-height:1.2}
 .hand-rod::first-letter{text-transform:uppercase}
 .hand-chooser input{height:36px;margin:0 calc(100%/18 - 8px);accent-color:var(--ink);cursor:pointer}
@@ -8,14 +8,13 @@
 .hand-scale .chosen{color:var(--ink);font-weight:700}
 .hand-results span{position:relative;isolation:isolate;overflow:hidden;border-radius:5px;background:var(--panel);font-weight:600;line-height:26px}
 .hand-results i{position:absolute;inset:0;z-index:-1;background:var(--own)}
-.hand-results .shortest{box-shadow:0 0 0 2px var(--ink)}
 .page-view .hand-note{color:var(--soft);font-size:14px}
-.hand-chooser .hand-note{grid-column:2}
-.page-view .page-lesson+.hand-note{margin-top:6px}
+.hand-chooser+.page-lesson{margin:0 0 12px;min-height:26px}
+.hand-nudge+.hand-note{margin-top:10px}
 .page-view .page-rule{min-height:0}
-.page-view .hand-scene{aspect-ratio:8/5;border-radius:8px;background:linear-gradient(#8cc7e6,#e8eed8);cursor:pointer;touch-action:manipulation}
+.page-view .hand-scene{aspect-ratio:16/9;border-radius:8px;background:linear-gradient(#8cc7e6,#e8eed8);cursor:pointer;touch-action:manipulation}
 .page-view .hand-clock{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px;color:var(--soft)}
 .hand-clock b{font-size:38px;line-height:1.1;color:var(--ink);font-variant-numeric:tabular-nums}
 .page-view .hand-nudge{display:block;width:100%;min-height:48px;margin-top:12px;font-size:18px;font-weight:600;touch-action:manipulation}
-@media(max-width:820px){.hand-chooser{grid-template-columns:minmax(0,1fr)}.hand-chooser{gap:3px}.hand-chooser .hand-note{grid-column:1}.hand-rod+input+.hand-label{display:none}.hand-label{font-size:14px}.hand-scale span{font-size:12px}.hand-results{font-size:13px}
+@media(max-width:820px){.hand-chooser{grid-template-columns:minmax(0,1fr)}.hand-chooser{gap:3px}.hand-rod,.hand-chooser input{order:-2}.hand-scale{order:-1}.hand-chooser+.page-lesson{min-height:78px}.hand-label{font-size:14px}.hand-scale span{font-size:12px}.hand-results{font-size:13px}
  .page-panels{grid-auto-flow:column;gap:8px}.page-panel{padding:10px}.page-view .hand-scene{aspect-ratio:3/5}.page-view .hand-clock{min-height:88px;align-content:start}}

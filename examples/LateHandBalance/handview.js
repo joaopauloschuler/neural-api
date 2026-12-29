@@ -6,10 +6,10 @@ var handView = (function () {
   var RAD = Math.PI / 180, GRAVITY = 9.81, MAX_PUSH = 5, MAX_SPEED = 0.8, REACH = 1.5, WINDY = 0.05, GUST_TIME = 0.5;
   var START_LEAN = 3 * RAD, LOST = 45 * RAD, TICK = 0.02, SUBSTEPS = 4, PARTS = 4;        // PARTS: averages of the own pushes
   var FINGER = 1.4, READY_SECONDS = 0.8, LYING_SECONDS = 1.2, NUDGE = 1.5 * RAD;             // metres above the ground; seconds
-  var SLOW = 0, HELD_SHARE = 0.9;                                                         // of the tests, to call a rod held
+  var LATE = 0, HELD_SHARE = 0.9;                                                         // of the tests, to call a rod held
   // One name and picture for each length of the program, in its order.
   var RODS = [
-    { name: 'pencil', draw: drawPencil }, { name: 'ruler', draw: drawRuler }, { name: 'twig', draw: drawTwig },
+    { name: 'pencil', draw: drawPencil }, { name: 'ruler', draw: drawRuler }, { name: 'branch', draw: drawBranch },
     { name: 'walking stick', draw: drawWalkingStick }, { name: 'broom', draw: drawBroom }, { name: 'hiking staff', draw: drawStaff },
     { name: 'javelin', draw: drawJavelin }, { name: 'vaulting pole', draw: drawPole }, { name: 'tree', draw: drawTree }];
 
@@ -108,7 +108,7 @@ var handView = (function () {
     }
     holder.take = function (newLength) {
       length = newLength;
-      holder.falls = holder.longest = 0;
+      holder.falls = 0;
       begin();
     };
     holder.advance = function (seconds) {
@@ -118,7 +118,6 @@ var handView = (function () {
       } else if (ready > 0) ready -= seconds;
       else for (waiting += seconds; waiting >= TICK && !fall; waiting -= TICK) {
         holder.ride.step();
-        holder.longest = Math.max(holder.longest, holder.ride.seconds);
         if (holder.ride.isDown) {
           holder.falls++;
           fall = makeFall(holder.ride.now, length);
@@ -156,7 +155,7 @@ var handView = (function () {
     for (n = 1; n < length; n++) marks += 'M-1.4 ' + -n + 'h' + (n % 5 ? 0.8 : 1.5);
     shape(g, marks, '', '#4a3414', 0.14);
   }
-  function drawTwig(g, length) {
+  function drawBranch(g, length) {
     shape(g, 'M0 0Q.8 ' + -length * 0.3 + ' 0 ' + -length * 0.55 + 'T0 ' + -length + 'M.2 ' + -length * 0.45 + 'l5 -8M-.2 ' + -length * 0.68 + 'l-4 -7', '', '#6d4524', 1.5);
     [[5, -length * 0.45 - 8, 40], [-4.3, -length * 0.68 - 7, -35], [0, -length + 2, 10]].forEach(function (leaf) {
       shape(g, 'M0 0Q-3 -4 0 -8Q3 -4 0 0Z', '#3f9a4c', '#256b30', 0.3).setAttribute('transform', 'translate(' + leaf[0] + ' ' + leaf[1] + ') rotate(' + leaf[2] + ')');
@@ -303,7 +302,7 @@ var handView = (function () {
 
   function shortestHeld(hand, tests) { return hand.held.findIndex(function (count) { return count >= HELD_SHARE * tests; }); }
 
-  // The slider for the rod, with the results of both hands below it. Returns set(number of the rod).
+  // The slider for the rod, with the test results of both hands below it. Returns set(number of the rod).
   function makeChooser(root, data, names, colours, choose) {
     var chooser = html(root, 'div', 'hand-chooser'), title = html(chooser, 'b', 'hand-rod'), slider = html(chooser, 'input'), scale;
     function row(label, texts, className) {
@@ -317,17 +316,13 @@ var handView = (function () {
     slider.step = 1;
     slider.setAttribute('aria-label', 'Length of the rod');
     slider.oninput = function () { choose(+slider.value); };
-    scale = row('Drag the slider', data.lengths.map(lengthText), 'hand-scale');
+    scale = row('Stayed up for ' + data.testSeconds + ' s, of ' + data.tests + ' tests', data.lengths.map(lengthText), 'hand-scale');
     data.hands.forEach(function (hand, h) {
-      var best = shortestHeld(hand, data.tests), cells;
-      cells = row(names[h] + (best < 0 ? ' holds no rod' : ', shortest rod: ' + lengthText(data.lengths[best])), hand.held, 'hand-results');
-      cells.forEach(function (cell, n) {
+      row(names[h], hand.held, 'hand-results').forEach(function (cell, n) {
         cell.style.setProperty('--own', colours[h]);
         html(cell, 'i').style.opacity = 0.8 * hand.held[n] / data.tests;
-        if (n === best) cell.className = 'shortest';
       });
     });
-    html(chooser, 'p', 'hand-note', 'The numbers: how often the rod stayed up for ' + data.testSeconds + ' s, of ' + data.tests + ' tests.');
     return function (n) {
       slider.value = n;
       slider.setAttribute('aria-valuetext', RODS[n].name + ', ' + lengthText(data.lengths[n]));
@@ -337,15 +332,16 @@ var handView = (function () {
   }
 
   function lessonText(data, n) {
-    var slow = data.hands[SLOW], share = slow.held[n] / data.tests, seconds = secondsText(fallSeconds(data.lengths[n])), late = lateText(slow);
-    var alone = 'Left alone at a lean of 3°, this ' + RODS[n].name + ' is lost after ' + seconds + '. ';
-    if (share >= HELD_SHARE) return alone + 'A long rod falls slowly, and that leaves even the slow hand time to be late.';
-    if (share > 0) return alone + 'The slow hand sees everything ' + late + ' late: sometimes that is in time, sometimes not.';
-    return alone + 'The slow hand sees everything ' + late + ' late and dropped it in every test.' + (n < data.lengths.length - 1 ? ' Give it a longer rod.' : '');
+    var hand = data.hands[LATE], share = hand.held[n] / data.tests, seconds = secondsText(fallSeconds(data.lengths[n])), late = lateText(hand);
+    var isLongerHeld = hand.held.some(function (count, i) { return i > n && count >= HELD_SHARE * data.tests; });
+    var alone = 'Left alone, this ' + RODS[n].name + ' falls in ' + seconds + '. ';
+    if (share >= HELD_SHARE) return alone + 'A long rod falls slowly: that leaves time to be ' + late + ' late.';
+    if (share > 0) return alone + 'The late hand, ' + late + ' behind, held it in some tests and dropped it in others.';
+    return alone + 'The late hand, ' + late + ' behind, dropped it in every test.' + (isLongerHeld ? ' Try a longer one.' : '');
   }
 
   function show(root, data) {
-    var names = ['Slow hand', 'Quick hand'], colours = ['var(--orange)', 'var(--green)'], player, setChooser, hands, lesson, side = 1;
+    var names = ['Late hand', 'Quick hand'], colours = ['var(--orange)', 'var(--green)'], player, setChooser, hands, lesson, side = 1;
 
     function choose(n) {
       hands.forEach(function (hand) {
@@ -367,12 +363,12 @@ var handView = (function () {
         var holder = hand.holder;
         hand.scene.draw(holder, player.isPlaying());
         setText(hand.clock, secondsText(holder.ride.seconds));
-        setText(hand.falls, holder.falls === 0 ? 'not dropped yet' : 'dropped ' + (holder.falls === 1 ? 'once' : holder.falls + ' times') + ', longest ' + secondsText(holder.longest));
+        setText(hand.falls, holder.falls === 0 ? 'not dropped yet' : 'dropped ' + (holder.falls === 1 ? 'once' : holder.falls + ' times'));
       });
     }
     function nudge(holder, way) { if (player.isPlaying()) holder.nudge(way); }
     function makeHand(hand, h) {
-      var panel = examplePage.panel(player.panels, colours[h], names[h], 'Sees everything ' + lateText(hand) + ' late.');
+      var panel = examplePage.panel(player.panels, colours[h], names[h], 'Sees only the pale rod, ' + lateText(hand) + ' old.');
       var holder = makeHolder({ delay: hand.delay, network: exampleNet.load(hand.net) });
       var scene = makeScene(panel, names[h] + ' with a rod on a fingertip', 'hand-bricks-' + h, colours[h], data), line = html(panel, 'p', 'hand-clock');
       scene.picture.onclick = function (event) {
@@ -383,24 +379,24 @@ var handView = (function () {
     }
 
     examplePage.heading(root, 'Which is easier to balance: a pencil or a tree?',
-      'Two small neural networks balance a rod on a fingertip. One of them sees everything ' + lateText(data.hands[SLOW]) + ' late. Choose a rod for them.');
+      'Two small neural networks balance a rod on a fingertip. One of them sees everything ' + lateText(data.hands[LATE]) + ' late. Drag the slider to give them another rod.');
     player = examplePage.endlessPlayer(root, { speeds: [0.25, 1], speed: 1, advance: advance, draw: draw });
     setChooser = makeChooser(root, data, names, colours, choose);
-    root.insertBefore(root.lastChild, player.panels);
+    lesson = examplePage.lesson(root);
+    root.appendChild(player.panels);
     hands = data.hands.map(makeHand);
     html(root, 'button', 'hand-nudge', 'Nudge both rods').onclick = function () {
       hands.forEach(function (hand) { nudge(hand.holder, side); });
       side = -side;
     };
-    lesson = examplePage.lesson(root);
-    html(root, 'p', 'hand-note', 'The pale rod is what the hand sees at this moment. Tap a picture to nudge only that rod. ' +
-      'White frame: the shortest rod that stayed up in at least 9 of 10 tests. In the simulation every rod is a thin, even stick; the pictures only show how long it is.');
+    html(root, 'p', 'hand-note', 'Tap a picture to nudge only that rod. The networks practised with small gusts of wind, not with nudges. ' +
+      'Left alone, a rod starts 3° from upright and has fallen off at 45°. In the simulation every rod is a thin, even stick; the pictures only show how long it is.');
     examplePage.reference(root, ['About people who do this: Milton et al. (2009), ',
       ['The time-delayed inverted pendulum: Implications for human balance control', 'https://doi.org/10.1063/1.3141429'],
       '. With a delay of about 0.23 s, experts balance sticks down to 32 cm: Milton et al. (2016), ',
       ['Control at stability’s edge minimizes energetic costs: expert stick balancing', 'https://doi.org/10.1098/rsif.2016.0212'], '.']);
     window.addEventListener('resize', draw);
-    choose(Math.max(0, shortestHeld(data.hands[SLOW], data.tests) - 1));
+    choose(Math.max(0, shortestHeld(data.hands[LATE], data.tests) - 1));
   }
 
   return { show: show };
