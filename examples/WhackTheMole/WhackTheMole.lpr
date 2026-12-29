@@ -9,12 +9,16 @@ Where to hit the mole, if the lawn has moved since he was seen?
 - A third one has met both, one as often as the other, and cannot see which of the two it was.
 - The exam is the same for all: the head is still, the lawn slides to and fro by 12 pixels, the mole comes up at one spot whenever the lawn has come to rest, and the blow falls when the lawn is half-way.
 
+It writes the page WhackTheMole.html, where the visitor hits the mole beside the first two networks. moleview.js and moleview.css draw it. After a change to one of
+them, run this and build again with lazbuild -B or fpc -B:  fpcres -of res -o moleview.res moleview.rc
+
 Usage: WhackTheMole [seed=1]
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later. Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume;
+{$R moleview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   WIDE = 60; HALF = 10; REACH = 8;                     // pixels of the strip; the lawn is 21 pixels wide; how far from its middle he comes up
@@ -23,7 +27,9 @@ const
 
 type TScene = record Lawn, Mole, Lawn2, Mole2: integer; end;     // where they are in the first and in the second picture
 
-var Net: TNNet; Sees, Wish: TNNetVolume;
+var
+  Net: TNNet; Sees, Wish: TNNetVolume;
+  Networks: string;                                    // the trained networks for the page, as a JSON list
 
 function Lesson(Slides: double): TScene;               // Slides: how often it is the lawn that moves, and not the head
 var Shift: integer;
@@ -57,6 +63,12 @@ begin
   end;
 end;
 
+// The trained network for the page, with its results. Shift: how far beside the mole it hits in the exam, as a part of the way that the lawn has gone.
+function JsonResult(Home, Shift: double; Blows: integer): string;
+begin
+  Result := Format('{"net":%s,"home":%s,"shift":%s,"blows":%d}', [JsonNet(Net), JsonNumber(Home, 1), JsonNumber(Shift, 4), Blows]);
+end;
+
 procedure Show(const Name: string; Seed: integer; Slides: double);
 var k, Side, Home, Hits, Apart: integer; S: TScene; b: array[0..1] of integer; Line: string;
 begin
@@ -76,6 +88,7 @@ begin
     S.Lawn := 30 + (1 - 2 * Side) * TRAVEL div 2; Line := StringOfChar('.', WIDE); for k := -HALF to HALF do Line[S.Lawn + k + 1] := '='; Line[31] := 'm'; WriteLn('  ', Line, '   he sees the mole');
     Line := StringOfChar('.', WIDE); for k := -HALF to HALF do Line[31 + k] := '='; Line[EnsureRange(Blow(S), 0, WIDE - 1) + 1] := 'X'; WriteLn('  ', Line, '   he hits');
   end;
+  if Slides <> 0.5 then AddItem(Networks, JsonResult(Home / 40, Apart / 1000 / TRAVEL, 2000));          // the page leaves the third one out
   WriteLn; Net.Free;
 end;
 
@@ -86,5 +99,8 @@ begin
   Show('The boar: lawns stood still, his head wobbled', Seed, 0);
   Show('His brother: his head was still, lawns slid about', Seed, 1);
   Show('A third one, who has met both', Seed, 0.5);
+  SavePage('WhackTheMole.html', PageText('Can you hit this mole?', 'moleView', Format('{"world":{"wide":%d,"half":%d,"travel":%d,"near":%d,"grain":%s},"networks":[%s]}',
+    [WIDE, HALF, TRAVEL, NEAR_, JsonNumber(GRAIN, 3), Networks]), 'exampleNet'));
   Wish.Free; Sees.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

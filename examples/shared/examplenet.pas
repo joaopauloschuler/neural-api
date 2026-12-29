@@ -25,6 +25,7 @@ uses SysUtils, examplepage;
 function ActivationName(Layer: TNNetLayer): string;
 begin
   if Layer.ClassType = TNNetFullConnect then Result := 'tanh'
+  else if Layer.ClassType = TNNetFullConnectReLU then Result := 'relu'
   else if Layer.ClassType = TNNetFullConnectLinear then Result := 'linear'
   else raise Exception.Create('examplenet.js cannot run a ' + Layer.ClassName);
 end;

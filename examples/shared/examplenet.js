@@ -4,6 +4,7 @@ var exampleNet = (function () {
   // Another activation is one line here and one in examplenet.pas.
   var ACTIVATIONS = {
     linear: function (x) { return x; },
+    relu: function (x) { return Math.max(0, x); },
     tanh: Math.tanh
   };
 

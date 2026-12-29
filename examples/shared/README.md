@@ -59,8 +59,8 @@ change to `examplenet.js`, `fpcres -of res -o examplenet.res examplenet.rc`. Aft
 
 ## A page that runs a trained network
 
-`examplenet.pas` writes a small network and `examplenet.js` computes it, for a stack of `TNNetFullConnect` (tanh) and
-`TNNetFullConnectLinear` layers. Another activation is one line in each of the two files.
+`examplenet.pas` writes a small network and `examplenet.js` computes it, for a stack of `TNNetFullConnect` (tanh),
+`TNNetFullConnectReLU` and `TNNetFullConnectLinear` layers. Another activation is one line in each of the two files.
 [PhantomTrafficJam](../PhantomTrafficJam) uses them.
 
 ```pascal
