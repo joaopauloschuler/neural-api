@@ -1,5 +1,7 @@
 # A late hand drops the twig and holds the tree
 
+![The page: the late hand is losing a walking stick, the quick hand holds one; above them a slider for the rod with the test results](LateHandBalance.png)
+
 A network of 177 weights balances a rod on one fingertip. What it sees reaches the hand 0.4 s late. A twig of 18 cm falls every time, however long
 it practises. A tree of 15 m stays up: a long thing falls slowly, so there is time to be late. Anybody can check it with a pencil and a broom.
 
@@ -41,6 +43,9 @@ length. Twice the delay needs a rod four times as long. For the tree alone no ne
 
 With 300 rounds, 12 seeds and 1,000 starts each, none ever held the twig, and the tree was held 959 to 1,000 times.
 
+The program then writes `LateHandBalance.html` into the current folder. The page runs both networks in the browser: the visitor chooses a rod, from a pencil to a
+tree, watches the late hand beside the quick one, and can nudge the rods.
+
 ## Run
 
 ```bash
@@ -48,6 +53,9 @@ LateHandBalance [SEED [ROUNDS]]
 ```
 
 A bit over 3 minutes on one CPU core. Floating-point rounding differs between compilers and CPUs and can change the evolved network.
+
+`handview.js` and `handview.css` draw the page with the parts of [examples/shared](../shared); `handview.js` also repeats the rod and the hand of the program.
+After a change to one of them, run `fpcres -of res -o handview.res handview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 See also [ThreeHundredPendulums](../ThreeHundredPendulums) and [BicycleCountersteer](../BicycleCountersteer), other balancing acts.
 

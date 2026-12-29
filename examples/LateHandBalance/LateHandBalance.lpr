@@ -11,6 +11,9 @@ LateHandBalance: one small network keeps rods upright on one fingertip, but it s
 - The training: evolution (sep-CMA-ES). Copies of the network with slightly changed weights take the same rides; the better half is blended.
 - The control: the same network, the same hand, the same training, but almost no delay.
 
+It writes the page LateHandBalance.html, where the visitor hands rods of all sizes to both networks. handview.js and handview.css draw it.
+After a change to one of them, run this and build again with lazbuild -B or fpc -B:  fpcres -of res -o handview.res handview.rc
+
 Usage: LateHandBalance [SEED [ROUNDS]]      (1 200)
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
@@ -18,7 +21,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R handview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   // The world: metres, seconds, radians.
@@ -47,6 +51,7 @@ const
 
 type
   TGenome = record W: array[0..WEIGHTS - 1] of single; end;
+  THeldCounts = array[0..High(TESTED)] of integer;      // rides that stayed up, for each tested length
   TMoment = record Lean, Turn, X, V: double; end;
 
   // One ride, with its own random numbers, so that every copy meets the same start and the same gusts.
@@ -157,19 +162,25 @@ begin
   inherited Destroy();
 end;
 
-procedure TBalancer.Load(const G: TGenome);
+// NN has the two layers of the balancer, as convolutions or fully connected: the order of the weights is the same.
+procedure LoadWeights(NN: TNNet; const G: TGenome);
 var l, n, i, k: integer;
 begin
   k := 0;
   for l := 1 to 2 do
   begin
-    for n := 0 to FNet.Layers[l].Neurons.Count - 1 do with FNet.Layers[l].Neurons[n] do
+    for n := 0 to NN.Layers[l].Neurons.Count - 1 do with NN.Layers[l].Neurons[n] do
     begin
       for i := 0 to Weights.Size - 1 do begin Weights.FData[i] := G.W[k]; Inc(k); end;
       BiasWeight := G.W[k]; Inc(k);
     end;
-    FNet.Layers[l].FlushWeightCache();
+    NN.Layers[l].FlushWeightCache();
   end;
+end;
+
+procedure TBalancer.Load(const G: TGenome);
+begin
+  LoadWeights(FNet, G);
 end;
 
 procedure TBalancer.Think();
@@ -312,14 +323,36 @@ begin
   end;
 end;
 
+// One hand for the page: its delay in ticks, its network for a single ride, and its test.
+function JsonHand(Delay: integer; const G: TGenome; const Held: THeldCounts): string;
+var NN: TNNet; List: string; Count: integer;
+begin
+  NN := TNNet.Create();
+  NN.AddLayer(TNNetInput.Create(1, 1, INPUTS));
+  NN.AddLayer(TNNetFullConnect.Create(HIDDEN));
+  NN.AddLayer(TNNetFullConnect.Create(1));
+  LoadWeights(NN, G);
+  List := '';
+  for Count in Held do AddItem(List, IntToStr(Count));
+  Result := '{"delay":' + IntToStr(Delay) + ',"net":' + JsonNet(NN) + ',"held":[' + List + ']}';
+  NN.Free;
+end;
+
+function PageData(const Hands: string): string;
+var Lengths: string; L: double;
+begin
+  Lengths := '';
+  for L in TESTED do AddItem(Lengths, JsonNumber(L, 2));
+  Result := '{"lengths":[' + Lengths + '],"tests":' + IntToStr(TESTS) + ',"testSeconds":' + JsonNumber(TEST_RIDE, 0) + ',"hands":[' + Hands + ']}';
+end;
+
 const
   DELAYS: array[0..1] of integer = (LATE, QUICK);
 var
   Balancer: TBalancer;
   Minds: array[0..2] of TGenome;               // late, quick, untrained
   Seed, Rounds, d, i: integer;
-  L: double;
-  Row: array[0..2] of integer;
+  Held: array[0..2] of THeldCounts;
   Began: TDateTime;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
@@ -337,19 +370,22 @@ begin
   WriteLn;
   WriteLn('Still up after ', TEST_RIDE:0:0, ' s, of ', TESTS, ' new starts');
   WriteLn('  length   0.40 s late   0.06 s late   untrained, 0.40 s');
-  for L in TESTED do
+  for i := 0 to High(TESTED) do
   begin
     for d := 0 to 2 do
     begin
       Balancer.Delay := DELAYS[d mod 2];
       Balancer.Load(Minds[d]);
-      Row[d] := Balancer.Held(L, TEST_RIDE, TEST_SEED, TESTS);
+      Held[d][i] := Balancer.Held(TESTED[i], TEST_RIDE, TEST_SEED, TESTS);
     end;
-    WriteLn(L:6:2, ' m', Row[0]:12, Row[1]:14, Row[2]:16);
+    WriteLn(TESTED[i]:6:2, ' m', Held[0][i]:12, Held[1][i]:14, Held[2][i]:16);
   end;
   WriteLn;
   Balancer.Delay := LATE; Balancer.Load(Minds[0]);
   Show(Balancer);
   WriteLn; WriteLn((Now() - Began) * 24 * 60:0:1, ' minutes');
+  SavePage('LateHandBalance.html', PageText('The late hand', 'handView',
+    PageData(JsonHand(LATE, Minds[0], Held[0]) + ',' + JsonHand(QUICK, Minds[1], Held[1])), 'exampleNet'));
   Balancer.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.
