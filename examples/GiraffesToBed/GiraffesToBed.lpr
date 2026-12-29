@@ -15,9 +15,11 @@ Usage: GiraffesToBed [seed=3] [rounds=300]
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later. Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$modeswitch advancedrecords}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume;
+{$R giraffeview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
+  NIGHTS = 100;                                           // evenings of an exam
   RATE = 10; DT = 1 / RATE;
   INPUTS = 12; UNITS = 12; OUTPUTS = 2; WEIGHTS_ = UNITS * (INPUTS + 1) + OUTPUTS * (UNITS + 1);
   PAIRS = 24; EVENINGS = 6;                               // tries in each round of the learning, evenings for each try
@@ -43,6 +45,8 @@ type
   TBrain = (bNet, bRule, bHome);                          // the network, the plain rule, somebody who simply goes home
   TEvening = record n: integer; Friend: boolean; Long: double; Mid, Dog: TP; Wide_: double; end;
   TResult = record Cost, Time, Behind: double; InBed, Steps: integer; Hist: array[0..60] of double; end;
+  TMarks = record All_, Time: double; end;                // the part of the evenings with everybody in bed, and the seconds these took on average
+  TExam = record Herd, Shy, Friend: TMarks; end;          // for 40 giraffes, for the last one, and for one that is not afraid
 
 operator + (const a, b: TP): TP; inline; begin Result.x := a.x + b.x; Result.y := a.y + b.y; end;
 operator - (const a, b: TP): TP; inline; begin Result.x := a.x - b.x; Result.y := a.y - b.y; end;
@@ -221,27 +225,37 @@ begin
   Weights := W; SetWeights(W);
 end;
 
-procedure Herd(const Name: string; n: integer);
-const NIGHTS = 100;
+function Marks(Good: integer; Seconds: double): TMarks; begin Result.All_ := Good / NIGHTS; Result.Time := Seconds / Max(1, Good); end;
+
+function Herd(const Name: string; n: integer): TMarks;
 var i, All_, In_: integer; T: double; E: TEvening; R: TResult;
 begin
   All_ := 0; In_ := 0; T := 0;
   for i := 1 to NIGHTS do begin RandSeed := 4711 + i; E := Evening(n, false); if n > 1 then E.Long := 120; R := Play(E); Inc(In_, R.InBed); if R.InBed = n then begin Inc(All_); T := T + R.Time; end; end;
   WriteLn(Format('  %-28s %5.1f %% in bed, all of them on %d of %d evenings, in %.1f s', [Name, 100 * In_ / n / NIGHTS, All_, NIGHTS, T / Max(1, All_)]));
+  Result := Marks(All_, T);
 end;
 
-procedure Calf(const Name: string);                         // the same evenings as for one shy giraffe
-const NIGHTS = 100;
+function Calf(const Name: string): TMarks;                  // the same evenings as for one shy giraffe
 var i, In_: integer; T, D0, D1: double; R: TResult;
 begin
   In_ := 0; T := 0; D0 := 0; D1 := 0;
   for i := 1 to NIGHTS do begin RandSeed := 4711 + i; R := Play(Evening(1, true)); if R.InBed = 1 then begin Inc(In_); T := T + R.Time; end else begin D0 := D0 + R.Hist[0]; D1 := D1 + R.Hist[30]; end; end;
   Write(Format('  %-28s in bed on %d of %d evenings', [Name, In_, NIGHTS])); if In_ > 0 then Write(Format(', in %.1f s', [T / In_])); if In_ < NIGHTS then Write(Format('; %.0f m from the door at first, %.0f m after 30 s', [D0 / (NIGHTS - In_), D1 / (NIGHTS - In_)])); WriteLn;
+  Result := Marks(In_, T);
 end;
 
-procedure Exam(const Name: string);
+function Exam(const Name: string): TExam;
 begin
-  WriteLn(Name); Herd('12 giraffes', 12); Herd('40 giraffes', 40); Herd('the last one, afraid of him', 1); Calf('the last one, not afraid');
+  WriteLn(Name); Herd('12 giraffes', 12); Result.Herd := Herd('40 giraffes', 40); Result.Shy := Herd('the last one, afraid of him', 1); Result.Friend := Calf('the last one, not afraid');
+end;
+
+function JsonMarks(const M: TMarks): string; begin Result := '{"all":' + JsonNumber(M.All_, 2) + ',"time":' + JsonNumber(M.Time, 2) + '}'; end;
+
+function PageData(const Dog, Rule: TExam; const Home: TMarks): string;
+begin
+  Result := Format('{"net":%s,"evenings":%d,"herd":%s,"shy":%s,"friend":%s,"rule":%s,"ruleFriend":%s,"home":%s}',
+    [JsonNet(Net), NIGHTS, JsonMarks(Dog.Herd), JsonMarks(Dog.Shy), JsonMarks(Dog.Friend), JsonMarks(Rule.Herd), JsonMarks(Rule.Friend), JsonMarks(Home)]);
 end;
 
 procedure Draw(const Title: string; Herd_: boolean);        // from above; a character is 2 m wide and 3 m high
@@ -259,12 +273,15 @@ function Arg(const Name: string; Default_: integer): integer;
 var i: integer;
 begin Result := Default_; for i := 1 to ParamCount do if Copy(ParamStr(i), 1, Length(Name) + 1) = Name + '=' then Result := StrToInt(Copy(ParamStr(i), Length(Name) + 2, 9)); end;
 
+var DogExam, RuleExam: TExam; Home: TMarks;
 begin
   DefaultFormatSettings.DecimalSeparator := '.'; SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-  Net := NewNet(); Learn(Arg('seed', 3), Arg('rounds', 300)); Exam('The dog, a small network');
-  Brain := bRule; RuleA := 3.32; RuleF := 1.72; RuleStop := 0.11; Exam('The plain rule, tuned');
-  Brain := bHome; WriteLn('He simply walks home'); Calf('the last one, not afraid'); WriteLn;
+  Net := NewNet(); Learn(Arg('seed', 3), Arg('rounds', 300)); DogExam := Exam('The dog, a small network');
+  Brain := bRule; RuleA := 3.32; RuleF := 1.72; RuleStop := 0.11; RuleExam := Exam('The plain rule, tuned');
+  Brain := bHome; WriteLn('He simply walks home'); Home := Calf('the last one, not afraid'); WriteLn;
   Brain := bNet; Keep := true; RandSeed := 3; Play(Evening(40, false)); Draw('one evening from above (o: giraffes, D: the dog, .: his first six seconds):', true);
   RandSeed := 5; Play(Evening(1, true)); Draw('the one who is not afraid (o: she, *: her way, D: the dog, .: his way):', false);
+  SavePage('GiraffesToBed.html', PageText('40 giraffes. One small dog. Bedtime.', 'giraffeView', PageData(DogExam, RuleExam, Home), 'exampleNet'));
   Net.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

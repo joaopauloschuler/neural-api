@@ -1,0 +1,11 @@
+.page-view .page-panels{grid-auto-columns:auto;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr)}
+.page-view .page-rule{min-height:0}
+.giraffe-meadow{display:block;width:100%;aspect-ratio:1.4;border-radius:8px;margin:8px 0;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.giraffe-meadow:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.page-view .giraffe-count{display:flex;align-items:baseline;gap:10px}
+.giraffe-count b{font-size:48px;line-height:1.1;font-variant-numeric:tabular-nums}
+.giraffe-count span:last-child{margin-left:auto;color:var(--soft);font-variant-numeric:tabular-nums}
+.page-view .page-lesson{margin-top:6px}
+.page-view .giraffe-note{margin-top:14px;color:var(--soft);font-size:15px}
+@media(max-width:820px){.page-view .page-panels{grid-template-columns:minmax(0,1fr)}.giraffe-meadow{aspect-ratio:1}.page-view .page-intro,.page-bar{margin-bottom:10px}
+ .giraffe-count b{font-size:38px}.page-view .page-lesson{min-height:76px}}
