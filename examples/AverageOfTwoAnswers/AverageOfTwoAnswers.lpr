@@ -8,12 +8,17 @@ their tracks. Based on neural-api's examples/MixtureDensity and examples/Mixture
   left  : the same network as "one", trained on tracks that all pass left of the tree (control)
 
 Usage: AverageOfTwoAnswers [SEED [OUT.json]]      (1 and average_of_two_answers.json)
+It also writes AverageOfTwoAnswers.html, a page that replays the same data. skiview.js and skiview.css draw it. After a
+change to one of them, run this here and build everything again (lazbuild -B or fpc -B):
+  fpcres -of res -o skiview.res skiview.rc
+
 The seed drives the tracks, the initial weights and the batches. The 1,000 test slopes are the same for all seeds.
 
 Coded by Claude (AI). GPL v2 or later, like the examples.
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R skiview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, Math, StreamIO, neuralnetwork, neuralvolume, examplepage;
 
 const
   N = 16;                 // offsets along the slope
@@ -41,7 +46,7 @@ const
   FIXED_SLOPE: TSlope = (x0: 0; tx: 0; ty: 21; r: 1.7);  // the fixed slope, to follow the answers during training
 
 var
-  F: Text;
+  F: Text;                // collects the JSON text in memory, for the output file and for the page
 
 function RandomSlope(): TSlope;
 begin
@@ -226,12 +231,29 @@ begin
   Tgt.Free; Inp.Free; NN.Free;
 end;
 
+// The JSON data of the run, and what the page needs besides.
+function PageData(const RunJson: string; const Left: TTracks): string;
+var Tracks, Points: string; i, k: integer;
+begin
+  Tracks := '';
+  for i := 0 to SHOWN - 1 do
+  begin
+    Points := '';
+    for k := 0 to N do AddItem(Points, JsonNumber(Left[i].p[k], 3));
+    AddItem(Tracks, '[' + Points + ']');
+  end;
+  Result := '{"skiers":' + IntToStr(SLOPES) + ',"batch":' + IntToStr(BATCH) + ',"step":' + JsonNumber(STEP, 2) +
+    ',"body":' + JsonNumber(BODY, 2) + ',"leftTracks":[' + Tracks + '],"run":' + RunJson + '}';
+end;
+
 var
   Seed, i, Lefts: integer;
   Coin, Left: TTracks;
   Test: array of TSlope;
   Worst: double;
   OutName: string;
+  OutFile: Text;
+  Json: TStringStream;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   Seed := StrToIntDef(ParamStr(1), 1);
@@ -248,7 +270,9 @@ begin
     Left[i] := Ski(Coin[i].s, -1);
     Worst := Min(Worst, Min(Gap(Coin[i].s, Coin[i].p), Gap(Left[i].s, Left[i].p)));
   end;
-  Assign(F, OutName); Rewrite(F);
+  Assign(OutFile, OutName); Rewrite(OutFile);
+  Json := TStringStream.Create('');
+  AssignStream(F, Json); Rewrite(F);
   Write(F, '{"seed":', Seed, ',"skier_gap":', Worst:0:3, ',"fixed_slope":'); WriteSlope(FIXED_SLOPE);
   Lefts := 0;
   for i := 0 to SLOPES - 1 do if Coin[i].side < 0 then Inc(Lefts);
@@ -263,4 +287,9 @@ begin
   Run('left', False, Left, Test);
   WriteLn(F, '}');
   Close(F);
+  Write(OutFile, Json.DataString);
+  Close(OutFile);
+  SavePage('AverageOfTwoAnswers.html', PageText('The average of two right answers', 'skiView', PageData(Json.DataString, Left)));
+  Json.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

@@ -1,0 +1,5 @@
+.ski-scene{display:block;width:100%;aspect-ratio:400/430;border-radius:8px;margin:4px 0 8px}
+@media(min-width:1180px){.page-view .page-rule{min-height:21px}}
+.ski-result{display:flex;align-items:baseline;gap:8px;min-height:44px}
+.ski-result b{font-size:40px;line-height:1.1;font-variant-numeric:tabular-nums}
+.page-view .ski-state{margin-top:4px;min-height:23px;color:var(--soft);font-variant-numeric:tabular-nums}
