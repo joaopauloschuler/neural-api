@@ -52,5 +52,7 @@ gates, only once           150  hit the wall     51.1         333 m    0.5
   `fpcres -of res -o raceview.res raceview.rc` and build with `lazbuild -B` or `fpc -B`.
 - `EvolvedRaceCars.lpr`: the command line, the progress and the table.
 
-Reference: Clark and Amodei (2016),
-[*Faulty reward functions in the wild*](https://openai.com/index/faulty-reward-functions/).
+References:
+
+- Clark and Amodei (2016), [*Faulty reward functions in the wild*](https://openai.com/index/faulty-reward-functions/).
+- Amodei et al. (2016), [*Concrete Problems in AI Safety*](https://arxiv.org/abs/1606.06565), arXiv:1606.06565.

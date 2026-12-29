@@ -89,7 +89,7 @@ begin
     for Reward := Low(TReward) to High(TReward) do AddItem(Drives, DriveJson(Recording.Stages[Stage][Reward], Reward));
     AddItem(Stages, LineEnding + '{"tries":' + IntToStr(TRIES_SHOWN[Stage]) + ',"drives":[' + Drives + ']}');
   end;
-  Result := '{"seed":' + IntToStr(Recording.Seed) + ',"gatePoints":' + IntToStr(POINTS) + ',"payAgainSeconds":' + Number(REARM, 0) +
+  Result := '{"gatePoints":' + IntToStr(POINTS) + ',"payAgainSeconds":' + Number(REARM, 0) +
     ',"sampleSeconds":' + Number(SAMPLE_STEPS * DT, 2) + ',"road":' + RoadJson(Recording.Track) + ',"stages":[' + Stages + ']}';
 end;
 
@@ -97,7 +97,7 @@ function PageText(Recording: TRaceRecording): string;
 begin
   Result := '<!doctype html>' + LineEnding +
     '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + LineEnding +
-    '<title>Evolved race cars, seed ' + IntToStr(Recording.Seed) + '</title>' + LineEnding +
+    '<title>Evolved race cars</title>' + LineEnding +
     '<style>' + LineEnding + ResourceText('RACEVIEW_CSS') + '</style></head>' + LineEnding +
     '<body><script>' + LineEnding + ResourceText('RACEVIEW_JS') +
     'raceView.show(document.body, ' + RacesJson(Recording) + ');' + LineEnding + '</script></body></html>' + LineEnding;

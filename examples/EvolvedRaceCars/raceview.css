@@ -36,4 +36,6 @@
 .race-foot input{flex:1;min-width:0;accent-color:var(--ink);height:24px}
 .race-foot span{font-variant-numeric:tabular-nums;color:var(--soft)}
 .race-view .race-lesson{margin-top:12px;font-size:18px;min-height:52px}
+.race-view .race-reference{margin-top:16px;padding-top:12px;border-top:1px solid var(--road);font-size:15px;color:var(--soft)}
+.race-reference a{color:var(--focus)}
 @media(max-width:820px){.race-view{padding:14px}.race-panels{grid-template-columns:1fr}.race-rule{min-height:0}.race-view h1{font-size:23px}}

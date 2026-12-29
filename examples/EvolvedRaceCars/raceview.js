@@ -148,6 +148,15 @@ var raceView = (function () {
     return 'The best drivers after ' + stage.tries.toLocaleString('en') + ' tries. Each try changes every weight a little, and the better driver stays.';
   }
 
+  function addReference(root) {
+    var box = html(root, 'p', 'race-reference', 'This example reproduces, on a small scale, the boat race of Clark and Amodei (2016), ');
+    function link(text, address) { html(box, 'a', '', text).href = address; }
+    link('Faulty reward functions in the wild', 'https://openai.com/index/faulty-reward-functions/');
+    box.append('. The scientific paper about this problem, reward hacking: Amodei, Olah, Steinhardt, Christiano, Schulman and Mané (2016), ');
+    link('Concrete Problems in AI Safety', 'https://arxiv.org/abs/1606.06565');
+    box.append(', arXiv:1606.06565.');
+  }
+
   function show(root, races) {
     // People who prefer reduced motion see results at once; only the Play button starts movement.
     var isStill = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -208,7 +217,7 @@ var raceView = (function () {
 
     root.classList.add('race-view');
     html(root, 'h1', '', 'Three drivers, one road, three ways to be paid');
-    html(root, 'p', 'race-intro', 'Each driver is a small neural network that learns by trial and error. Only the pay differs. Seed ' + races.seed + '.');
+    html(root, 'p', 'race-intro', 'Each driver is a small neural network that learns by trial and error. Only the pay differs.');
     bar = html(root, 'div', 'race-bar');
     play = html(html(bar, 'div'), 'button', 'race-play');
     stageButtons = buttons('After this many tries', races.stages.map(function (stage) { return stage.tries; }), '', function (n) { goTo(n, !isStill); });
@@ -225,6 +234,7 @@ var raceView = (function () {
     clock = html(foot, 'span');
     lesson = html(root, 'p', 'race-lesson');
     lesson.setAttribute('aria-live', 'polite');
+    addReference(root);
     play.onclick = function () {
       if (isAtEnd()) goTo(0, true);
       else { isPlaying = !isPlaying; draw(); }

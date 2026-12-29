@@ -135,4 +135,5 @@ begin
   if WritesCsv then WriteLn('The three drives, step by step: ', ExpandFileName(FileName))
   else WriteLn('Open this page in a browser: ', ExpandFileName(FileName));
   Recording.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.
