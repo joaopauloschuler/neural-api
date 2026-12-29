@@ -32,49 +32,12 @@ implementation
 
 {$R bugview.res}
 
-uses Classes, SysUtils, FPImage, FPWritePNG, examplepage;
+uses SysUtils, FPImage, examplepage, examplepicture;
 
 const
   HALF = 2;                      // sheet pixels for one pixel of the page's pictures, in both directions
   ROUNDS = 4;                    // generations to search, at most
   PORTRAITS = 7;                 // bugs of a family, at most
-
-type
-  // Writes the difference to the row above (PNG's filter Up), which makes the files smaller. The filters of TFPWriterPNG itself give
-  // wrong pictures: they compare with a row that is already filtered.
-  TSmallPngWriter = class(TFPWriterPNG)
-  private
-    FRowAbove: string;
-  protected
-    function DetermineFilter(Current, Previous: PByteArray; LineLength: longword): byte; override;
-    function DoFilter(LineFilter: byte; Index: longword; B: byte): byte; override;
-  end;
-
-function TSmallPngWriter.DetermineFilter(Current, Previous: PByteArray; LineLength: longword): byte;
-const UP = 2;
-var Row: string; i: integer;
-begin
-  SetString(Row, PChar(Current), LineLength);
-  if FRowAbove <> '' then for i := 0 to LineLength - 1 do Current^[i] := (Ord(Row[i + 1]) - Ord(FRowAbove[i + 1])) and 255;
-  FRowAbove := Row;
-  Result := UP;
-end;
-
-// DetermineFilter has already done it.
-function TSmallPngWriter.DoFilter(LineFilter: byte; Index: longword; B: byte): byte;
-begin
-  Result := B;
-end;
-
-function JsonPng(Image: TFPCustomImage; HasAlpha: boolean): string;
-var Writer: TSmallPngWriter; Stream: TStringStream;
-begin
-  Writer := TSmallPngWriter.Create(); Stream := TStringStream.Create('');
-  Writer.Indexed := False; Writer.WordSized := False; Writer.UseAlpha := HasAlpha;
-  Image.SaveToStream(Stream, Writer);
-  Result := JsonBytes(Stream.DataString);
-  Stream.Free; Writer.Free;
-end;
 
 function BarkData(const Bark: TSheet): string;
 var Image: TFPMemoryImage; x, y, i, j, k: integer; Sum: array[0..2] of integer;
@@ -88,7 +51,7 @@ begin
     for k := 0 to 2 do Sum[k] := Sum[k] * 257 div Sqr(HALF);
     Image.Colors[x, y] := FPColor(Sum[0], Sum[1], Sum[2]);
   end;
-  Result := JsonPng(Image, False);
+  Result := JsonPicture(Image);
   Image.Free;
 end;
 
@@ -109,7 +72,7 @@ begin
     for k := 0 to 2 do if Cover > 0 then Part[k] := Round(65535 * Light[k] / Cover) else Part[k] := 0;
     Image.Colors[x, y] := FPColor(Part[0], Part[1], Part[2], Round(65535 * Cover / Sqr(HALF)));
   end;
-  Result := JsonPng(Image, True);
+  Result := JsonPicture(Image, True);
   Image.Free; Dispose(Stamp);
 end;
 

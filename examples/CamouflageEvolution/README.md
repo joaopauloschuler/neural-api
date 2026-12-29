@@ -41,7 +41,8 @@ CamouflageEvolution [SEED [GENERATIONS [FOLDER]]]
 
 The program also writes `CamouflageEvolution.html` into the current folder. On this page you are the bird: nine pecks and 20
 seconds for the bugs of up to four generations, on the same pictures that the two birds of the program have searched. Below, one
-family of bugs shows how its look changed, and another one what happened where chance picked who was eaten.
+family of bugs shows how its look changed, and another one what happened where chance picked who was eaten: a bug that was
+alive at the end, and its forebears.
 
 ## Files
 

@@ -10,7 +10,6 @@ var bugView = (function () {
   var YOU = 0, FIRST = 1, BIRD = 2;
   var STEP = { ArrowLeft: [-40, 0], ArrowRight: [40, 0], ArrowUp: [0, -40], ArrowDown: [0, 40] };
 
-  function pictureAddress(text) { return URL.createObjectURL(new Blob([examplePage.bytes(text)], { type: 'image/png' })); }
   function limit(value, low, high) { return Math.max(low, Math.min(high, value)); }
   function pecksText(number) { return number + (number === 1 ? ' peck' : ' pecks'); }
   function found(marks) { return marks.filter(function (mark) { return mark.got >= 0; }).length; }
@@ -98,13 +97,13 @@ var bugView = (function () {
     family.forEach(function (bug) {
       var cell = html(row, 'div'), picture = svg(cell, 'svg', { viewBox: [x - 78, y - 78, 156, 156].join(' '), role: 'img', 'aria-label': 'The bug of generation ' + bug.generation });
       svg(picture, 'image', { href: bark, width: data.width, height: data.height });
-      svg(picture, 'image', { href: pictureAddress(bug.picture), x: x - data.box, y: y - data.box, width: 2 * data.box, height: 2 * data.box });
+      svg(picture, 'image', { href: examplePage.picture(bug.picture), x: x - data.box, y: y - data.box, width: 2 * data.box, height: 2 * data.box });
       html(cell, 'span', '', bug.generation);
     });
   }
 
   function show(root, data) {
-    var rounds = data.rounds, last = rounds.length - 1, lastRound = rounds[last], bark = pictureAddress(data.bark);
+    var rounds = data.rounds, last = rounds.length - 1, lastRound = rounds[last], bark = examplePage.picture(data.bark);
     var round = 0, copy = 0, hunter = YOU, clock = 0, ended = null, idle = 0, hasTouched = false, marks = [], aim = null, scores;
     var game, bar, generationButtons, left, right, title, count, note, time, box, tree, message, next, cards, lesson, families;
 
@@ -134,7 +133,8 @@ var bugView = (function () {
     }
     function end() {
       ended = clock;
-      scores = [hunter === YOU ? found(marks) : null].concat(scene().pecks.map(function (pecks) { return pecks.filter(function (one) { return one[2] >= 0; }).length; }));
+      if (hunter === YOU) scene().yours = found(marks);
+      scores = [scene().yours].concat(scene().pecks.map(function (pecks) { return pecks.filter(function (one) { return one[2] >= 0; }).length; }));
     }
     function tap(place) {
       var spot, reach = Math.max(ON_BUG, FINGER * tree.unitsPerPixel()), near = -1, distance;
@@ -211,7 +211,8 @@ var bugView = (function () {
       drawTree();
       setText(title, 'Generation ' + rounds[round].generation);
       setText(count, hits + ' of ' + scene().bugs.length);
-      setText(note, (hunter === YOU ? Math.ceil(SECONDS - used) + ' s, ' : '') + pecksText(PECKS - marks.length) + ' left');
+      if (ended !== null) setText(note, hits < scene().bugs.length ? scene().bugs.length - hits + ' got away' : 'none got away');
+      else setText(note, (hunter === YOU ? Math.ceil(SECONDS - used) + ' s, ' : '') + pecksText(PECKS - marks.length) + ' left');
       time.parentNode.style.visibility = hunter === YOU ? '' : 'hidden';
       time.style.width = 100 * (1 - used / SECONDS) + '%';
       setText(message, messageText());
@@ -219,7 +220,7 @@ var bugView = (function () {
       next.hidden = message.hidden === false;
       if (round < last) setText(next, 'Next: generation ' + rounds[round + 1].generation + ' →');
       box.classList.toggle('is-covered', !game.isPlaying() && hunter === YOU && !isWaiting() && ended === null);
-      cards.results.forEach(function (result, n) { setText(result, scores && scores[n] !== null ? scores[n] + ' of 9' : '–'); });
+      cards.results.forEach(function (result, n) { setText(result, scores && scores[n] !== undefined ? scores[n] + ' of 9' : '–'); });
       examplePage.press(cards.buttons, hunter);
       examplePage.press(generationButtons, round);
       setText(lesson, lessonText());
@@ -251,11 +252,11 @@ var bugView = (function () {
     tree = makeTree(box, data, bark);
     next.onclick = function () { choose(round + 1, hunter); tree.picture.focus({ preventScroll: true }); };
 
-    right = examplePage.panel(game.panels, 'var(--blue)', 'Who finds more?', 'Bugs found in this picture. The numbers appear after the hunt.');
+    right = examplePage.panel(game.panels, 'var(--blue)', 'Who finds more?', 'Bugs found in this picture. The birds are neural networks and must peck a little closer to a bug than you.');
     cards = examplePage.cards(right, 'Who hunts', [
       { name: 'You', rule: 'With your own eyes.', colour: 'var(--orange)' },
-      { name: 'A bird that learned once', rule: 'A network that has only practised on generation 1.', colour: 'var(--blue)' },
-      { name: 'The bird that eats them', rule: 'A network that has practised in every generation.', colour: 'var(--green)' }
+      { name: 'A bird that learned once', rule: 'It has only seen generation 1.', colour: 'var(--blue)' },
+      { name: 'The bird that eats them', rule: 'It practises in every generation.', colour: 'var(--green)' }
     ], function (choice) { choose(round, choice); });
     lesson = examplePage.lesson(right);
 
@@ -266,7 +267,7 @@ var bugView = (function () {
     examplePage.reference(root, ['The same has been tried with real birds: blue jays hunted digital moths on a screen, and the moths became harder to find. A. B. Bond and A. C. Kamil (2002), ',
       ['Visual predators select for crypticity and polymorphism in virtual prey', 'https://doi.org/10.1038/415609a'], ', Nature 415.']);
 
-    rounds.forEach(function (one) { one.scenes.forEach(function (each) { each.bugs.forEach(function (bug) { bug.address = pictureAddress(bug.picture); }); }); });
+    rounds.forEach(function (one) { one.scenes.forEach(function (each) { each.bugs.forEach(function (bug) { bug.address = examplePage.picture(bug.picture); }); }); });
     tree.picture.onclick = function (event) { aim = null; tap(tree.placeOf(event)); };
     tree.picture.onkeydown = function (event) {
       var step = STEP[event.key];

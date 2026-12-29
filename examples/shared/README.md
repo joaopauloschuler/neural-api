@@ -84,12 +84,16 @@ The last argument of `PageText` puts `examplenet.js` into the page; pages withou
 - `JsonBytes(Bytes)`: a string of bytes, compact. Read it with `examplePage.bytes`.
 - `JsonSingles(Values)`: an array of single, such as the weights of a layer, exact and compact. Read it with `examplePage.singles`.
 
+A page with pictures also uses `examplepicture.pas`: `JsonPicture(Image, HasAlpha)` writes a `TFPCustomImage` as PNG. Read it
+with `examplePage.picture`.
+
 ## JavaScript: `examplePage`
 
 - `html(parent, name, className, text)`, `svg(parent, name, attributes)`: add an element and return it.
 - `setText(element, text)`: changes a text only when it is different.
 - `secondsText(seconds)`: `12.3 s`.
 - `bytes(text)`: the `Uint8Array` of `JsonBytes`.
+- `picture(text)`: an address of the picture of `JsonPicture`, for an `<img>` or an SVG `<image>`. Call it once for each picture.
 - `singles(text)`: the `Float32Array` of `JsonSingles`.
 - `heading(root, title, intro)`: the title and the sentence below it. Call it first; it also gives `root` the styles.
 - `panel(parent, colour, title, rule)`: a box. Styles inside it use its colour as `var(--own)`.

@@ -28,6 +28,9 @@ var examplePage = (function () {
   // The Uint8Array that JsonBytes of examplepage.pas wrote as text.
   function bytes(text) { return Uint8Array.from(atob(text), function (c) { return c.charCodeAt(0); }); }
 
+  // An address for the picture that JsonPicture of examplepicture.pas wrote as text.
+  function picture(text) { return URL.createObjectURL(new Blob([bytes(text)], { type: 'image/png' })); }
+
   // The Float32Array that JsonSingles of examplepage.pas wrote as text.
   function singles(text) { return new Float32Array(bytes(text).buffer); }
 
@@ -218,6 +221,6 @@ var examplePage = (function () {
     return { panels: html(root, 'div', 'page-panels'), draw: draw, isPlaying: function () { return isPlaying; } };
   }
 
-  return { html: html, svg: svg, setText: setText, secondsText: secondsText, bytes: bytes, singles: singles, heading: heading, panel: panel,
+  return { html: html, svg: svg, setText: setText, secondsText: secondsText, bytes: bytes, picture: picture, singles: singles, heading: heading, panel: panel,
     buttons: buttons, cards: cards, press: press, lesson: lesson, reference: reference, player: player, endlessPlayer: endlessPlayer };
 }());

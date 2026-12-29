@@ -184,11 +184,11 @@ begin
   for k := 1 to EATEN do begin j := -1; for i := 0 to BUGS - 1 do if not Dead[i] and ((j < 0) or (Danger[i] > Danger[j])) then j := i; Dead[j] := True; end;
 end;
 
-// The bug Who of the last generation of a tribe and its forebears, one from each generation: always the first parent.
-function FamilyOf(const Tribe: TTribe; Who: integer): TFamily;
-var g: integer;
+// The youngest bug that has escaped the last meal, and its forebears, one from each generation: always the first parent.
+function FamilyOf(const Tribe: TTribe): TFamily;
+var g, Who: integer;
 begin
-  SetLength(Result, Length(Tribe));
+  SetLength(Result, Length(Tribe)); Who := BUGS - EATEN - 1;
   for g := High(Tribe) downto 1 do begin Result[g] := Tribe[g].People[Who]; Who := Tribe[g].Parent[Who]; end;
 end;
 
@@ -227,7 +227,7 @@ begin
   Draw(Luck[High(Luck)].People, Stamps); if Folder <> '' then FileName := Folder + PathDelim + 'chance.ppm';
   Report(Format('chance picks who is eaten, generation %3d: ', [Generations]), Luck[High(Luck)].People, FirstBird, nil, FileName, LuckSearch);
   WriteLn((Now() - T0) * 86400:0:0, ' s');
-  if Searches <> nil then SaveBugPage(Bark[SHEETS], Searches, LuckSearch.FoundByFirst, FamilyOf(Tribe, BUGS - 1), FamilyOf(Luck, BUGS - 1), BUGS, EATEN);
+  if Searches <> nil then SaveBugPage(Bark[SHEETS], Searches, LuckSearch.FoundByFirst, FamilyOf(Tribe), FamilyOf(Luck), BUGS, EATEN);
   Bird.Free; FirstBird.Free; Inp.Free; Tgt.Free; Dispose(Stamps); for i := 0 to MEMORY - 1 do begin Dispose(Past[i]); Dispose(Gaudy[i]); end;
   Write('Press ENTER to quit'); ReadLn;
 end.
