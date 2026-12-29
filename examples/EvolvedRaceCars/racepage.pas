@@ -5,7 +5,6 @@ racepage: writes a TRaceRecording as one HTML page that replays it in a browser,
 raceview.js and raceview.css draw the page. They are inside the program as the resource raceview.res. After a change
 to one of them, run this in the folder of the example and build everything again (lazbuild -B or fpc -B):
   fpcres -of res -o raceview.res raceview.rc
-tests/TestEvolvedRaceCars.pas fails when raceview.res is out of date.
 
 Coded by Claude (AI). GPL v2 or later, like neural-api.
 *)
