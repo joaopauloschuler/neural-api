@@ -54,10 +54,13 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     {$UNDEF AVXANY}
   {$ENDIF}
 {$ELSE}
-  // AVX code is supported only under FPC
+  // Under Delphi the FPC asm blocks are replaced by the Delphi BASM
+  // kernels in neuralavx32w / neuralavx64w (reached through neuralavx).
+  // Those kernels use AVX2/AVX512 instructions, so plain AVX stays
+  // undefined and the Delphi path is enabled with -dAVX2 or -dAVX512:
   {$UNDEF AVX}
-  {$UNDEF AVX2}
-  {$UNDEF AVX512}
+  //{$UNDEF AVX2}
+  //{$UNDEF AVX512}
   {$UNDEF AVXANY}
 
   {$IFDEF CPU32BITS}
@@ -100,6 +103,12 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 {$DEFINE AVXANY}
 {$ENDIF}
 
-{$IFDEF AVXANY}
-{$include neuralasm.inc}
+{$IFDEF FPC}
+  {$IFDEF AVXANY}
+  {$include neuralasm.inc}
+  {$ENDIF}
+{$ELSE}
+  {$IF CompilerVersion < 37.0}
+    {$MESSAGE FATAL 'The Delphi BASM AVX kernels require Delphi 13 or newer.'}
+  {$IFEND}
 {$ENDIF}
