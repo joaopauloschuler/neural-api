@@ -7,13 +7,14 @@ The control: the same breeding, but chance picks who is eaten.
 
 Usage: CamouflageEvolution [SEED [GENERATIONS [FOLDER]]]
 With a FOLDER, pictures of nine bugs on bark are saved there (PPM, 1080 x 1920).
+It also writes CamouflageEvolution.html, a page on which the visitor looks for the bugs.
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, bugworld;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, bugworld, bugpage;
 
 const
   BUGS = 80; EATEN = 50;
@@ -24,7 +25,7 @@ const
   MEMORY = 240; KEEP = 12;                        // bugs of all generations the bird remembers; how many it meets for this in each
   SHEETS = 4;                                     // sheets of bark to live on; one more is new to every bird
   SHOWS = 12;                                     // places in which a bug is judged
-  JITTER = 12; NINE = 9; REACH = 45;              // a peck this near to a bug's middle gets it
+  JITTER = 12; REACH = 45;                        // a peck this near to a bug's middle gets it
   PICTURES = 5;                                   // pictures searched for one number
 
 type
@@ -32,10 +33,11 @@ type
   TStamps = array[0..BUGS - 1, 0..LEANS - 1] of TStamp;
   PStamps = ^TStamps;
   PStamp = ^TStamp;
-  TPlaces = array[0..NINE - 1] of TPlace;
+  TGeneration = record People: TPeople; Parent: array[0..BUGS - 1] of integer; end;      // Parent: a bug of the generation before
+  TTribe = array of TGeneration;                  // from generation 1 on; place 0 is empty
 
 var
-  Bark: array[0..SHEETS] of TSheet; Inp, Tgt: TNNetVolume; Stamps: PStamps;
+  Bark: array[0..SHEETS] of TSheet; Inp, Tgt: TNNetVolume; Stamps: PStamps; LeanOf: array[0..BUGS - 1, 0..LEANS - 1] of single;
   Past, Gaudy: array[0..MEMORY - 1] of PStamp; Remembered: integer;      // the bird's memories: of all generations, of random bugs
 
 function NewBird(): TNNet;
@@ -66,7 +68,10 @@ procedure Draw(const P: TPeople; Into: PStamps);
 var i, k: integer;
 begin
   for i := 0 to BUGS - 1 do for k := 0 to LEANS - 1 do
-    DrawBug(P[i], LEAN * (k - 1) + 0.12 * (2 * Random - 1), Into^[i, k]);
+  begin
+    LeanOf[i, k] := LEAN * (k - 1) + 0.12 * (2 * Random - 1);
+    DrawBug(P[i], LeanOf[i, k], Into^[i, k]);
+  end;
 end;
 
 // Half the lessons show a bug, half a bare ground. If the bird has memories, a quarter of the bugs
@@ -95,7 +100,7 @@ begin
 end;
 
 // The bird searches a sheet with nine bugs on it and pecks at the nine places where it is surest. Returns the bugs it gets.
-function Pecks(Bird: TNNet; const S: TSheet; const P: TPlaces): integer;
+function Pecks(Bird: TNNet; const S: TSheet; const Scene: TScene; out Tried: TPecks): integer;
 const GRID = 20; COLS = (WIDE - 2 * BOX) div GRID; ROWS = (TALL - 2 * BOX) div GRID;
 var x, y, i, j, bx, by: integer; best: single; M: array[0..ROWS, 0..COLS] of single;
 begin
@@ -106,51 +111,63 @@ begin
     best := -1e9; bx := 0; by := 0;
     for y := 0 to ROWS do for x := 0 to COLS do if M[y, x] > best then begin best := M[y, x]; bx := x; by := y; end;
     for y := Max(0, by - 4) to Min(ROWS, by + 4) do for x := Max(0, bx - 4) to Min(COLS, bx + 4) do M[y, x] := -1e9;
-    for j := 0 to NINE - 1 do if Sqr(P[j].x - BOX - bx * GRID) + Sqr(P[j].y - BOX - by * GRID) <= Sqr(REACH) then Inc(Result);
+    with Tried[i - 1] do
+    begin
+      x := BOX + bx * GRID; y := BOX + by * GRID; got := -1;
+      for j := 0 to NINE - 1 do if Sqr(Scene.bugs[j].place.x - x) + Sqr(Scene.bugs[j].place.y - y) <= Sqr(REACH) then begin Inc(Result); got := j; end;
+    end;
   end;
 end;
 
 // Nine random bugs at random places, clear of each other, on the bark that is new to every bird.
-procedure Settle(out S: TSheet; out P: TPlaces);
-var i, j: integer; ok: boolean;
+procedure Settle(const People: TPeople; out S: TSheet; out Scene: TScene);
+var i, j, who, k: integer; ok: boolean;
 begin
   S := Copy(Bark[SHEETS]);
-  for i := 0 to NINE - 1 do
+  for i := 0 to NINE - 1 do with Scene.bugs[i] do
   begin
     repeat
-      P[i].x := 110 + Random(860); P[i].y := 110 + Random(1700); ok := True;
-      for j := 0 to i - 1 do if Sqr(P[i].x - P[j].x) + Sqr(P[i].y - P[j].y) < Sqr(200) then ok := False;
+      place.x := 110 + Random(860); place.y := 110 + Random(1700); ok := True;
+      for j := 0 to i - 1 do if Sqr(place.x - Scene.bugs[j].place.x) + Sqr(place.y - Scene.bugs[j].place.y) < Sqr(200) then ok := False;
     until ok;
-    PutBug(Stamps^[Random(BUGS), Random(LEANS)], P[i].x, P[i].y, S);
+    who := Random(BUGS); k := Random(LEANS); bug := People[who]; place.sheet := SHEETS; place.lean := LeanOf[who, k];
+    PutBug(Stamps^[who, k], place.x, place.y, S);
   end;
 end;
 
-procedure Report(const What: string; First, Bird: TNNet; const FileName: string);
-var i, a, b: integer; S: TSheet; P: TPlaces;
+procedure Report(const What: string; const People: TPeople; First, Bird: TNNet; const FileName: string; out Search: TSearch);
+var i, a, b: integer; S: TSheet; Scene: TScene;
 begin
   a := 0; b := 0;
-  for i := 1 to PICTURES do begin Settle(S, P); a := a + Pecks(First, S, P); if Bird <> nil then b := b + Pecks(Bird, S, P); end;
+  for i := 1 to PICTURES do
+  begin
+    Settle(People, S, Scene); a := a + Pecks(First, S, Scene, Scene.first); if Bird <> nil then b := b + Pecks(Bird, S, Scene, Scene.bird);
+    Search.Scenes[i mod PAGE_SCENES] := Scene;
+  end;
+  Search.FoundByFirst := a / PICTURES;
   Write(What, 'a bird that only knows generation 1: ', a / PICTURES:0:1);
   if Bird <> nil then Write('; the bird that has practised all along: ', b / PICTURES:0:1);
   WriteLn; Flush(Output);
   if FileName <> '' then SaveSheet(FileName, S);
 end;
 
-// The next generation: who is not dead, and babies of two of them.
-procedure Breed(var P: TPeople; const Dead: array of boolean);
-var i, j, k, a, b: integer; Next: TPeople;
+// The next generation: who is not dead, and babies of two of them. A bug that lives on is its own parent.
+procedure Breed(const P: TPeople; const Dead: array of boolean; out Next: TGeneration);
+var i, j, k, a, b: integer;
 begin
-  k := 0; for i := 0 to BUGS - 1 do if not Dead[i] then begin Next[k] := P[i]; Inc(k); end;
-  for i := k to BUGS - 1 do
+  with Next do
   begin
-    a := Random(k); repeat b := Random(k); until b <> a; Next[i] := NewBug();      // a baby's pattern is cut from a new place
-    for j := 0 to GENES - 1 do
+    k := 0; for i := 0 to BUGS - 1 do if not Dead[i] then begin People[k] := P[i]; Parent[k] := i; Inc(k); end;
+    for i := k to BUGS - 1 do
     begin
-      if Random(2) = 0 then Next[i].G[j] := Next[a].G[j] else Next[i].G[j] := Next[b].G[j];
-      if Random < CHANCE then Next[i].G[j] := EnsureRange(Next[i].G[j] + RandG(0, MUTATION), 0, 1);
+      a := Random(k); repeat b := Random(k); until b <> a; People[i] := NewBug(); Parent[i] := Parent[a];      // a baby's pattern is cut from a new place
+      for j := 0 to GENES - 1 do
+      begin
+        if Random(2) = 0 then People[i].G[j] := People[a].G[j] else People[i].G[j] := People[b].G[j];
+        if Random < CHANCE then People[i].G[j] := EnsureRange(People[i].G[j] + RandG(0, MUTATION), 0, 1);
+      end;
     end;
   end;
-  P := Next;
 end;
 
 // The bugs that are easiest to spot are eaten.
@@ -167,8 +184,16 @@ begin
   for k := 1 to EATEN do begin j := -1; for i := 0 to BUGS - 1 do if not Dead[i] and ((j < 0) or (Danger[i] > Danger[j])) then j := i; Dead[j] := True; end;
 end;
 
+// The bug Who of the last generation of a tribe and its forebears, one from each generation: always the first parent.
+function FamilyOf(const Tribe: TTribe; Who: integer): TFamily;
+var g: integer;
+begin
+  SetLength(Result, Length(Tribe));
+  for g := High(Tribe) downto 1 do begin Result[g] := Tribe[g].People[Who]; Who := Tribe[g].Parent[Who]; end;
+end;
+
 var
-  First, Bugs1, Luck: TPeople; Bird, FirstBird: TNNet; Dead: array[0..BUGS - 1] of boolean;
+  Tribe, Luck: TTribe; Searches: TSearches; LuckSearch: TSearch; Bird, FirstBird: TNNet; Dead: array[0..BUGS - 1] of boolean;
   Seed, Generations, g, i, k, met: integer; Folder, FileName: string; T0: TDateTime;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
@@ -176,13 +201,14 @@ begin
   New(Stamps); for i := 0 to MEMORY - 1 do begin New(Past[i]); New(Gaudy[i]); end;
   Inp := TNNetVolume.Create(SIDE, SIDE, 3); Tgt := TNNetVolume.Create(1, 1, 1);
   for i := 0 to SHEETS do GrowBark(1000 * Seed + i, Bark[i]);
-  RandSeed := Seed; for i := 0 to BUGS - 1 do First[i] := NewBug(); Bugs1 := First; Luck := First;
+  RandSeed := Seed; SetLength(Tribe, Max(1, Generations) + 1); SetLength(Luck, Length(Tribe));
+  for i := 0 to BUGS - 1 do begin Tribe[1].People[i] := NewBug(); Tribe[1].Parent[i] := i; end; Luck[1] := Tribe[1];
   for i := 0 to MEMORY - 1 do DrawBug(NewBug(), LEAN * (2 * Random - 1), Gaudy[i]^);
-  Draw(First, Stamps); Remembered := 0; met := 0; FirstBird := NewBird(); Teach(FirstBird, FRESH); Bird := NewBird();
+  Draw(Tribe[1].People, Stamps); Remembered := 0; met := 0; FirstBird := NewBird(); Teach(FirstBird, FRESH); Bird := NewBird();
   WriteLn('Bugs found with nine pecks, nine bugs in the picture, mean of ', PICTURES, ' pictures (', Bird.CountWeights(), ' weights):');
   for g := 1 to Generations do
   begin
-    Draw(Bugs1, Stamps);
+    Draw(Tribe[g].People, Stamps);
     if g = 1 then Teach(Bird, 4 * LESSONS) else Teach(Bird, LESSONS);
     for k := 1 to KEEP do                         // every bug it ever kept has the same chance to be still remembered
     begin
@@ -190,12 +216,18 @@ begin
       if i < MEMORY then Past[i]^ := Stamps^[Random(BUGS), Random(LEANS)];
     end;
     if Folder <> '' then FileName := Format('%s%sgeneration%.3d.ppm', [Folder, PathDelim, g]);
-    if (g = 1) or (g mod 10 = 0) then Report(Format('generation %3d: ', [g]), FirstBird, Bird, FileName);
-    if g < Generations then begin Eat(Bird, Dead); Breed(Bugs1, Dead); end;
+    if (g = 1) or (g mod 10 = 0) then
+    begin
+      SetLength(Searches, Length(Searches) + 1); Searches[High(Searches)].Generation := g;
+      Report(Format('generation %3d: ', [g]), Tribe[g].People, FirstBird, Bird, FileName, Searches[High(Searches)]);
+    end;
+    if g < Generations then begin Eat(Bird, Dead); Breed(Tribe[g].People, Dead, Tribe[g + 1]); end;
   end;
-  for g := 1 to Generations - 1 do begin Eat(nil, Dead); Breed(Luck, Dead); end;
-  Draw(Luck, Stamps); if Folder <> '' then FileName := Folder + PathDelim + 'chance.ppm';
-  Report(Format('chance picks who is eaten, generation %3d: ', [Generations]), FirstBird, nil, FileName);
+  for g := 1 to Generations - 1 do begin Eat(nil, Dead); Breed(Luck[g].People, Dead, Luck[g + 1]); end;
+  Draw(Luck[High(Luck)].People, Stamps); if Folder <> '' then FileName := Folder + PathDelim + 'chance.ppm';
+  Report(Format('chance picks who is eaten, generation %3d: ', [Generations]), Luck[High(Luck)].People, FirstBird, nil, FileName, LuckSearch);
   WriteLn((Now() - T0) * 86400:0:0, ' s');
+  if Searches <> nil then SaveBugPage(Bark[SHEETS], Searches, LuckSearch.FoundByFirst, FamilyOf(Tribe, BUGS - 1), FamilyOf(Luck, BUGS - 1), BUGS, EATEN);
   Bird.Free; FirstBird.Free; Inp.Free; Tgt.Free; Dispose(Stamps); for i := 0 to MEMORY - 1 do begin Dispose(Past[i]); Dispose(Gaudy[i]); end;
+  Write('Press ENTER to quit'); ReadLn;
 end.

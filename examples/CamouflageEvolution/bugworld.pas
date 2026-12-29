@@ -14,6 +14,7 @@ const
   WIDE = 1080; TALL = 1920;                       // a sheet, in pixels
   BOX = 80;                                       // half the side of the square in which a bug is drawn
   SHRINK = 5; SIDE = 2 * BOX div SHRINK;          // what the bird sees: SIDE x SIDE pixels in 3 colours
+  NINE = 9;                                       // bugs in a picture, and pecks for a bird that searches it
   GENES = 21;
   GENE: array[0..GENES - 1] of string = ('red_a', 'green_a', 'blue_a', 'red_b', 'green_b', 'blue_b', 'size', 'stretch',
     'turn', 'sharp', 'balance', 'spots', 'red_s', 'green_s', 'blue_s', 'cracks', 'grain', 'relief', 'height', 'ragged', 'eyes');
@@ -30,6 +31,13 @@ type
   TPaint = record c: TColour; alpha, dark: single; end;         // a bug's pixel: its colour, its cover, its shadow
   TStamp = array[-BOX..BOX - 1, -BOX..BOX - 1] of TPaint;
   TView = array[0..SIDE * SIDE * 3 - 1] of single;
+  TSeenBug = record bug: TBug; place: TPlace; end;
+  TPeck = record x, y, got: integer; end;         // got: the number of the bug it gets, or -1
+  TPecks = array[0..NINE - 1] of TPeck;
+  TScene = record                                 // a picture that both birds have searched
+    bugs: array[0..NINE - 1] of TSeenBug;
+    first, bird: TPecks;                          // the pecks of the bird that only knows generation 1; of the other one
+  end;
 
 procedure GrowBark(Seed: integer; out S: TSheet);
 procedure DrawBug(const B: TBug; Lean: single; out P: TStamp);

@@ -1,5 +1,7 @@
 # Camouflage that nobody designed
 
+![The page: nine bugs of generation 60 on bark, dashed rings around those that were missed, and two families of bugs](CamouflageEvolution.png)
+
 Bugs with random, gaudy colours sit on tree bark. A "bird", a small convolutional network, learns to tell *a bug on bark*
 from *bare bark*. In every generation the 50 of 80 bugs that it is surest of are eaten; the others have babies, a mix of both
 parents with small random changes. No bug is ever told what bark looks like, but after some dozens of generations they are
@@ -35,7 +37,19 @@ CamouflageEvolution [SEED [GENERATIONS [FOLDER]]]
 ```
 
 60 generations take about 5 minutes on one CPU core. With a `FOLDER` that exists, the pictures are saved there
-(PPM, 1080x1920): look for the bugs yourself.
+(PPM, 1080x1920).
+
+The program also writes `CamouflageEvolution.html` into the current folder. On this page you are the bird: nine pecks and 20
+seconds for the bugs of up to four generations, on the same pictures that the two birds of the program have searched. Below, one
+family of bugs shows how its look changed, and another one what happened where chance picked who was eaten.
+
+## Files
+
+- `CamouflageEvolution.lpr`: the bird, the breeding and the test.
+- `bugworld.pas`: draws bark and bugs.
+- `bugpage.pas`: puts the bark, the bugs and the pecks of both birds into the page.
+- `bugview.js`, `bugview.css`: draw the page with the parts of [examples/shared](../shared). After a change to one of them, run
+  `fpcres -of res -o bugview.res bugview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 Reference for people: A. B. Bond and A. C. Kamil (2002),
 [*Visual predators select for crypticity and polymorphism in virtual prey*](https://doi.org/10.1038/415609a),
