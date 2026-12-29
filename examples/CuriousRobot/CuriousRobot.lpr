@@ -11,13 +11,15 @@ Four robots start with the same weights and the same luck: "static" sees fresh r
 "frozen" always sees its first picture, "none" has a wall picture there, and "random" moves at random.
 
 Usage: CuriousRobot [SEED [STEPS]]      (1 and 4000)
+Writes CuriousRobot.html, a page that replays the walks of the first two robots.
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R robotview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage;
 
 const
   COLS = 6;
@@ -62,6 +64,8 @@ type
   TPicture = array[0..PIXELS - 1] of TNeuralFloat;
   TArm = (static, frozen, none, walker);
   TMemory = record s, a, n: integer; p: TPicture; end;
+  // What the page replays. Squares and Pay have one byte per step; a picture has two pixels per byte.
+  TDiary = record Squares, Pay, Guesses, TVPictures: string; end;
 
 const
   NAMES: array[TArm] of string = ('static', 'frozen', 'none', 'random');
@@ -74,6 +78,8 @@ var
   Q, Target, Predictor: TNNet;
   Inp, Tgt, PInp, PTgt: TNNetVolume;
   Mem: array of TMemory;
+  Diaries: array[TArm] of TDiary;
+  WallPictures: string;   // for the page, as in the house of the frozen TV
   Noise: QWord;           // the static has its own random numbers, so the twins get the same luck
 
 procedure ReadHouse();
@@ -194,6 +200,30 @@ begin
   else Result := 5 + Ord(Col[s] > 2);
 end;
 
+function PackedPicture(const Picture: TPicture): string;
+var i: integer;
+
+  function Level(Value: TNeuralFloat): integer;      // from 0, black, to 15, white
+  begin
+    Result := Max(0, Min(15, Round(7.5 + 7.5 * Value)));
+  end;
+
+begin
+  SetLength(Result, PIXELS div 2);
+  for i := 0 to PIXELS div 2 - 1 do Result[i + 1] := Chr(16 * Level(Picture[2 * i]) + Level(Picture[2 * i + 1]));
+end;
+
+// Call it before the predictor learns from the look: its output is still the guess.
+procedure WriteDiary(var Diary: TDiary; Square: integer; Pay: double; const Seen: TPicture);
+var Guess: TPicture;
+begin
+  Move(Predictor.GetLastLayer.Output.FData[0], Guess, SizeOf(Guess));
+  Diary.Squares := Diary.Squares + Chr(Square);
+  Diary.Pay := Diary.Pay + Chr(Max(0, Min(255, Round(100 * Pay))));
+  Diary.Guesses := Diary.Guesses + PackedPicture(Guess);
+  if Square = TV then Diary.TVPictures := Diary.TVPictures + PackedPicture(Seen);
+end;
+
 procedure Live(Seed: integer; Arm: TArm);
 var
   Wall: array[0..SQUARES - 1] of TPicture; Seen: array[0..SQUARES - 1] of boolean; Rooms: set of 1..6;
@@ -205,6 +235,7 @@ begin
   Predictor := BuildNet(SQUARES * ACTIONS, PIXELS, PREDICT);
   for i := 0 to SQUARES - 1 do begin Draw(Wall[i]); Seen[i] := false; end;
   Draw(p); if Arm in [static, frozen] then Wall[TV] := p;  // both TVs start with the same picture
+  if Arm = frozen then for i := 0 to SQUARES - 1 do WallPictures := WallPictures + PackedPicture(Wall[i]);
   s := Start; Seen[s] := true; found := 1; Rooms := [1]; last := 0; looks := 0; late := 0; early := 0; wage := 0;
   for t := 1 to Steps do
   begin
@@ -213,6 +244,7 @@ begin
     p := Wall[n];
     if (Arm = static) and (n = TV) and (looks > 0) then Draw(p);
     e := Surprise(s, a, p);
+    WriteDiary(Diaries[Arm], n, e, p);
     if t <= Steps div 10 then early := early + e / (Steps div 10);
     if t > Steps - Steps div 10 then wage := wage + e / (Steps div 10);
     Mem[t - 1].s := s; Mem[t - 1].a := a; Mem[t - 1].n := n; Mem[t - 1].p := p;
@@ -233,6 +265,19 @@ begin
   Q.Free; Target.Free; Predictor.Free;
 end;
 
+function PageData(): string;
+var Lines, Rooms, Robots: string; i: integer; Arm: TArm;
+begin
+  Lines := ''; Rooms := ''; Robots := '';
+  for i := 0 to High(HOUSE) do AddItem(Lines, JsonText(HOUSE[i]));
+  for i := 0 to SQUARES - 1 do AddItem(Rooms, IntToStr(RoomOf(i)));
+  for Arm := Low(TArm) to High(TArm) do with Diaries[Arm] do
+    AddItem(Robots, JsonText(NAMES[Arm]) + ':{"squares":' + JsonBytes(Squares) + ',"pay":' + JsonBytes(Pay) + '}');
+  Result := '{"house":[' + Lines + '],"rooms":[' + Rooms + '],"robots":{' + Robots + '},"walls":' + JsonBytes(WallPictures) +
+    ',"static":' + JsonBytes(Diaries[static].TVPictures) + ',"guesses":[' + JsonBytes(Diaries[static].Guesses) + ',' +
+    JsonBytes(Diaries[frozen].Guesses) + ']}';
+end;
+
 var
   Arm: TArm; Seed: integer;
 begin
@@ -245,4 +290,6 @@ begin
   WriteLn('robot':7, 'squares':9, 'rooms':7, 'last room':12, 'late at TV':14, 'first pay':12, 'last pay':12);
   for Arm := Low(TArm) to High(TArm) do Live(Seed, Arm);
   Inp.Free; Tgt.Free; PInp.Free; PTgt.Free;
+  SavePage('CuriousRobot.html', PageText('A curious robot finds a TV', 'robotView', PageData()));
+  Write('Press ENTER to quit'); ReadLn;
 end.

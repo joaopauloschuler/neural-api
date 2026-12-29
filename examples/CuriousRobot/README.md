@@ -1,5 +1,7 @@
 # A curious robot finds a TV
 
+![The page at the end: the robot with static sits in front of its TV, the other one has seen the whole house](CuriousRobot.png)
+
 A robot in a house is paid for surprise only: the worse its guess of the next view, the higher the reward. That makes it
 explore, until it finds a TV with static. Static cannot be guessed, so it pays forever. This is the "noisy TV problem" of
 curiosity-driven learning; the TV stands near the start on purpose.
@@ -42,7 +44,12 @@ Training is chaotic: another compiler or CPU rounds differently and can change s
 CuriousRobot [SEED [STEPS]]
 ```
 
-About 35 seconds for the four robots, pure CPU.
+About 35 seconds for the four robots, pure CPU. The program also writes `CuriousRobot.html` into the current folder: a page for
+the browser that replays the walks of the robots with static and with a frozen picture side by side, with what each robot
+expected, what it saw, and the share of all its steps spent at the TV.
+
+`robotview.js` and `robotview.css` draw the page with the parts of [examples/shared](../shared). After a change to one of
+them, run `fpcres -of res -o robotview.res robotview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 See also [DeepQLearning](../DeepQLearning), the plain DQN with a reward from the environment.
 

@@ -18,6 +18,8 @@ procedure AddItem(var List: string; const Item: string);
 function JsonNumber(Value: double; Decimals: integer): string;
 // Text (UTF-8) in quotes, safe inside the script of a page.
 function JsonText(const Text: string): string;
+// Bytes as base64 text in quotes. examplePage.bytes turns it into a Uint8Array.
+function JsonBytes(const Bytes: string): string;
 // The exact values as base64 text in quotes. examplePage.singles turns it into a Float32Array.
 function JsonSingles(const Values: array of single): string;
 
@@ -56,12 +58,17 @@ begin
   Result := '"' + StringReplace(Escaped, '<', '\u003c', [rfReplaceAll]) + '"';
 end;
 
+function JsonBytes(const Bytes: string): string;
+begin
+  Result := '"' + EncodeStringBase64(Bytes) + '"';
+end;
+
 function JsonSingles(const Values: array of single): string;
 var Bytes: string;
 begin
   SetLength(Bytes, Length(Values) * SizeOf(single));
   if Bytes <> '' then Move(Values[0], Bytes[1], Length(Bytes));
-  Result := '"' + EncodeStringBase64(Bytes) + '"';
+  Result := JsonBytes(Bytes);
 end;
 
 function ResourceText(const Name: string): string;

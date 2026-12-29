@@ -25,10 +25,11 @@ var examplePage = (function () {
 
   function secondsText(seconds) { return (Math.round(seconds * 10 + 1e-6) / 10).toFixed(1) + ' s'; }
 
+  // The Uint8Array that JsonBytes of examplepage.pas wrote as text.
+  function bytes(text) { return Uint8Array.from(atob(text), function (c) { return c.charCodeAt(0); }); }
+
   // The Float32Array that JsonSingles of examplepage.pas wrote as text.
-  function singles(text) {
-    return new Float32Array(Uint8Array.from(atob(text), function (c) { return c.charCodeAt(0); }).buffer);
-  }
+  function singles(text) { return new Float32Array(bytes(text).buffer); }
 
   function heading(root, title, intro) {
     root.classList.add('page-view');
@@ -129,6 +130,7 @@ var examplePage = (function () {
     var bar, play, stageButtons, speedButtons, panels, foot, slider, clock;
     var wake = frameLoop(function () { return isPlaying && !isAtEnd(); }, advance);
 
+    function clockText() { return options.clockText ? options.clockText(stage, seconds) : secondsText(seconds); }
     function stageSeconds() { return options.seconds(stage); }
     function isAtEnd() { return stage === options.stages.length - 1 && seconds >= stageSeconds(); }
     function goTo(n, isStarting) {
@@ -150,8 +152,8 @@ var examplePage = (function () {
       press(speedButtons, options.speeds.indexOf(speed));
       slider.max = stageSeconds();
       slider.value = seconds;
-      slider.setAttribute('aria-valuetext', secondsText(seconds));
-      setText(clock, secondsText(seconds));
+      slider.setAttribute('aria-valuetext', clockText());
+      setText(clock, clockText());
       setText(play, playText(isAtEnd(), isPlaying));
       wake();
     }
@@ -213,6 +215,6 @@ var examplePage = (function () {
     return { panels: html(root, 'div', 'page-panels'), draw: draw, isPlaying: function () { return isPlaying; } };
   }
 
-  return { html: html, svg: svg, setText: setText, secondsText: secondsText, singles: singles, heading: heading, panel: panel,
+  return { html: html, svg: svg, setText: setText, secondsText: secondsText, bytes: bytes, singles: singles, heading: heading, panel: panel,
     buttons: buttons, cards: cards, press: press, lesson: lesson, reference: reference, player: player, endlessPlayer: endlessPlayer };
 }());
