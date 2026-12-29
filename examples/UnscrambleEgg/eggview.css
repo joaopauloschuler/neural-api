@@ -23,7 +23,7 @@
 .page-view .egg-stage button{position:absolute;width:12.5%;height:25%;min-height:0;padding:0;border:0;transform:translate(0,-50%);touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .page-view .egg-stage .egg-left{transform:translate(-100%,-50%);border-radius:999px 0 0 999px}
 .page-view .egg-stage .egg-right{border-radius:0 999px 999px 0}
-.page-view .egg-stage button:not(:disabled):hover{background:rgba(22,104,197,.16)}
+@media(hover:hover){.page-view .egg-stage button:not(:disabled):hover{background:rgba(22,104,197,.16)}}
 .egg-label{position:absolute;transform:translate(-50%,-50%);background:rgba(33,37,41,.88);color:#fff;border-radius:99px;padding:3px 12px;font-weight:600;white-space:nowrap;pointer-events:none}
 .egg-label[hidden]{display:none}
 .egg-small{display:grid;grid-template-columns:repeat(2,minmax(0,170px));gap:20px;margin:12px 0;color:var(--soft);font-size:14px;text-align:center}

@@ -12,6 +12,7 @@ var eggView = (function () {
   var WIDE = 440, CHUNK = 4096, PASSES = 4;       // points across the picture; points traced at once
   var BUDGET = 8, START_BUDGET = 14, WAIT_BUDGET = 40;         // milliseconds of work in a frame: always; for the table; while all wait for it
   var TURN = 1.2, QUICK = 0.7, LAZY_TURN = 0.55, LOOK = 1.1, GLANCE = 0.4;        // seconds
+  var HURRY = 0.5;                                 // part of these seconds, when the network needs more answers than there were turns
   var YOLK = [248, 163, 24], WHITE = [250, 246, 232];
 
   // ---- the egg ----
@@ -34,7 +35,7 @@ var eggView = (function () {
       x /= far;
       y /= far;
       steps = 20 + Math.round(10 * data.turning / Math.max((x - data.place) * (x - data.place) + y * y, data.ring * data.ring));
-      steps = Math.ceil(steps * turning / data.turning);
+      steps = Math.ceil(steps * turning / data.turning / 2);      // half the steps of the program; the places differ by far less than a cell
       h = -turning / 2 / steps;
       for (k = 0; k < steps; k++) {                // Runge and Kutta, backwards in time
         speed(x, y); a = flow[0]; b = flow[1];
@@ -270,7 +271,7 @@ var eggView = (function () {
 
     // Look, turn back, look again, until it says that the egg is whole.
     function helpOn(seconds) {
-      var chances;
+      var chances, pace;
       if (helper.answer === null) {
         if (helper.looks === 4 * helper.turns) return end('lost');
         chances = ask(network, seen);
@@ -281,13 +282,14 @@ var eggView = (function () {
         helper.time = 0;
       }
       helper.time += seconds;
-      if (helper.time < (helper.looks < 3 || helper.answer === WHOLE ? LOOK : GLANCE)) return;
+      pace = helper.looks > helper.turns ? HURRY : 1;
+      if (helper.time < (helper.looks < 3 || helper.answer === WHOLE ? LOOK : GLANCE * pace)) return;
       if (helper.answer === WHOLE) return end(turns.length ? 'mistaken' : 'whole');
       helper.isRight = helper.answer === turns[turns.length - 1];
       if (!helper.isRight) helper.wrong++;
       helper.shown = helper.answer;
       helper.answer = null;
-      start(helper.shown ^ 1, helper.looks < 3 ? TURN : QUICK);
+      start(helper.shown ^ 1, helper.looks < 3 ? TURN : QUICK * pace);
     }
     function end(how) {
       ended = { how: how, turns: helper.turns, wrong: helper.wrong };
@@ -298,6 +300,7 @@ var eggView = (function () {
 
     function messageText() {
       var answer;
+      if (move && move.time >= move.seconds) return 'One moment. The page works out how the egg flows.';
       if (isDemo) return waiting.length ? 'One turn to the left ...' : '... and the same turn back.';
       if (helper) {
         answer = helper.answer === null ? helper.shown : helper.answer;
@@ -417,7 +420,7 @@ var eggView = (function () {
     label = html(stage, 'span', 'egg-label');
     lesson = examplePage.lesson(left);
 
-    right = examplePage.panel(panels, 'var(--blue)', 'The network', 'It sees only the small picture and answers one question: which was the last turn?');
+    right = examplePage.panel(panels, 'var(--blue)', 'The network', 'It sees only the small picture and answers one question: which was the last turn? The page then turns that whisk back.');
     small = html(right, 'div', 'egg-small');
     words = html(small, 'div', 'egg-sight');
     sight = makeCanvas(words, data.sight, 'The egg as the network sees it');
@@ -436,7 +439,7 @@ var eggView = (function () {
       html(box, 'b', '', String(test[1]));
       html(box, 'span', '', turnsText(test[0]));
     });
-    html(right, 'p', 'egg-note', 'It draws each answer by chance, as often as it is sure of it. So it does not repeat a mistake for ever.');
+    html(right, 'p', 'egg-note', 'An answer that it is 70 % sure of is taken 7 times out of 10, not always. So it does not repeat one mistake for ever.');
     examplePage.reference(root, ['The egg flows like the blinking rotlet of Meleshko and Aref (1996), ',
       ['A blinking rotlet model for chaotic advection', 'https://doi.org/10.1063/1.869128'],
       '. Asking only for the last step is known from the Rubik’s cube: Takano (2021), ', ['Self-Supervision is All You Need for Solving Rubik’s Cube', 'https://arxiv.org/abs/2106.03157'], '.']);
