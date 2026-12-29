@@ -7,7 +7,8 @@ var plateView = (function () {
   var FRESH = 3, FRICTION = 0.45, CRITICAL = 1.5, GROWTH = 2.7, CALM = 2.5, FALL = 35;   // turns a second; degrees
   var SPIN_STEPS = 6, SPEED = 0.9;                                        // steps; m/s
   var WOBBLY = 1, FIVE = 3;                                               // places in data.rules
-  var FLAG_LEAN = 8, TOP = -150, TURN = 2 * Math.PI;                      // degrees; a pole ends 150 cm above the floor
+  var TOP = -150, TURN = 2 * Math.PI;                                     // a pole ends 150 cm above the floor
+  var REST = 1500;                                                        // milliseconds without a new game, for taps that come too late
   var RULES = ['To any plate, by chance', 'Always to the worst wobble', 'To the plate that falls soonest, but near ones first',
     'Picks five neighbours, lets the others fall'];
   var COLOURS = ['#ffd34d', '#7fd6c2', '#f59ab5', '#9cc4ff'];
@@ -64,12 +65,14 @@ var plateView = (function () {
     };
   }
 
-  // The hands go to plate number chosen: every plate that wobbles more is passed over, until somebody spins it again.
+  // The hands go to plate number chosen: every plate that wobbles more is passed over, until they go there.
   function setTarget(table, chosen) {
     table.target = chosen;
-    if (chosen >= 0) table.lean.forEach(function (lean, i) { if (lean > table.lean[chosen]) table.passedOver[i] = table.passedOver[i] || isUp(table, i); });
+    if (chosen < 0) return;
+    table.passedOver[chosen] = false;
+    table.lean.forEach(function (lean, i) { if (isUp(table, i) && lean > table.lean[chosen]) table.passedOver[i] = true; });
   }
-  function isGivenUp(table, i) { return table.passedOver[i] && table.lean[i] > FLAG_LEAN; }
+  function isGivenUp(table, i) { return table.passedOver[i] && !isUp(table, i); }
   function lost(table) {
     var down = table.lean.map(function (lean, i) { return i; }).filter(function (i) { return !isUp(table, i); });
     var givenUp = down.filter(function (i) { return isGivenUp(table, i); }).length;
@@ -103,7 +106,6 @@ var plateView = (function () {
     else {
       table.hand = table.target * GAP;
       table.busy = SPIN_STEPS;
-      table.passedOver[table.target] = false;
     }
   }
 
@@ -276,13 +278,13 @@ var plateView = (function () {
       if (mine === 0) return who + (isVisitor ? ' have' : ' has') + ' no plate left. The network has ' + its + '.';
       if (mine > its) return who + ' kept ' + plateCount(mine) + ', the network only ' + its + '. ' + (isVisitor ? 'Well done!' : 'The test below shows what is usual.');
       if (mine === its) return 'A draw: ' + plateCount(mine) + ' each.';
-      return who + ' kept ' + plateCount(mine) + ', the network ' + its + (itsLost > myLost ? '. It gave ' + itsLost + ' up: giving some up saved more.' : '. ' + who + ' gave ' + myLost + ' up, the network ' + itsLost + '.');
+      return who + ' kept ' + plateCount(mine) + ', the network ' + its + (itsLost > myLost ? '. It gave ' + itsLost + ' up: giving ' + (myLost ? 'more' : 'some') + ' up saved more.' : '. ' + who + ' gave ' + myLost + ' up, the network ' + itsLost + '.');
     }
     if (!right.lean.some(function (lean, i) { return isGivenUp(right, i); })) {
       return isVisitor ? 'Tap a plate and your juggler runs there. The network has the same twelve plates and the same luck.' :
         'Both jugglers have the same twelve plates and the same luck. The plates slow down, and soon they wobble.';
     }
-    if (right.step < 9 * HZ) return 'White flag: the network passed that plate by, though it wobbled more than the one it went to.';
+    if (right.step < 9 * HZ) return 'White flag: given up. The network went to a plate that wobbled less, and let this one fall.';
     if (isVisitor) return mine < its ? 'A tip: choose a few neighbours, and let the others fall.' : mine > its ? 'You are ahead of the network!' : 'You keep up with the network!';
     return mine < its ? 'The network gave plates up and has ' + its + ' left. The orange juggler gives none up, and has ' + mine + '.' : 'The network gives plates up. The orange juggler gives none up.';
   }
@@ -310,13 +312,12 @@ var plateView = (function () {
     ways.sort(function (a, b) { return b.plates - a.plates; });
     ways.forEach(function (way) { row(way.name, way.colour)(way.plates, 1); });
     if (rules[FIVE] - rules[WOBBLY] > (data.network - rules[WOBBLY]) / 2 && data.network > rules[FIVE]) gain = 'Most of the gain comes from giving up at all, not from the network. ';
-    html(box, 'p', '', gain + 'Who always runs to the worst wobble keeps ' + rules[WOBBLY].toFixed(1) + '. Who picks five neighbours and lets the others fall keeps ' +
-      rules[FIVE].toFixed(1) + ', without any network. The network keeps ' + data.network.toFixed(1) + '.');
+    html(box, 'p', '', gain + 'Picking five neighbours and letting the others fall keeps ' + rules[FIVE].toFixed(1) + ', without any network.');
     return mine;
   }
 
   function show(root, data) {
-    var visitor = makeVisitor(), players = [mostWobbly, networkPlayer(exampleNet.load(data.net))], isVisitor = false, waiting = 0;
+    var visitor = makeVisitor(), players = [mostWobbly, networkPlayer(exampleNet.load(data.net))], isVisitor = false, waiting = 0, endedAt = 0;
     var game, lesson, clock, left, sides, setMine;
 
     function begin(isPlayedByVisitor) {
@@ -333,10 +334,11 @@ var plateView = (function () {
       var table = sides[0].table;
       return table.step >= SECONDS * HZ || isVisitor && standing(table) === 0 && table.step > HZ + Math.max.apply(null, table.fellAt);
     }
+    function isInGame() { return isVisitor && !isOver(); }
     // The first order of the visitor starts a new game. While the page is paused, nothing happens.
     function order(send) {
-      if (!game.isPlaying()) return;
-      if (!isVisitor || isOver()) begin(true);
+      if (!game.isPlaying() || isVisitor && isOver() && performance.now() - endedAt < REST) return;
+      if (!isInGame()) begin(true);
       send(sides[0].table);
       game.draw();
     }
@@ -347,6 +349,7 @@ var plateView = (function () {
       sides.forEach(function (side) { side.scene.advance(side.table, seconds); });
       if (isOver()) {
         waiting = 0;
+        endedAt = performance.now();
         if (isVisitor) setMine(standing(sides[0].table), 0);
       }
     }
@@ -376,17 +379,20 @@ var plateView = (function () {
     root.appendChild(game.panels);
     left = makeSide('var(--orange)', 'You', ' ', 'Your juggler and twelve plates on poles. Tap a plate, or use the arrow keys and the space bar.');
     sides = [left, makeSide('var(--blue)', 'The network', 'It learned from trial and error. Nobody told it to give plates up.', 'The juggler of the network, with the same twelve plates')];
-    html(root, 'p', 'plate-note', 'White flag, given up: the plate wobbled more than the one the juggler went to instead.');
+    html(root, 'p', 'plate-note', 'White flag: given up. The juggler went to a plate that wobbled less, and this one fell.');
     setMine = makeResults(root, data);
     examplePage.reference(root, ['The network was trained with an evolution strategy. The scientific paper about this method: Salimans, Ho, Chen, Sidor and Sutskever (2017), ',
       ['Evolution Strategies as a Scalable Alternative to Reinforcement Learning', 'https://arxiv.org/abs/1703.03864'], '.']);
 
     left.scene.picture.setAttribute('tabindex', 0);
     left.scene.picture.classList.add('mine');
-    left.scene.picture.addEventListener('pointerdown', function (event) {
+    function sendTo(event) {
       var size = left.scene.picture.getBoundingClientRect(), x = -22 + 319 * (event.clientX - size.left) / size.width;
       if (event.button === 0) order(function (table) { visitor.send(table, x / (100 * GAP)); });
-    });
+    }
+    // In a game a touch counts at once. Only a full tap starts one, so a finger that scrolls the page does not.
+    left.scene.picture.addEventListener('pointerdown', function (event) { if (isInGame()) sendTo(event); });
+    left.scene.picture.addEventListener('click', function (event) { if (!isInGame()) sendTo(event); });
     left.scene.picture.addEventListener('mousedown', function (event) { event.preventDefault(); });   // no focus frame after a click
     // A button that was clicked gives the keys back to the juggler; a button reached with the Tab key keeps them.
     root.addEventListener('click', function (event) { if (event.detail > 0 && document.activeElement) document.activeElement.blur(); });

@@ -44,8 +44,8 @@ Most of the gain is in giving up at all, not in the network: two rules written b
 neighbours at the start, already keep almost five.
 
 The program then writes `SpinningPlatesTriage.html` into the current folder. The visitor sends a juggler from plate to plate with taps, clicks or
-the arrow keys, and beside him the trained network plays the same game in the browser. A white flag marks a plate that wobbled more than the one
-the juggler went to instead.
+the arrow keys, and beside him the trained network plays the same game in the browser. A white flag marks a plate that was given up:
+the juggler went to one that wobbled less, and this one fell.
 
 ## Run
 
