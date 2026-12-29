@@ -9,8 +9,8 @@ var bicycleView = (function () {
   var FACING = 15 * RAD, FACING_SECONDS = 1, GIVE_UP_SECONDS = 8;        // a turn is done after riding the new way for this time
   var SETTLE_SECONDS = 1.5;                                              // straight on before an order, as in the program
   var SLOWER = 6, SLOW_UNTIL = 0.65, SPEED_UP = 1.2;                     // times; seconds after the order; more speed per second
-  var IDLE_SECONDS = 6, LYING_SECONDS = 2.2, FLAT = 78 * RAD;            // seconds of the visitor
-  var CLEAR_MOVE = 2 * RAD, TRACK_STEPS = 1400, TILE = 2, WHEEL = 0.33;  // metres
+  var IDLE_SECONDS = 6, FIRST_IDLE_SECONDS = 2, LYING_SECONDS = 2.2, FLAT = 78 * RAD;            // seconds of the visitor
+  var CLEAR_MOVE = 2 * RAD, CLEAR_LEAN = 0.5 * RAD, TRACK_STEPS = 1400, TILE = 2, WHEEL = 0.33;  // metres
   var ORANGE = '#ff7a33', GREEN = '#14c9a4', WHITE = '#f8f9fa', STRAIGHT = 0, AWAY = 1, TOWARDS = 2;
   var TRACK_COLOURS = ['rgba(248,249,250,.5)', ORANGE, GREEN], FREE = 0, BLOCKED = 1;
 
@@ -79,6 +79,7 @@ var bicycleView = (function () {
     }
     function follow(turn, isAway, side) {
       turn.seconds += DT;
+      if (!turn.first && Math.abs(bike.bar - turn.bar) > CLEAR_MOVE) turn.first = (bike.bar - turn.bar) * side < 0 ? AWAY : TOWARDS;
       if (isAway) {
         turn.awaySeconds += DT;
         turn.away = Math.max(turn.away, -side * bike.bar);
@@ -105,7 +106,7 @@ var bicycleView = (function () {
       bike.turn = side * QUARTER;
       bike.isBlocked = ride.setting === BLOCKED;
       facing = 0;
-      ride.turn = { side: side, isBlocked: bike.isBlocked, seconds: 0, away: 0, awaySeconds: 0, lean: side * bike.lean, x: front[0], y: front[1], way: ride.way };
+      ride.turn = { side: side, isBlocked: bike.isBlocked, seconds: 0, bar: bike.bar, first: 0, away: 0, awaySeconds: 0, lean: side * bike.lean, x: front[0], y: front[1], way: ride.way };
     };
     ride.advance = function (seconds) {
       if (bike.isDown) {
@@ -305,8 +306,8 @@ var bicycleView = (function () {
 
   function handlebarText(ride, bar) {
     var turn = ride.turn, side = bar > 0 ? LEFT : RIGHT;
+    if (ride.bike.isDown) return 'It fell';
     if (!turn) return '';
-    if (turn.result === 'fell') return 'It fell';
     if (Math.abs(bar) < RAD) return 'Handlebar straight';
     return 'Handlebar ' + sideName(side);
   }
@@ -357,25 +358,27 @@ var bicycleView = (function () {
   }
 
   function lessonText(ride) {
-    var turn = ride.turn || ride.last, side, other;
+    var turn = ride.turn || ride.last, side, other, isAwayFirst;
     if (!turn) return 'Give an order, and keep your eyes on the handlebar.';
     side = sideName(turn.side);
     other = sideName(-turn.side);
+    isAwayFirst = !turn.isBlocked && turn.first === AWAY && turn.away >= CLEAR_MOVE;
     if (!turn.result) {
-      if (turn.away >= CLEAR_MOVE) return 'The order was ' + side + ', and the handlebar goes ' + other + ' first. That tips the bicycle to the ' + side + '.';
+      if (isAwayFirst) return 'The order was ' + side + ', and the handlebar goes ' + other + ' first. That tips the bicycle to the ' + side + '.';
       return turn.isBlocked ? 'The order was ' + side + '. The handlebar is blocked on the ' + other + ' side.' : 'The order was ' + side + '. Watch the handlebar.';
     }
     if (turn.isBlocked) {
-      if (turn.result === 'done') return turn.lean > 0 ? 'It got round: the bicycle already leaned a little to the ' + side + ' when the order came.' : 'It got round this time, without the first move.';
-      return (turn.result !== 'fell' ? 'It did not get round' : turn.fellOut ? 'It fell to the outside of the turn' : 'It fell') + '. The handlebar could not go ' + other + ' first, and so it could not tip the bicycle to the ' + side + '.';
+      if (turn.result === 'done') return turn.lean > CLEAR_LEAN ? 'It got round: the bicycle already leaned a little to the ' + side + ' when the order came.' : 'It got round this time, without the first move.';
+      if (turn.result === 'fell' && !turn.fellOut) return 'It fell to the inside of the turn. The handlebar was blocked on the ' + other + ' side.';
+      return (turn.result === 'fell' ? 'It fell to the outside of the turn' : 'It did not get round') + '. The handlebar could not go ' + other + ' first, and so it could not tip the bicycle to the ' + side + '.';
     }
     if (turn.result !== 'done') return turn.result === 'fell' ? 'It fell. That happens to this rider too.' : 'It did not get round this time.';
-    if (turn.away < CLEAR_MOVE) return 'It turned ' + side + '. This time it hardly steered ' + other + ' first.';
-    return 'To turn ' + side + ', you must first steer ' + other + ': here by ' + Math.round(turn.away / RAD) + '° for ' + turn.awaySeconds.toFixed(1) + ' s. Nobody told the network to do this.';
+    if (!isAwayFirst) return 'It turned ' + side + '. This time it did not clearly steer ' + other + ' first.';
+    return 'To turn ' + side + ', it steered ' + other + ' first: by ' + Math.round(turn.away / RAD) + '° for ' + turn.awaySeconds.toFixed(1) + ' s. Nobody told the network to do this.';
   }
 
   function show(root, data) {
-    var ride = makeRide(exampleNet.load(data.net)), wanted = 0, idle = 0, nextSide = LEFT, eye = 0, up = 0, out = 0;
+    var ride = makeRide(exampleNet.load(data.net)), wanted = 0, idle = IDLE_SECONDS - FIRST_IDLE_SECONDS, nextSide = LEFT, eye = 0, up = 0, out = 0;
     var game, left, right, scene, map, orders, lesson, choice;
 
     // An order during a turn waits; the same order once more is an impatient press and changes nothing.
@@ -410,6 +413,8 @@ var bicycleView = (function () {
       scene.paint(function (context, width, height) { drawRide(context, width, height, ride, pose, eye, wanted, isPlaying); });
       map.paint(function (context, width, height) { drawMap(context, width, height, ride, pose, up, out); });
       examplePage.press(orders, side === LEFT ? 0 : side === RIGHT ? 1 : -1);
+      setText(orders[0], ride.turn && wanted === LEFT ? '◀ Left next' : '◀ Turn left');
+      setText(orders[1], ride.turn && wanted === RIGHT ? 'Right next ▶' : 'Turn right ▶');
       examplePage.press(choice.buttons, ride.setting);
       setText(lesson, lessonText(ride));
     }
@@ -418,7 +423,7 @@ var bicycleView = (function () {
     game = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     left = examplePage.panel(game.panels, 'var(--orange)', 'The ride', 'Press a button, or the arrow keys.');
     scene = makeCanvas(left, 'bicycle-ride', 'A robot on a bicycle, seen from behind');
-    orders = examplePage.buttons(html(left, 'div', 'bicycle-orders'), 'Turn', ['◀ Turn left', 'Turn right ▶'], function (n) { order(n === 0 ? LEFT : RIGHT); });
+    orders = examplePage.buttons(html(left, 'div', 'bicycle-orders'), 'Turn', ['', ''], function (n) { order(n === 0 ? LEFT : RIGHT); });
     right = examplePage.panel(game.panels, 'var(--green)', 'The same moment from above', 'Orange: the handlebar points away from the turn. Green: towards it.');
     map = makeCanvas(right, 'bicycle-map', 'The bicycle and its track, seen from above');
     lesson = examplePage.lesson(right);
