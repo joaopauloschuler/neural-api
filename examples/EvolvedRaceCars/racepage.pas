@@ -21,7 +21,7 @@ implementation
 
 {$R raceview.res}
 
-uses Classes, SysUtils, gaterace, evolvedriver;
+uses {$IFDEF WINDOWS} Windows, {$ENDIF} Classes, SysUtils, gaterace, evolvedriver;   // Windows has RT_RCDATA
 
 const
   SAMPLE_STEPS = 2;       // the page gets every second step of a drive
