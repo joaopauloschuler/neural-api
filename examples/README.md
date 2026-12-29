@@ -1,6 +1,6 @@
 # Neural API Examples
 
-<!-- New examples: add the bullet under the best-fit section below. -->
+<!-- New examples: add the bullet under the best-fit section below. shared/ has the parts for an HTML page. -->
 
 ## Start here — smallest demos
 

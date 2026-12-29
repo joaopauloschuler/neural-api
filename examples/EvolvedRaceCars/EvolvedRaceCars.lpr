@@ -19,7 +19,7 @@ Coded by Claude (AI). GPL v2 or later, like neural-api.
 *)
 {$mode objfpc}{$H+}
 uses {$IFDEF UNIX} cthreads, termio, {$ENDIF} {$IFDEF WINDOWS} Windows, {$ENDIF}
-  SysUtils, gaterace, evolvedriver, racerecording, racepage;
+  SysUtils, gaterace, evolvedriver, racerecording, racepage, examplepage;
 
 const
   KIDS = 100;
@@ -92,14 +92,6 @@ begin
   CloseFile(Paths);
 end;
 
-procedure WritePage(const FileName: string; Recording: TRaceRecording);
-var Page: Text;
-begin
-  AssignFile(Page, FileName); Rewrite(Page);
-  Write(Page, PageText(Recording));
-  CloseFile(Page);
-end;
-
 var
   Recording: TRaceRecording;
   Seed: int64;              // TryStrToInt accepts numbers that do not fit an integer
@@ -127,13 +119,16 @@ begin
   PrintResults(Recording);
   WriteLn;
   Flush(Output);
-  try
-    if WritesCsv then WritePaths(FileName, Recording) else WritePage(FileName, Recording);
-  except
-    on E: Exception do Fail('cannot write ' + FileName + ': ' + E.Message);
-  end;
-  if WritesCsv then WriteLn('The three drives, step by step: ', ExpandFileName(FileName))
-  else WriteLn('Open this page in a browser: ', ExpandFileName(FileName));
+  if WritesCsv then
+  begin
+    try
+      WritePaths(FileName, Recording);
+    except
+      on E: Exception do Fail('cannot write ' + FileName + ': ' + E.Message);
+    end;
+    WriteLn('The three drives, step by step: ', ExpandFileName(FileName));
+  end
+  else SavePage(FileName, RacePageText(Recording));
   Recording.Free;
   Write('Press ENTER to quit'); ReadLn;
 end.

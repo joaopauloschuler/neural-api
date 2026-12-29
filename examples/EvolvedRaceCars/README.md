@@ -46,8 +46,8 @@ gates, only once           150  hit the wall     51.1         333 m    0.5
 - `evolvedriver.pas`: the driving network and `TDriverEvolution`, a `TEvolutionary` whose element is a record with all
   weights. Replace `Evaluation` to evolve a network for another task.
 - `racerecording.pas`: evolves the drivers and records the drives of the best ones.
-- `racepage.pas`: writes the recorded drives as one HTML page.
-- `raceview.js`, `raceview.css`: draw the page, from `raceView.show(element, races)`.
+- `racepage.pas`: writes the recorded drives as one HTML page, with the shared parts of [examples/shared](../shared).
+- `raceview.js`, `raceview.css`: draw the roads and the results, from `raceView.show(element, races)`.
 - `raceview.rc`, `raceview.res`: put these two files into the program. After a change to one of them, run
   `fpcres -of res -o raceview.res raceview.rc` and build with `lazbuild -B` or `fpc -B`.
 - `EvolvedRaceCars.lpr`: the command line, the progress and the table.
