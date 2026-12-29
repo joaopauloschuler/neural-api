@@ -8,7 +8,6 @@
 .fly-dome.caught .glass{fill:rgba(0,168,136,.25);stroke:var(--green);stroke-width:5}
 .fly-dome.missed .glass{stroke:var(--orange);stroke-width:5}
 .fly-message{fill:#fff;font-size:20px;font-weight:700;text-anchor:middle;paint-order:stroke;stroke:rgba(60,30,10,.75);stroke-width:4px;stroke-linejoin:round}
-.fly-score{display:flex;flex-wrap:wrap;gap:4px 36px}
 .fly-score b{font-size:32px;margin-right:8px;font-variant-numeric:tabular-nums}
 .page-view .fly-note{color:var(--soft);font-size:14px;margin-top:8px}
 .fly-choice{margin-top:14px}

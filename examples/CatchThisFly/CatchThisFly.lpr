@@ -199,19 +199,19 @@ begin
   AddItem(Flies, JsonFly(Result, Landings, G));
 end;
 
-var Fly, Other, Mind: TMind; G: TGame; i, k: integer; B, Top, Blind: double;
+var Fly, Other, Mind: TMind; G: TGame; i, k: integer; B, Top: double;
 begin
   DefaultFormatSettings.DecimalSeparator := '.'; SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   RandSeed := StrToIntDef(ParamStr(1), 1);
   Fly := RaiseFly(0, 'a fly against hands like ours,'); Other := RaiseFly(0.25, 'against hands 0.25 s slower,'); Other.Free; Other := RaiseFly(-0.1, 'against hands 0.10 s quicker,'); Other.Free;
   WriteLn(Format('who waits to see the first fly:      %5.1f %% of the taps hit', [Hits(Fly, nil, hWaits, 40, 0, G)]));
-  Blind := Hits(Fly, nil, hShut, 10000, 0, G); WriteLn(Format('who taps with his eyes shut:         %5.1f %%', [Blind]));
+  WriteLn(Format('who taps with his eyes shut:         %5.1f %%', [Hits(Fly, nil, hShut, 10000, 0, G)]));
   Mind := TMind.Create();
   for i := 1 to 60 do begin Mind.Learns := true; for k := 1 to 1024 do Play(Fly, Mind, hTries, 0, true, 0, G, B); Mind.LearnChances(0.03 * (1 - 0.9 * i / 60)); end;
   Mind.Learns := false; Top := 0; for i := 1 to 100 do begin Play(Fly, Mind, hNetwork, 0, true, 0, G, B); Top := Top + 1 / (1 + Exp(-B)) / 100; end; Top := 0.95 * Top; Mind.Enough := Ln(Top / (1 - Top));       // it taps as soon as the chance is nearly the best it knows
   WriteLn(Format('a second network, as late as we are: %5.1f %%, after 61440 taps to learn from', [Hits(Fly, Mind, hNetwork, 5000, 0, G)]));
-  SavePage('CatchThisFly.html', PageText('Catch this fly', 'flyView', Format('{"flies":[%s],"blind":%s,"early":{"net":%s,"enough":%s,"taps":%d,"hits":%d}}',
-    [Flies, JsonNumber(Blind, 1), JsonNet(Mind.Net), JsonNumber(Mind.Enough, 6), G.Taps, G.Hits]), 'exampleNet'));
+  SavePage('CatchThisFly.html', PageText('Catch this fly', 'flyView', Format('{"flies":[%s],"early":{"net":%s,"enough":%s,"taps":%d,"hits":%d}}',
+    [Flies, JsonNet(Mind.Net), JsonNumber(Mind.Enough, 6), G.Taps, G.Hits]), 'exampleNet'));
   Fly.Free; Mind.Free;
   Write('Press ENTER to quit'); ReadLn;
 end.

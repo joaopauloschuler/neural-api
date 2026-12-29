@@ -19,7 +19,7 @@ var flyView = (function () {
 
   // The fly and the dome, one step after the other. The fly does what its network finds likelier.
   function makeWorld(fly, random) {
-    var world = { step: -1, since: Math.floor(random() * 20), isSitting: false, isUnder: false, opens: -HELD, left: -Infinity, bumped: -1, sat: 0, wasCaught: false };
+    var world = { step: -1, since: Math.floor(random() * 20), isSitting: false, isUnder: false, opens: -HELD, left: -Infinity, bumped: -1, wasCaught: false };
     world.landed = -world.since - 8;
 
     function wantsChange(step, since) {
@@ -54,7 +54,6 @@ var flyView = (function () {
         else { world.isSitting = true; world.since = 0; world.landed = step; world.wasCaught = false; }
       }
       if (hand && hand.falls(world)) fallen();
-      if (world.isSitting && !world.isUnder) world.sat++;
       world.since++;
       if (hand) hand.look(world);
     };
@@ -286,7 +285,7 @@ var flyView = (function () {
     var practice = 'It practised with ' + count(fly.landings) + ' landings. Nobody told it how long it may stay. ';
     if (fly.taps === 0) return practice + 'It became so afraid that it did not land once in the test.';
     if (fly.stays === 0) return practice + 'In the test it did not leave before the dome came.';
-    return practice + 'It stays for ' + secondsText(fly.stays) + (fly.every > 0 ? ' and comes back every ' + secondsText(fly.every) : '') +
+    return practice + 'It stayed for ' + secondsText(fly.stays) + (fly.every > 0 ? ' and came back every ' + secondsText(fly.every) : '') +
       '. In the test its hands caught it with ' + count(fly.hits) + ' of ' + count(fly.taps) + ' taps.';
   }
 
@@ -299,9 +298,6 @@ var flyView = (function () {
         'This simulated hand waits until it sees the fly. Tap the picture: can you do better?';
     }
     if (player === EARLY) {
-      if (number !== OUR_FLY) {
-        return 'This network practised with another fly, the one for hands like ours. ' + (score.taps ? 'Does that help it here?' : 'It taps only when it finds the chance good enough.');
-      }
       return score.caught === 0 ? 'It watches the rhythm for a few seconds. Then it taps once.' :
         'Its eyes and fingers are as slow as ours. It hits because it does not wait: it taps before its eyes can show the landing.';
     }
@@ -310,13 +306,14 @@ var flyView = (function () {
         'Caught, ' + last.delay.toFixed(2) + ' s after the landing!';
     }
     if (score.taps < 4) return 'Your turn. Tap when the fly sits on the cherry.';
+    if (number === SLOW_FLY && score.caught > 0) return 'This fly practised against slower hands. Can you catch the others too?';
     return 'The fly knows how slow hands are. Do not wait until you see it: feel its rhythm, and let the dome fall just when it lands.';
   }
 
   function show(root, data) {
     var random = Math.random, networks = data.flies.map(function (fly) { return exampleNet.load(fly.net); });
     var world, flight, hand, game, scores, last, verdict = '', waiting = 0, idle = 0, player = WAITS, number = OUR_FLY;
-    var left, right, box, scene, message, caught, sugar, lesson, cards, flyButtons, about, replay;
+    var left, right, box, scene, message, caught, lesson, cards, flyButtons, about, replay;
 
     function now() { return world.step + waiting; }
     function takeOver(newPlayer) {
@@ -330,7 +327,7 @@ var flyView = (function () {
       number = newNumber;
       world = makeWorld(networks[number], random);
       flight = makeFlight(world);
-      scores = [0, 1, 2].map(function () { return { taps: 0, caught: 0, sat: 0 }; });
+      scores = [0, 1, 2].map(function () { return { taps: 0, caught: 0 }; });
       waiting = 0;
       replay.clear(flight.pose(now()));
       takeOver(player);
@@ -358,14 +355,11 @@ var flyView = (function () {
       game.draw();
     }
     function advance(seconds) {
-      var sat;
       idle += seconds;
       if (player === YOU && idle > IDLE_SECONDS) takeOver(WAITS);
       for (waiting += seconds * FPS; waiting >= 1;) {
         waiting--;
-        sat = world.sat;
         world.advance(hand, fall);
-        scores[player].sat += world.sat - sat;
         flight.advance();
       }
       replay.record(flight.pose(now()));
@@ -375,40 +369,42 @@ var flyView = (function () {
       var score = scores[player], fly = data.flies[number];
       scene.draw(flight.pose(now()));
       if (!world.isClosed()) scene.dome.classList.remove('caught', 'missed');
-      setText(message, !game.isPlaying() ? 'Press Play' : verdict || (player === YOU ? 'Tap!' : player === WAITS ? 'Tap to take over' : 'It watches the rhythm'));
+      if (player !== YOU && !world.isClosed()) verdict = '';
+      setText(message, !game.isPlaying() ? 'Press Play' : verdict || (player === YOU ? 'Tap!' : 'Tap to take over'));
       setText(caught, score.caught + ' of ' + score.taps);
-      setText(sugar, examplePage.secondsText(score.sat / FPS));
       setText(lesson, lessonText(player, number, fly, score, last));
       cards.results.forEach(function (result, n) { setText(result, scores[n].taps ? scores[n].caught + ' of ' + scores[n].taps : '–'); });
       examplePage.press(cards.buttons, player);
       examplePage.press(flyButtons, number);
       setText(about, flyText(fly));
     }
-    function bigNumber(parent, words) {
-      var box = html(parent, 'div'), value = html(box, 'b');
-      html(box, 'span', '', words);
-      return value;
-    }
 
     examplePage.heading(root, 'Catch this fly', 'A fly steals sugar from a cherry, and it has learned how slow hands are. Drop the glass dome on it: tap the picture or press the space bar.');
     game = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
-    left = examplePage.panel(game.panels, 'var(--orange)', 'The cherry', 'The dome falls at the moment you press. The page adds no delay.');
+    left = examplePage.panel(game.panels, 'var(--orange)', 'The cherry', 'The dome falls at the moment you press.');
     scene = makePicture(left, 'scene', '0 0 400 300', 'A fly, a cherry with sugar and a glass dome. Press to drop the dome.');
     scene.picture.setAttribute('role', 'button');
     scene.picture.setAttribute('tabindex', 0);
     message = svg(scene.picture, 'text', { 'class': 'fly-message', x: 200, y: 287 });
     box = html(left, 'div', 'fly-score');
-    caught = bigNumber(box, 'taps caught the fly');
-    sugar = bigNumber(box, 'of sugar for the fly');
+    caught = html(box, 'b');
+    html(box, 'span', '', 'taps caught the fly');
     lesson = examplePage.lesson(left);
     right = examplePage.panel(game.panels, 'var(--blue)', 'Who drops the dome?', 'Taps that caught this fly, since you opened the page or chose the fly.');
     cards = examplePage.cards(right, 'Who drops the dome', [
       { name: 'You', rule: 'With your own eyes and hand.', colour: 'var(--orange)' },
       { name: 'A hand that waits', rule: 'Simulated. It sees the landing, and ' + (REACT[0] + PHONE[0]).toFixed(2) + ' to ' + (REACT[1] + PHONE[1]).toFixed(2) + ' s later the dome is down.', colour: 'var(--green)' },
       { name: 'A hand that taps early', rule: 'A second network, just as slow. In the test it hit ' + (100 * data.early.hits / Math.max(1, data.early.taps)).toFixed(1) + ' % with the fly for hands like ours.', colour: 'var(--blue)' }
-    ], function (choice) { takeOver(choice); game.draw(); });
-    html(right, 'p', 'fly-note', 'Tapping with eyes shut hit that fly in ' + data.blind.toFixed(1) + ' % of the tests.');
-    flyButtons = examplePage.buttons(html(right, 'div', 'fly-choice'), 'The fly practised against', FLIES, function (choice) { chooseFly(choice); game.draw(); });
+    ], function (choice) {
+      takeOver(choice);
+      if (player === EARLY && number !== OUR_FLY) chooseFly(OUR_FLY);                // the only fly that this network knows
+      game.draw();
+    });
+    flyButtons = examplePage.buttons(html(right, 'div', 'fly-choice'), 'The fly practised against', FLIES, function (choice) {
+      if (player === EARLY && choice !== OUR_FLY) player = WAITS;
+      chooseFly(choice);
+      game.draw();
+    });
     about = html(right, 'p', 'fly-note');
     replay = makeReplay(right);
     examplePage.reference(root, ['The reaction times of people and the delays of phones follow Nicosia et al. (2022), ',
@@ -424,7 +420,7 @@ var flyView = (function () {
       event.preventDefault();
       if (!event.repeat) press();
     });
-    chooseFly(OUR_FLY);
+    chooseFly(Math.max(0, data.flies.findIndex(function (fly) { return fly.taps > 0; })));   // some flies never land
     game.draw();
   }
 
