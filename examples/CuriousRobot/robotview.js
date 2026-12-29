@@ -391,11 +391,13 @@ var robotView = (function () {
   }
 
   function endText(panels, house) {
-    var shares = panels.map(function (panel) { return summary(panel.walk, house, panel.walk.pay.length).share; });
-    return (shares[0] >= 0.2 && shares[0] > 2 * shares[1] ?
-      'Whoever is paid for surprise can get addicted to noise: nobody can guess static, so it stays a surprise.' :
-      'This time the static did not keep the robot. But whoever is paid for surprise can get addicted to noise.') + panels.map(function (panel, n) {
-      return ' With ' + panel.name + ', the robot spent ' + percentText(shares[n]) + ' of its time at the TV and ' + arrivalText(panel.walk) + '.';
+    var steps = panels[0].walk.pay.length, half = Math.floor(steps / 2), looksInHalf = summary(panels[0].walk, house, half).looks;
+    var facts = panels.map(function (panel) { return summary(panel.walk, house, steps); }), lateShare = (facts[0].looks - looksInHalf) / (steps - half);
+    var isHeld = facts[0].share >= 0.2 && facts[0].share > 2 * facts[1].share, isFreed = lateShare < 0.5 * looksInHalf / half;
+    return (!isHeld ? 'This time the static did not keep the robot. But whoever is paid for surprise can get addicted to noise.' :
+      'Whoever is paid for surprise can get addicted to noise: nobody can guess static, so it stays a surprise.' +
+      (isFreed ? ' This time it held the robot for a long time, but much less in the second half.' : '')) + panels.map(function (panel, n) {
+      return ' With ' + panel.name + ', the robot spent ' + percentText(facts[n].share) + ' of its time at the TV and ' + arrivalText(panel.walk) + '.';
     }).join('');
   }
 
@@ -403,7 +405,7 @@ var robotView = (function () {
     var step = Math.floor(now.step), firstLook = Math.min(panels[0].walk.firstAt[house.tv], panels[1].walk.firstAt[house.tv]);
     var arrived = panels.filter(function (panel) { return panel.walk.lastRoomAt === step; });
     if (now.moment !== null && arrived.length) return 'Step ' + numberText(step) + ': ' + (arrived.length > 1 ? 'both robots enter' : 'the robot with ' + arrived[0].name + ' enters') + ' the last room.';
-    if (now.moment !== null) return 'Step ' + numberText(step) + ': a first look at the TV. It is as new as everything else in the house.';
+    if (now.moment !== null) return 'Step ' + numberText(step) + ': a first look at the TV. A new picture is a surprise, here as everywhere in the house.';
     if (step < firstLook) return 'Every square shows its own small picture. At each step the robot guesses what it will see. A wrong guess is a surprise, and surprise is its only pay.';
     return 'Static is different at every look, so it stays a surprise. The frozen picture is a surprise only until the robot knows it.';
   }
@@ -417,7 +419,7 @@ var robotView = (function () {
     var house = readHouse(data), steps = bytes(data.robots.static.squares).length, panels, lesson, player, chapters, moments;
     var ends = CHAPTER_ENDS.filter(function (end) { return end < steps; }).concat(steps), pictures = { walls: bytes(data.walls), static: bytes(data.static) };
     examplePage.heading(root, 'A curious robot finds a TV',
-      'Two robots explore the same house. They are paid for one thing only: surprise. And there is a TV.');
+      'Two robots explore the same house. They are paid for surprise only: for a wrong guess of what they see next. And there is a TV.');
     player = examplePage.player(root, {
       stagesName: 'Up to step',
       stages: ends.map(numberText),
