@@ -14,7 +14,8 @@ Usage: GoodbyeAnHourAgo [seed=1] [rounds=150]
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later. Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$modeswitch advancedrecords}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume;
+{$R mothview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   RATE = 50; DT = 1 / RATE; G = 9.81;
@@ -142,7 +143,8 @@ begin
   for y := 8 downto -8 do if Trim(M[y]) <> '' then WriteLn('  ', TrimRight(M[y]));
 end;
 
-procedure Exam(const Name: string);
+// Prints what comes out and returns it with the network, as JSON for the page.
+function Exam(const Name: string): string;
 var i, k, n, Home, Past, Caught, Leave, There, Round_: integer; F: TFlight; Q: TNight; d: TV; Turned, a, b, Long_: double; Good, Drawn: boolean;
 begin
   RandSeed := 4711; Home := 0; Past := 0; Caught := 0; Leave := 0; There := 0; Round_ := 0; Long_ := 0; Drawn := false; n := Round(OFF * RATE);
@@ -162,19 +164,24 @@ begin
     if Good and not Drawn then begin Drawn := true; WriteLn('  one night from above (o: start, L: lamp, H: home, with a lamp of its own):'); Draw(F.n, Q.LampAt); end;
   end;
   WriteLn(Format('  a lamp on the way: %d of %d nights she gets home in spite of it, in %d she is still at the lamp after 45 s', [Past, EXAM_, Caught]));
-  if Round_ > 0 then WriteLn(Format('  in %d of these she flies five rounds or more in half a minute, one round in %.1f s', [Round_, Long_ / Round_]));
+  if Round_ > 0 then begin Long_ := Long_ / Round_; WriteLn(Format('  in %d of these she flies five rounds or more in half a minute, one round in %.1f s', [Round_, Long_])); end;
   if Caught > 0 then WriteLn(Format('  the lamp goes off: %d leave, and %d end up circling the lamp at home', [Leave, There]));
   WriteLn;
+  Result := Format('{"net":%s,"moon":%d,"past":%d,"caught":%d,"circling":%d,"roundSeconds":%s,"leave":%d,"atHomeLamp":%d}',
+    [JsonNet(Net), Home, Past, Caught, Round_, JsonNumber(Long_, 1), Leave, There]);
 end;
 
 function Arg(const Name: string; Default_: integer): integer;
 var i: integer;
 begin Result := Default_; for i := 1 to ParamCount do if Copy(ParamStr(i), 1, Length(Name) + 1) = Name + '=' then Result := StrToInt(Copy(ParamStr(i), Length(Name) + 2, 9)); end;
 
+var Moth, Sister: string;
 begin
   DefaultFormatSettings.DecimalSeparator := '.'; SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   Net := TNNet.Create(); Net.AddLayer([TNNetInput.Create(1, 1, INPUTS), TNNetFullConnect.Create(UNITS), TNNetFullConnectLinear.Create(OUTPUTS)]);       // TNNetFullConnect: tanh
-  Twin := false; Learn(Arg('seed', 1), Arg('rounds', 150)); Exam('The moth, who grew up under the moon');
-  Twin := true; Learn(Arg('seed', 1), Arg('rounds', 150)); Exam('Her twin, who grew up with a light that meant nothing');
+  Twin := false; Learn(Arg('seed', 1), Arg('rounds', 150)); Moth := Exam('The moth, who grew up under the moon');
+  Twin := true; Learn(Arg('seed', 1), Arg('rounds', 150)); Sister := Exam('Her twin, who grew up with a light that meant nothing');
   Net.Free;
+  SavePage('GoodbyeAnHourAgo.html', PageText('She said goodbye an hour ago', 'mothView', Format('{"nights":%d,"moth":%s,"twin":%s}', [EXAM_, Moth, Sister]), 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.
