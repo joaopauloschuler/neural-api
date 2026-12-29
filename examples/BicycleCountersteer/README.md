@@ -1,5 +1,7 @@
 # To turn left, steer right first
 
+![The page: a robot on a bicycle has the order to turn, and its handlebar goes the other way first; the same moment from above](BicycleCountersteer.png)
+
 A network of 49 weights learns to ride a simulated bicycle by falling over. Then it is told to turn left, and the handlebar
 goes to the right first: by 8 degrees, for 0.4 s. That tips the bicycle to the left, and only then can it steer left without
 falling out of the curve. Cyclists call it countersteering and hardly ever notice that they do it. The score of the training does
@@ -41,6 +43,10 @@ The program also prints one left turn as text, a line every 0.1 s; `O` is the ha
    0.7      11.6    10.1      1.1                O     |
 ```
 
+The program then writes `BicycleCountersteer.html` into the current folder. The page runs the bicycle and the trained network
+in the browser: the visitor orders a turn with a button or an arrow key, sees its start in slow motion, and can block the
+first move.
+
 Real riders also lean with their bodies, and at walking speed the first move drowns in the wobble. Floating-point rounding
 differs between compilers and CPUs and can change the evolved network.
 
@@ -51,6 +57,10 @@ BicycleCountersteer [SEED]
 ```
 
 About a minute on one CPU core.
+
+`bicycleview.js` and `bicycleview.css` draw the page with the parts of [examples/shared](../shared); `bicycleview.js` also
+repeats the bicycle of the program. After a change to one of them, run
+`fpcres -of res -o bicycleview.res bicycleview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 See also [PhantomTrafficJam](../PhantomTrafficJam) and [EvolvedRaceCars](../EvolvedRaceCars), other uses of `TEvolutionary`.
 

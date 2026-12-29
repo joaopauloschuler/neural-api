@@ -18,7 +18,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralevolutionary;
+{$R bicycleview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralevolutionary, examplepage, examplenet;
 
 const
   // The bicycle: metres, seconds, radians. Angles are positive to the left.
@@ -81,6 +82,8 @@ type
     Reward: double;
   end;
 
+  TTestCounts = record Done, Away: integer; end;   // turns that succeeded, and that began away from the turn
+
   TRider = class
   private
     FNet: TNNet;
@@ -90,6 +93,7 @@ type
     destructor Destroy(); override;
     procedure Load(const G: TGenome);
     function Wish(const Bike: TBike): double;
+    property Net: TNNet read FNet;
   end;
 
   TRideEvolution = class(specialize TEvolutionary<TGenome>)
@@ -312,7 +316,7 @@ begin
 end;
 
 // TESTS turns of 90 degrees, half of them to the left, with bumps that no rider has met.
-procedure Test(const Name: string; const G: TGenome; Peg, Told: boolean);
+function Test(const Name: string; const G: TGenome; Peg, Told: boolean): TTestCounts;
 var k, Ok, WrongWay, RightWay: integer; R: TRideResult; Angle, Time: double;
 begin
   Rider.Load(G);
@@ -327,11 +331,25 @@ begin
   if Told then Write(Ok:11);
   if Told and not Peg and (WrongWay > 0) then Write(Angle / WrongWay:7:1, ' deg for ', Time / WrongWay:4:2, ' s');
   WriteLn;
+  Result.Done := Ok; Result.Away := WrongWay;
+end;
+
+function JsonCounts(const Counts: TTestCounts): string;
+begin
+  Result := '{"done":' + IntToStr(Counts.Done) + ',"away":' + IntToStr(Counts.Away) + '}';
+end;
+
+function PageData(const Trained: TGenome; const Free, Blocked, PractisedBlocked: TTestCounts): string;
+begin
+  Rider.Load(Trained);
+  Result := '{"net":' + JsonNet(Rider.Net) + ',"tests":' + IntToStr(TESTS) + ',"free":' + JsonCounts(Free) +
+    ',"blocked":' + JsonCounts(Blocked) + ',"practisedBlocked":' + JsonCounts(PractisedBlocked) + '}';
 end;
 
 var
   Seed: integer;
   Untrained, Trained, Pegged: TGenome;
+  Free, Blocked, PractisedBlocked: TTestCounts;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
@@ -350,10 +368,14 @@ begin
   OneRide(TEST_SEED, Pi / 2, false, true, true);
 
   WriteLn; WriteLn(TESTS, ' turns of 90 degrees     first move: away  towards  succeeded  away from straight');
-  Test('trained', Trained, false, true);
+  Free := Test('trained', Trained, false, true);
   Test('trained, no order to turn', Trained, false, false);
-  Test('trained, now with the peg', Trained, true, true);
-  Test('trained with the peg', Pegged, true, true);
+  Blocked := Test('trained, now with the peg', Trained, true, true);
+  PractisedBlocked := Test('trained with the peg', Pegged, true, true);
   Test('untrained', Untrained, false, true);
+  WriteLn;
+  SavePage('BicycleCountersteer.html', PageText('To turn left, steer right first', 'bicycleView',
+    PageData(Trained, Free, Blocked, PractisedBlocked), 'exampleNet'));
   Rider.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.
