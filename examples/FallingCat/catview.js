@@ -332,6 +332,7 @@ var catView = (function () {
     return { pen: pen, camera: camera, scene: makeScene(camera) };
   }
 
+  function legsText(reach) { return reach < 0.5 ? 'legs in' : 'legs out'; }
   function landingText(fall) { return fall.onFeet ? '✓ On its feet' : fall.onBack ? '✕ On its back' : '✕ Not on its feet'; }
 
   function drawFall(panel, fall, seconds, angle, view) {
@@ -345,8 +346,8 @@ var catView = (function () {
     }
     picture.scene.paint(picture.pen);
     setText(panel.state, isOver ? landingText(fall) : numberText(height) + ' m to go');
-    setText(panel.frontSpin, numberText(pose.spin[0]));
-    setText(panel.rearSpin, numberText(pose.spin[1]));
+    setText(panel.frontLegs, legsText(pose.legs[0]));
+    setText(panel.rearLegs, legsText(pose.legs[1]));
     setText(panel.number, numberText(pose.spin[2]));
     drawCurves(panel, fall, seconds, view.largestSpin);
   }
@@ -356,7 +357,7 @@ var catView = (function () {
     drawClouds(picture.pen, picture.camera, seconds);
     addCat(picture.scene, pose, panel.look, seconds, true);
     picture.scene.paint(picture.pen);
-    drawBubble(picture.pen, isToast ? 'Butter down!' : 'Feet down!', picture.camera.width / 2 + (isToast ? 1 : -1) * Math.min(150, picture.camera.width / 4), 30);
+    drawBubble(picture.pen, isToast ? 'Toast: butter down!' : 'Cat: feet down!', picture.camera.width / 2 + (isToast ? 1 : -1) * Math.min(150, picture.camera.width / 5), 30);
     setText(panel.number, turns);
     setText(panel.state, 'Now the ' + (isToast ? 'toast' : 'cat') + ' has the muscles');
   }
@@ -410,8 +411,8 @@ var catView = (function () {
       label.style.setProperty('--half', colour);
       return html(label, 'b');
     }
-    panel.frontSpin = half('Front half', FRONT);
-    panel.rearSpin = half('Rear half', REAR);
+    panel.frontLegs = half('Front half:', FRONT);
+    panel.rearLegs = half('Rear half:', REAR);
     picture = svg(chart, 'svg', { viewBox: '0 0 300 68', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
     svg(picture, 'path', { d: 'M0 34H300', stroke: 'var(--line)', 'stroke-width': 1 });
     panel.areas = [FRONT, REAR].map(function (colour) { return svg(picture, 'path', { fill: colour, opacity: 0.3 }); });
@@ -421,14 +422,15 @@ var catView = (function () {
   function show(root, data) {
     var cat = readFall(data.cat, data), stiff = readFall(data.stiff, data), toast = readFall(data.toast, data);
     var angle = 0.55, panels, lesson, player, shown, view = { gravity: data.gravity, largestSpin: 1 };
-    var turning = 'A body can turn with nothing to push against, by bending and twisting: when one half spins one way, the other half spins the other way.';
+    var turning = 'The two halves always spin in opposite ways, and together that is no spin at all. But a half with its legs pulled in turns far, while a half with its legs stretched out turns only a little. ' +
+      (cat.onFeet ? 'That is how the cat gets round.' : 'This cat did not get round: it needs more practice.');
     function draw(stage, seconds) {
       shown = [stage, seconds];
       panels.forEach(function (panel, n) { panel.box.hidden = (n === 2) !== (stage === 1); });
       if (stage) drawToastFall(panels[2], toast, seconds, angle);
       else [cat, stiff].forEach(function (fall, n) { drawFall(panels[n], fall, seconds, angle, view); });
       setText(lesson, stage ? 'They say that a cat lands on its feet and buttered toast on its butter. Together they made ' + data.duel.turns.toFixed(1) + ' turns in ' + data.duel.seconds +
-        ' seconds, the mean of ' + data.duel.falls + ' falls. The muscles do the work.' : turning);
+        ' seconds, the mean of ' + data.duel.falls + ' falls. This is no perpetual motion: the muscles do the work.' : turning);
     }
     function turnView(step) { angle += step; draw.apply(null, shown); }
     function rule(words, landed) { return words + ' On its feet in ' + landed + ' of ' + data.falls.toLocaleString('en') + ' other falls.'; }
@@ -448,7 +450,7 @@ var catView = (function () {
       makePanel(player.panels, 'var(--orange)', 'Bends and twists', rule('The network moves the muscles.', data.catLanded), TABBY, 'spin of the whole cat', turnView),
       makePanel(player.panels, 'var(--blue)', 'Stays stiff', rule('The muscles do nothing.', data.stiffLanded), GREY, 'spin of the whole cat', turnView),
       makePanel(player.panels, 'var(--orange)', 'Both want to land on their own side',
-        'The toast has a brain too: a copy of the cat’s, in which up is down. Whoever is losing gets the muscles.', TABBY, 'turns', turnView)
+        'The toast has a brain too: a copy of the cat’s, in which up is down. The rule of this game: whoever is losing gets the muscles.', TABBY, 'turns so far', turnView)
     ];
     panels[2].box.classList.add('cat-with-toast');
     addCurves(panels[0]);

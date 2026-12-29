@@ -2,7 +2,7 @@ unit twistingcat;
 (*
 A falling cat of two halves with a waist that bends and twists, a small network that steers its muscles, the training by an
 evolution strategy, and a slice of toast that slides off a table.
-The example FallingCat of neural-api trains and tests one cat; CatVersusToast.lpr tests many and records the film.
+FallingCat.lpr trains and tests one cat; catpage.pas records its falls for the page.
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 

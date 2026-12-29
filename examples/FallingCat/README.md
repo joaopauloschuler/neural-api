@@ -1,6 +1,6 @@
 # A falling cat, and a toast with a brain
 
-![The page: in slow motion a striped cat has turned over and stands on its feet, a stiff grey cat lies on its back](FallingCat.png)
+![The page: in slow motion a striped cat twists its front half and its rear half against each other, a stiff grey cat falls on its back](FallingCat.png)
 
 A cat falls on its back, with nothing to push against, and a network of 357 weights turns it over in 0.85 s. Its total spin stays zero
 all the time: front half and rear half turn against each other. Then a slice of buttered toast on its back gets a brain too, a copy
@@ -44,7 +44,8 @@ The spin is measured from the positions of 24 points of the body, a millisecond 
 makes about half a turn and lands on the butter, from 3 m a whole one.
 
 The program also writes `FallingCat.html` into the current folder: a page for the browser that replays one fall of the cat beside the stiff cat, and
-the duel with the toast, in slow motion. Two curves show the spin of both halves and their sum, zero.
+the duel with the toast, in slow motion. Two curves show the spin of both halves and their sum, zero. The half with its legs pulled in turns far, the
+half with its legs stretched out only a little back: so the cat gets round.
 
 Head, tail and air are left out, and the waist is more flexible than a cat's may be. Floating-point rounding differs between compilers and CPUs and can
 change the trained network. The number of threads does not.
