@@ -1,6 +1,6 @@
 # You will miss this mole
 
-![The page: a mole on a sliding lawn, the three blows below him, and how far beside him the visitor and the two networks hit on average](WhackTheMole.png)
+![The page: a mole on a sliding lawn, the three blows below him, and how often the visitor and the two networks hit him](WhackTheMole.png)
 
 A lawn with two holes slides to and fro. A mole comes up at always the same spot, once in the left and once in the right hole. Where do you hit? A network that grew up with lawns that stand still hits beside him, every time. Its brother from a boat does not.
 
@@ -46,7 +46,7 @@ A third one, who has met both
 
 People see it the way the boar does: a moving frame shifts what flashes inside it by about as much as the frame has moved (Özkan, Anstis, 't Hart, Wexler and Cavanagh, [*Paradoxical stabilization of relative position in moving frames*](https://pmc.ncbi.nlm.nih.gov/articles/PMC8237653/), PNAS 2021). The example shows what a childhood can do to a network, not why people see it.
 
-The program then writes `WhackTheMole.html` into the current folder. The page runs the first two networks in the browser, the boar as the garden network and his brother as the boat network. The visitor hits the spot where the mole was, with a tap, a click or the keys, and sees his own average error beside theirs. On the page the lawn stops up to 3 pixels before or after the half-way point, so that the middle of the lawn does not give the mole away.
+The program then writes `WhackTheMole.html` into the current folder. The page runs the first two networks in the browser, the boar as the garden network and his brother as the boat network. The visitor hits the spot where the mole was, with a tap, a click or the keys, and sees beside theirs how often he hits and how far off he is on average. On the page the lawn stops up to 3 pixels before or after the half-way point, so that the middle of the lawn does not give the mole away.
 
 ## Run it
 

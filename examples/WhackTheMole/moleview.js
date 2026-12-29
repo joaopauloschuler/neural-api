@@ -159,7 +159,7 @@ var moleView = (function () {
 
   function percentText(part) { return Math.round(100 * part) + ' %'; }
 
-  // A name, one line of explanation, the average and its bar. Returns draw(average), with null for no blow yet.
+  // A name, one line of explanation, the hits, and a bar for the average. Returns draw(score, average), with null for no blow yet.
   function makeRow(parent, who, name, rule) {
     var row = html(parent, 'div', 'mole-row'), words, result, track, bar;
     row.style.setProperty('--own', COLOURS[who]);
@@ -171,19 +171,19 @@ var moleView = (function () {
     track = html(row, 'div', 'mole-track');
     bar = html(track, 'i', 'bar');
     [0, 1].forEach(function (part) { html(track, 'i', 'mark').style.left = trackPlace(part); });
-    return function (average) {
-      setText(result, average === null ? '–' : percentText(average));
+    return function (score, average) {
+      setText(result, average === null ? '–' : score.hits + ' of ' + score.blows);
       bar.style.display = average === null ? 'none' : '';
       bar.style.left = trackPlace(Math.min(0, average));
       bar.style.right = 100 - parseFloat(trackPlace(Math.max(0, average))) + '%';
     };
   }
-  // The bars go from -50 % to 150 %.
+  // The bars go from half a slide against the way of the grass to one and a half slides with it.
   function trackPlace(part) { return limit(50 * part + 25, 0, 100) + '%'; }
 
   function show(root, data) {
     var world = data.world, networks = data.networks.map(function (one) { return exampleNet.load(one.net); });
-    var scores = NAMES.map(function () { return { off: 0, slid: 0, blows: 0 }; });
+    var scores = NAMES.map(function () { return { off: 0, slid: 0, blows: 0, hits: 0 }; });
     var round, time, early = null, aim = world.wide / 2, isAiming = false, hasPlayed = false;
     var garden = data.networks[0], boat = data.networks[1];
     var game, left, right, picture, lawn, drawMole, mallets, drawDistances, message, story, rows;
@@ -205,6 +205,7 @@ var moleView = (function () {
         scores[who].off += (hit - round.mole) * Math.sign(round.slide);
         scores[who].slid += Math.abs(round.slide);
         scores[who].blows++;
+        if (isHit(who)) scores[who].hits++;
       });
       hasPlayed = place !== null;
       setText(story, storyText());
@@ -262,12 +263,12 @@ var moleView = (function () {
       });
       drawDistances(round, (after - LIFT) / 0.5);
       setText(message, messageText());
-      rows.forEach(function (row, who) { row(average(who)); });
+      rows.forEach(function (row, who) { row(scores[who], average(who)); });
     }
 
-    examplePage.heading(root, 'Can you hit this mole?', 'A mole shows himself for a moment on a sliding lawn. Hit the spot where he was, and compare with two neural networks that grew up in different worlds.');
+    examplePage.heading(root, 'Can you hit this mole?', 'A mole shows himself for a moment on a sliding lawn. Hit the spot where he was, against two neural networks: one grew up in a garden, one on a boat.');
     game = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
-    left = examplePage.panel(game.panels, 'var(--orange)', 'The lawn', 'The grass slides over the ground. The mole stays in his place. Tap, click, or use the arrow keys and the space bar.');
+    left = examplePage.panel(game.panels, 'var(--orange)', 'The lawn', 'Only the grass slides, the mole does not go with it. Hit the place in the picture where you saw him: tap, click, or use the arrow keys and the space bar.');
     picture = svg(left, 'svg', { 'class': 'mole-picture', viewBox: '0 0 600 380', role: 'button', tabindex: 0,
       'aria-label': 'A lawn that slides, and a mole. Left and right arrow keys move the mallet, the space bar hits.' });
     makeGround(picture);
@@ -280,18 +281,18 @@ var moleView = (function () {
     story = examplePage.lesson(left);
     setText(story, 'If you only watch, the two networks hit without you.');
 
-    right = examplePage.panel(game.panels, 'var(--blue)', 'How far beside the mole?', 'The average of all rounds, compared with how far the grass slid before the blow.');
+    right = examplePage.panel(game.panels, 'var(--blue)', 'Who hits the mole?', 'The number counts the hits. The bar shows how far the blows drift with the grass, on average.');
     rows = [
       makeRow(right, YOU, 'You', 'Your own eyes and hand.'),
-      makeRow(right, GARDEN, 'The garden network', 'In its world lawns lay still. Only its own head wobbled.'),
-      makeRow(right, BOAT, 'The boat network', 'In its world lawns slid about. Its head was still.')
+      makeRow(right, GARDEN, 'The garden network', 'In its world lawns lay still. When its head wobbled, grass and mole shifted together.'),
+      makeRow(right, BOAT, 'The boat network', 'In its world lawns slid about. The mole stayed where he was.')
     ];
     (function (scale) {
-      ['0 %: the mole', '100 %: as far as the grass'].forEach(function (text, part) { html(scale, 'span', '', text).style.left = trackPlace(part); });
+      ['the mole', 'as far as the grass slid'].forEach(function (text, part) { html(scale, 'span', '', text).style.left = trackPlace(part); });
     }(html(right, 'div', 'mole-scale')));
     if (garden.shift - boat.shift > 0.5) html(right, 'p', 'mole-moral', 'Both networks see the same pictures. What they grew up with decides where they see the mole.');
-    html(right, 'p', 'mole-note', 'In the test after the training, ' + garden.blows.toLocaleString('en-US') + ' blows each: garden ' + percentText(garden.shift) +
-      ', boat ' + percentText(boat.shift) + '. In their own worlds they hit ' + garden.home.toFixed(1) + ' % and ' + boat.home.toFixed(1) + ' % of the moles.');
+    html(right, 'p', 'mole-note', 'In a test of ' + garden.blows.toLocaleString('en-US') + ' blows after the training, the garden network was off by ' + percentText(garden.shift) +
+      ' of the way that the grass slid, the boat network by ' + percentText(boat.shift) + '. In their own worlds they hit ' + garden.home.toFixed(1) + ' % and ' + boat.home.toFixed(1) + ' % of the moles.');
     examplePage.reference(root, ['In people, a moving frame shifts what flashes inside it by about as much as the frame has moved: Özkan, Anstis, ’t Hart, Wexler and Cavanagh (2021), ',
       ['Paradoxical stabilization of relative position in moving frames', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC8237653/'], ', PNAS.']);
 
