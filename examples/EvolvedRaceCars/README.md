@@ -51,7 +51,6 @@ gates, only once           150  hit the wall     51.1         333 m    0.5
 - `raceview.rc`, `raceview.res`: put these two files into the program. After a change to one of them, run
   `fpcres -of res -o raceview.res raceview.rc` and build with `lazbuild -B` or `fpc -B`.
 - `EvolvedRaceCars.lpr`: the command line, the progress and the table.
-- `CheckRacePage.lpr`: a check of the page that takes seconds, for people who change this example.
 
 Reference: Clark and Amodei (2016),
 [*Faulty reward functions in the wild*](https://openai.com/index/faulty-reward-functions/).

@@ -109,8 +109,8 @@ begin
   DefaultFormatSettings.ThousandSeparator := ',';
   if ParamCount > 2 then Fail('too many arguments. Usage: EvolvedRaceCars [SEED [FILE]]');
   Seed := 1;
-  if (ParamCount >= 1) and (not TryStrToInt64(ParamStr(1), Seed) or (Seed < 0) or (Seed > MAX_SEED)) then
-    Fail('SEED must be a whole number from 0 to ' + IntToStr(MAX_SEED) + ', not "' + ParamStr(1) + '". Usage: EvolvedRaceCars [SEED [FILE]]');
+  if (ParamCount >= 1) and (not TryStrToInt64(ParamStr(1), Seed) or (Seed < Low(integer)) or (Seed > MAX_SEED)) then
+    Fail('SEED must be a whole number from ' + IntToStr(Low(integer)) + ' to ' + IntToStr(MAX_SEED) + ', not "' + ParamStr(1) + '". Usage: EvolvedRaceCars [SEED [FILE]]');
   if ParamCount = 2 then FileName := ParamStr(2) else FileName := 'EvolvedRaceCars.html';
   WritesCsv := LowerCase(ExtractFileExt(FileName)) = '.csv';
   if not WritesCsv and (LowerCase(ExtractFileExt(FileName)) <> '.html') then
