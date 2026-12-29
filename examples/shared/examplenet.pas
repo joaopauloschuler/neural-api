@@ -13,7 +13,7 @@ interface
 
 uses neuralnetwork;
 
-// The layers after the input layer as JSON for exampleNet.load. Raises an exception for a layer that examplenet.js cannot run.
+// The layers after the input layer as JSON for exampleNet.load. Raises an exception for a network that examplenet.js cannot run.
 function JsonNet(NN: TNNet): string;
 
 implementation
@@ -29,13 +29,18 @@ begin
   else raise Exception.Create('examplenet.js cannot run a ' + Layer.ClassName);
 end;
 
-function JsonLayer(Layer: TNNetLayer): string;
+function JsonLayer(Layer, LayerBefore: TNNetLayer): string;
 var
+  Activation: string;
   Values: array of single;
   Neuron: TNNetNeuron;
   n, i, Inputs: integer;
 begin
-  Inputs := Layer.Neurons[0].Weights.Size;
+  Activation := ActivationName(Layer);
+  Inputs := LayerBefore.Output.Size;
+  // Also stops quantized layers, which have no weights in their neurons.
+  if (Layer.PrevLayer <> LayerBefore) or (Layer.Neurons[0].Weights.Size <> Inputs) then
+    raise Exception.Create('examplenet.js runs only a plain stack of layers with their weights');
   SetLength(Values, Layer.Neurons.Count * (Inputs + 1));
   for n := 0 to Layer.Neurons.Count - 1 do
   begin
@@ -43,7 +48,7 @@ begin
     for i := 0 to Inputs - 1 do Values[n * (Inputs + 1) + i] := Neuron.Weights.FData[i];
     Values[n * (Inputs + 1) + Inputs] := Neuron.BiasWeight;
   end;
-  Result := '{"activation":' + JsonText(ActivationName(Layer)) + ',"inputs":' + IntToStr(Inputs) +
+  Result := '{"activation":' + JsonText(Activation) + ',"inputs":' + IntToStr(Inputs) +
     ',"outputs":' + IntToStr(Layer.Neurons.Count) + ',"weights":' + JsonSingles(Values) + '}';
 end;
 
@@ -51,7 +56,7 @@ function JsonNet(NN: TNNet): string;
 var i: integer; List: string;
 begin
   List := '';
-  for i := 1 to NN.GetLastLayerIdx() do AddItem(List, JsonLayer(NN.Layers[i]));
+  for i := 1 to NN.GetLastLayerIdx() do AddItem(List, JsonLayer(NN.Layers[i], NN.Layers[i - 1]));
   Result := '[' + List + ']';
 end;
 

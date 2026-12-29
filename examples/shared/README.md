@@ -69,7 +69,7 @@ SavePage('MyExample.html', PageText('My example', 'myView', '{"net":' + JsonNet(
 
 ```js
 var network = exampleNet.load(data.net);
-var outputs = network([0.5, -1]);   // a Float32Array
+var outputs = network([0.5, -1]);   // a Float32Array, which the next call overwrites
 ```
 
 The last argument of `PageText` puts `examplenet.js` into the page; pages without a network leave it out.

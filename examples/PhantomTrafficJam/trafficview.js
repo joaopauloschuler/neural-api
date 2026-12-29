@@ -175,35 +175,37 @@ var trafficView = (function () {
       'Written by hand: keep to your own average speed.'];
     buttons = examplePage.buttons(box, 'Driver of the white car', ['', '', ''], choose);
     ['Ordinary driver', 'Neural network', 'Simple rule'].forEach(function (name, driver) {
-      var button = buttons[driver], words, crashes = data.results[driver].crashes;
+      var button = buttons[driver], words, result = data.results[driver];
       button.classList.add('driver-' + driver);
       html(button, 'i');
       words = html(button, 'span');
       html(words, 'b', '', name);
-      html(words, 'small', '', rules[driver] + (crashes > 0 ? ' Crashed in ' + crashes + ' test drives.' : ''));
-      html(button, 'strong', '', data.results[driver].speed.toFixed(1) + ' km/h');
+      html(words, 'small', '', rules[driver] + (result.crashes > 0 ? ' Crashed in ' + result.crashes + ' of ' + data.drives + ' test drives.' : ''));
+      html(button, 'strong', '', result.crashes < data.drives ? result.speed.toFixed(1) + ' km/h' : 'crashed');
     });
     return buttons;
   }
 
   function noteText(data) {
-    var network = data.results[NETWORK].speed, rule = data.results[RULE].speed, hasCrash = data.results.some(function (result) { return result.crashes > 0; });
+    var network = data.results[NETWORK], rule = data.results[RULE], hasCrash = data.results.some(function (result) { return result.crashes > 0; });
+    function beats(one, other) { return one.speed > other.speed && one.crashes <= other.crashes; }
     return 'km/h: average of all cars in ' + data.drives + ' test drives' + (hasCrash ? ', without those that ended in a crash. ' : '. ') +
-      (rule > network ? 'The simple rule beat the network: nobody needs a network for this.' :
-        rule < network ? 'In this test the network beat the simple rule.' : 'The network and the simple rule came out equal.');
+      (beats(rule, network) ? 'The simple rule beat the network: nobody needs a network for this.' :
+        beats(network, rule) ? 'In this test the network beat the simple rule.' : '');
   }
 
   // seen: since when the present driver drives, whether there was a jam before him, and whether he is the first one.
   function lessonText(ring, seen, data) {
     var since = ring.seconds - seen.since, calm = ring.seconds - Math.max(ring.lastStop, seen.since), result = data.results[ring.driver];
-    if (ring.isCrashed) return 'Crash! Press Play again for a new start, or choose a driver.';
+    if (ring.isCrashed) return 'Crash! Press Play again, or choose a driver, to start once more.';
     if (ring.driver === ORDINARY) {
       if (ring.seconds - ring.lastStop < 20) {
         return seen.isFirst ? 'A jam without a cause: no obstacle, no accident, only tiny differences between the drivers. Now give the white car to another driver.' :
           'Cars stand still, and an ordinary driver sits in the white car.';
       }
       return seen.isFirst ? 'No obstacle, no traffic light. Everybody just follows the car ahead. Wait for it.' :
-        'An ordinary driver again. In the test the jam came back in ' + data.results[NETWORK].back + ' of ' + (data.drives - data.results[NETWORK].crashes) + ' drives after the network.';
+        'An ordinary driver again. ' + (data.results[NETWORK].crashes === data.drives ? '' : 'In the test the jam came back in ' +
+          data.results[NETWORK].back + ' of ' + (data.drives - data.results[NETWORK].crashes) + ' drives after the network.');
     }
     if (calm >= 60) return seen.wasJam ? 'No car has stopped for a minute. A jam needs no cause, and one calm driver can dissolve it.' : 'No car has stopped for a minute with this driver in the white car.';
     if (since > 200) return 'Cars still stop now and then. In the test that happened in ' + result.withStops + ' of ' + data.drives + ' drives with this driver.';
@@ -256,7 +258,7 @@ var trafficView = (function () {
     left = html(right, 'div', 'traffic-times');
     html(left, 'span', '', PAST_SECONDS / 60 + ' minutes ago');
     html(left, 'span', '', 'now');
-    html(right, 'p', 'traffic-note', 'Cars drive upwards here. A jam is an orange stripe that goes down: it moves backwards. The bar below shows who drove the white car.');
+    html(right, 'p', 'traffic-note', 'Cars drive upwards here. A jam is an orange stripe that goes down: it moves backwards. The white line is the white car, and the bar below shows who drove the white car.');
     examplePage.reference(root, ['The road follows an experiment with 22 real cars: Sugiyama et al. (2008), ',
       ['Traffic jams without bottlenecks', 'https://doi.org/10.1088/1367-2630/10/3/033001'], '. The simple rule follows Stern et al. (2018), ',
       ['Dissipation of stop-and-go waves via control of autonomous vehicles', 'https://arxiv.org/abs/1705.01693'], '. The ordinary drivers follow Treiber, Hennecke and Helbing (2000), ',

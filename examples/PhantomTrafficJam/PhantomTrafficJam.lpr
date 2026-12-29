@@ -394,14 +394,18 @@ begin
   end;
 end;
 
-// The state of the ring of PrintDrive shortly before its first jam.
+// The state of a test ring shortly before its first jam: the ring of PrintDrive, or the next one if that does not jam in time.
 function RingBeforeJam(Seed: integer): string;
-var Ring: TRing; Places, Speeds: string; i, First: integer;
+var Ring: TRing; Places, Speeds: string; i, First, Test: integer;
 begin
-  RandomRing(Ring, TestSeed(Seed, 0));
-  while (Ring.Stops = 0) and (Ring.Steps < JAM_STEPS) do Ring.Step(0, false);
+  Test := -1;
+  repeat
+    Inc(Test);
+    RandomRing(Ring, TestSeed(Seed, Test));
+    while (Ring.Stops = 0) and (Ring.Steps < JAM_STEPS) do Ring.Step(0, false);
+  until (Ring.Stops > 0) or (Test = TESTS - 1);
   First := Ring.Steps - BEFORE_JAM;
-  RandomRing(Ring, TestSeed(Seed, 0));
+  RandomRing(Ring, TestSeed(Seed, Test));
   while Ring.Steps < First do Ring.Step(0, false);
   Places := ''; Speeds := '';
   for i := 0 to CARS - 1 do
