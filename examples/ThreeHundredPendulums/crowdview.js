@@ -89,7 +89,7 @@ var crowdView = (function () {
   function makePicture(stage, crowd) {
     var canvas = html(stage, 'canvas'), pen = canvas.getContext('2d'), trail = document.createElement('canvas'), trailPen = trail.getContext('2d');
     var elbowX = new Float32Array(crowd.count), elbowY = new Float32Array(crowd.count), tipX = new Float32Array(crowd.count), tipY = new Float32Array(crowd.count);
-    var colours = [], shown = -1, faded = 0, pivotX, pivotY, metre, dot;
+    var colours = [], glow = document.createElement('canvas'), shown = -1, faded = 0, pivotX, pivotY, metre, dot;
     for (var first = 0; first < crowd.count; first += BAND) colours.push('hsl(' + (20 - 230 * first / crowd.count) + ' 100% 62%)');
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', crowd.count + ' double pendulums, drawn over each other');
@@ -103,7 +103,28 @@ var crowdView = (function () {
       pivotY = canvas.height / 2;
       metre = Math.min(canvas.height / 2, canvas.width - pivotX) / 2 * 0.95;
       trailPen.lineWidth = pen.lineWidth = 1.2 * dot;
+      makeGlow();
       shown = -1;
+    }
+    // The light around the upright, in the colours of the whole crowd. draw() shows it brighter with each one that stands.
+    function makeGlow() {
+      var glowPen = glow.getContext('2d'), colour = glowPen.createLinearGradient(0, pivotY, 0, pivotY - 2 * metre), width;
+      glow.width = Math.ceil(metre);
+      glow.height = canvas.height;
+      colours.forEach(function (own, n) { colour.addColorStop(n / (colours.length - 1), own); });
+      glowPen.lineCap = 'round';
+      for (width = 0.9 * metre; width > 2; width *= 0.94) {
+        glowPen.globalAlpha = 0.04 * (1 - width / metre);
+        glowPen.lineWidth = width;
+        glowPen.beginPath();
+        glowPen.moveTo(glow.width / 2, pivotY);
+        glowPen.lineTo(glow.width / 2, pivotY - 2 * metre);
+        glowPen.stroke();
+      }
+      glowPen.globalCompositeOperation = 'source-in';
+      glowPen.globalAlpha = 1;
+      glowPen.fillStyle = colour;
+      glowPen.fillRect(0, 0, glow.width, glow.height);
     }
     // Moves the points to the time between the last two steps, part 0 to 1. The trail gets the way of the lower ends.
     function movePoints(part, strength, isMoving) {
@@ -128,25 +149,10 @@ var crowdView = (function () {
         if (isMoving) trailPen.stroke();
       }
     }
-    // A soft light around the upright, for those that stand.
-    function drawGlow() {
-      var width;
-      pen.strokeStyle = '#fff';
-      pen.lineCap = 'round';
-      pen.beginPath();
-      pen.moveTo(pivotX, pivotY);
-      pen.lineTo(pivotX, pivotY - 2 * metre);
-      for (width = 0.12 * metre; width > 2; width *= 0.88) {
-        pen.globalAlpha = 0.025 * crowd.standing / crowd.count;
-        pen.lineWidth = width;
-        pen.stroke();
-      }
-      pen.lineCap = 'butt';
-      pen.lineWidth = 1.2 * dot;
-    }
     function draw(part) {
+      if (metre <= 0) return;             // a hidden page has no size
       var now = crowd.seconds + (part - 1) / HZ, first, i;
-      var strength = 0.5 - 0.35 * Math.pow(crowd.agreement(), 8);         // weaker where all lines are in one place, to keep the colours
+      var strength = 0.5 - 0.35 * Math.pow(crowd.agreement(), 40);        // weaker where all lines are in one place, to keep the colours
       if (now - faded >= FADE_SECONDS) {
         trailPen.globalCompositeOperation = 'destination-out';
         trailPen.globalAlpha = 1 - Math.exp(-(now - faded) / TRAIL_SECONDS);
@@ -159,7 +165,8 @@ var crowdView = (function () {
       pen.globalAlpha = 1;
       pen.drawImage(trail, 0, 0);
       pen.globalCompositeOperation = 'lighter';
-      drawGlow();
+      pen.globalAlpha = crowd.standing / crowd.count;
+      pen.drawImage(glow, pivotX - glow.width / 2, 0);
       pen.globalAlpha = strength;
       for (first = 0; first < crowd.count; first += BAND) {
         pen.beginPath();
@@ -181,14 +188,15 @@ var crowdView = (function () {
     return { canvas: canvas, resize: resize, draw: draw };
   }
 
-  // since: seconds since the network was switched on or off. pushed: seconds since the last push.
+  // since: seconds since the last switch or push. pushed: seconds since the last push.
   function lessonText(crowd, data, since, pushed) {
     var all = crowd.count, isTogether = crowd.agreement() > 0.9;
     if (crowd.isOn) {
       if (crowd.standing === all) return 'All ' + all + ' stand, as one line. One tiny network can tame chaos, even with weak motors.';
       if (pushed < 8) return 'A push, for each one a little harder than for the one before. Will they come back?';
       if (since < data.testSeconds) {
-        return 'One network of ' + data.weights + ' numbers steers them all. The motors are too weak to hold the arms out straight: it has to swing them up.';
+        return 'One network of ' + data.weights + ' numbers steers them all. Its motors are at least three times too weak to lift ' +
+          'the outstretched arms: it must swing them up.';
       }
       if (crowd.standing === 0) return 'None of them stands. This network did not learn it.';
       return crowd.standing + ' of ' + all + ' stand, out of chaos and with weak motors. The others still swing.';
@@ -219,7 +227,7 @@ var crowdView = (function () {
       setText(toggle, 'Switch the network ' + (crowd.isOn ? 'off' : 'on'));
       toggle.classList.toggle('crowd-off', !crowd.isOn);
       push.disabled = !crowd.isOn || crowd.standing === 0;
-      setText(lesson, lessonText(crowd, data, crowd.seconds - switched, crowd.seconds - pushed));
+      setText(lesson, lessonText(crowd, data, crowd.seconds - Math.max(switched, pushed), crowd.seconds - pushed));
     }
     function pushAll() {
       if (push.disabled || !player.isPlaying()) return;
