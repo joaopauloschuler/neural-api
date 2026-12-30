@@ -293,10 +293,10 @@ var tortoiseView = (function () {
 
   function showPage(root, data) {
     var layers = exampleNet.load(data.net), net = { compute: layers, places: data.net[0].width }, tests = data.mixed[0], habit = habitOf(tests);
-    var crowds = tests.map(function (test) { return test.friends; }), friends = crowds[crowds.length - 1], part = LYING, since = 0, clock = 0, target = -1, comes = [], near = [], turned = 0, side = 1, excuse = 0, hasCalled = false, hasPointed = false, tallies = {};
+    var crowds = tests.map(function (test) { return test.friends; }), friends = crowds[crowds.length - 1], part = LYING, since = 0, clock = 0, target = -1, comes = [], near = [], turned = 0, side = 1, excuse = 0, hasCalled = false, hasPointed = false, isPointing = false, tallies = {};
     var player, left, right, scene, news, acts, number, tally, crowdButtons, rows, box;
 
-    function tallyOf() { var key = friends + (target < 0 ? 'called' : 'pointed'); return tallies[key] || (tallies[key] = { calls: 0, alone: 0 }); }
+    function tallyOf() { var key = friends + (isPointing ? 'pointed' : 'called'); return tallies[key] || (tallies[key] = { calls: 0, alone: 0 }); }
     function isBusy() { return part >= CALLING && part <= LIFTING; }
     function helpers() { return FRIENDS.slice(0, friends).filter(function (friend, k) { return comes[k]; }); }
     function enter(next) { part = next; since = 0; }
@@ -317,8 +317,8 @@ var tortoiseView = (function () {
     }
     function call(whom) {
       if (isBusy()) return;
-      target = whom; comes = []; hasCalled = true;
-      if (whom >= 0) hasPointed = true;
+      target = whom; comes = []; hasCalled = true; isPointing = whom >= 0;
+      if (isPointing) hasPointed = true;
       enter(CALLING);
       if (player.isPlaying()) player.draw(); else player.play();
     }
@@ -377,7 +377,7 @@ var tortoiseView = (function () {
 
     function newsText() {
       var those = helpers().map(function (friend) { return 'the ' + friend.name; }), that = target >= 0 && FRIENDS[target].name;
-      if (part === LYING) return hasCalled ? 'On your back again. Call, or point at a friend.' : 'Call for help, or touch the friend you want.';
+      if (part === LYING) return hasCalled ? 'You lie on your back. Call, or point at a friend.' : 'Call for help, or touch the friend you want.';
       if (part < RUNNING) return that ? 'You point at the ' + that + ' …' : friends === 1 ? 'You call. Will the ' + FRIENDS[0].name + ' come?' : 'You call. Everybody looks at the others …';
       if (that && comes[target]) return 'You pointed at the ' + that + ', and the ' + that + ' came' + (those.length > 1 ? ', and ' + (those.length - 1) + ' more' : '') + '.';
       if (that) return 'You pointed at the ' + that + ', but the ' + that + ' stayed. ' + (those.length ? (those.length === 1 ? 'T' + those[0].slice(1) : those.length + ' others') + ' came.' : 'Nobody came.');
@@ -385,16 +385,16 @@ var tortoiseView = (function () {
       return listText(those).replace('t', 'T') + ' came.' + (those.length > 1 ? ' One would have been enough.' : '');
     }
     function draw() {
-      var own = tallyOf(), whom = friends === 1 ? 'one friend' : (target < 0 ? '' : 'one of ') + friendsText(friends), isOnBack = turned < 0.5, isCalling = part === CALLING, love = part === THANKING ? since : -1;
-      var calm = part === ALONE ? 0.25 : part === THINKING ? 0.45 : 0.7, expected = percentText(tests[crowds.indexOf(friends)][target < 0 ? 'called' : 'pointed']);
+      var own = tallyOf(), whom = friends === 1 ? 'one friend' : (isPointing ? 'one of ' : '') + friendsText(friends), isOnBack = turned < 0.5, isCalling = part === CALLING, love = part === THANKING ? since : -1;
+      var calm = part === ALONE ? 0.25 : part === THINKING ? 0.45 : 0.7, expected = percentText(tests[crowds.indexOf(friends)][isPointing ? 'pointed' : 'called']);
       scene.draw({ isBusy: isBusy(), isLying: part === LYING, target: part >= CALLING && part <= THINKING ? target : -1, weed: part === ALONE ? since : -1, words: wordsNow(), friends: near.map(function (at, k) { return friendView(k); }),
         tortoise: { turned: smooth(turned), side: side, rock: isOnBack && turned === 0 ? (isCalling ? 9 : 5 * calm) * Math.sin(clock * (isCalling ? 11 : 4)) : 0, kick: turned > 0 ? (part === THANKING ? 0.4 : 0.8) : isCalling ? 1 : calm, clock: clock,
           hop: love > 0.3 ? 16 * Math.abs(Math.sin(love * 6)) : 0, look: part === THANKING ? [-0.6, 0] : [0.7 * Math.sin(clock * 1.4), -0.5], blinks: clock % 3.1 < 0.13, joy: part === THANKING ? 1.5 : -1, love: love } });
       setText(news, newsText());
       number.hidden = !own.calls;
       setText(number, own.alone + ' of ' + own.calls);
-      setText(tally, own.calls ? 'times nobody came when you ' + (target < 0 ? 'called ' : 'pointed at ') + whom + '. In the test: ' + expected + '.' :
-        'In the test nobody came in ' + expected + ' of the times when ' + 'the tortoise ' + (target < 0 ? 'called ' : 'pointed at ') + whom + '. And for you?');
+      setText(tally, own.calls ? 'times nobody came when you ' + (isPointing ? 'pointed at ' : 'called ') + whom + '. In the test: ' + expected + '.' :
+        'In the test nobody came in ' + expected + ' of the times when ' + 'the tortoise ' + (isPointing ? 'pointed at ' : 'called ') + whom + '. And for you?');
       acts.forEach(function (button) { button.setAttribute('aria-disabled', isBusy()); });
       examplePage.press(crowdButtons, crowds.indexOf(friends));
       rows.forEach(function (row, k) { row.setAttribute('aria-current', tests[k].friends === friends); });
@@ -430,7 +430,7 @@ var tortoiseView = (function () {
     examplePage.heading(root, 'Nobody helps?', 'You are the tortoise on its back, and one friend is enough to turn you over. Call for help!');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('tortoise-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'You and your friends', 'When you are up, everybody is glad: 1 point each. Whoever comes pays ' + data.cost + ' for the work. All decide at the same moment.');
+    left = examplePage.panel(player.panels, 'var(--orange)', 'You and your friends', 'When you are up, everybody is glad: 1 point each. Whoever comes pays ' + data.cost + ' for the work, pointed at or not. All decide at the same moment.');
     right = examplePage.panel(player.panels, 'var(--blue)', 'How often does nobody come?', 'The program tested these friends ' + count(data.games) + ' times for each bar.');
     scene = makeScene(left, call);
     news = html(left, 'p', 'tortoise-news');

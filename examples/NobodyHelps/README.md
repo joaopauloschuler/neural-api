@@ -37,7 +37,7 @@ a single friend decides it: there the foot always points at the one who has to g
 ![A tortoise lies on its back among ten friends. Nobody comes, and two of them have an excuse.](NobodyHelps.png)
 
 The program then writes `NobodyHelps.html` into the current folder. The visitor is the tortoise on its back: he calls for help or points at a friend, and the first trained network decides in the
-browser who comes. The bars beside it are the program's test of this network.
+browser who comes. The bars beside it are the test of this one network; the table above shows the average of all seeds.
 
 `tortoiseview.js` and `tortoiseview.css` draw the page with the parts of [examples/shared](../shared); `tortoiseview.js` also repeats `Look`, `Chance` and one ring of `Test`. After a change to
 one of them, run `fpcres -of res -o tortoiseview.res tortoiseview.rc` and build with `lazbuild -B` or `fpc -B`.
