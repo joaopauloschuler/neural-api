@@ -58,7 +58,7 @@ A visitor's hand moves by other rules than the hands of the program, but the net
 CantTickleYourself [SEED]
 ```
 
-About a minute on one CPU core. Floating-point rounding differs between compilers and CPUs and can change the last digits.
+About two minutes on one CPU core. Floating-point rounding differs between compilers and CPUs and can change the last digits.
 
 See also [EWCContinualLearning](../EWCContinualLearning), on learning something new without forgetting the old.
 

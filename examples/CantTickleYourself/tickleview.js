@@ -360,7 +360,7 @@ var tickleView = (function () {
 
   // ---- what the numbers say
 
-  var NAMES = ['its own hand', 'the machine', 'the friend', 'you'];
+  var NAMES = ['its own hand', 'the machine', 'the friend', 'you'], SOURCES = NAMES.slice(0, 3).concat('your hand');
   var AN_HOUR = 4, LAST = 7;                                                    // stages: 0 grown up, to 4 with the machine, to 7 with the own hand
 
   function percent(part) { return Math.round(100 * part) + ' %'; }
@@ -372,13 +372,13 @@ var tickleView = (function () {
     else if (surprise < 0.5) text = 'The hippo foresees part of it. It tickles a little.';
     else text = NAMES[who].charAt(0).toUpperCase() + NAMES[who].slice(1) + (who === VISITOR ? ' take' : ' takes') + ' the hippo by surprise. It tickles!';
     if (who === OWN && surprise >= 0.2 && stage.lag > 0) text += ' The hippo expects each touch about ' + +(stage.lag * data.tick).toFixed(2) + ' s later than it comes.';
-    if (surprise > 1.05) text += ' More than 100 %: it expected something else.';
-    if (who === VISITOR) text += ' You move by other rules than the hands of the program.';
+    if (surprise > 1.05) text += ' More than 100 %: its guesses were worse than none.';
     return text;
   }
   function lessonText(data, number, who, isLapse) {
     var before = data.stages[0].surprise, now = data.stages[number].surprise, hour = data.stages[AN_HOUR].surprise, text = 'What the hippo foresees does not tickle. ';
-    if (isLapse) return text + 'It learns all the time, and this is how far it is after ' + minutesText(data.stages[number].minutes) + '.';
+    if (isLapse) return text + 'This is what it has learned after ' + minutesText(data.stages[number].minutes) + '.';
+    if (who === VISITOR) return text + 'It has never met a hand that moves like yours, and on this page it cannot get used to it.';
     if (number === 0) return text + 'Can it get used to the machine? Give it an hour.';
     if (number === LAST) return text + 'After ' + minutesText(data.stages[LAST].minutes) + ' without the machine, its own hand is ' + (now[OWN] < 0.2 && hour[OWN] > 0.2 ? 'foreseen again.' : 'at ' + percent(now[OWN]) + '.');
     if (now[MACHINE] < 0.2 && before[MACHINE] > 0.5 && now[OWN] > 0.5 && before[OWN] < 0.2) return text + (who === OWN ? 'Now it is used to the machine, and its own hand surprises it. How long will that last?' : 'After an hour it foresees the machine. Now let it tickle itself again!');
@@ -386,7 +386,7 @@ var tickleView = (function () {
   }
   function twinText(twin) {
     var isSame = Math.max.apply(null, twin) - Math.min.apply(null, twin) < 0.05;
-    return 'A twin that is never told what its own hand will do ' + (isSame ? 'feels no difference: about ' + percent(twin[OWN]) + ' for everybody.' : 'has ' + percent(twin[OWN]) + ' for its own hand, ' + percent(twin[MACHINE]) + ' for the machine and ' + percent(twin[FRIEND]) + ' for a friend.');
+    return 'A second hippo is never told what its own hand will do. ' + (isSame ? 'Its own hand surprises it as much as anybody else’s: ' + percent(twin[OWN]) + '.' : 'It has ' + percent(twin[OWN]) + ' for its own hand, ' + percent(twin[MACHINE]) + ' for the machine and ' + percent(twin[FRIEND]) + ' for a friend.');
   }
 
   // ---- the page
@@ -462,7 +462,7 @@ var tickleView = (function () {
       examplePage.press(cards.buttons, who);
       cards.buttons[OWN].classList.toggle('tickle-try', !lapse && stage === AN_HOUR && who === MACHINE);
       setText(number, surprise === null ? '?' : percent(surprise));
-      setText(meaning, 'surprise: how wrong its guesses were in ' + (who === VISITOR ? 'your last 10 seconds.' : 'a test of 10 minutes.'));
+      setText(meaning, 'surprise at ' + SOURCES[who] + (who === VISITOR ? ', in the last 10 seconds of touch.' : ', in a test of 10 minutes.'));
       setText(verdict, surprise === null ? 'Stroke the belly with a finger or the mouse, or with the arrow keys.' : verdictText(data, stage, who, surprise));
       setText(wait, lapse ? 'After ' + minutesText(data.stages[stage].minutes) + ' …' : stage === 0 ? 'Let an hour pass with the machine' : stage === AN_HOUR ? 'Let ' + minutesText(data.stages[LAST].minutes) + ' pass with its own hand' : 'Back to the start');
       setText(lesson, lessonText(data, stage, who, !!lapse));
@@ -512,7 +512,7 @@ var tickleView = (function () {
     wait = html(right, 'button', 'tickle-wait');
     wait.onclick = goOn;
     lesson = examplePage.lesson(right);
-    html(right, 'p', 'tickle-note', '“It tickles” only means that the guesses are wrong. 0 %: every touch foreseen. 100 %: as if it had guessed nothing. ' + twinText(data.twins[0]));
+    html(right, 'p', 'tickle-note', '“It tickles” only means that the guesses are wrong. 0 %: every touch foreseen. 100 %: no better than no guess. While you watch, the hippo learns nothing: the yellow button shows it later in its life. ' + twinText(data.twins[0]));
 
     scene.belly.setAttribute('tabindex', 0);
     scene.belly.setAttribute('role', 'button');

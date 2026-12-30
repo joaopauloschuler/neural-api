@@ -10,6 +10,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [BlindPiper](../examples/BlindPiper): One tune leads every mouse out of every maze. Try to build a maze that keeps one in.
 - [CameraFeedbackLoop](../examples/CameraFeedbackLoop): Two streets have equally many raccoons, but one camera makes the network sure that they all live in one.
 - [CamouflageEvolution](../examples/CamouflageEvolution): You are the bird. Find the bugs on the bark before they evolve out of sight.
+- [CantTickleYourself](../examples/CantTickleYourself): Tickle a hippo. Its own hand cannot make it laugh, until a machine has tickled it for an hour.
 - [CatchThisFly](../examples/CatchThisFly): Drop a glass dome on a fly that has learned how long it may sit still.
 - [ConventionsBySelfPlay](../examples/ConventionsBySelfPlay): A robot comes towards you in a corridor. Does its town keep left or right?
 - [CrackThisEgg](../examples/CrackThisEgg): Drive a crane and touch an egg with a wrecking ball of two tons, just hard enough to crack it.
