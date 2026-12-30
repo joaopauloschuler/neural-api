@@ -1,4 +1,4 @@
-﻿(*
+(*
 neuralnetwork
 Copyright (C) 2024 Joao Paulo Schwarz Schuler
 
@@ -10555,10 +10555,29 @@ type
 
   /// Dropout layer. The input parameter is the dropout rate (rate of values
   // that are zeroed).
+  //
+  // zwj: training applies INVERTED dropout -- surviving cells are scaled by
+  // 1/(1-Rate) in the forward pass, and the incoming gradient is scaled by
+  // the same factor through the mask in the backward pass, so the expected
+  // activation magnitude at train time matches inference (where the layer is
+  // fully disabled via TNNet.EnableDropouts). The rate is used EXACTLY: the
+  // old Random(FRate)=0 draw quantized the drop probability to
+  // 1/Round(1/Rate) (Rate 0.3 became 1/3). The exact rate round-trips in
+  // FFloatSt[0]; FStruct[0] keeps the legacy Round(1/Rate) value so models
+  // saved before this change reload bit-compatibly (the registry rebuilds
+  // via Create(1/St[0], St[1])) -- such old saves carry FFloatSt[0]=0 and
+  // fall back to the quantized keep 1-1/FRate.
   TNNetDropout = class(TNNetAddNoiseBase)
     protected
       FRate: integer;
       FDropoutMask: TNNetVolume;
+      // zwj: exact-rate state. FKeepRate < 0 means "not resolved yet" so a
+      // layer that just came off the serialization path resolves its keep
+      // probability on first use (Create runs with the quantized registry
+      // rate BEFORE the saved FFloatSt payload is assigned on top of it).
+      FKeepRate: TNeuralFloat;
+      FInvKeep: TNeuralFloat;
+      procedure ResolveKeepRate();
     private
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     public
@@ -65983,12 +66002,12 @@ begin
               if (LocalLearningErrorDeriv <> 0.0) then
               begin
                   PtrPreparedInput := FInputPrepared.GetRawPtr(InPrepBase + PrevLayerGroupDStart);
-                  {$IFNDEF AVX64}
-                  LocalNeuron.Delta.MulAdd(LocalLearningErrorDeriv, PtrPreparedInput);
-                  {$ELSE}
+                  {$IF Defined(AVX64) and Defined(FPC)}
                   PtrNeuronDelta := LocalNeuron.Delta.DataPtr;
                   asm_avx64_train_neuron
-                  {$ENDIF}
+                  {$ELSE}
+                  LocalNeuron.Delta.MulAdd(LocalLearningErrorDeriv, PtrPreparedInput);
+                  {$IFEND}
 
                   {$IFDEF FPC}
                   LocalNeuron.FBiasDelta += LocalLearningErrorDeriv;
@@ -71391,7 +71410,12 @@ begin
             Inc(PrevTapX, FDilationX);
             for FeatureCntY := 0 to MaxFeatureY do
             begin
-              {$IFNDEF AVX64}
+              {$IF Defined(AVX64) and Defined(FPC)}
+              PtrA := LocalDelta.GetRawPtr(dPos);
+              PtrB := OutputErrorDerivLearningPtr;
+              PtrC := FInputCopy.GetRawPtr(inPos);
+              asm_avx64_mulladd_ptra_ptrb_ptrc_num;
+              {$ELSE}
               TNNetVolume.MulAdd
               (
                 LocalDelta.GetRawPtr(dPos),
@@ -71399,15 +71423,16 @@ begin
                 FInputCopy.GetRawPtr(inPos),
                 LocalWeightDepth
               );
-              {$ELSE}
-              PtrA := LocalDelta.GetRawPtr(dPos);
-              PtrB := OutputErrorDerivLearningPtr;
-              PtrC := FInputCopy.GetRawPtr(inPos);
-              asm_avx64_mulladd_ptra_ptrb_ptrc_num;
-              {$ENDIF}
+              {$IFEND}
+
               if XInRange and (FeatureCntY <= MaxFeatureYInRange) then
               begin
-                {$IFNDEF AVX64}
+                {$IF Defined(AVX64) and Defined(FPC)}
+                PtrA := LocalPrevError.GetRawPtr(pePos);
+                PtrB := LocalWeight.GetRawPtr(wPos);
+                PtrC := OutputErrorDerivPtr;
+                asm_avx64_mulladd_ptra_ptrb_ptrc_num;
+                {$ELSE}
                 TNNetVolume.MulAdd
                 (
                   LocalPrevError.GetRawPtr(pePos),
@@ -71415,12 +71440,7 @@ begin
                   OutputErrorDerivPtr,
                   LocalWeightDepth
                 );
-                {$ELSE}
-                PtrA := LocalPrevError.GetRawPtr(pePos);
-                PtrB := LocalWeight.GetRawPtr(wPos);
-                PtrC := OutputErrorDerivPtr;
-                asm_avx64_mulladd_ptra_ptrb_ptrc_num;
-                {$ENDIF}
+                {$IFEND}
               end;
               Inc(dPos, dStride);
               Inc(wPos, wStride);
@@ -71577,18 +71597,19 @@ begin
           wPos := LocalW.GetRawPos(CntX, 0);
           for CntY := 0 to FeatureSizeYM1 do
           begin
-            {$IFNDEF AVX64}
+            {$IF Defined(AVX64) and Defined(FPC)}
+            PtrB := FInputCopy.GetRawPtr(inPos);
+            PtrC := LocalW.GetRawPtr(wPos);
+            asm_avx64_mulladd_ptra_ptrb_ptrc_num;
+            {$ELSE}
             TNNetVolume.MulAdd(
               OutputPtr,
               FInputCopy.GetRawPtr(inPos),
               LocalW.GetRawPtr(wPos),
               WeightDepth
             );
-            {$ELSE}
-            PtrB := FInputCopy.GetRawPtr(inPos);
-            PtrC := LocalW.GetRawPtr(wPos);
-            asm_avx64_mulladd_ptra_ptrb_ptrc_num;
-            {$ENDIF}
+            {$IFEND}
+
             Inc(inPos, inYStride);
             Inc(wPos, wYStride);
           end;
@@ -118209,14 +118230,39 @@ begin
     FRate := Round(1/Rate);
     FStruct[0] := FRate;
     FEnabled := true;
+    // zwj: exact rate rides in FFloatSt[0] (serialized); FStruct[0] keeps the
+    // legacy quantized value so old saved models round-trip unchanged. The
+    // keep/scaling pair is resolved lazily on first use (see ResolveKeepRate)
+    // because the serialization path assigns the saved FFloatSt AFTER this
+    // constructor ran with the quantized registry rate.
+    FFloatSt[0] := Rate;
+    FKeepRate := -1;
+    FInvKeep := 0;
   end
   else
   begin
     FRate := -1;
     FStruct[0] := -1;
     FEnabled := false;
+    FKeepRate := 1;
+    FInvKeep := 1;
   end;
   FDropoutMask := TNNetVolume.Create();
+end;
+
+// zwj: resolve the keep probability and the inverted-dropout scale factor.
+// Exact path: keep = 1-FFloatSt[0]. Legacy fallback for layers saved before
+// the exact rate existed (FFloatSt[0]=0): keep = 1-1/FRate, i.e. the old
+// quantized drop probability 1/Round(1/Rate). Rate >= 1 degenerates to
+// drop-everything with a zero (not infinite) scale factor.
+procedure TNNetDropout.ResolveKeepRate();
+begin
+  if FFloatSt[0] > 0 then
+    FKeepRate := 1 - FFloatSt[0]
+  else
+    FKeepRate := 1 - 1/FRate;
+  if FKeepRate <= 0 then FKeepRate := 0;
+  if FKeepRate > 0 then FInvKeep := 1/FKeepRate else FInvKeep := 0;
 end;
 
 destructor TNNetDropout.Destroy();
@@ -118241,9 +118287,16 @@ begin
 
   if ( FEnabled and (FRate>0) ) then
   begin
+    // zwj: lazy resolve so layers rebuilt from serialization (quantized
+    // registry rate first, saved FFloatSt second) use the exact keep rate.
+    if FKeepRate < 0 then ResolveKeepRate();
     if FBatchUpdate and ({OneMaskPerbatch}FStruct[1]>0) then
     begin
       FOutput.Mul(FDropoutMask);
+      // zwj: inverted dropout -- scale the surviving cells by 1/keep so the
+      // expected activation magnitude matches inference (fixed factor, the
+      // PyTorch semantics; the mask's realized keep-rate may fluctuate).
+      FOutput.Mul(FInvKeep);
     end
     else
     begin
@@ -118251,12 +118304,16 @@ begin
       MaxOutput := FOutput.Size - 1;
       for CntOut := 0 to MaxOutput do
       begin
-        if (Random(FRate) = 0) then
+        // zwj: exact-rate draw on [0,1) replaces the quantized
+        // Random(FRate)=0 (drop probability 1/Round(1/Rate)).
+        if (Random() >= FKeepRate) then
         begin
           FOutput.FData[CntOut] := 0;
           FDropoutMask.FData[CntOut] := 0;
         end;
       end;
+      // zwj: inverted dropout scaling for the per-sample mask path too.
+      FOutput.Mul(FInvKeep);
     end;
   end;
   FForwardTime := FForwardTime + (Now() - StartTime);
@@ -118270,7 +118327,15 @@ begin
   Inc(FBackPropCallCurrentCnt);
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
   TestBackPropCallCurrCnt();
-  if ( FEnabled and (FOutputError.Size = FOutput.Size) ) then FOutputError.Mul(FDropoutMask);
+  if ( FEnabled and (FOutputError.Size = FOutput.Size) ) then
+  begin
+    FOutputError.Mul(FDropoutMask);
+    // zwj: mirror the forward inverted scaling -- dx = dy * mask / keep, the
+    // exact Jacobian of y = x*mask/keep (mask kills dropped cells, the same
+    // factor the forward multiplied the survivors by).
+    if FKeepRate < 0 then ResolveKeepRate();
+    FOutputError.Mul(FInvKeep);
+  end;
   FBackwardTime := FBackwardTime + (Now() - StartTime);
   BackpropagateNoTest();
 end;
@@ -118279,11 +118344,13 @@ procedure TNNetDropout.RefreshDropoutMask();
 var
   CntOut, MaxOutput: integer;
 begin
+  // zwj: lazy resolve (exact keep rate) + exact-rate draw, mirroring Compute.
+  if FKeepRate < 0 then ResolveKeepRate();
   FDropoutMask.Fill(1);
   MaxOutput := FDropoutMask.Size - 1;
   for CntOut := 0 to MaxOutput do
   begin
-    if (Random(FRate) = 0) then
+    if (Random() >= FKeepRate) then
     begin
       FDropoutMask.FData[CntOut] := 0;
     end;
@@ -125804,7 +125871,7 @@ begin
           TapRunDstPos := DstPos;
           for TapRunCnt := 0 to MaxTapRunPos do
           begin
-            {$IFDEF AVXANY}
+            {$IF Defined(AVXANY) and Defined(FPC)}
             SourceRawPos := FInputCopy.GetRawPtr(TapRunSrcPos);
             DestRawPos := FInputPrepared.GetRawPtr(TapRunDstPos);
             asm_dword_copy;
@@ -127025,16 +127092,16 @@ begin
             LocalLearningErrorDeriv := (-FLearningRate) * LocalOutputErrorDeriv;
             if (LocalLearningErrorDeriv <> 0.0) then
             begin
-                {$IFNDEF AVX64}
-                FArrNeurons[OutputD].Delta.MulAdd(LocalLearningErrorDeriv, PtrPreparedInput);
-                {$ELSE}
-                {$IFDEF Debug}
+                {$IF Defined(AVX64) and Defined(FPC)}
+                  {$IFDEF Debug}
                 if localNumElements + MissedElements <> FArrNeurons[OutputD].Delta.Size
                 then FErrorProc('Error at TNNetConvolution.BackpropagateFastCPU(): neuron size doesn''t match.');
-                {$ENDIF}
+                  {$ENDIF}
                 PtrNeuronDelta := FArrNeurons[OutputD].Delta.DataPtr;
                 asm_avx64_train_neuron
-                {$ENDIF}
+                {$ELSE}
+                FArrNeurons[OutputD].Delta.MulAdd(LocalLearningErrorDeriv, PtrPreparedInput);
+                {$IFEND}
 
                 {$IFDEF FPC}
                 FArrNeurons[OutputD].FBiasDelta += LocalLearningErrorDeriv;
@@ -127048,18 +127115,18 @@ begin
                   LocalWeight := FArrNeurons[OutputD].Weights;
                   if FPointwise then
                   begin
-                    {$IFNDEF AVX64}
-                    LocalPrevError.MulAdd(LocalDestPtr, LocalWeight.DataPtr, LocalOutputErrorDeriv, FInputCopy.Depth);
-                    {$ELSE}
-                    {$IFDEF Debug}
+                    {$IF Defined(AVX64) and Defined(FPC)}
+                      {$IFDEF Debug}
                     if PrevNumElements + PrevMissedElements <> FInputCopy.Depth
                     then FErrorProc('Error at TNNetConvolution.BackpropagateFastCPU(): pointwise vector size doesn''t match.');
-                    {$ENDIF}
+                      {$ENDIF}
                     PrevPtrA := LocalDestPtr;
                     PrevPtrB := LocalWeight.DataPtr;
                     SmoothLocalOutputErrorDeriv := LocalOutputErrorDeriv;
-                    asm_avx64_prev_backprop;
-                    {$ENDIF}
+                    asm_avx64_prev_backprop;                    
+                    {$ELSE}
+                    LocalPrevError.MulAdd(LocalDestPtr, LocalWeight.DataPtr, LocalOutputErrorDeriv, FInputCopy.Depth);
+                    {$IFEND}
                   end
                   else
                   begin
@@ -127070,23 +127137,24 @@ begin
                       PrevPtrB := LocalWeight.DataPtr;
                       for LocalCntY := 0 to FFeatureSizeYMinus1 do
                       begin
-                        {$IFNDEF AVX64}
+                        {$IF Defined(AVX64) and Defined(FPC)}
+                          {$IFDEF Debug}
+                        if PrevNumElements + PrevMissedElements <> FSizeXDepth
+                        then FErrorProc('Error at TNNetConvolution.BackpropagateFastCPU(): vector size doesn''t match.');
+                          {$ENDIF}
+                        //PrevPtrA := LocalPrevError.GetRawPtr(PrevX, PrevY + LocalCntY);
+                        //PrevPtrB := LocalWeight.GetRawPtr(0, LocalCntY);
+                        asm_avx64_prev_backprop;                        
+                        {$ELSE}
                         LocalPrevError.MulAdd
                         (
                           PrevPtrA, //LocalPrevError.GetRawPtr(PrevX, PrevY + LocalCntY),
                           PrevPtrB, //LocalWeight.GetRawPtr(0, LocalCntY),
                           SmoothLocalOutputErrorDeriv,
                           FSizeXDepth
-                        );
-                        {$ELSE}
-                        {$IFDEF Debug}
-                        if PrevNumElements + PrevMissedElements <> FSizeXDepth
-                        then FErrorProc('Error at TNNetConvolution.BackpropagateFastCPU(): vector size doesn''t match.');
-                        {$ENDIF}
-                        //PrevPtrA := LocalPrevError.GetRawPtr(PrevX, PrevY + LocalCntY);
-                        //PrevPtrB := LocalWeight.GetRawPtr(0, LocalCntY);
-                        asm_avx64_prev_backprop;
-                        {$ENDIF}
+                        );                        
+                        {$IFEND}
+
                         if LocalCntY < FFeatureSizeYMinus1 then
                         begin
                           {$IFDEF FPC}
@@ -127255,16 +127323,16 @@ begin
               LocalLearningErrorDeriv := (-FLearningRate) * LocalOutputErrorDeriv;
               if (LocalLearningErrorDeriv <> 0.0) then
               begin
-                  {$IFNDEF AVX64}
-                  LocalNeuron.Delta.MulAdd(LocalLearningErrorDeriv, PtrPreparedInput);
-                  {$ELSE}
-                  {$IFDEF Debug}
+                  {$IF Defined(AVX64) and Defined(FPC)}
+                    {$IFDEF Debug}
                   if localNumElements + MissedElements <> LocalNeuron.Delta.Size
                   then FErrorProc('Error at TNNetConvolution.BackpropagateFastCPU(): neuron size doesn''t match.');
-                  {$ENDIF}
+                    {$ENDIF}
                   PtrNeuronDelta := LocalNeuron.Delta.DataPtr;
                   asm_avx64_train_neuron
-                  {$ENDIF}
+                  {$ELSE}
+                  LocalNeuron.Delta.MulAdd(LocalLearningErrorDeriv, PtrPreparedInput);
+                  {$IFEnD}
 
                   {$IFDEF FPC}
                   LocalNeuron.FBiasDelta += LocalLearningErrorDeriv;
@@ -127278,18 +127346,18 @@ begin
                     LocalWeight := LocalNeuron.Weights;
                     if FPointwise then
                     begin
-                      {$IFNDEF AVX64}
-                      LocalPrevError.MulAdd(LocalDestPtr, LocalWeight.DataPtr, LocalOutputErrorDeriv, InCopyDepth);
-                      {$ELSE}
-                      {$IFDEF Debug}
+                      {$IF Defined(AVX64) and Defined(FPC)}
+                        {$IFDEF Debug}
                       if PrevNumElements + PrevMissedElements <> InCopyDepth
                       then FErrorProc('Error at TNNetConvolution.BackpropagateFastCPU(): pointwise vector size doesn''t match.');
-                      {$ENDIF}
+                        {$ENDIF}
                       PrevPtrA := LocalDestPtr;
                       PrevPtrB := LocalWeight.DataPtr;
                       SmoothLocalOutputErrorDeriv := LocalOutputErrorDeriv;
-                      asm_avx64_prev_backprop;
-                      {$ENDIF}
+                      asm_avx64_prev_backprop;                      
+                      {$ELSE}
+                      LocalPrevError.MulAdd(LocalDestPtr, LocalWeight.DataPtr, LocalOutputErrorDeriv, InCopyDepth);
+                      {$IFEND}
                     end
                     else
                     begin
@@ -127309,7 +127377,10 @@ begin
                           begin
                             PrevPtrA := TNeuralFloatArrPtr(@RowPrevPtr^[TapRunCnt * TapRunSrcStep]);
                             PrevPtrB := TNeuralFloatArrPtr(@RowWeightPtr^[TapRunCnt * TapRunSize]);
-                            {$IFNDEF AVX64}
+
+                            {$IF Defined(AVX64) and Defined(FPC)}
+                            asm_avx64_prev_backprop;
+                            {$ELSE}
                             LocalPrevError.MulAdd
                             (
                               PrevPtrA,
@@ -127317,10 +127388,9 @@ begin
                               SmoothLocalOutputErrorDeriv,
                               TapRunSize
                             );
-                            {$ELSE}
-                            asm_avx64_prev_backprop;
                             {$ENDIF}
                           end;
+
                           if LocalCntY < FFeatureSizeYMinus1 then
                           begin
                             {$IFDEF FPC}
@@ -127576,16 +127646,16 @@ begin
             LocalLearningErrorDeriv := (-FLearningRate) * LocalOutputErrorDeriv;
             if (LocalLearningErrorDeriv <> 0.0) then
             begin
-                {$IFNDEF AVX64}
-                FArrNeurons[OutputD].Delta.MulAdd(LocalLearningErrorDeriv, PtrPreparedInput);
-                {$ELSE}
-                {$IFDEF Debug}
+                {$IF Defined(AVX64) and Defined(FPC)}
+                  {$IFDEF Debug}
                 if localNumElements + MissedElements <> FArrNeurons[OutputD].Delta.Size
                 then FErrorProc('Error at TNNetConvolution.BackpropagateFastCPU(): neuron size doesn''t match.');
-                {$ENDIF}
+                  {$ENDIF}
                 PtrNeuronDelta := FArrNeurons[OutputD].Delta.DataPtr;
-                asm_avx64_train_neuron
-                {$ENDIF}
+                asm_avx64_train_neuron                
+                {$ELSE}
+                FArrNeurons[OutputD].Delta.MulAdd(LocalLearningErrorDeriv, PtrPreparedInput);
+                {$IFEND}
 
                 {$IFDEF FPC}
                 FArrNeurons[OutputD].FBiasDelta += LocalLearningErrorDeriv;
@@ -127621,23 +127691,24 @@ begin
                       PrevPtrB := LocalWeight.DataPtr;
                       for LocalCntY := 0 to FFeatureSizeYMinus1 do
                       begin
-                        {$IFNDEF AVX64}
+                        {$IF Defined(AVX64) and Defined(FPC)}
+                          {$IFDEF Debug}
+                        if PrevNumElements + PrevMissedElements <> FSizeXDepth
+                        then FErrorProc('Error at TNNetConvolution.BackpropagateFastCPU(): vector size doesn''t match.');
+                          {$ENDIF}
+                        //PrevPtrA := LocalPrevError.GetRawPtr(PrevX, PrevY + LocalCntY);
+                        //PrevPtrB := LocalWeight.GetRawPtr(0, LocalCntY);
+                        asm_avx64_prev_backprop;                        
+                        {$ELSE}
                         LocalPrevError.MulAdd
                         (
                           PrevPtrA, //LocalPrevError.GetRawPtr(PrevX, PrevY + LocalCntY),
                           PrevPtrB, //LocalWeight.GetRawPtr(0, LocalCntY),
                           SmoothLocalOutputErrorDeriv,
                           FSizeXDepth
-                        );
-                        {$ELSE}
-                        {$IFDEF Debug}
-                        if PrevNumElements + PrevMissedElements <> FSizeXDepth
-                        then FErrorProc('Error at TNNetConvolution.BackpropagateFastCPU(): vector size doesn''t match.');
-                        {$ENDIF}
-                        //PrevPtrA := LocalPrevError.GetRawPtr(PrevX, PrevY + LocalCntY);
-                        //PrevPtrB := LocalWeight.GetRawPtr(0, LocalCntY);
-                        asm_avx64_prev_backprop;
-                        {$ENDIF}
+                        );                        
+                        {$IFEND}
+                        
                         if LocalCntY < FFeatureSizeYMinus1 then
                         begin
                           {$IFDEF FPC}
@@ -127779,16 +127850,16 @@ begin
             LocalLearningErrorDeriv := (-FLearningRate) * LocalOutputErrorDeriv;
             if (LocalLearningErrorDeriv <> 0.0) then
             begin
-                {$IFNDEF AVX64}
-                FArrNeurons[OutputD].Delta.MulAdd(LocalLearningErrorDeriv, PtrPreparedInput);
-                {$ELSE}
-                {$IFDEF Debug}
+                {$IF Defined(AVX64) and Defined(FPC)}
+                  {$IFDEF Debug}
                 if localNumElements + MissedElements <> FArrNeurons[OutputD].Delta.Size
                 then FErrorProc('Error at TNNetConvolution.BackpropagateFastCPU(): neuron size doesn''t match.');
-                {$ENDIF}
+                  {$ENDIF}
                 PtrNeuronDelta := FArrNeurons[OutputD].Delta.DataPtr;
-                asm_avx64_train_neuron
-                {$ENDIF}
+                asm_avx64_train_neuron                
+                {$ELSE}
+                FArrNeurons[OutputD].Delta.MulAdd(LocalLearningErrorDeriv, PtrPreparedInput);
+                {$IFEND}
 
                 {$IFDEF FPC}
                 FArrNeurons[OutputD].FBiasDelta += LocalLearningErrorDeriv;
