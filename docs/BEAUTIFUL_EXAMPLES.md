@@ -1,0 +1,46 @@
+# Beautiful examples
+
+Each of these programs trains a small neural network and then writes a page that you open in a browser. No page needs a network connection.
+The program `examples/<name>` writes `<name>.html` into the current folder. A picture of the page is in the folder of the example.
+
+## You take part
+
+- [AfterYou](../examples/AfterYou): You are a snowman, and a hound holds the door for you. Stop on the way, and he holds it all winter.
+- [BicycleCountersteer](../examples/BicycleCountersteer): Order a turn: the network steers the other way first, because that tips the bicycle.
+- [BlindPiper](../examples/BlindPiper): One tune leads every mouse out of every maze. Try to build a maze that keeps one in.
+- [CameraFeedbackLoop](../examples/CameraFeedbackLoop): Two streets have equally many raccoons, but one camera makes the network sure that they all live in one.
+- [CamouflageEvolution](../examples/CamouflageEvolution): You are the bird. Find the bugs on the bark before they evolve out of sight.
+- [CatchThisFly](../examples/CatchThisFly): Drop a glass dome on a fly that has learned how long it may sit still.
+- [ConventionsBySelfPlay](../examples/ConventionsBySelfPlay): A robot comes towards you in a corridor. Does its town keep left or right?
+- [CrackThisEgg](../examples/CrackThisEgg): Drive a crane and touch an egg with a wrecking ball of two tons, just hard enough to crack it.
+- [DodgingTheRain](../examples/DodgingTheRain): Carry a burning match between the drops of a cloudburst.
+- [DogWithoutAClock](../examples/DogWithoutAClock): Your dog tells by your fading smell when you come home. Fool him with a T-shirt.
+- [DontWakeTheRhino](../examples/DontWakeTheRhino): Pull bricks out from under a sleeping rhino. The page calculates whether the wall holds.
+- [GiraffesToBed](../examples/GiraffesToBed): A small dog brings forty giraffes to bed, until he meets one that is not afraid of him.
+- [GoodbyeAnHourAgo](../examples/GoodbyeAnHourAgo): A moth that learned to fly by the moon meets a lamp. You decide where it hangs.
+- [IteratedLearning](../examples/IteratedLearning): Arm signs pass from child to child until they follow a rule. Join in and guess one.
+- [LateHandBalance](../examples/LateHandBalance): A hand that sees everything 0.4 seconds late drops a twig and holds a tree.
+- [NobodyHelps](../examples/NobodyHelps): You are a tortoise on its back. The more friends stand round you, the less help you get, until you point at one.
+- [NotTouchingYou](../examples/NotTouchingYou): A sister holds her finger next to her brother's face. Be the brother and get her into trouble.
+- [PhantomTrafficJam](../examples/PhantomTrafficJam): A traffic jam appears without a cause, and one car with a network dissolves it.
+- [SelfPlayBluffing](../examples/SelfPlayBluffing): Play cards for candies against a network that taught itself to bluff.
+- [SheepWithoutAClock](../examples/SheepWithoutAClock): Close your eyes and count to ten. Three sheep have a party and must be back before you look.
+- [SpinningPlatesTriage](../examples/SpinningPlatesTriage): Keep twelve plates spinning. The network does better, because it gives some up.
+- [SuperstitiousFans](../examples/SuperstitiousFans): You decide when a goal falls, and five football fans pick up odd habits.
+- [ThreeHundredPendulums](../examples/ThreeHundredPendulums): One tiny network brings 300 wild pendulums to stand upright. Push them.
+- [TiedElephant](../examples/TiedElephant): You cut the rope of an elephant that has stopped pulling. Will it notice?
+- [TwoColdSleepers](../examples/TwoColdSleepers): A bear shares a bed with a flamingo who has ice-cold feet. Take his place.
+- [UnscrambleEgg](../examples/UnscrambleEgg): Stir an egg, and a network tries to put it back together, turn by turn.
+- [WhackTheMole](../examples/WhackTheMole): A mole comes up on a sliding lawn. Where do you hit? A network that grew up with lawns that stand still misses him.
+- [YouToo](../examples/YouToo): You are the waiter. "Enjoy your meal!" "You too!"
+
+## You watch
+
+- [AverageOfTwoAnswers](../examples/AverageOfTwoAnswers): Going left of the tree is right, and so is going right. The average hits the tree.
+- [CuriousRobot](../examples/CuriousRobot): A robot paid for surprise explores a house, until it finds a TV with static.
+- [DiceAlwaysSix](../examples/DiceAlwaysSix): A die is thrown and shows a six again and again. Slow motion shows how.
+- [EvolvedRaceCars](../examples/EvolvedRaceCars): Three racing drivers are paid in three ways. One of them learns to cheat.
+- [FallingCat](../examples/FallingCat): A cat falls on its back and turns over with nothing to push against.
+- [FirstFishAshore](../examples/FirstFishAshore): Generation after generation, a soft fish learns to crawl to the next pond.
+- [NowPutItBack](../examples/NowPutItBack): A rabbit pulls the tablecloth back under a laid table.
+- [PigeonHeadBobbing](../examples/PigeonHeadBobbing): The head of a walking pigeon stands still, so that its eye sees the crumbs.
