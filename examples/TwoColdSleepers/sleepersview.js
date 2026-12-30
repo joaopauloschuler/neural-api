@@ -356,7 +356,7 @@ var sleepersView = (function () {
     var trained = data.trained, reflex = data.reflex;
     if (!isWarmer(trained.coldest, reflex.coldest)) return 'In this run he did not learn to lie warmer than with his reflex alone.';
     return 'Backing away from her icy feet made him colder' + (reflex.edge > 0.5 ? ', because his belly ends up over the edge of the bed.' : '.') +
-      (trained.touch > 0.5 ? ' He learned to stay with them instead. That looks kind, but it is only for himself: he does not even know that she is there.' :
+      (trained.touch > 0.5 ? ' He learned to stay and let her feet warm up on his back. That looks kind, but it is only for himself: he does not even know that she is there.' :
         ' He learned something better, only from how his own skin feels.');
   }
 
@@ -370,6 +370,7 @@ var sleepersView = (function () {
       night = makeNight(her, who === TRAINED ? him : REFLEX_ONLY, randomStart());
       before = placesOf(night.state);
       wish.aim = null;
+      push();
       begun = steps = waiting = quiet = sum = hanging = shock = pushed = over = 0;
       saidFor = 9;
     }
@@ -387,6 +388,7 @@ var sleepersView = (function () {
       var s = night.state, wasTouching = s.isTouching;
       before = placesOf(s);
       night.decide(who === VISITOR ? visitorWish() : undefined);
+      push();                                                                // so that even a short tap on a key moves him once
       steps++;
       if (s.isTouching && !wasTouching && s.foot < 24) shock = SHOCK;
       if (s.isHanging) hanging++;
@@ -463,7 +465,7 @@ var sleepersView = (function () {
       { name: 'You', rule: 'Press in the picture, or arrow keys.', colour: 'var(--green)', result: '–' }
     ], choose);
     html(right, 'p', 'page-lesson', lessonText(data));
-    html(right, 'p', 'bed-note', 'The first two numbers come from the same ' + data.tested + ' nights with the same flamingo; yours is your last night. Like him, you can move 6 cm in three minutes of the night. But you see her; he feels only his own skin and where he lies.');
+    html(right, 'p', 'bed-note', 'The first two numbers come from the same ' + data.tested + ' nights beside the same flamingo, at the end of her learning; yours is your last night. Like him, you can move 6 cm in three minutes of the night. But you see her; he feels only his own skin and where he lies.');
 
     function takeOver() {
       if (who !== VISITOR || isMorning()) choose(VISITOR); else if (!player.isPlaying()) player.play();
@@ -481,12 +483,12 @@ var sleepersView = (function () {
       event.preventDefault();
       if (event.repeat) return;
       keys[event.key] = 1;
-      push();
       wish.aim = null;
       takeOver();
+      push();
     });
-    document.addEventListener('keyup', function (event) { keys[event.key] = 0; push(); });
-    window.addEventListener('blur', function () { keys = {}; push(); });
+    document.addEventListener('keyup', function (event) { keys[event.key] = 0; });
+    window.addEventListener('blur', function () { keys = {}; });
     startNight();
     player.draw();
   }

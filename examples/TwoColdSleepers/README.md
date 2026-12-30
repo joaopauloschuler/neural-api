@@ -27,7 +27,7 @@ How long he lies on the edge while only she has learned differs from seed to see
 
 ![A flamingo and a bear in one bed: the bear has backed away from her feet, and his belly hangs over the edge](TwoColdSleepers.png)
 
-The program then writes `TwoColdSleepers.html` into the current folder. She is a flamingo with ice-cold feet and he is a bear; both networks and the bed run in the browser. The visitor sees the bear with his reflex alone and the bear that has learned, both beside the same trained flamingo, and can take his place.
+The program then writes `TwoColdSleepers.html` into the current folder. She is a flamingo with ice-cold feet and he is a bear; both networks and the bed run in the browser. The visitor sees the bear with his reflex alone and the bear that has learned, and can take his place. On the page both bears lie beside the same flamingo at the end of her learning; in the row of night 720 she is younger, so the time at the edge can differ.
 
 `sleepersview.js` and `sleepersview.css` draw the page with the parts of [examples/shared](../shared); `sleepersview.js` also repeats the night of the program. After a change to one of them, run `fpcres -of res -o sleepersview.res sleepersview.rc` and build with `lazbuild -B` or `fpc -B`.
 
