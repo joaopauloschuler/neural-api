@@ -6,8 +6,8 @@ var wheelView = (function () {
   var RINGS = 7, TILES = 48, SLOTS = 8, RING_STEP = 0.8;    // a wheel; the pattern repeats after 4 or 8 tiles; from a ring to the next one inside
   var FORWARDS = 0, MIRRORED = 1, ALL = 0, SOFT = 2;        // buttons
   var SYMMETRIC = [0, 0.5, 1, 0.5];
-  var CLEAR = 1, MOST = 15;                                 // %: less is hardly any movement; the end of the scale
-  var FIRST_LOOKS = 30, WORK_MS = 12;                       // looks before the first number appears; work in each frame
+  var CLEAR = 1.5, MOST = 15;                               // %: less can be chance; the end of the scale
+  var FIRST_LOOKS = 30, WORK_MS = 12;                       // looks before a new number appears; work in each frame
 
   // ---- the eye and the painter, as in the program
 
@@ -183,11 +183,15 @@ var wheelView = (function () {
   }
 
   function grayColour(gray) { return 'rgb(' + [gray, gray, gray].map(function (part) { return Math.round(255 * part); }) + ')'; }
-  // Blue for dark grays and gold for light ones, exactly as bright as the gray: red and blue change against each other.
+  // Blue for dark grays and gold for light ones, as bright as the gray: green makes up for what red and blue add in light.
   function blueOrGold(gray) {
-    var blue = 0.6 * limit((0.5 - gray) / 0.1, -1, 1) * Math.min(1, 4 * gray, 4 * (1 - gray));
-    return 'rgb(' + [gray - 0.34 * blue, gray, gray + blue].map(function (part) { return Math.round(255 * limit(part, 0, 1)); }) + ')';
+    var blue = 0.6 * limit((0.5 - gray) / 0.1, -1, 1) * Math.min(1, 4 * gray, 4 * (1 - gray)), parts = [gray - 0.34 * blue, gray, gray + blue].map(function (part) { return limit(part, 0, 1); });
+    parts[1] = fromLight(limit((toLight(gray) - 0.2126 * toLight(parts[0]) - 0.0722 * toLight(parts[2])) / 0.7152, 0, 1));
+    return 'rgb(' + parts.map(function (part) { return Math.round(255 * part); }) + ')';
   }
+  // The light that a screen gives for a value of red, green or blue, and back (sRGB).
+  function toLight(value) { return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4); }
+  function fromLight(light) { return light <= 0.0031308 ? 12.92 * light : 1.055 * Math.pow(light, 1 / 2.4) - 0.055; }
 
   // ---- words
 
@@ -247,7 +251,7 @@ var wheelView = (function () {
   function show(root, data) {
     var dice = makeDice(), look = makeEye(data.eye), painted = data.painted[0], grays = painted.grays, order = FORWARDS, view = examplePage.prefersStillness() ? SOFT : ALL, isColoured = true;
     var best = null, isByHand = false;                       // the visitor's best answer; painted is the last painter that finished
-    var judged = null, answer = null, learning = null, story = '';
+    var judged = null, answer = painted.answer, learning = null, story = '';
     var play, orderButtons, viewButtons, colourButtons, grayButtons, stage, status, number, way, meaning, drawGauge, drawEye, sliders, painterBest, yourBest, lesson, box, bar, wake;
 
     // The tiles that repeat: the four grays forwards, mirrored, or forwards and mirrored in turn.
@@ -268,11 +272,11 @@ var wheelView = (function () {
       judged = null;
       if (learning && learning.round === 0) learning.before = answer;
       else if (learning) finish();
-      else if (isByHand && (best === null || answer > best)) best = answer;
+      else if (isByHand && answer > (best || 0)) best = answer;
     }
     function finish() {
-      story = 'From ' + signedText(learning.before) + ' % to ' + signedText(answer) + ' %. ' + (isSnakeOrder(grays) ? 'The painter found black, dark gray, white, light gray: in this order many people see such wheels turn.'
-        : answer >= CLEAR ? 'The painter found other grays this time, and they fool the eye, too.' : 'This time the painter hardly fools the eye.');
+      story = 'From ' + signedText(learning.before) + ' % to ' + signedText(answer) + ' %. ' + (answer < CLEAR ? 'This time the painter hardly fools the eye.'
+        : isSnakeOrder(grays) ? 'The painter found black, dark gray, white, light gray: in this order many people see such wheels turn.' : 'The painter found other grays this time, and they fool the eye, too.');
       painted = { grays: grays.slice(), answer: answer };
       learning = null;
     }
@@ -312,14 +316,16 @@ var wheelView = (function () {
     }
 
     function lessonText() {
-      var isStillLooking = answer === null || judged;
+      var painterText = signedText(painted.answer) + ' %';
       if (learning) return 'The painter tries grays and asks the eye, again and again. It wants to hear only one thing: this moves to the right.';
       if (story) return story;
-      if (isItsOwnMirrorImage(tiles())) return 'These tiles look the same in a mirror, so the eye says about 0: it is built to be fair to right and left. Do the wheels stop for you, too?';
-      if (isStillLooking) return 'The eye is looking …';
+      if (judged) return 'The eye is looking …';
+      if (isItsOwnMirrorImage(tiles())) return 'These tiles look the same in a mirror, so the eye says nearly 0. The small rest is chance. Do the wheels stop for you, too?';
       if (order === MIRRORED) return 'The same four grays, the other way round.' + (Math.abs(answer) >= CLEAR ? ' The eye sees movement to the ' + (answer > 0 ? 'right' : 'left') + '. Do the wheels turn the other way for you, too?' : '');
-      if (isByHand) return answer > painted.answer ? 'You fool the eye more than the painter does!' : 'The painter still fools the eye more: ' + signedText(painted.answer) + ' %. Can you do better?';
-      if (isSame(grays, painted.grays)) return answer >= CLEAR ? 'Nothing moves, and yet the eye says that it does, a little. The painter found these four grays by itself, only by trying to fool the eye.' : 'The painter tried to find four grays that fool the eye. This time it hardly worked.';
+      if (isByHand) return answer <= -CLEAR ? 'The eye sees movement to the left. Only “to the right” counts, and there the painter has ' + painterText + '.'
+        : signedText(answer) === signedText(painted.answer) ? 'You fool the eye as much as the painter does. Can you do better?'
+        : answer > painted.answer ? 'You fool the eye more than the painter does: ' + signedText(answer) + ' % against ' + painterText + '!' : 'The painter still fools the eye more: ' + painterText + '. Can you do better?';
+      if (isSame(grays, painted.grays)) return answer >= CLEAR ? 'The tiles stand still, and yet the eye says that they move, a little. The painter found these four grays by itself, only by trying to fool the eye.' : 'The painter tried to find four grays that fool the eye. This time it hardly worked.';
       return Math.abs(answer) < CLEAR ? 'These grays hardly fool the eye.' : 'These grays fool the eye.';
     }
 
@@ -335,20 +341,18 @@ var wheelView = (function () {
         if (slider.swatch.style.background !== grayColour(grays[n])) slider.swatch.style.background = grayColour(grays[n]);
       });
       setText(play, learning ? '■ Stop' : '▶ Let the painter learn');
-      setText(status, learning && learning.round ? 'The grays are changing: round ' + learning.round + ' of ' + data.practice + '. Judge the wheels when it is over.'
+      setText(status, learning && learning.round === data.practice ? 'The new grays are ready. The eye looks once more.' : learning && learning.round ? 'The grays are changing: round ' + learning.round + ' of ' + data.practice + '. Judge the wheels when it is over.'
         : learning ? 'It starts from random grays.' : 'They stand still. Look beside them and let your eyes jump about. Not everybody sees them turn.');
-      stage.className = 'wheel-stage ' + ['', 'wheel-covered', 'wheel-soft', 'wheel-hidden'][view];
+      stage.className = 'wheel-stage ' + ['', 'wheel-covered', 'wheel-soft'][view];
       examplePage.press(orderButtons, order);
       examplePage.press(viewButtons, view);
       examplePage.press(colourButtons, isColoured ? 0 : 1);
       examplePage.press(grayButtons, isSame(grays, painted.grays) ? 0 : isSame(grays, SYMMETRIC) ? 1 : -1);
-      if (answer !== null) {
-        setText(number, percentText(answer));
-        setText(way, wayText(answer));
-        setText(meaning, (answer >= CLEAR ? 'Clockwise on the wheels. ' : answer <= -CLEAR ? 'Anticlockwise on the wheels. ' : '') + '100 % is the fastest movement that it knows, 0 % is standing still.');
-        drawGauge(answer);
-        drawEye(answer);
-      }
+      setText(number, percentText(answer));
+      setText(way, wayText(answer));
+      setText(meaning, (answer >= CLEAR ? 'Clockwise on the wheels. ' : answer <= -CLEAR ? 'Anticlockwise on the wheels. ' : '') + '100 % is the fastest movement that it knows, 0 % is standing still.');
+      drawGauge(answer);
+      drawEye(answer);
       setText(painterBest, signedText(painted.answer) + ' %');
       setText(yourBest, best === null ? '–' : signedText(best) + ' %');
       setText(lesson, lessonText());
@@ -357,7 +361,7 @@ var wheelView = (function () {
     function setColour(name, colour) { if (root.style.getPropertyValue(name) !== colour) root.style.setProperty(name, colour); }
     function note(parent, text) { html(parent, 'p', 'wheel-note', text); }
 
-    examplePage.heading(root, 'Still wheels that turn', 'Nothing here moves, and yet many people see the wheels turn. Two neural networks play with them: an eye that sees movement, and a painter that tries to fool it.');
+    examplePage.heading(root, 'Still wheels that turn', 'These wheels stand still, and yet many people see them turn. Two neural networks play with them: an eye that sees movement, and a painter that tries to fool it.');
     bar = html(root, 'div', 'page-bar');
     play = html(html(bar, 'div'), 'button', 'page-play');
     play.onclick = startOrStop;
@@ -371,7 +375,7 @@ var wheelView = (function () {
     box.lastChild.remove();
     stage = html(box, 'div', 'wheel-number');
     drawEye = makeEyePicture(stage);
-    number = html(stage, 'b', '', '…');
+    number = html(stage, 'b');
     way = html(stage, 'span');
     meaning = html(box, 'p', 'wheel-meaning');
     drawGauge = makeGauge(box);
@@ -385,20 +389,20 @@ var wheelView = (function () {
     stage.setAttribute('aria-label', 'Six wheels of rings of tiles in four shades that repeat. They stand still.');
     for (var wheel = 0; wheel < 6; wheel++) drawWheel(stage);
     box = html(box, 'div', 'page-bar');
-    viewButtons = examplePage.buttons(box, 'Show', ['All', 'A few tiles', 'Softer', 'Nothing'], function (n) { view = n; draw(); });
+    viewButtons = examplePage.buttons(box, 'Show', ['All', 'A few tiles', 'Softer'], function (n) { view = n; draw(); });
     colourButtons = examplePage.buttons(box, 'In', ['colour', 'gray'], function (n) { isColoured = n === 0; draw(); });
 
-    box = examplePage.panel(bar, 'var(--green)', 'Can you fool it more?', 'Choose the four grays. 0 % is black, 100 % is white.');
+    box = examplePage.panel(bar, 'var(--green)', 'Can you fool it more?', 'Choose four grays that make the eye see as much movement to the right as you can. 0 % is black, 100 % is white.');
     box.classList.add('wheel-grays');
     sliders = grays.map(function (_, n) {
       var line = html(box, 'label', 'wheel-slider'), swatch = html(line, 'i'), input = html(line, 'input');
       input.type = 'range';
       input.max = 100;
       input.setAttribute('aria-label', 'Gray of tile ' + (n + 1));
-      input.oninput = function () { choose(grays.map(function (gray, k) { return k === n ? input.value / 100 : gray; }), order, true); };
+      input.oninput = function () { choose(grays.map(function (gray, k) { return k === n ? input.value / 100 : gray; }), FORWARDS, true); };
       return { swatch: swatch, input: input, value: html(line, 'span') };
     });
-    grayButtons = examplePage.buttons(html(box, 'div', 'page-bar'), 'Take', ['the painter’s', 'black, gray, white, gray'], function (n) { choose(n ? SYMMETRIC : painted.grays, FORWARDS, false); });
+    grayButtons = examplePage.buttons(html(box, 'div', 'page-bar'), 'Start from', ['the painter’s', 'black, gray, white, gray'], function (n) { choose(n ? SYMMETRIC : painted.grays, FORWARDS, false); });
     box = html(box, 'div', 'wheel-best');
     html(box, 'span', '', 'The painter');
     painterBest = html(box, 'b');
@@ -406,7 +410,7 @@ var wheelView = (function () {
     yourBest = html(box, 'b');
 
     bar = html(root, 'div', 'page-panels wheel-more');
-    box = examplePage.panel(bar, 'var(--line)', 'Is it true that nothing moves?', 'Put a finger or the mouse pointer on the edge of a tile, or show only a few tiles. The page draws the wheels anew only when their colours change. If they make you dizzy, take “Softer” or “Nothing”.');
+    box = examplePage.panel(bar, 'var(--line)', 'Is it true that they stand still?', 'Put a finger or the mouse pointer on the edge of a tile, or show only a few tiles. The page draws the wheels anew only when their colours change. If they make you dizzy, take “Softer”.');
     note(box, 'The eye is a network of ' + data.eyeWeights.toLocaleString('en-US') + ' weights. It learned from ' + data.lessons.toLocaleString('en-US') + ' looks at random clouds, mosaics, bars and leaves, moving or still, and never got anything that repeats. Here it gets no wheel, but the flat row of gray tiles above its arrow, right after a jump of the eye. To the right in the row is clockwise on the wheels. The number is the mean of ' + data.judge + ' jumps.');
     note(box, 'Two things are built in, not learned: strong contrast reaches the network sooner than weak contrast, as in the brains of monkeys, and behind that it sees the tiles blurred. Which order of the grays wins was not built in.');
     note(box, 'The colours are decoration, each as bright as its gray. Both networks know only the grays. The painter has ' + data.painterWeights + ' weights and learns here, in your browser, from new random grays each time.');
@@ -421,7 +425,6 @@ var wheelView = (function () {
       while ((judged || learning) && performance.now() < end) { if (judged) lookOnce(); else practiseOnce(); }
       draw();
     });
-    judge();
     draw();
   }
 
