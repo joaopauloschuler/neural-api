@@ -6,7 +6,7 @@ At the end the program writes one page, `DontWakeTheRhino.html`:
 
 ![The page: a rhino sleeps at night on a wall with many holes, and a hamster has the bricks](DontWakeTheRhino.png)
 
-You pull the bricks out yourself, ask the network for hints, or let it play on from the same start. The page calculates the statics and the network for every wall that you make; how the bricks tumble is only drawn.
+You pull the bricks out yourself, ask the network for hints, or let it play on from the same start. When the wall falls, the page shows which brick was needed and which one tips without it. The page calculates the statics and the network for every wall that you make; how the bricks tumble is only drawn.
 
 The parts:
 
