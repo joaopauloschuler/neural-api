@@ -5,12 +5,12 @@ var bluffView = (function () {
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
   var NETWORK = 0, GUEST = 1;                                             // the two sides; the guest is the visitor or the honest player
   var BETTOR = 0, PAYER = 1;                                              // the two seats, as in the program
-  var DEAL = 0.8, THINK = 0.8, THINK_LONGER = 0.7, MOVE = 0.7, TURN = 0.7, READ = 3.6, IDLE = 60;     // seconds
+  var DEAL = 0.8, THINK = 0.8, THINK_LONGER = 0.7, MOVE = 0.7, TURN = 0.7, READ = 3.6;     // seconds
   var COLOURS = ['#e76624', '#338ced', '#00a888'], UNBEATABLE = [1 / 3, 0, 1], DOTS = 18;
 
   // ---- the game: one hand after the other. chances[seat][card - 1]: how often the network puts a candy in.
   function makeGame(chances) {
-    var game = { isVisitor: false, accounts: [newAccount(), newAccount()], seen: [[], [], []] }, waits = null, idle = 0;
+    var game = { isVisitor: false, accounts: [newAccount(), newAccount()], seen: [[], [], []] }, waits = null;
 
     function newAccount() { return { candies: 0, hands: 0, squares: 0 }; }
     // The network gets its own card and nothing else, like in the program.
@@ -23,7 +23,6 @@ var bluffView = (function () {
       function draw() { return deck.splice(Math.floor(Math.random() * deck.length), 1)[0]; }
       // won: candies that the guest wins, minus those that he loses.
       game.hand = { cards: [draw(), draw()], bettor: bettor, bet: null, pay: null, thinks: null, isAsking: false, isDealt: false, isOpen: false, won: null };
-      idle = 0;
       later(DEAL, ask);
     }
     function ask() {
@@ -65,8 +64,6 @@ var bluffView = (function () {
         waits = null;
         action();
       }
-      idle += seconds;
-      if (game.isVisitor && idle > IDLE) { game.isVisitor = false; next(); }
     };
     begin(NETWORK);
     return game;
