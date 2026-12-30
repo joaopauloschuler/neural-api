@@ -40,7 +40,7 @@ He was told neither the rule "it begins with *enjoy your*: say *you too*" nor th
 
 ![A penguin has said "Enjoy your meal!" to two moose; the hurried one is red in the face because he said "You too!"](YouToo.png)
 
-The program then writes `YouToo.html` into the current folder. The visitor is the waiter and chooses what to say. The hurried guest and the one whom silence costs nothing hear it at the same moment, and a strip below the picture shows how many words each had heard when he started. The page runs both networks in the browser, ten times a second as the program does.
+The program then writes `YouToo.html` into the current folder. The visitor is the waiter and chooses what to say. The hurried guest and the one whom silence costs nothing hear it at the same moment, and a strip below the picture shows how many words each had heard when he chose his answer. The page runs both networks in the browser, ten times a second as the program does.
 
 `dinnerview.js` and `dinnerview.css` draw the page with the parts of [examples/shared](../shared); `dinnerview.js` also repeats what a guest hears and when he decides. After a change to one of them, run `fpcres -of res -o dinnerview.res dinnerview.rc` and build with `lazbuild -B` or `fpc -B`.
 

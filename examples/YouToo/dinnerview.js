@@ -318,7 +318,7 @@ var dinnerView = (function () {
         fill = box(inside, from + 1, 6, 0, 32, '#6c757d', 5);
         text = svg(inside, 'text', { x: (from + to) / 2, y: 29, 'class': 'dinner-word' });
         setText(text, word);
-        if (text.getComputedTextLength() > to - from - 5) text.style.fontSize = (parseFloat(getComputedStyle(text).fontSize) * (to - from - 5) / text.getComputedTextLength()).toFixed(1) + 'px';
+        if (text.getComputedTextLength() > to - from - 3) text.style.fontSize = (parseFloat(getComputedStyle(text).fontSize) * (to - from - 3) / text.getComputedTextLength()).toFixed(1) + 'px';
         return { from: from, to: to, end: talk.sentence.ends[k] * talk.tempo, fill: fill, text: text };
       });
       drops = svg(inside, 'g', {});
@@ -346,7 +346,7 @@ var dinnerView = (function () {
         row.drop.setAttribute('d', hasBegun ? 'M' + place(reply.start) + ' 4V' + (ROWS[k] + 15) : '');
         width = hasBegun ? place(Math.min(seconds, reply.voice)) - place(reply.start) : 0;
         row.bar.setAttribute('x', place(reply.start)); row.bar.setAttribute('width', width.toFixed(1));
-        setText(row.starts, width > 84 ? 'starts' : '');
+        setText(row.starts, width > 84 ? talk.planning : '');
         row.starts.setAttribute('x', place((reply.start + (reply.answer ? reply.voice : reply.start)) / 2));
         setText(row.text, speaks ? talk.says[k] + marks[k] : !reply.answer && seconds >= talk.isOver ? 'no answer' : '');
         row.text.setAttribute('x', place(reply.answer ? reply.voice : talk.isOver) + 10);
@@ -372,10 +372,10 @@ var dinnerView = (function () {
       return { isFirm: isFirm, isRight: isFirm && test.says === meal.right, says: test.says, waits: isFirm && test.heard > count - 0.5 };
     }
     if (!first.isFirm) text = 'In this run the hurried guest gives no firm answer to “Enjoy your meal!”.';
-    else if (first.isRight) text = first.waits ? 'In this run the hurried guest waits for the word “meal”, although silence costs him points.' : 'In this run the hurried guest is right about the meal, but he starts before he knows.';
+    else if (first.isRight) text = first.waits ? 'In this run the hurried guest waits for the word “meal”, although silence costs him points.' : 'In this run the hurried guest is right about the meal, but he chooses before he knows.';
     else if (first.waits) text = 'In this run the hurried guest hears all of “Enjoy your meal!” and still gives the wrong answer.';
-    else text = 'The hurried guest does not misunderstand you: he starts before he knows.' + (first.says === YOU_TOO ? ' “You too!” is right for ' + data.share + ' of 100 sentences that begin with “Enjoy your”.' : '');
-    if (second.isRight && second.waits) return text + (first.isRight && first.waits ? ' So does the patient guest.' : ' The patient guest waits for “meal” and is right.');
+    else text = 'The hurried guest does not misunderstand you: he chooses before he knows.' + (first.says === YOU_TOO ? ' “You too!” is right for ' + data.share + ' of 100 sentences that begin with “Enjoy your”.' : '');
+    if (second.isRight && second.waits) return text + (first.isRight && first.waits ? ' The patient guest waits too, and both are right.' : ' The patient guest waits for “meal” and is right.');
     return text + (second.isRight ? ' The patient guest is right about the meal.' : ' The patient guest does not get the meal right in this run.');
   }
 
@@ -387,7 +387,7 @@ var dinnerView = (function () {
     function begin(n) {
       var sentence = data.sentences[n], tempo = 1 + data.tempo * (2 * Math.random() - 1), replies = networks.map(function (network) { return replyOf(data, network, sentence, tempo); });
       var ended = replies[0].ended;
-      talk = { number: n, sentence: sentence, tempo: tempo, replies: replies, ended: ended, says: replies.map(function (reply) { return reply.answer ? data.answers[reply.answer] + '!' : ''; }) };
+      talk = { number: n, planning: data.planning + ' s', sentence: sentence, tempo: tempo, replies: replies, ended: ended, says: replies.map(function (reply) { return reply.answer ? data.answers[reply.answer] + '!' : ''; }) };
       // when each has understood what was said and what he answered
       talk.knows = replies.map(function (reply) { return reply.answer ? Math.max(ended, reply.voice) + 0.5 : ended + data.patience; });
       talk.isOver = Math.max.apply(null, replies.map(function (reply) { return reply.answer ? Math.max(ended, reply.voice) : ended + data.patience; }));
@@ -395,7 +395,7 @@ var dinnerView = (function () {
       setText(verdict, '');
       strip.begin(talk);
       strip.name(sentence.words.join(' ') + '. ' + replies.map(function (reply, k) {
-        return NAMES[k] + (reply.answer ? ' chooses his answer after ' + reply.start.toFixed(1) + ' s and speaks after ' + reply.voice.toFixed(1) + ' s.' : ' does not answer.');
+        return NAMES[k] + (reply.answer ? ' chooses ' + quoted(talk.says[k]) + ' after ' + reply.start.toFixed(1) + ' s and speaks after ' + reply.voice.toFixed(1) + ' s.' : ' does not answer.');
       }).join(' '));
       if (player.isPlaying()) player.draw(); else player.play();
     }
@@ -452,8 +452,8 @@ var dinnerView = (function () {
       var reply = talk.replies[HURRIED], count = talk.sentence.words.length;
       if (!reply.answer) return seconds < talk.isOver ? 'words heard so far.' : 'words heard, and the hurried guest gave no answer.';
       if (seconds < reply.start) return 'words heard so far.';
-      if (!reply.heard) return 'words heard when the hurried guest started his answer.';
-      return 'words heard when the hurried guest started his answer: ' + wordsText(talk.sentence, reply.heard);
+      if (!reply.heard) return 'words heard when the hurried guest chose his answer.';
+      return 'words heard when the hurried guest chose his answer: ' + wordsText(talk.sentence, reply.heard);
     }
     function verdictText() {
       var first = talk.replies[HURRIED], second = talk.replies[PATIENT], quicker = second.voice - first.voice;
@@ -479,7 +479,7 @@ var dinnerView = (function () {
     examplePage.heading(root, '“Enjoy your meal!” “You too!”', 'You are the waiter. Each guest is a small neural network that hears you word by word. Say something to them!');
     player = examplePage.endlessPlayer(root, { speeds: [1, 0.25], speedNames: ['Real time', 'Slow motion'], speed: 1, advance: advance, draw: draw });
     player.panels.classList.add('dinner-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'Your guests', 'Both hear you at the same moment. Once a guest starts, it takes ' + data.planning + ' s until his mouth opens.');
+    left = examplePage.panel(player.panels, 'var(--orange)', 'Your guests', 'Both hear you at the same moment. A chosen answer needs ' + data.planning + ' s to reach the mouth.');
     right = examplePage.panel(player.panels, 'var(--blue)', 'What do you say?', '');
     scene = makeScene(left);
     strip = makeStrip(left);
