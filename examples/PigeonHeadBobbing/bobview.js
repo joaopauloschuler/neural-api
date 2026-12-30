@@ -59,6 +59,8 @@ var bobView = (function () {
     return isReady;
   }
 
+  // The head counts as still below this speed. A slow walk alone is not a still head.
+  function stillSpeed(bird) { return bird.isTreadmill ? STILL : Math.min(STILL, bird.speed / 2); }
   function stepsPerSecond(speed) { return 2.5 + 6 * speed; }
   function mean(values) { return values.reduce(function (sum, value) { return sum + value; }, 0) / values.length; }
 
@@ -366,7 +368,7 @@ var bobView = (function () {
       var before = track[track.length - 1], speed = bird.bodySpeed + bird.neckSpeed;
       if (bird.isTreadmill) belt += TICK * bird.speed;
       if (before && bird.phase < before.stride) nextStride(feet.stand, feet.to);
-      if (isStill ? Math.abs(speed) > 1.5 * STILL : Math.abs(speed) < STILL) {
+      if (isStill ? Math.abs(speed) > 1.5 * stillSpeed(bird) : Math.abs(speed) < stillSpeed(bird)) {
         isStill = !isStill;
         if (isStill) anchor = bird.body + bird.neck;
       }
@@ -393,7 +395,7 @@ var bobView = (function () {
         if (!bird.isTreadmill) layGround(bird, bird.body + 1);
         if (step(bird, CHOICES[chosen].network, remember)) {
           lookAround(bird, eye, things);
-          isSharp = Math.abs(bird.gaze[SHUTTER - 1] - bird.gaze[0]) < STILL * TICK * (SHUTTER - 1);
+          isSharp = Math.abs(bird.gaze[SHUTTER - 1] - bird.gaze[0]) < stillSpeed(bird) * TICK * (SHUTTER - 1);
           picture.take(bird);
           count();
         }
@@ -435,9 +437,9 @@ var bobView = (function () {
 
     function lessonText() {
       var walk = data.walk, before = data.before, hasLearned = walk.bobs >= 0.5 && walk.found >= before.found + 10;
-      if (chosen === 1) return before.bobs < 0.5 ? 'Before practice the network does not bob. The head goes along with the body, and that smears the picture.' : 'Before practice the network moves the neck, but not in a way that helps the eye much.';
+      if (chosen === 1) return before.bobs < 0.5 ? 'Before practice the network does not bob. The head goes along with the body, and that smears the picture' + (wantedSpeed < 0.2 ? ', though less in a slow walk.' : '.') : 'Before practice the network moves the neck, but not in a way that helps the eye much.';
       if (!hasLearned) return 'In this run the network did not learn to see more crumbs by bobbing. It needs more practice.';
-      if (chosen === 2) return 'The legs walk, but the world stands still. The network does not feel its legs, only that its picture hardly slides. ' +
+      if (chosen === 2) return 'The legs walk, but the world stands still. The network does not feel its legs, and while its head is still, nothing slides in its picture. ' +
         (data.treadmill.bobs < 0.5 ? 'So it all but stops bobbing, as real pigeons do on a treadmill.' : data.treadmill.bobs < walk.bobs ? 'So it bobs less often. Real pigeons on a treadmill stop.' : 'In this run it goes on bobbing all the same. Real pigeons stop.');
       return 'It is not a nod. The head stands still, so that the picture is sharp, and then catches up with the body. Nobody told the network to do that: it was paid for crumbs.';
     }
@@ -483,7 +485,7 @@ var bobView = (function () {
       html(legend, 'span', 'bob-head', 'Path of the head');
       html(legend, 'span', 'bob-body', 'Path of the body');
       addSlider(panel);
-      side = examplePage.panel(game.panels, 'var(--green)', 'What its eye sees', 'A picture takes 25 thousandths of a second.');
+      side = examplePage.panel(game.panels, 'var(--green)', 'What its eye sees', 'The middle of a picture that takes 0.025 seconds.');
       picture = makeEyePicture(side, things);
       seeing = html(side, 'p', 'bob-seeing');
       legend = html(side, 'p', 'bob-count');
