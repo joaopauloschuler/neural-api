@@ -383,16 +383,17 @@ var elephantView = (function () {
   function lessonText(data) {
     var first = data.childhoods[0], last = data.childhoods[data.childhoods.length - 1], all = ' of ' + data.elephants, numbers;
     numbers = first.left + all + ' left when they were never tied, ' + last.left + all + ' after ' + plural(last.days, 'day') + ' on the rope.';
-    return last.left < first.left ? 'Whoever stops pulling hardly ever finds out that the rope is cut: ' + numbers : 'In this run the days on the rope did not keep them from leaving: ' + numbers;
+    if (last.left >= first.left) return 'In this run the days on the rope did not keep them from leaving: ' + numbers;
+    return (last.left > first.left / 2 ? 'In this run the days on the rope held back only some of them: ' : 'Whoever stops pulling hardly ever finds out that the rope is cut: ') + numbers;
   }
   function helpText(data) {
     var pushes = [], failed = 0, most;
     data.childhoods.forEach(function (row) { pushes = pushes.concat(row.pushes); failed += row.failed; });
     if (!pushes.length && !failed) return '';
     most = Math.max.apply(null, pushes);
-    if (!pushes.length) return 'The elephants that stayed were led to the pond on ' + data.mostPushes + ' days, and still did not go alone.';
-    return 'Those that stayed were then led to the pond, day by day. ' + (failed ? count(pushes.length) + ' of ' + count(pushes.length + failed) : 'Every one of them') +
-      ' soon went alone, after ' + plural(most, 'such day') + (most > 1 ? ' at most.' : '.');
+    if (!pushes.length) return 'Whoever stayed was then led to the pond on ' + plural(data.mostPushes, 'day') + ', and still did not go alone.';
+    return 'Whoever stayed was then led to the pond on every second day' + (failed ? '. ' + count(pushes.length) + ' of ' + count(pushes.length + failed) : ', and') +
+      ' soon went alone: after ' + plural(most, 'such day') + (most > 1 ? ' at most.' : '.');
   }
 
   function show(root, data) {
@@ -539,11 +540,13 @@ var elephantView = (function () {
       var pulls = life.pulls + pullsToday(life.part / NIGHT);
       if (life.phase === 'over' && !life.isGone) return 'is its wish to pull. After ' + plural(life.led, 'day') + ' with you it still does not go alone.';
       if (life.isGone) return 'is its wish to pull now. It went to the pond by itself, on day ' + count(life.since) + ' after the cut' + (life.led ? '. You had led it on ' + plural(life.led, 'day') : '') + '.';
+      if (life.phase === 'cutting') return 'is its wish to pull. Now you cut the rope, right before its eyes.';
       if (!life.isCut) return 'is its wish to pull, the chance at each moment. ' + (pulls ? plural(pulls, 'pull') + ' so far, and the rope held every time.' : 'It has not pulled yet.');
       if (life.isLed) return 'is its wish to pull. Today you lead it to the pond, and it learns from that.';
+      if (life.phase === 'walking') return 'is its wish to pull. But look: today it goes by itself!';
       if (life.wasLed) return 'is its wish to pull. Back at its peg, it has a day alone. Will it go by itself?';
       if (life.since < 2) return life.sights[0] === life.sights[1] ? 'is its wish to pull. The sight of the cut rope does not change it.' : 'is its wish to pull. The sight of the cut rope changed it from ' + life.sights[0] + ' to ' + life.sights[1] + '.';
-      return 'is its wish to pull. ' + (pulls ? plural(pulls, 'step') : 'No step') + ' in ' + plural(life.since, 'day') + (life.led ? '' : ' without the rope') + '. It takes ' + data.steps + ' on one day to reach the pond.';
+      return 'is its wish to pull. ' + (pulls < life.since / 2 ? 'The rope is gone, but it hardly tries: ' : '') + (pulls ? plural(pulls, 'step') : 'no step') + ' in ' + plural(life.since, 'day') + '. It takes ' + data.steps + ' on one day to reach the pond.';
     }
 
     function draw() {
