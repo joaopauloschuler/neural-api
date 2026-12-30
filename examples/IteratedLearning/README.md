@@ -4,6 +4,11 @@ Two small networks invent signs for sixteen cards: four animals times four thing
 from child to child, and every child sees only ten of the sixteen. After twenty children most signs follow a rule, and in about half of the
 chains all of them do: one arm says who, the other one says what. Nobody taught them that.
 
+![A teacher and the visitor with coloured gloves in a classroom, beside the table of the sixteen signs, which has stripes now that the signs follow a rule](IteratedLearning.png)
+
+**The page.** `IteratedLearning.html` works in any browser without a network connection. It replays a chain of twenty children, the first one that ends with a rule, and the same first pair with children who see
+all signs. The visitor can be the next child at any time: ten signs are open, and one of the others has to be guessed.
+
 - **The speaker** (8-64-10) sees a card, as "which animal" and "which action", and chooses one of five places for each of two arms. **The listener**
   (10-64-16) sees the arms and picks one of the sixteen cards. It learns from the right card; the speaker learns only from how sure the
   listener was of it (REINFORCE).
@@ -51,7 +56,10 @@ get the same. Signs without a rule serve for talking just as well. They are only
 IteratedLearning [SEED [CHAINS]]
 ```
 
-A bit over a minute on one CPU core.
+A bit over a minute on one CPU core. The program prints the tables above and writes the page.
+
+`signsview.js` and `signsview.css` make the page, with the parts that all pages of the examples [share](../shared). After a change to one of them, run
+`fpcres -of res -o signsview.res signsview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 See also [ConventionsBySelfPlay](../ConventionsBySelfPlay), where towns agree on a side without a word.
 
