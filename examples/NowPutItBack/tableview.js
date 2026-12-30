@@ -101,7 +101,7 @@ var tableView = (function () {
     trick.things.forEach(function (thing) {
       if (thing.hitAt < Infinity) last = Math.max(last, thing.hitAt);
       else if (!thing.landed) last = STEPS * STEP;
-      thing.landings.forEach(function (landing) { if (landing.hard === thing.hard) last = Math.max(last, landing.t); });
+      thing.landings.forEach(function (landing) { last = Math.max(last, landing.t); });
     });
     trick.seconds = clamp(last + 0.2, LEAVE + 0.2, STEPS * STEP);
     trick.highest = Math.max(0.4, trick.frames.reduce(function (most, frame) { return Math.max(most, frame[3]); }, 0)) + 0.1;
@@ -391,10 +391,11 @@ var tableView = (function () {
 
   function speedText(speed) { return Math.abs(speed).toFixed(2) + ' m/s'; }
 
-  // The two speeds that make the landing. Speeds are upwards.
+  // The two speeds that make the landing, upwards. That of the table follows from the numbers as shown, so that a visitor can check the difference.
   function landingText(landing) {
-    if (Math.abs(landing.table) < 0.005) return 'The chicken came down at ' + speedText(landing.thing) + ' and the table stood still.';
-    return 'The chicken ' + (landing.thing < 0 ? 'came down' : 'went up') + ' at ' + speedText(landing.thing) + ', the table ' + (landing.table < 0 ? 'went down' : 'came up') + ' at ' + speedText(landing.table) + '.';
+    var table = +landing.thing.toFixed(2) + +landing.hard.toFixed(2);
+    if (Math.abs(table) < 0.005) return 'The chicken came down at ' + speedText(landing.thing) + ' and the table stood still.';
+    return 'The chicken ' + (landing.thing < 0 ? 'came down' : 'went up') + ' at ' + speedText(landing.thing) + ', the table ' + (table < 0 ? 'went down' : 'came up') + ' at ' + speedText(table) + '.';
   }
 
   function show(root, data) {
@@ -405,7 +406,7 @@ var tableView = (function () {
     function begin() {
       trick = playTrick(dinner, networks[chosen]);
       seconds = 0;
-      clock.max = trick.seconds;
+      clock.max = trick.seconds.toFixed(2);
       layTable(parts, trick);
     }
 
@@ -414,6 +415,7 @@ var tableView = (function () {
       if (isOver()) return endText(trick.marks);
       if (trick.touchedAt <= seconds) return 'Oh no! The rabbit stumbles over the table.';
       if (hits) return 'Crash! ' + counted(hits, 'flies away with the rabbit.', 'fly away with the rabbit.');
+      if (chosen && seconds < ENTER) return 'Before practice, the network can only hold the table still.';
       return seconds < ENTER ? 'The guests hold their breath.' : seconds < LEAVE ? 'Here comes the rabbit, with the tablecloth.' : 'And now the landing.';
     }
 
@@ -474,7 +476,7 @@ var tableView = (function () {
       rows = [addRow(box, 'This dinner', 'var(--ink)'), addRow(box, 'After practice', 'var(--green)'), addRow(box, 'Before practice', 'var(--line)')];
       drawRow(rows[1], data.learned, Math.round(data.learned) + ' %');
       drawRow(rows[2], data.held, Math.round(data.held) + ' %');
-      html(box, 'p', 'table-note', 'The last two are from 500 test dinners. After practice, the whole dinner stayed whole in ' + Math.round(data.learnedWhole) + ' % of them.');
+      html(box, 'p', 'table-note', 'The last two are from 500 test dinners. After practice, the whole dinner stayed whole in ' + Math.round(data.learnedWhole) + ' % of them. Before practice, the network had only been taught to hold the table still.');
     }
 
     page.heading(root, 'Now put it back', 'Everybody knows how to pull a tablecloth from under a dinner. Here a rabbit brings it back, and a small neural network moves the table: it has to throw the dinner up and catch it again.');
@@ -484,7 +486,7 @@ var tableView = (function () {
     practice = page.buttons(root.querySelector('.page-bar'), 'Practice', ['After', 'Before'], function (n) { chosen = n; begin(); player.play(); });
     player.panels.classList.add('table-panels');
     addPicture(page.panel(player.panels, 'var(--orange)', 'The dinner', 'Four legs push the table up and pull it down. Play again lays another dinner.'));
-    addNumbers(page.panel(player.panels, 'var(--blue)', 'The landing', 'What lands at more than 1 m/s breaks.'));
+    addNumbers(page.panel(player.panels, 'var(--blue)', 'The landing', 'What meets the table at more than 1 m/s breaks.'));
     setText(page.lesson(root), 'It is not the fall that breaks a plate, but the difference between two speeds. A table that goes down with the dinner catches it softly.');
     page.reference(root, ['Nobody told the network to throw. It got bad marks for what the rabbit ran into, for hard landings and for a table in the wrong place. On stage the trick exists: Emmerich Toerek did it, and Mat Ricardo does it today (',
       ['International Jugglers’ Association', 'https://www.juggle.org/table-cloth-pull-trick/'], '). This is not their method, but what the network found. Here the things only move up and down; how they break or fly away is only drawn.']);

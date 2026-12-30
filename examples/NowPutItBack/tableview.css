@@ -1,6 +1,6 @@
 .table-panels{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);grid-auto-flow:row}
 .page-view .table-panels .page-rule{min-height:0}
-.page-view .table-state{font-size:18px;font-weight:600;min-height:50px;display:flex;align-items:center}
+.page-view .table-state{font-size:18px;font-weight:600;min-height:62px;padding:4px 0;box-sizing:border-box;display:flex;align-items:center}
 .page-view .table-scene{border-radius:8px;margin-top:0}
 .table-panels .page-clock{margin-top:0}
 .table-number{display:flex;align-items:baseline;gap:10px;margin-top:6px;font-variant-numeric:tabular-nums}

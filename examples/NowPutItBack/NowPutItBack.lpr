@@ -11,7 +11,7 @@ NowPutItBack: putting a tablecloth back under a laid table.
   and backwards on the same dinners, ranked, and averaged into one step. It is charged for what the rabbit runs into and for what lands hard. Nobody mentions throwing.
 - Here the things only move up and down. In the program of the film (see README.md) they can also tip over and slide.
 
-At the end the program writes the page NowPutItBack.html, on which the first network and the visitor put cloths under new dinners.
+At the end the program writes the page NowPutItBack.html, on which the network does the trick in slow motion, each time with a new dinner.
 
 Usage: NowPutItBack [SEED [ROUNDS [twins]]]      (1 and 1500; twins: also one that does not feel its load, and one whose four feet push alike)
 
