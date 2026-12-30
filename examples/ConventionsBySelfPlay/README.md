@@ -18,6 +18,18 @@ Every town learns to pass, and each settles on a side. Then all towns meet, 1,00
 If a robot can also see the other's place across the corridor (`SEEN = 3`, and `Result[2] := s.x[1 - k] / WALL` in
 `View`), strangers of towns 1 to 4 crash in only 833 of 12,000 meetings.
 
+## The page
+
+![Two robots of different towns have bumped into each other: "We keep left!" "We keep right!"](ConventionsBySelfPlay.png)
+
+The program then writes `ConventionsBySelfPlay.html` into the current folder. The visitor walks up the corridor, chooses a
+side and finds out the convention of each town, or watches neighbours and strangers meet. The page runs the trained networks
+in the browser; the numbers beside it come from the program's crash table.
+
+`corridorview.js` and `corridorview.css` draw the page with the parts of [examples/shared](../shared); `corridorview.js`
+also repeats `Start` and `Step`. After a change to one of them, run `fpcres -of res -o corridorview.res corridorview.rc` and
+build with `lazbuild -B` or `fpc -B`.
+
 ## Run
 
 ```bash

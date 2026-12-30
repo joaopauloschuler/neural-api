@@ -6,12 +6,16 @@ self-play: both robots of a town run the same network, and each sees the corrido
 
 Every town works out a side to pass on, and nothing in the rules favours one. Strangers crash when their sides differ.
 
+The page: the program writes ConventionsBySelfPlay.html. There the visitor meets the towns, and their networks run in the browser.
+
 Usage: ConventionsBySelfPlay [TOWNS [FIRSTSEED]]      (4 and 1; the seed drives weights, starts and moves of a town)
 
 Coded by Claude (AI). GPL v2 or later, like the examples.
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
+
+{$R corridorview.res}
 
 const
   WALL = 0.85;            // how far a robot's middle gets from the corridor's middle, metres
@@ -177,7 +181,15 @@ begin
   Target.Free;
 end;
 
+// What corridorview.js needs to play a meeting as Start and Step do.
+function JsonRules(): string;
+begin
+  Result := '{"wall":' + JsonNumber(WALL, 2) + ',"body":' + JsonNumber(BODY, 2) + ',"ahead":' + JsonNumber(AHEAD, 2) + ',"aside":' + JsonNumber(ASIDE, 2) +
+    ',"lane":' + JsonNumber(LANE, 2) + ',"near":' + JsonNumber(NEAR, 2) + ',"far":' + JsonNumber(FAR, 2) + '}';
+end;
+
 var
+  JsonTowns, JsonRows, JsonRow: string;                 // for the page: the towns, and the crash table
   Towns: array of TNNet; T: array[0..TESTS - 1] of TState;
   TownCount, FirstSeed, Crashes, i, j, k: integer; Passed: array[-1..1] of integer;
 begin
@@ -195,6 +207,7 @@ begin
     for k := 0 to TESTS - 1 do Inc(Passed[Meet(Towns[i], Towns[i], T[k])]);
     WriteLn('town ', FirstSeed + i:3, ': ', Crashes:5, ' crashes while learning; now keeps right ', Passed[1]:4, ', keeps left ', Passed[-1]:4, ', crashes ', Passed[0]:4);
     Flush(Output);
+    AddItem(JsonTowns, Format('{"learningCrashes":%d,"right":%d,"left":%d,"net":%s}', [Crashes, Passed[1], Passed[-1], JsonNet(Towns[i])]));
   end;
   WriteLn;
   WriteLn('Crashes in ', TESTS, ' meetings, town against town:');
@@ -204,14 +217,20 @@ begin
   for i := 0 to High(Towns) do
   begin
     Write('town ', FirstSeed + i:3);
+    JsonRow := '';
     for j := 0 to High(Towns) do
     begin
       Crashes := 0;
       for k := 0 to TESTS - 1 do Inc(Crashes, Ord(Meet(Towns[i], Towns[j], T[k]) = 0));
       Write(Crashes:6);
+      AddItem(JsonRow, IntToStr(Crashes));
     end;
+    AddItem(JsonRows, '[' + JsonRow + ']');
     WriteLn;
   end;
   for i := 0 to High(Towns) do Towns[i].Free;
   Tgt.Free; Inp.Free;
+  SavePage('ConventionsBySelfPlay.html', PageText('Left or right?', 'corridorView', Format('{"lessons":%d,"tests":%d,"rules":%s,"towns":[%s],"crashes":[%s]}',
+    [EPISODES, TESTS, JsonRules(), JsonTowns, JsonRows]), 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.
