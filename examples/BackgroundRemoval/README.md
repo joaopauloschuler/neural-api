@@ -11,10 +11,11 @@ so both should load through the same importer (its repository is gated, and its
 code was not inspected here; `ZhengPeng7/BiRefNet_lite` differs from BiRefNet
 only by its Swin-T backbone).
 
-**Status: coded, not yet tested on a real checkpoint.** The importer is
+**Status: runs the real `ZhengPeng7/BiRefNet_lite` checkpoint.** At `--size 512`
+it cuts out a photo of two cats and one of a car cleanly. The importer is
 parity-tested (< 1e-4) against the official `birefnet.py` on a random pico net
 (`TestBiRefNetParity`), and the OpenCL forward matches the CPU forward on the
-same net (`TestBiRefNetOpenCLParity`). No official checkpoint has been run yet.
+same net (`TestBiRefNetOpenCLParity`).
 
 ## How it works
 
@@ -55,10 +56,16 @@ Checkpoints: download `model.safetensors` from one of the repositories above
 and pass it to `--model`; no conversion is needed. `briaai/RMBG-2.0` is gated
 and released for non-commercial use only; read its license first. The
 default BiRefNet is a Swin-L backbone (about 220M parameters, ~0.9 GB of FP32
-weights). At 1024x1024 the forward keeps many large activations: by
-arithmetic (not measured) the Swin stages alone hold on the order of 10 GB of
+weights). At 1024x1024 the net keeps many large activations: by
+arithmetic the Swin stages alone hold on the order of 10 GB of
 FP32 activations, so start with `--size 512` (about 4x less) on a small
-machine, or use the Swin-T `BiRefNet_lite` checkpoint.
+machine, or use the Swin-T `BiRefNet_lite` checkpoint. `BiRefNet_lite` at
+`--size 512` on the CPU (AVX2, FP32) has a peak RSS of 7514 MiB, loads in 5 s
+and takes 45 to 49 s for a 640x480 photo.
+
+The peak is in the load. `pShareHostOutputs` of `BuildBiRefNetFromSafeTensors`,
+which the web UI server sets and this example does not, lowers it without
+changing the mask: from 2507 to 1881 MiB at an input size of 256.
 
 With no arguments, the program builds the committed random pico net
 (`tests/fixtures/tiny_birefnet.*`, a 96x64 net input), writes a 50x40 color

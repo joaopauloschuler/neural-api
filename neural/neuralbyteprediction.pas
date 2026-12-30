@@ -52,7 +52,6 @@ uses
   neuralabfun, neuralcache, neuralvolume;
 
 type
-  TCountings = array of longint;
 
   { TNeuronGroupBase }
   TNeuronGroupBase = object
@@ -234,7 +233,7 @@ type
     FNumSearch: longint;
     FCycle: longint;
     FFastPrediction: boolean;
-    SelectedIndexes: TCountings;      //best prediction indexes
+    SelectedIndexes: TNeuralIntegerArray;  //best prediction indexes
     NumberOfSelectedIndexes: longint; //number of best prediction indexes
     NumMinSelectedIndexes: longint;   //minimun usage number of best selected indexes
 

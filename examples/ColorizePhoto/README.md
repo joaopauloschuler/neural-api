@@ -7,11 +7,13 @@ importer (`BuildDDColorFromSafeTensors`, `DDColorColorize` in
 Decoders*](https://arxiv.org/abs/2212.11613), `piddnad/DDColor`) predicts the
 a\*b\* chroma of a photo from its lightness L.
 
-**Status: coded, not yet tested on a real checkpoint.** The importer is
+**Status:** `piddnad/ddcolor_paper_tiny` works well at `--size 256`: very good colors
+on a 941x518 photo in 6 s on 4 CPU cores (AVX2), with 4.4 GB of peak memory. The
+official 512 input needs more than 13.6 GB there. The importer is
 parity-tested (< 1e-4) against the official `basicsr/archs/ddcolor_arch.py` on
 a random pico net (`TestDDColorParity`, `TestDDColorPthParityInfersConfig`),
 and the OpenCL forward matches the CPU forward on the same net
-(`TestDDColorOpenCLParity`). No official checkpoint has been run yet.
+(`TestDDColorOpenCLParity`).
 
 ## How it works
 

@@ -35,6 +35,7 @@ const
   csDefaultMaxSteps = 50;
   csMaxSameReplies = 3; // in a row and without a tag; then the turn ends
   csMaxEditedBytes = 64 * 1024 * 1024; // of a file that <replaceinfile> changes
+  csMaxKeptOldBytes = 4 * 1024 * 1024; // of a file that KeepsOldContent keeps
 
 type
   TNCTurnResult = (
@@ -65,6 +66,9 @@ type
     nakTurnEnd        // TurnResult; not sent when RunTurn raises an exception
   );
 
+  // Why an event has no OldContent.
+  TNCUndoProblem = (nupNone, nupTooLarge, nupUnreadable);
+
   TNCReductionStage = (
     nrsShortened,     // long outputs and file bodies were cut to head and tail, or
                       // the steps left out; the text of the event says which
@@ -90,6 +94,12 @@ type
     WriteResult: TNCWriteResult;
     WriteError: string;         // the reason of nwrFailed
     FileSize: Int64;            // of the whole file after nwrDone
+    // The next four after nwrDone with KeepsOldContent; HadFile, OldContent and
+    // NewDigest only without an UndoProblem.
+    UndoProblem: TNCUndoProblem;
+    HadFile: boolean;           // false: the write created the file
+    OldContent: string;         // the bytes before the write
+    NewDigest: string;          // the ContentDigest of the whole file after it
     CommandResult: TNCCommandResult;
     Pictures: TNCPictures;      // that go to the model with CommandResult; no bytes
     TurnResult: TNCTurnResult;
@@ -121,6 +131,7 @@ type
     FTools: TNCTools;
     FMessageSettings: TNCMessageSettings;
     FStopFlag: longint; // 1 after RequestStop
+    FKeepsOldContent: boolean;
     FStep: integer;
     FMessages: TNCMessages;
     FSteps: TNCStepMarks;
@@ -227,6 +238,8 @@ type
     // there is none.
     function UndoStep(out Removed: TNCMessage): boolean;
     function StepCount(): integer;
+    // Tells the model Line with the next task, after what it does not know yet.
+    procedure AddReport(const Line: string);
     // The system prompt stays the one of this loop. Default(TNCConversation)
     // starts a new conversation. The output files of the old one are removed.
     procedure RestoreConversation(const Conversation: TNCConversation);
@@ -241,6 +254,8 @@ type
     // The same events as data, for a front end that does not show OnText. Called
     // in the thread of RunTurn.
     property OnEvent: TNCAgentEventHandler read FOnEvent write FOnEvent;
+    // Whether nakFileOutcome holds what an undo of the write needs. Default: false.
+    property KeepsOldContent: boolean read FKeepsOldContent write FKeepsOldContent;
     // Asked before each reply of a turn, in the thread of RunTurn. The text joins the
     // user message at the end of the conversation: the task, or the last outcome.
     property OnTakeArrivedText: TNCArrivedTextSource read FOnTakeArrivedText
@@ -409,6 +424,11 @@ end;
 function TNCAgentLoop.StepCount(): integer;
 begin
   Result := Length(FSteps);
+end;
+
+procedure TNCAgentLoop.AddReport(const Line: string);
+begin
+  FPendingReport := FPendingReport + Line + LineEnding;
 end;
 
 function TNCAgentLoop.UndoStep(out Removed: TNCMessage): boolean;
@@ -830,7 +850,7 @@ var
   TagName, ShownName, ShownContent, Question, Problem: string;
   Change: TNCWriteChange;
   Replacement: TNCReplacement;
-  IsReplacement: boolean;
+  IsReplacement, IsAllowed: boolean;
   StartLine: integer;
 
   function Failure(const Reason: string): string;
@@ -839,6 +859,54 @@ var
     Event.WriteError := Reason;
     Result := 'Could not write file ''' + ShownName + ''' from <' + TagName +
       '>: ' + Reason;
+  end;
+
+  // Right before the write. A failure leaves an UndoProblem and the write goes on.
+  procedure KeepOldContent();
+  var
+    Target: TNCTargetInfo;
+    NewContent: string;
+  begin
+    if not FKeepsOldContent then exit;
+    Event.UndoProblem := nupUnreadable;
+    try
+      if IsReplacement then
+      begin
+        Event.HadFile := true;
+        Event.OldContent := Replacement.OldContent;
+        NewContent := Replacement.NewContent;
+      end
+      else
+      begin
+        Target := InspectWriteTarget(Event.WriteTarget, {ReadsContent=}false);
+        if Target.State = ntsUnreadable then exit;
+        Event.HadFile := Target.State = ntsExists;
+        if Event.HadFile then
+        begin
+          if Target.Size > csMaxKeptOldBytes then
+          begin
+            Event.UndoProblem := nupTooLarge;
+            exit;
+          end;
+          Event.OldContent := ReadTextFile(Event.WriteTarget, csMaxKeptOldBytes);
+        end;
+        NewContent := FileTag.Content;
+        if FileTag.Kind = ntkAppendToFile then
+          NewContent := Event.OldContent + NewContent;
+      end;
+      // InspectWriteTarget gives no digest of a larger file.
+      if (Length(Event.OldContent) > csMaxKeptOldBytes) or
+        (Length(NewContent) > csMaxDigestBytes) then
+      begin
+        Event.OldContent := '';
+        Event.UndoProblem := nupTooLarge;
+        exit;
+      end;
+      Event.NewDigest := ContentDigest(NewContent);
+      Event.UndoProblem := nupNone;
+    except
+      on E: Exception do Event.OldContent := '';
+    end;
   end;
 
 begin
@@ -881,18 +949,23 @@ begin
   end;
   Problem := FApproval.WriteProblem(ShownContent, Event.WriteTarget);
   if Problem <> '' then exit(Failure(Problem));
-  if not MayAct(TagName, ShownContent, Event.WriteTarget, Question) then
+  IsAllowed := MayAct(TagName, ShownContent, Event.WriteTarget, Question);
+  if IsAllowed then Problem := FApproval.ChangeProblem(Event.WriteTarget);
+  // ChangeProblem may read a large file: a stop during it counts too.
+  if not IsAllowed or StopRequested() then
   begin
     if StopRequested() then Event.WriteResult := nwrStopped
     else Event.WriteResult := nwrNotApproved;
     exit('');
   end;
+  if Problem <> '' then exit(Failure(Problem));
   try
     if IsReplacement then
     begin
       if ReadEditedFile(Event.WriteTarget, csMaxEditedBytes) <>
         Replacement.OldContent then raise EEditError.Create('the file was changed by' +
         ' something else before this change was approved. Look at it again.');
+      KeepOldContent();
       ReplaceFile(Event.WriteTarget, Replacement.NewContent);
       SetLength(FLineShifts, Length(FLineShifts) + 1);
       with FLineShifts[High(FLineShifts)] do
@@ -909,6 +982,7 @@ begin
     // Not the change that was asked for: the file may be another one by now.
     Change := ChangeOfWrite(Event.WriteTarget, FileTag.Content,
       FileTag.Kind = ntkAppendToFile);
+    KeepOldContent();
     Event.FileSize := WriteTextFile(Event.WriteTarget, FileTag.Content,
       FileTag.Kind = ntkAppendToFile);
   except

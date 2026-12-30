@@ -28,19 +28,24 @@ Coded by Claude (AI).
 
 Usage (from the repo root):
   /home/bpsa/x/bin/python tools/clipseg_complex_tiny_fixture.py
-writes tests/fixtures/tiny_clipseg_complex{.safetensors,_config.json,_io.json}.
+writes tests/fixtures/tiny_clipseg_complex{.safetensors,_config.json,_io.json}
+and _resized_io.json: the same weights on a RESIZED_IMAGE_SIZE picture, with the
+position table interpolated. --resized-only writes just that last file, from the
+committed weights.
 Needs numpy + torch + safetensors + transformers.
 """
 import json
+import sys
 import numpy as np
 import torch
-from safetensors.torch import save_file
+from safetensors.torch import load_file, save_file
 from transformers import CLIPSegConfig, CLIPSegForImageSegmentation
 
 torch.manual_seed(20260626)
 np.random.seed(20260626)
 
 IMAGE_SIZE = 24
+RESIZED_IMAGE_SIZE = 40  # grid 5x5 from the native 3x3
 PATCH_SIZE = 8          # grid 3x3 -> 9 patches (+CLS = 10 tokens); k = 8//4 = 2
 VISION_HIDDEN = 8
 VISION_LAYERS = 3
@@ -113,6 +118,37 @@ def build_model():
     return model, cfg
 
 
+def pixel_pattern(image_size):
+    pixel = torch.zeros(1, 3, image_size, image_size, dtype=torch.float64)
+    for c in range(3):
+        for y in range(image_size):
+            for x in range(image_size):
+                pixel[0, c, y, x] = (((c * 64 + y * image_size + x) * 5) % 13 - 6) / 8.0
+    return pixel
+
+
+def write_resized_io():
+    model, _ = build_model()
+    model.load_state_dict(load_file('tests/fixtures/tiny_clipseg_complex.safetensors'))
+    model.double()
+    pixel = pixel_pattern(RESIZED_IMAGE_SIZE)
+    ids = [0, 7, 11, 4, TEXT_VOCAB - 1]
+    input_ids = torch.tensor([ids], dtype=torch.long)
+    with torch.no_grad():
+        logits = model(input_ids=input_ids, pixel_values=pixel,
+                       attention_mask=torch.ones_like(input_ids),
+                       interpolate_pos_encoding=True).logits
+    logits = logits.reshape(1, *logits.shape[-2:])
+    with open('tests/fixtures/tiny_clipseg_complex_resized_io.json', 'w') as f:
+        json.dump({
+            'image_size': RESIZED_IMAGE_SIZE,
+            'pixel': pixel[0].tolist(),    # (C,H,W)
+            'input_ids': ids,
+            'logits': logits.tolist(),     # (1,H,W)
+        }, f)
+    print(f'wrote the {RESIZED_IMAGE_SIZE} px reference: logits {tuple(logits.shape)}')
+
+
 def main():
     model, cfg = build_model()
 
@@ -120,11 +156,7 @@ def main():
     model.load_state_dict(sd_f32)
     model.double()
 
-    pixel = torch.zeros(1, 3, IMAGE_SIZE, IMAGE_SIZE, dtype=torch.float64)
-    for c in range(3):
-        for y in range(IMAGE_SIZE):
-            for x in range(IMAGE_SIZE):
-                pixel[0, c, y, x] = (((c * 64 + y * IMAGE_SIZE + x) * 5) % 13 - 6) / 8.0
+    pixel = pixel_pattern(IMAGE_SIZE)
     ids = [0, 7, 11, 4, TEXT_VOCAB - 1]   # last token = highest id = eot
     input_ids = torch.tensor([ids], dtype=torch.long)
     attn = torch.ones_like(input_ids)
@@ -216,4 +248,6 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if '--resized-only' not in sys.argv[1:]:
+        main()
+    write_resized_io()

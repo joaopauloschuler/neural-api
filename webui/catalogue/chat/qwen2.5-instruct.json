@@ -15,6 +15,7 @@
       "recommended": true,
       "size_bytes": 995137675,
       "ram_bytes": 2500000000,
+      "ram_bytes_fp32": 9500000000,
       "sources": [
         {
           "repo": "Qwen/Qwen2.5-0.5B-Instruct",

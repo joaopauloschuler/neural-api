@@ -4,13 +4,13 @@
 import { api, onConnection } from "./api.js";
 import { fetchEnergy, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
 import { initLibrary } from "./library.js";
-import { initInspector, showInspector, tickInspector } from "./inspector.js";
-import { flushScoreText, initYamlEditor, showScoreText } from "./json_edit.js";
-import { finishNote, initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
+import { hasTypedSteps, initInspector, missingStepsNotice, refusedStepsMessage, showInspector, tickInspector } from "./inspector.js";
+import { flushScoreText, initYamlEditor, retryScoreText, showScoreText } from "./json_edit.js";
+import { finishNote, hasUnsavedWords, initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
 import { Player } from "./player.js";
-import { initStrip, showFacts, tickChords } from "./strip.js";
-import { initTimeline, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
-import { initTracks, mutedTracks, showMuted, showTrackSelection, showTracks, tickMeters } from "./tracks.js";
+import { hasTypedChords, initStrip, keptChordsMessage, missingChordsNotice, showFacts, tickChords } from "./strip.js";
+import { initTimeline, refuse, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
+import { hasTypedRowSteps, initTracks, mutedTracks, showMuted, showTrackSelection, showTracks, tickMeters } from "./tracks.js";
 import { initVariations, restoreVariations, showVariationsButton } from "./variations.js";
 import { initVersions, playingVersion, showAB, showVersions, versionName } from "./versions.js";
 
@@ -88,24 +88,93 @@ function chordSection() {
 
 // ----- showing the score ------------------------------------------------------------------
 
+// The new score counts at once. The controls are redrawn when no press or edit is under way.
 function show(doc, before = null) {
   state.session = doc.session;
   state.score = doc.score;
   const o = outline();
+  if (o && !o.sections.some((s) => s.name === state.loop)) state.loop = null;
   $("studio-project").textContent = state.session.title;
-  showVersions();
-  showCheckVersion();
+  $("yaml-name").textContent = `· ${state.session.title}`;
   showVariationsButton();
   setNotes(doc);
-  $("yaml-name").textContent = `· ${state.session.title}`;
+  showScoreText(state.score?.text || "", state.score?.problems || [], before);
+  whenReleased("score", drawScore);
+  refreshAudio({ delay: 400 });
+}
+
+function drawScore() {
+  const o = outline();
   if (o && !o.tracks.some((t) => t.name === state.selected)) state.selected = o.tracks[0]?.name ?? null;
+  showVersions();
+  showCheckVersion();
   showTimeline();
   showFacts();
   showTracks();
   showInspector();
-  showScoreText(state.score?.text || "", state.score?.problems || [], before);
   showNotes();
-  refreshAudio({ delay: 400 });
+  const notice = [missingStepsNotice(), missingChordsNotice()].filter(Boolean).join(" ");
+  if (notice) status(notice);
+}
+
+// ----- redraws that wait ------------------------------------------------------------------
+// A redraw replaces the controls: under a pressed pointer or Space it would lose the click or the
+// drag, and during an edit it would show the value before it.
+
+const waitingDraws = new Map(); // key → draw: the latest of each kind
+let isPressed = false;
+let releaseTimer = 0;
+
+// Run `draw` now, or once the press and the edits under way have ended.
+function whenReleased(key, draw) {
+  waitingDraws.set(key, draw);
+  drawWaiting();
+}
+
+function drawWaiting() {
+  if (isPressed || editsPending || delayedEdits.size) return;
+  const draws = new Map(waitingDraws);
+  waitingDraws.clear();
+  draws.get("score")?.(); // first: the others show problems on top of it
+  draws.delete("score");
+  for (const draw of draws.values()) draw();
+}
+
+function press() {
+  clearTimeout(releaseTimer);
+  isPressed = true;
+}
+
+// The click comes after the release, on touch a moment later: `delay` leaves it time.
+function release(delay) {
+  if (!isPressed) return;
+  clearTimeout(releaseTimer);
+  releaseTimer = setTimeout(() => {
+    isPressed = false;
+    drawWaiting();
+  }, delay);
+}
+
+// Another project opens: nothing of the last one is drawn or held any more.
+function dropPress() {
+  clearTimeout(releaseTimer);
+  isPressed = false;
+  waitingDraws.clear();
+}
+
+function wirePress() {
+  const on = (type, listener) => document.addEventListener(type, listener, true);
+  const isSpace = (e) => e.key === " " || e.code === "Space";
+  on("pointerdown", (e) => { if (e.isPrimary && e.button === 0) press(); });
+  on("pointerup", (e) => { if (e.isPrimary) release(100); });
+  on("pointercancel", (e) => { if (e.isPrimary) release(100); });
+  on("keydown", (e) => { if (isSpace(e)) press(); });
+  on("keyup", (e) => { if (isSpace(e)) release(100); });
+  on("click", () => release(0));
+  // The list of a select can swallow the pointerup.
+  on("change", (e) => { if (e.target.matches("select")) release(0); });
+  on("pointermove", (e) => { if (e.pointerType === "mouse" && !e.buttons) release(0); });
+  window.addEventListener("blur", () => release(0));
 }
 
 function selectTrack(name, section = null, openEditor = false) {
@@ -133,6 +202,7 @@ let busyCount = 0;
 let editsPending = 0;
 const delayedEdits = new Map();
 let failedEdits = 0;
+let isContactLost = false; // the last failed edit got no answer
 const hasPendingEdits = () => Boolean(state.typing || editsPending || delayedEdits.size);
 
 function showDraftState() {
@@ -155,6 +225,7 @@ function delayEdit(control, delay, apply) {
     delayedEdits.delete(control);
     const result = apply();
     showDraftState();
+    drawWaiting();
     return result;
   };
   if (!delay) return run();
@@ -178,6 +249,9 @@ async function draftVersion() {
   await editChain;
   if (savingText) await savingText;
   if (session !== state.session?.id) throw new Error("Another session opened. Try again.");
+  if (failures !== failedEdits && isContactLost) throw new Error("The edit was not saved: no contact with the program. Try again.");
+  const unsaved = refusedStepsMessage() || keptChordsMessage();
+  if (unsaved) throw new Error(unsaved);
   if (hasPendingEdits() || failures !== failedEdits) throw new Error("The edit was not saved. Fix or revert it first.");
   return state.score?.version;
 }
@@ -189,26 +263,56 @@ function busy(delta) {
   else delete document.body.dataset.busy;
 }
 
-// Autosave edits in order. A refused edit resolves to {ok: false, problems}.
-function commit(ops, label, beforeShow) {
-  return commitWith((version) => api.edit(version, ops, label), beforeShow);
-}
+const TEXT_PROBLEMS = "the score file has typed text with problems: fix or revert it first";
 
-// Typed score text (the score file) as the next version, as an edit.
-function commitText(text) {
-  return commitWith((version) => api.text(version, text));
-}
+// Autosave edits in order. A refused edit resolves to {ok: false, problems}. An edit that needs a
+// section's index is built in `commitWith`, as an edit saved before it can move the section.
+const commit = (ops, label, beforeShow) => commitWith((version) => api.edit(version, ops, label), beforeShow);
 
+// Save waiting score text first, then what `send` asks on top of it. While that text is not saved
+// the edit is refused, as the text would replace it later.
 function commitWith(send, beforeShow) {
+  const savingText = flushScoreText();
+  return queueCommit(async () => {
+    const saved = await savingText;
+    if (state.typing) {
+      const message = document.body.dataset.draft ? TEXT_PROBLEMS : "the typed score text is not saved yet. Try again.";
+      return { ...refuse(message), status: saved?.status };
+    }
+    return send(state.score.version);
+  }, beforeShow);
+}
+
+// Typed score text (the score file) as the next version, as an edit. The server may have saved one
+// of `unanswered`, the texts sent whose reply has not arrived.
+function commitText(text, unanswered) {
+  return queueCommit(async (version) => {
+    if (unanswered.size) {
+      const doc = await api.openSession(state.session.id);
+      if (doc.score?.text === text && doc.score.version !== version) return { ...doc, ok: true };
+      if (unanswered.has(doc.score?.text)) version = doc.score.version;
+    }
+    unanswered.add(text);
+    try {
+      const r = await api.text(version, text);
+      unanswered.clear();
+      return r;
+    } catch (err) {
+      if (err.status !== 0) unanswered.delete(text);
+      throw err;
+    }
+  });
+}
+
+function queueCommit(send, beforeShow) {
   const session = state.session?.id;
   const run = async () => {
     if (!state.score) return { ok: false, problems: [{ where: "", message: "no score open" }] };
     // typed text with problems in the score file waits: a control reached by keyboard does not
     // replace it (the score file's own text is committed once it is valid, the mark gone)
     if (document.body.dataset.draft) {
-      const message = "the score file has typed text with problems: fix or revert it first";
-      status(message, "error");
-      return { ok: false, problems: [{ where: "", message }] };
+      status(TEXT_PROBLEMS, "error");
+      return refuse(TEXT_PROBLEMS);
     }
     const before = state.score.text;
     try {
@@ -229,7 +333,7 @@ function commitWith(send, beforeShow) {
     } catch (err) {
       status(err.message, "error");
       problem(err.message);
-      return { ok: false, problems: [{ where: "", message: err.message }] };
+      return { ok: false, status: err.status, problems: [{ where: "", message: err.message }] };
     }
   };
   busy(1);
@@ -237,12 +341,16 @@ function commitWith(send, beforeShow) {
   showDraftState();
   return serial(async () => {
     const result = await run();
-    if (!result.ok) failedEdits++;
+    if (!result.ok) {
+      failedEdits++;
+      isContactLost = result.status === 0;
+    }
     return result;
   }).finally(() => {
     busy(-1);
     editsPending--;
     showDraftState();
+    drawWaiting();
   });
 }
 
@@ -537,10 +645,12 @@ function resetListening() {
 
 // Whether the studio is on screen (the Synth Music screen): its keys act only then.
 const isShown = () => $("synth-music-studio").offsetParent !== null && !$("library-dialog").open;
+// Bootstrap marks <body> from the moment a dialog such as #confirm-dialog starts to open.
+const hasShortcuts = () => isShown() && !document.body.classList.contains("modal-open");
 
 const ctx = {
   state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, selectSection, chordSection, showEnergy,
-  show, storage, openProject, player, playingVersion, versionName, play, ensureRender, showDraftState, focusByPointer: () => focusByPointer(), isShown,
+  show, whenReleased, storage, openProject, player, playingVersion, versionName, play, ensureRender, showDraftState, focusByPointer: () => focusByPointer(), isShown, hasShortcuts,
   serial, draftVersion, finishDraft, hasPendingEdits, delayEdit, flushEdits, scrollBelowTransport,
 };
 
@@ -639,7 +749,7 @@ function wireKeys() {
     $("help-btn").focus();
   });
   document.addEventListener("keydown", (e) => {
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !isShown()) return;
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !hasShortcuts()) return;
     const el = e.target;
     if (e.key === "Escape" && !$("shortcuts").hidden) {
       setHelp(false);
@@ -661,7 +771,7 @@ function wireKeys() {
   });
   // a mouse-focused button would also be pressed by the Space's keyup
   document.addEventListener("keyup", (e) => {
-    if ((e.key === " " || e.code === "Space") && isShown() && !e.target.closest?.(TYPING) && focusByPointer()) e.preventDefault();
+    if ((e.key === " " || e.code === "Space") && hasShortcuts() && !e.target.closest?.(TYPING) && focusByPointer()) e.preventDefault();
   });
   // how focus last moved: a pointer press, or the keyboard (Tab, arrows)
   document.addEventListener("pointerdown", () => (lastFocusBy = "pointer"), true);
@@ -698,7 +808,10 @@ function wireConnection() {
   onConnection((up) => {
     if (up) delete document.body.dataset.offline;
     else document.body.dataset.offline = "1";
-    if (up) reconnect();
+    if (up) {
+      retryScoreText();
+      reconnect();
+    }
   });
 }
 
@@ -716,6 +829,7 @@ async function reconnect() {
 }
 
 function wire() {
+  wirePress();
   wireKeys();
   wireHint();
   wireConnection();
@@ -738,6 +852,7 @@ function wire() {
   initNotes(ctx);
   initVariations(ctx);
   wirePanes();
+  window.webui.askBeforeUnload(() => hasPendingEdits() || hasUnsavedWords() || hasTypedSteps() || hasTypedRowSteps() || hasTypedChords());
 }
 
 // A Library action already returned the score. A reload or a history visit opens the
@@ -805,6 +920,7 @@ async function route() {
     api.useSession(id);
     studio.hidden = false;
     resetListening();
+    dropPress();
     show(doc);
     showMuted();
     restoreVariations();

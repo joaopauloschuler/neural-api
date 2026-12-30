@@ -63,7 +63,7 @@ uses
     ,BaseUnix
     {$ENDIF}
   {$ELSE}
-  Generics.Collections, Windows, neuralDelphi
+  Generics.Collections, Windows, neuraldelphi
   {$ENDIF}
   , syncobjs;
 

@@ -410,7 +410,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `examples/StableDiffusion/StableDiffusion.lpi`. Local subtasks run
       under the 3 GB cap and end with lazbuild -B and the default and
       -dAVX2 suites passing; XL5 and XL6 add the PoCL suite. Order: XL0,
-      XL1, XL2, XL3, XL4, XL5, then XL6, XL7, XL8, XL-VAE in any order,
+      XL1, XL2, XL3, XL4, XL5, then XL6, XL7, XL8 in any order,
       XL9, XL10, XL-MEM, XL11, XL12, XL13.
   - [x] XL0. Checkpoint facts read from the Hub files of the base and Turbo.
   - [x] XL1. Pico folder `tests/fixtures/tiny_sdxl`, oracle JSON, UNet parity.
@@ -421,13 +421,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
   - [x] XL6. Kept components, int8 and OpenCL on the pico folder.
   - [x] XL7. img2img parity (`TestStableDiffusionXLImg2ImgParity`).
   - [x] XL8. `AddLoRA` on two slots, PEFT and kohya files.
-  - [ ] XL-VAE. `LoadVaeAttention` renames old attention tensors
-        (`query`, `key`, `value`, `proj_attn`; `.weight`, `.bias`) to
-        `to_q`, `to_k`, `to_v`, `to_out.0` with `Reader.RenameTensor`
-        when the new name is absent. SDXL does not need it; it closes the
-        SD 1.5 VAE item of "Found with real models (Colab L4,
-        2026-12-14)". Test: the pico SD 1.5 VAE saved with old names
-        decodes equal to the original. Depends on nothing.
   - [x] XL9. examples/StableDiffusion drives an SDXL folder (README "## SDXL").
   - [x] XL10. Real checkpoint matches diffusers at 128x128 (opt-in test).
   - [x] XL-MEM. `--stats` prints `peak MB` per stage; VAE tile check with `--gpu`.
@@ -1891,31 +1884,35 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       unconditional logits. Confirmed by reading; predates the web UI. The web
       UI keeps the KV cache on and never reaches it; `MusicGenText --no-cache`
       does.
-- [ ] `TMusicGenModel.EnsureStepDecoder` (neuralpretrained.pas, about
-      41142-41150; the unconditional twin likewise) assigns `FStepDecoder`
-      before `CopyWeights`. An exception there (out of memory) leaves a twin
-      with zero weights that later calls reuse silently.
-      `TMusicGenSession.LoadTextEncoder` (neuralmusicgensession.pas, about
-      462-466) sets `FTextEncoderTokenCount` before `EnableOpenCL`. Fix: build
-      into a local variable and assign last.
+- [ ] `TMusicGenSession.LoadTextEncoder` (neuralmusicgensession.pas) keeps
+      `FTextEncoder` and its token count when `EnableOpenCL` raises, so a later
+      call reuses a half-enabled network. The web UI unloads the model after a
+      failure. Fix: build into a local variable and assign last.
 - [ ] `THubFetcher` (neuralhfhub.pas) does not detect a truncated body when
       the server sends no `Content-Length`. Predates the web UI.
-- [ ] `THubFetcher` sends the Authorization token to the redirect (CDN) host
-      as well. Predates the web UI. `HubCreateClient`
-      (`neural/neuralhfhub.pas` 536-550) adds `Authorization: Bearer
-      <HF_TOKEN>` with `AllowRedirect := True`, and `fphttpclient` keeps that
-      header on every redirect, to any host and scheme; the download GET in
-      `THubFetcher.FetchToPath` (686) and the web UI's Hub checks use that
-      client. Checked again 2026-12-14.
-- [ ] `THubFetcher` has no byte-range resume: an interrupted download deletes
-      `<file>.part` and restarts that file from byte 0 (a 3.4 GB UNet stopped
-      at 90% starts over). The page says so ("the file in progress starts
-      again").
+- [ ] Image dataset downloads do not resume: their job deletes its `.partial`
+      folder at each start and fetches every picture again.
+- [ ] Datasets: a refresh of the list takes the keyboard focus off a row's
+      button, because `makeRow` hides every button before it shows the right
+      ones (`webui/client/js/datasets.js`).
+- [ ] On Windows, `HubPartFileSize` (`GET /api/checkpoints/<id>`, a rescan)
+      may hold `<file>.part.info` open at the moment
+      `THubFetcher.ForgetPartVersion` deletes it (the server sent the whole
+      file instead of the rest); that download then fails, and "Continue
+      download" fetches the file again. The reader's share mode has no
+      `FILE_SHARE_DELETE`, and no FPC share constant gives it: read the file
+      through `CreateFileW`, or try the delete again for a moment.
 - [ ] `TChatEngine.LoadModel` has no cancel point: Stop during a chat load,
       and Ctrl+C during a load, wait until the load ends.
 - [ ] `TQwenImage21VaeDecoder.Create` opens a single-file VAE only. If a
       Qwen-Image repository shards `vae/`, the load fails. Unconfirmed for the
       real `Qwen/Qwen-Image-2.1` layout.
+
+- [ ] SAM: the real `facebook/sam-vit-base` file has no tensor
+      `prompt_encoder.shared_embedding.positional_embedding`, only its twin
+      `shared_image_embedding.positional_embedding`, so every prompt raises an
+      error. The pico fixture has both. Fix: fall back to the twin
+      (`RunSAMMaskDecoderEx`, `neural/neuralpretrained.pas`).
 
 ### Performance and memory (need a run with real checkpoints)
 
@@ -1932,15 +1929,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       took 79.9 s with 30.5 s of load; the second 84.1 s, of which 34.2 s
       went to the phases "Reading the T5 text encoder" and "Reading the
       MusicGen decoder", so the second request saved nothing.
-- [ ] `ram_bytes` in the catalogue (`webui/catalogue/<task>/<group>.json`) is unmeasured. Stable Diffusion
-      1.5 carries the size of its FP32 weights (4266665305, a lower bound;
-      the page says "at least about"). Qwen-Image 2.1 carries 13600000000,
-      from the 12.7 GB measured in `examples/QwenImage/README.md` with int4,
-      OpenCL and 12 threads; a CPU-only peak was never measured. The six chat
-      and speech figures (2.5e9, 7e9, 14e9, 7.5e9, 5e9, 0.7e9) have no
-      recorded source. Music's need is unknown: with guidance on, the decoder
-      weights are held up to three times, plus T5 and EnCodec. Measure peak
-      RSS per entry and replace the figures.
+- [ ] `ram_bytes` in the catalogue (`webui/catalogue/<task>/<group>.json`) of Chat, Speak, Music and Image: no CPU-only
+      peak was measured. Five chat figures (Qwen2.5 2.5e9, 7e9, 14e9; SmolLM2
+      7.5e9; TinyLlama 5e9) have no recorded source. Stable Diffusion 1.5
+      carries its 256 x 256 peak, a lower bound for the page's sizes. Gemma 4
+      and the 27B models have none. Measure peak RSS per entry and replace
+      the figures.
 - [ ] The web UI loads Stable Diffusion with `LoadComponents` in FP32 and keeps
       every component (about 4.2 GB of weights plus activations). On a 4 GB
       machine Generate most likely swaps heavily or the kernel kills
@@ -1963,22 +1957,183 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Table screens: a column in which every cell looks like 192.168.100.200 is suggested as Number when the decimal mark is
+      the comma (`describeColumn`, `webui/client/js/csv-table.js`); the user can choose Category.
+- [ ] Word files (`webui/client/js/docx-file.js`): symbols stored as `w:sym`, such as the arrow Word makes from `-->`, are left
+      out without a message.
+- [ ] Word and Excel files: about 60 MB of `&amp;` in one text element blocks the page for about 4 s before the refusal
+      (`plainText`, `webui/client/js/zip-xml.js`).
+- [ ] When the browser storage is full, `rememberForm` (`webui/client/js/taskscreen.js`) fails silently, and an older text of the
+      form comes back after a reload.
+- [ ] Synth Music: refused text typed in a section that was renamed later moves to another new section with the old name,
+      when the renamed one is removed (`followSection` in `webui/client/studio/timeline.js` matches by name; read in the code).
+- [ ] `--selftest=group-rows` fails on a slower computer: "20,000 rows of 20 columns" does not end within the 30 s of
+      `CheckTime`, and the five checks after it fail because that job still runs. Stop the job when the time is over.
+- [ ] Translate: `mm` and `mw` always count as abbreviations, so "5 mm. Next" stays one sentence
+      (`csAbbreviations` in `webui/server/uwebuitranslate.pas`).
+- [ ] Chat: Speak reads `10<sup>3</sup>` in an answer as "103" (`plainAnswerText` in `webui/client/js/chat.js`).
+- [ ] Sort Texts: user check of the sorting quality with a real chat model, by
+      default and with "More careful" (the test fixture has random weights).
+- [ ] Sort Texts: a model whose chat template the program does not recognise gets the ChatML prompt, as in Chat, even
+      when its tokenizer lacks the ChatML marks (`TChatEngine.LoadModel`, `neural/neuralchatengine.pas`).
+- [ ] Table from texts: each row takes one of the engine's saved conversation slots, so after a table of more than about
+      4 texts the next Chat reply reads its whole history again. `TChatEngine` (`neural/neuralchatengine.pas`) needs an
+      option that keeps a reply out of the slots. Read in the code.
+- [ ] Table from texts (`webui/client/js/text-table.js`): a column named "Text" or "Problem" gives two equal headings in
+      the CSV file; the hint of the type "Number" is not linked to its field for screen readers.
+- [ ] Datasets: a picture list or picture-by-position request that overlaps the end of a move or removal can answer
+      409 `dataset_changed` although nothing is wrong; a retry works (`uwebuidatasets.pas`).
+- [ ] Datasets, "Check with held-out pictures" (`webui/client/js/dataset-pictures.js`) names pictures by position, and
+      Classify fetches them later: after a change in between, a row can hold another picture of the same class.
+- [ ] Datasets, "Move or remove…" (`webui/client/js/dataset-picture-change.js`): a refusal that arrives after the class
+      or part was switched is only announced to screen readers; after a lost reply the moved picture has no Undo.
+- [ ] Datasets, "Add pictures…" (`webui/client/js/dataset-add.js`): after a lost reply, a picture that another tab adds
+      to the same class at that moment can be counted as the missing one, so one picture is skipped.
+- [ ] Memory question at fp32 on the graphics card (`memoryNeed`, `webui/client/js/checkpoints.js`): the bound is too high.
+      Llama-type models (Qwen, SmolLM2, TinyLlama; not Gemma 4) are uploaded part by part (`TChatEngine.LoadsNNInParts`):
+      Qwen3.5 0.8B peaked at 1.55 GB, below its `size_bytes`, and the `ram_bytes_fp32` of Qwen2.5 0.5B (9.5 GB) is for a
+      net kept whole in main memory.
+- [ ] Find Duplicates and the other table screens drop completely empty lines of a CSV file without a message.
+- [ ] Predict a Column (`webui/server/uwebuipredictcolumn.pas`): parsing a 16 MB body of millions of empty arrays takes
+      the server to about 940 MB before the refusal.
+- [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
+      200 tokens (4 CPU cores), so 5,000 characters take over a minute. Find what
+      `DecodeSeq2SeqForcedPrefixCached` spends it on, such as the cross-attention
+      layers that see the same encoder states at each token.
+- [ ] A `.gguf` model with a `rope_freqs.weight` tensor (Llama 3.1 and later)
+      runs one rotary and one attention layer per head: `LlamaAttnHoistPlan`
+      never hoists `rsmLongRoPE`, because
+      `TNNetRotaryEmbedding.CreateLongRoPE` takes no head dimension.
+- [ ] Chat with an answer format: measure how long
+      `TChatEngine.CreateGrammarProcessor` takes on a real tokenizer of 150k
+      tokens or more. It decodes the whole vocabulary for each reply; the job
+      log shows the time ("Prepared the answer format in N ms").
+- [ ] No automated check covers the answer format controls of the Chat page
+      (`webui/client/js/chat.js`): the self-test checks only the server side.
+- [ ] Classify with a network whose weights are NaN fails with "Invalid
+      floating point operation" and advises another image: `ClassifyImage`
+      raises before `RequireValidNumbers` can give its sentence
+      (`TWebUIClassifyJob.Generate`, `webui/server/uwebuiclassify.pas`).
+- [ ] Image, starting from a picture with OpenCL on: the VAE encoder net keeps
+      its graphics card memory during the steps and for later images, until the
+      size changes. The high res fix frees it after the encode
+      (`ReleaseVaeEncoder`, `neural/neuralpretrained.pas`); `GenerateFromImage`
+      (`webui/server/uwebuiimage.pas`) does not. Read in the code.
+- [ ] Music, same seed: `TMusicGenSession.GenerateCodes` seeds the global `RandSeed`
+      and `TNNetSamplerWeightedTopK` draws each token from the global `Random`.
+      `TStringList.Sort` on the HTTP threads draws from it too, so a request during
+      the steps can give another clip. Read in the code. Fix: a private generator in
+      the sampler.
+- [ ] Image, same seed: the same happens to the step noise of a model whose own
+      scheduler adds it (Euler a, SDE, LCM), under "Model's own". Read in the code.
+      Fix: `OnAncestralNoise` with a private generator.
+- [ ] Erase runs on the CPU only, but a change of the graphics card settings
+      loads its net again (`webui/server/uwebuierase.pas`).
+- [ ] Describe Pictures on the CPU takes about 14 s for a short text on 4 cores: 4 s
+      for the picture, then 1 s per token, and Stop waits for the end.
+      `DecodeBlipCaptionGreedy` (`neural/neuralpretrained.pas`) recomputes the whole
+      decoder and the image's keys and values per token and has no stop check.
+- [ ] Picture screens: while a job runs, a press on a card of the recent list shows nothing, because the
+      result area is hidden then (`data-show-in` of `#<prefix>-result`, `webui/client/index.html`). A run of
+      20 pictures on Describe Pictures takes about 5 minutes.
+- [ ] `WebUIServer --selftest=image` run next to other selftests can stop with
+      "Unable to open file ... .png: Try again" while it opens a stored result
+      (`webui/server/uwebuiselftest.pas`). Suspected cause: a file-lock race.
+- [ ] Image, "Change only a part": another size can crop the whole marking
+      away. The page (`webui/client/js/image.js`) then still allows Generate,
+      and the server's `mask_empty` refusal comes only after both uploads.
+- [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
+      typing in the steps field saves the typed text but paints nothing.
+- [ ] A result named like a Windows device ("CON") is saved as `CON.png`:
+      `savedBase` (`webui/client/js/taskscreen.js`) has no guard for these names.
+- [ ] Coder, file card (`webui/client/js/coder.js`): the comparison of a save
+      draws all rows at once, so replacing a file of about 100,000 lines
+      freezes the page for several seconds. A line whose only change is a
+      look-alike letter (Latin and Cyrillic "a") or a differently composed
+      accent is shown as removed and added, without a mark on the letter.
+- [ ] Classify, "Why this answer?" (`webui/client/js/classify-explanation.js`):
+      at 400 px width the picture is above the button, so the map can appear
+      outside the visible part of the page.
+- [ ] Check a Sound: the loudness in the text and in the picture can differ by
+      0.1, because the text rounds twice (`webui/client/js/sound-file.js`
+      rounds the two decimals that the server sends).
+- [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
+      one row's open steps to another's saves the first, but that row shows its
+      old steps until the second closes.
+- [ ] Browser Back with the settings panel open (`#chat-settings`, `webui/client/index.html`)
+      leaves the panel over the next screen.
+- [ ] After a question over another dialog (Correct text), Tab can leave that
+      dialog for the page behind it: Bootstrap removes the focus trap of both
+      when the question closes (`confirmAction`, `webui/client/js/webui.js`).
+- [ ] Synth Studio, Score file: a `text` request that times out, and that the
+      server handles after the page has reopened the project, leaves a
+      duplicate version.
+- [ ] Synth Studio, listening notes (`webui/client/studio/notes.js`): Delete
+      has no Undo; resolving from the list by keyboard loses the focus.
+- [ ] Synth Studio, instrument picker: `aria-selected` is always false, and
+      letter shortcuts such as M (mute) act while the list has the focus.
+- [ ] A failed Cancel download shows no reason in the download panels
+      (`runAction`, `webui/client/js/checkpoints.js`).
+- [ ] A failed Keep whose reply arrives after another result was opened shows
+      under that other result (`setKept`, `webui/client/js/taskscreen.js`).
+- [ ] Video screens (`webui/client/js/video-choice.js`): when Start sends the
+      video again, "Cancel sending" stays hidden.
+- [ ] A part of a video that starts after its sound has ended is reported as
+      `sound: aac` (`TWebUIVideoSourceJob.Generate`, `uwebuivideo.pas`), though
+      the MP4 has no sound.
+- [ ] Transcribe offers 99 languages for an English-only Whisper model that
+      the user added; the refusal comes after the upload and the model load.
+- [ ] Activity: after a successful Stop pressed by keyboard in a row, the
+      focus falls out of the panel, so Escape does not close it
+      (`createJobRow`, `webui/client/js/webui.js`).
+- [ ] Task screens: when the cancel of a job accepted after Stop fails, the
+      job stays marked as followed, so its end is not announced (`postBatch`,
+      `webui/client/js/taskscreen.js`). Read in the code.
+- [ ] Studio Variations: when the server finds nothing to vary, the button is
+      disabled and the keyboard focus is lost (`webui/client/studio/variations.js`).
+- [ ] "Free up space…" at a disk warning also shows when the only other model
+      is downloading; the dialog then has nothing to tick (`hasModels`,
+      `webui/client/js/checkpoints-space.js`).
+- [ ] In a system contrast theme (forced colours) the chosen button of a
+      filter or mode row (`btn-check`: Models, Datasets, Label Texts) looks
+      like the others: the theme replaces the fill that marks it.
+- [ ] In a light contrast theme of the system with the page's dark colours the
+      close button (X) of the dialogs is white on white (`.btn-close`,
+      `webui/client/css/webui.css`).
+- [ ] `WebUIServer --selftest` built without `-dOpenCL` fails the check
+      "settings: a flag wins over the file at start": it expects the graphics
+      card state `off`, and such a build reports `not_built`
+      (`uwebuiselftest.pas`, `uwebuisettings.pas`).
+- [ ] Folder uploads (datasets, models, picture styles) answer a refused part, or
+      one of an upload that is complete, before they free the upload slot
+      (`ReceiveChunk` in `uwebuidatasetimports.pas`): a part sent right after can
+      get `429 busy`. `WebUIServer --selftest=datasets,folder-uploads` then
+      fails now and then on a loaded computer.
+- [ ] `WebUIServer --selftest` under `ulimit -v 3145728` ends with an access
+      violation after the first `upscale:` checks: an allocation that fails
+      there is not reported as such. It completes under the limit as
+      `( ulimit -v 3145728; ulimit -s 1024; MALLOC_ARENA_MAX=1 bin/x86_64-linux/bin/WebUIServer --selftest )`.
+- [ ] Training or checking with a dataset in state `broken` answers "Finish
+      sending its pictures", which the user cannot do
+      (`uwebuiclassifiers.pas`, `uwebuiclassifiercheck.pas`).
+- [ ] Datasets, full held-out check: a start request that times out while its
+      check is already listed shows a failure sentence during that check
+      (`webui/client/js/dataset-check.js`).
 - [ ] Static-file containment (`uwebuihttp.pas`) does not resolve symbolic
       links: a link inside the client folder or `<data-dir>/outputs/` is
       served. No request can create one.
-- [ ] With `--host 0.0.0.0`, a browser that uses the machine's LAN address
-      gets 403: the Host check accepts only the loopback names and the literal
-      `--host` value.
+- [ ] The `[error ...]` lines on stdout show `Host`, `Origin` and the path as
+      sent: a request can put terminal control characters there (`SendError`,
+      `neuralchathttp.pas`).
 - [ ] A reply body over 2 GiB is refused (`Content-Length` is an Integer in
       fcl-web 3.2.2).
+- [ ] The card of a video above 2 GB in "Recent" still offers "Save video"
+      (`renderItem` in `webui/client/js/video-mode.js`), which the server refuses;
+      the large view hides its button. "Save" for several results follows the card.
 - [ ] A non-streamed chat reply notices a closed connection only when the
       generation has finished.
-- [ ] Chat: if another browser tab deletes the conversation this tab is
-      streaming into, later saves bring it back. With `reasoning` true, text
-      shows as the answer until `</think>` arrives.
-- [ ] Chat asks the memory question on Send only, not on regenerate or edit.
-- [ ] Music has no "Reuse settings" action (Image has one); `info.seed` and the
-      settings are stored with each clip.
+- [ ] Chat shows no context use after a stopped answer: the page closes the
+      reply before the server sends its token counts.
 - [ ] Qwen-Image phase line can say "OpenCL on ..." when arming later fails:
       arming happens per image and a failure only writes to stdout.
 - [ ] A queued job shows as "generating" with "Starts after ...", because
@@ -1986,6 +2141,174 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] The vendored libraries reference source maps that are not shipped
       (developer-tools noise only; removing the references would change the
       sha256 values recorded in `webui/client/vendor/VENDORED.md`).
+
+- [ ] Synth Studio: a save reply that redraws the controls closes an open
+      select list, and empties a text field being typed in (accent, a slider's
+      number), except the steps, chords, name, bars, tempo and seed fields.
+- [ ] Synth Studio: steps or chords still being typed are lost when an undo
+      removes their track or section; only refused text is kept.
+- [ ] Synth Studio: the refusal of Save says kept chords or steps "have a
+      problem" also when only the contact with the server was lost.
+- [ ] Synth Studio, listening notes: after a lost reply, closing the editor says
+      "The new note is not saved" although the server has the note.
+- [ ] Transcribe, subtitles (`GroupSubtitleCues`, `uwebuitranscribe.pas`): a
+      full stop after an abbreviation ("Mr. Smith") ends a cue, a cue can be as
+      short as 1 ms, and text without spaces can wrap before a closing quote.
+- [ ] Transcribe, "Show times" on a phone: the player is above the text, so
+      pausing after a press on a line needs a scroll back to it.
+- [ ] Results: leaving with the browser's Back and returning with Forward keeps
+      the filters but not the last scroll position (`webui/client/js/results.js`).
+- [ ] `setConnectionLost` (`webui/client/js/webui.js`) calls `refreshSystem`
+      without a `catch`: an unhandled rejection when `GET /api/system` fails
+      right after the contact returns.
+- [ ] A number too large for a double (`1e999`) in a JSON request body gives
+      500 (`EOverflow`) instead of 400, and the waiting upload can be lost.
+      `part_start_seconds` of Transcribe is guarded (`HasPendingMathError`,
+      `uwebuitranscribe.pas`); a guard in `ParseWebUIBody` (`uwebuihttp.pas`)
+      would cover every field.
+- [ ] Chat on plain HTTP (no Web Locks): a tab whose page is blocked for more
+      than 250 ms cannot answer a claim, so another tab can take the chat it is
+      answering (`claimConversation`, `webui/client/js/chat.js`).
+- [ ] Chat: when the chosen model disappears while the memory question is open,
+      the model used instead is loaded without its own question
+      (`confirmChatMemory`, `webui/client/js/chat.js`). Read in the code.
+- [ ] Chat: a draft typed in one tab can replace the text typed in the same chat
+      in another tab (`webui/client/js/chat.js`).
+- [ ] Chat: a long word without spaces runs out of its message box
+      (`.chat-message-text`, `.markdown-body`, `webui/client/css/webui.css`).
+- [ ] Chat, offer to get a missing model file: after Close, Send still says "The
+      picture is not added..." until something else redraws it
+      (`closeMissingOffer`, `webui/client/js/chat.js`).
+- [ ] Speak, "Make one file" (`webui/client/js/speak.js`): when the joined file
+      already exists but is not among the listed clips, it opens without
+      playing. A newly joined file plays.
+- [ ] Chat, a GGUF model whose file is damaged after it was added:
+      `GET /api/chat/defaults/<id>` answers with the technical reason of the
+      reader, not the plain sentence of the import (`HandleDefaults`,
+      `uwebuichat.pas`).
+- [ ] Cut Out by words (CLIPSeg) sees the whole picture squeezed to 352 × 352
+      pixels: small things and very long or narrow pictures can end with "Nothing
+      in this image matches". Cropping first helps; reading the picture in square
+      parts would remove the limit.
+- [ ] Find Objects, Video: try the 30% score limit, the 15% margin and the 0.5 s hold on
+      real footage with fast or turned faces (`webui/server/uwebuidetect.pas`).
+- [ ] Find Objects, Video: for a part of a video, only faces found inside the part
+      count, so its first and last frames are covered from one side only.
+- [ ] Results: "Save selected" saves videos with hidden faces without the advice to
+      check them first.
+- [ ] Video choice (`dropUpload`, `webui/client/js/video-choice.js`): another video chosen while the start request waits for
+      its answer deletes the upload that this request names. Read in the code.
+- [ ] Correct text (`webui/client/js/transcript-edit.js`): after "Keep editing", a save that ends before the question has
+      faded out leaves the dialog open, although the text is saved.
+- [ ] `POST /api/translate/<id>/text` (`uwebuitranslate.pas`) accepts invalid UTF-8 in a typed text.
+- [ ] Animated GIF: black-and-white photos show faint green and purple specks, because the fixed palette of
+      `TNNetAnimatedGIFWriter` (`neural/neuralgif.pas`) has few grays.
+- [ ] Find Objects: on a large picture with small objects, the drawn labels
+      cover the neighbouring objects.
+
+- [ ] Translate: sections of a long recording that the user gave one name get the same title and file name, without
+      "section 2 of 3" (`uwebuitranslate.pas`).
+- [ ] Some API refusals say "a classifier trained here" for a classifier added from a file too.
+- [ ] A chat client that leaves during the last frames (`StreamFinish`, `neural/neuralchathttp.pas`) ends the job
+      `failed` instead of `done`. Read in the code.
+- [ ] Forecast a Column: the season search misses a pattern whose noise is about 30% of its size, and one far outlier in
+      the learned rows removes decimals from the forecast (`webui/server/uwebuiforecast.pas`).
+- [ ] Translate, subtitle files (`webui/client/js/subtitle-cues.js`, `subtitle-video.js`): rolling captions keep their
+      repeated lines; two different files with the same name count as one film in "Add to a video…"; an SRT that
+      Transcribe made comes early when the sound of its video starts late.
+- [ ] The server frees the transfer slot of a table or list only after it sent the answer, so requests that follow
+      each other at once can get 429 `busy` on a loaded computer; the self-test `forecast` failed once this way
+      (`TWebUIBodySlots`, `webui/server/uwebuihttp.pas`).
+- [ ] Search by Meaning: `SplitIntoPassages` halves a long sentence until it fits, so the passages of a text without
+      sentence ends are about half full and take up to twice the time (`webui/server/uwebuisearchtexts.pas`).
+- [ ] `webui/DESIGN.md`: the tile order of Home and the tools of "Recent results" lack the newer text and table screens.
+- [ ] Label Texts from Examples: a file dropped beside the open panel for another file replaces the file with the examples
+      (`dropScreen` in `webui/client/js/label-texts.js`).
+- [ ] Find Similar Photos: "Very similar" can group different small objects on a plain background, and misses photos
+      where people moved or the camera turned (`webui/server/uwebuisimilarphotos.pas`).
+- [ ] Predict a Column, "Try your own values": categories that differ only in inner spaces look the same in the list.
+- [ ] Match Two Tables: among very many look-alike keys a similar match can be missed or a less similar row chosen:
+      `csMaxBucketRows` (`webui/server/uwebuifindduplicates.pas`). This concerns "Also names with a typing error" and,
+      in "Nearly the same text", keys with equal numbers. Equal keys are always found.
+- [ ] Label Texts from Examples: after about 150 examples nearly all of the 4,096 hashed inputs are used, so an
+      unknown text, also one in another script, gets a low confidence instead of 0 (`TextInputsOf`,
+      `webui/server/uwebuilabeltexts.pas`).
+- [ ] Transcribe and other screens with several files: when the server refuses the first file of a run, its upload seems
+      to stay on the server and the next press sends it again (`webui/client/js/file-several.js`). Read in the code.
+- [ ] Transcribe: the disabled Play button looks almost like the enabled one during a recording.
+- [ ] Put Tables Together (`webui/client/js/stack-tables.js`): a file that writes its own dates in two orders, or has a cell such as
+      "about 2020" among them, gives no warning about dates; the columns of the result cannot be moved.
+- [ ] Totals of a Table: `Mar-25` is always read as March 2025, without a question; it can mean 25 March
+      (`dateReadingsOf`, `webui/client/js/csv-table.js`).
+- [ ] Put Music behind a Voice: music whose silent start is longer than the voice is refused as "silent"
+      (`TWebUISoundMixJob`, `webui/server/uwebuisoundcheck.pas`).
+- [ ] `webui/tests/navigation.js` fails now and then although the page is right: it compares the panel's position with 0
+      before the slide-in ends, and its count of hidden links is already true before the page rearranges.
+- [ ] `webui/tests/match-tables.js` fails, and `label-texts.js` now and then, at the check of the marked link in the
+      header: right after the screen opens, the visible link is still "Home".
+- [ ] `--selftest=sound-mix` fails now and then: `SoundMixChecks` (`webui/server/uwebuiselftest.pas`) puts the text `"18"`
+      in place of the first 18 of the request, which can be inside the random id of an upload.
+- [ ] Sound screens: a sound of 10 to 30 minutes with more than two channels gets "Cut this sound…", and Cut a Sound then
+      refuses it for its channels (`createSoundChoice`, `webui/client/js/sound-choice.js`).
+- [ ] Add Echo or Room Sound: tune the strengths of the effects by ear (`webui/server/uwebuisoundcheck.pas`).
+
+### Features to add in `webui/`
+
+- [ ] Results: "Use in…" for several selected pictures: opens Enlarge, Cut Out, Describe Pictures and others with the list filled.
+      `takeShown` in `webui/client/js/file-choice.js` passes on only the first file.
+- [ ] Speak, Music and Synth Sound: "Use in…" to Check a Sound, Set the loudness and Transcribe. Translate: Speak and Ask in Chat.
+- [ ] Transcribe: silence or beep chosen words of a recording, with `WhisperWordTimestamps`.
+- [ ] Ask a Document: exact quotes from a long text, with `AnswerSpan` (`neural/neuralpretrained.pas`), which must first set
+      `Result` on its early exits.
+- [ ] Animated GIF from a part of a video, with `TWebUIVideoFrameLoop` (`uwebuivideo.pas`).
+- [ ] Proposal: Predict a Column shows which columns mattered: shuffle one column at a time over the held-out rows and
+      score again (`TWebUIColumnTrainingJob.Measure`, `webui/server/uwebuipredictcolumn.pas`).
+- [ ] Proposal: "Restore Faces" with GFPGAN 1.4. `examples/FaceRestoration` exceeds 3 GB while it loads the real
+      `GFPGANv1.4.pth`, also with `--int8`. First lower the memory of `BuildGFPGANFromSafeTensors`, or the owner agrees
+      to a higher cap. Pad photos to a square for RetinaFace. Its StyleGAN2 and DFDNet parts are non-commercial.
+- [ ] Proposal: random zoom and shift, and a warm-up with cosine schedule, in Train (`MaxCropSize`,
+      `TWarmupCosineLR`). Label smoothing, mixup and CutMix have no effect in `TNeuralImageLoadingFit`.
+- [ ] Erase opens its marking dialog for a too large result sent there right after a page reload, before the details
+      of its model are read (`onOutputChosen` in `webui/client/js/erase.js`); the refusal shows behind the dialog.
+- [ ] Proposal: click a thing to mark it in Erase and in Image "Change only a
+      part", with SAM (`TSAMPredictor`; needs the SAM fix above).
+- [ ] Proposal: search the pictures in Results by what they show, with CLIP (`TWebUIPhotoEmbedder`,
+      `webui/server/uwebuifindphotos.pas`).
+- [ ] "Extend a picture beyond its edges" for Stable Diffusion on the Image screen (`BuildOutpaintCanvas`,
+      `GrowOutpaintSidesToMultiple`, `PasteInpaintCrop` with a ramp mask, `TStableDiffusionInpainter` at strength 1).
+      First check the quality with the real SD 1.5 weights: send a prepared canvas and mask to `POST /api/image`
+      at strength 1. That exceeds the 3 GB cap of the coding guide, so it needs the owner's agreement.
+- [ ] Proposal: Image gets "Improve description" with the local chat model, as Music has (`openAgentDialog`).
+- [ ] Proposal: sort pictures by typed words with CLIP (`TWebUIPhotoEmbedder`, `webui/server/uwebuifindphotos.pas`) in Classify.
+      Owner decision: it is next to the downloaded ViT that item C13 leaves out.
+- [ ] Proposal, Search by Meaning: search all saved transcripts at once, and send the passages found to Chat
+      (`webui/client/js/search-texts.js`).
+- [ ] Proposal: counts per category, word search and sortable headings on the tables of Sort Texts and Make a Table.
+      `drawRow` in both screens finds a row by its position, so sorting needs the stored row number.
+- [ ] Proposal: "Pronunciation" in Speak: show the words whose sound is guessed and let the user respell them
+      (`TNeuralEnglishG2P`, `SpeakPhonemesToWav`).
+- [ ] Proposal: Search by Meaning in 50 languages with `paraphrase-multilingual-MiniLM-L12-v2` (Apache 2.0, BERT). Its
+      `tokenizer.json` does not load (`Precompiled`, `WhitespaceSplit`): read `sentencepiece.bpe.model` with
+      `LoadSentencePieceModel`, as `TNeuralMarianTokenizer` does.
+- [ ] Proposal: "Clean Up a Photo" removes camera noise with NAFNet (`BuildNAFNetFromSafeTensorsEx`,
+      `PaddedTiledNetCompute`). First run the real `NAFNet-SIDD-width32.pth`. Owner decision: its mirrors state no licence.
+- [ ] Proposal: Synth Music downloads its separate tracks as a ZIP file (`SynthMixTrackStems`).
+- [ ] Proposal: "Summarize" a long text or transcript in parts with the chat model (`TWebUIChatEngineJob`).
+- [ ] Owner decision: whether the 20,000 characters of Translate should rise for the subtitles of whole films.
+- [ ] Proposal: Speak in German, French, Spanish and Dutch with MMS-TTS (`BuildVitsFromSafeTensors`, `TNNetVits.Synthesize`).
+      First run a real `facebook/mms-tts-deu`; `TNNetVitsTokenizer.Encode` drops capital umlauts and accents. Owner
+      decision: the licence is CC-BY-NC 4.0.
+- [ ] Proposal: Search by Meaning orders its best 100 texts again with `cross-encoder/ms-marco-MiniLM-L6-v2` (`RerankPassages`).
+      `CrossEncoderScore` pads short texts without a mask, which changes their score.
+- [ ] Proposal: "Resize and Convert Pictures" in the page, for up to 20 pictures (`readPicture`, `scaledCanvas`, `canvasToBlob`).
+- [ ] Proposal: "Hide Parts of a Picture": paint over a name or a number plate, in black or coarse pixels, without a model
+      (`createPictureMarking`, `mask-dialog.js`). The page must say whether the server keeps the uncovered picture.
+- [ ] Proposal: Classify saves the pictures of a run sorted into class folders, as a ZIP file (`zipBlob` in
+      `webui/client/js/xlsx-write.js` needs to accept bytes and to set the UTF-8 flag).
+- [ ] Proposal: "Sort Sounds from Examples": learn a few kinds of sounds from short recordings and name new ones
+      (`ComputeWhisperLogMel`, the network of `examples/SpeechCommands`, `TWebUIStoredPredictor`).
+- [ ] Proposal: "Invent Names" in the style of a list, with a small network trained on it (`OneHotEncodingReversed`,
+      `TNNetSamplerTopP`, `TWebUISmallNetworkFit`).
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
@@ -2016,26 +2339,11 @@ Measured with `WebUIServer` built from this tree on a Google Colab VM: NVIDIA
 L4 (23 GB), 12 threads, 53 GB of RAM, OpenCL on "NVIDIA CUDA / NVIDIA L4".
 Chat runs used the page defaults (int4, graphics card on, prefill window 16,
 tail 0) unless an item says otherwise. Peak RSS is `VmHWM` of a fresh server
-per model; GPU memory is `nvidia-smi` sampled every 0.5 s. The two VM test
-patches named below were never applied to this tree.
+per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
 
-- [ ] Stable Diffusion 1.5 does not load: the VAE of
-      `stable-diffusion-v1-5/stable-diffusion-v1-5` uses diffusers' old
-      attention names (`decoder.mid_block.attentions.0.query`, `key`, `value`,
-      `proj_attn`; diffusers renames them when it loads), and
-      `LoadVaeAttention` (`neural/neuralpretrained.pas`, about 79553) reads
-      only `to_q`, `to_k`, `to_v` and `to_out.0`. Steps: download
-      `stable-diffusion-1.5` (the recommended image model), press Generate.
-      After 29.7 s the page says "The image was not made. Stable Diffusion 1.5
-      could not be loaded (Llama import: missing tensor
-      "decoder.mid_block.attentions.0.to_q.weight".). If its files are
-      damaged, delete it on the Models screen and download it again." The
-      sentence misleads twice: "Llama import:" for an image decoder, and the
-      advice to download again, which cannot help. Fix idea, tested on the VM
-      (patch 1): in `LoadVaeAttention`, before the reads, rename each old
-      tensor (`.weight` and `.bias`) to its new name with
-      `Reader.RenameTensor` when the old name exists and the new one does not;
-      the load then goes on.
+- [ ] `LoadLlamaLinearWeights` (`neural/neuralpretrained.pas`) starts every
+      error with "Llama import:", also when a VAE or UNet loader calls it, so
+      the web UI names Llama in the load error of an image model.
 - [ ] Stable Diffusion memory left after the 2026-12-15 fix (read in the code,
       not measured unless said):
       - [ ] A fresh server reaches 6.6 GB at the end of "Reading the image
@@ -2087,17 +2395,9 @@ patches named below were never applied to this tree.
       - [ ] Open: nothing tells the caller that a VAE pass was retried in
             tiles (only the OpenCL ERROR lines are printed). The Stable
             Diffusion pipeline retries a VAE pass that fails in halved tiles.
-- [ ] The page says nothing when the server process dies during a job. In the
-      Stable Diffusion run above the kernel killed `WebUIServer`; the server
-      log has no line about it, and the page kept showing the job as running
-      with no message. The page could notice that the server stopped
-      answering and say so (what happened, and to start the program again).
-      (The run: Stable Diffusion 1.5 at 512 x 512 needed more than 53 GB of
-      RAM.)
 - [ ] MusicGen small (300M parameters) peaks at 19.7 GB of RAM for one 8 s
       clip at the defaults (GPU 4,038 MiB) and still holds 19.2 GB after
-      `POST /api/unload`. The catalogue gives no `ram_bytes` for it, so the
-      page warns nobody; on a 16 GB computer it cannot run. Not investigated.
+      `POST /api/unload`; on a 16 GB computer it cannot run.
 - [ ] Memory is not given back after a model is unloaded (RSS, shown as
       "Memory: x of 53 GB" in the status line): SmolLM2 1.7B 4.32 -> 3.01 GB,
       Qwen2.5 3B 5.09 -> 3.88 GB, Qwen3.5 4B 6.55 -> 3.89 GB, Stable
@@ -2107,10 +2407,6 @@ patches named below were never applied to this tree.
       and unloading Qwen2.5 0.5B gave 18.74 GB loaded and 18.54 GB unloaded
       every time (no growth). The memory is only not returned to the system,
       so the status line overstates what the program uses.
-- [ ] Chat answers lose single line breaks: a four-line poem, or "Red\nGreen\nBlue"
-      for "one per line", shows as one paragraph. Cause:
-      `webui/client/js/chat.js:491` calls `marked.parse` with `breaks: false`,
-      and no `white-space` rule keeps the breaks.
 - [ ] Qwen-Image 2.1: the provider's size is refused. Its model card's
       text-to-image example uses 2048 x 2048; the web UI takes 1024 as the
       native side (`csWebUIImageFamilies`, `webui/server/uwebuicheckpoints.pas`
@@ -2150,21 +2446,15 @@ patches named below were never applied to this tree.
       "Qwen3.5 0.8B (in memory".
 - [ ] The narrow footer (status line) cuts the model name. Found by a code
       review; not measured on the VM.
-- [ ] The memory warning does not change with the chat precision: the need
-      ("Needs about 2.3 GB of memory") comes from the catalogue's `ram_bytes`
-      whatever int4, int8 or fp32 is chosen under Speed and memory, although
-      fp32 Qwen2.5 0.5B peaked at 9.5 GB against 1.7 GB with int4.
 - [ ] Not a defect, figures for `ram_bytes`: peak RSS with the page defaults,
       one fresh server per model: Qwen2.5 0.5B 1.68 GB, Qwen3 0.6B 7.13 GB
       (the default context 32768: model and prefill twin caches hold 1.98
       GB), Qwen3.5 0.8B 2.23 GB, TinyLlama 1.1B 1.32 GB, Qwen2.5 1.5B 3.38 GB,
       SmolLM2 1.7B 4.32 GB, Qwen2.5 3B 5.09 GB, Qwen3.5 4B 6.55 GB, Kokoro
       0.81 GB, Qwen-Image 2.1 at 1024 x 1024 10.3 GB, Stable Diffusion 1.5 at
-      256 x 256 17.0 GB with int8 (23.9 GB with fp32). Two catalogue values
-      are far off: Stable Diffusion 1.5 says 4.27 GB ("at least") against
-      more than 53 GB at 512 x 512; MusicGen small has none against 19.7 GB.
-      Every chat `ram_bytes` is above the measured peak. The owner said no
-      memory estimates for new entries.
+      256 x 256 7.23 GB with int8; Qwen2.5 0.5B with fp32 9.5 GB. Every chat
+      `ram_bytes` is above the measured peak. The owner said no memory
+      estimates for new entries.
 - [ ] GPT-2 runs past its 1024 positions and crashes. `ParseArgs`' context
       default (`neural/neuralchatengine.pas` about 2577-2585) reads only
       `max_position_embeddings`; GPT-2's `config.json` names it `n_positions`
@@ -2220,31 +2510,6 @@ patches named below were never applied to this tree.
       alone would let in models the page cannot chat with; a check for a chat
       template (`chat_template` in `tokenizer_config.json` or
       `chat_template.jinja`) belongs with it. No catalogue entry was added.
-- [ ] Qwen-Image 2.1 reads its three parts again for every image, as designed
-      (README: one-shot, each part freed after its stage). Measured on the L4,
-      1024 x 1024, 8 steps, one server: the first image 206.6 s, of which
-      134.5 s before the first step; the second, other prompt and seed, 220.7 s
-      with 132.9 s of reading ("Reading the text encoder", "Reading the image
-      network", "Reading the image decoder"). Peak RSS 22.8 GB with MusicGen's
-      kept memory in the process.
-      Task (owner, 2026-12-14; nothing changed yet): keep the Qwen-Image
-      model loaded in the web UI, as the REPL and `--repeat N` modes of
-      `examples/QwenImage/QwenImage.lpr` do (commit d5798d7d): set the
-      formats and OpenCL, call `Pipeline.LoadComponents()` once in
-      `TWebUIQwenImagePipeline.Load` (`webui/server/uwebuiimage.pas`), and
-      every image then borrows the kept parts (a new size or a longer prompt
-      reads no file; only the VAE decoder's OpenCL weights are uploaded per
-      image). Open before coding: the memory with the parts kept is not
-      documented anywhere (the example's README gives 12.7 GB peak RSS for
-      one-shot only), and on a 24 GB L4 the kept int4 transformer shares the
-      GPU with the VAE decode (about 10.7 GB of layer buffers at tile 256,
-      about 3.4 GB at tile 128, `examples/QwenImage/README.md` about 1015);
-      that README also says an OpenCL allocation failure "is printed but not
-      detected", so a model that does not fit may give a wrong picture and no
-      error. Measure RSS and GPU memory first. With it: the selftest checks
-      that pin the per-image reads (`uwebuiselftest.pas`, the Pico Qwen
-      checks), an unload of the slot after `EOutOfMemory` as the example ends
-      its session there, and the `ram_bytes` of the entry.
 - [ ] Stable Diffusion sampler "Euler a" (`euler-a`, `smEulerAncestral`)
       gives a broken picture with the real Stable Diffusion 1.5: repeated
       horizontal bands and coloured streaks across the image, with only a
@@ -2267,9 +2532,10 @@ patches named below were never applied to this tree.
       same seed. The web UI does not offer this sampler until it is fixed
       (owner's decision, 2026-12-14).
       Checked 2026-12-14: the web UI drives it as the example does (same
-      `RandSeed := Seed xor $9E3779B9` before Generate, `SelectSampler` does
-      not touch the RNG, same Karras rule, neither sets `OnAncestralNoise`),
-      and by reading the library's noise draw and scaling look right
+      step noise seed `Seed xor $9E3779B9`, which the web UI restarts at the
+      first denoise phase; `SelectSampler` does not touch the RNG, same
+      Karras rule, neither sets `OnAncestralNoise`), and by reading the library's
+      noise draw and scaling look right
       (`EulerAncestralUpdate`, `neural/neuraldiffusion.pas` about 2175).
       The unmodified example (`--sampler euler-a`, same model, size, steps,
       seed, guidance and prompt, OpenCL on the L4) also gives a broken
@@ -2279,10 +2545,9 @@ patches named below were never applied to this tree.
       is coherent and matches the web UI's to 4/255. So the fault is in the
       library or the 256 x 256 size, not the web UI nor int8. The example's
       Euler a noise is not the web UI's for the same seed (different
-      picture, both broken): the example encodes the prompt before setting
-      `RandSeed` and calls `GenerateFromEmbeds`, the web UI calls
-      `Generate(Prompt, ...)` after it; whether the encode draws from the RNG
-      was not checked.
+      picture, both broken): the example sets `RandSeed` before
+      `GenerateFromEmbeds`, the web UI restarts the RNG later, at the first
+      denoise phase.
       On real `stabilityai/sdxl-turbo` (XL13: "trailing" spacing, guidance
       0, 128x128) the Euler a latents after each of 4 steps match diffusers
       within 1.0e-5 relative when diffusers' step noise is replayed through
@@ -2374,15 +2639,21 @@ patches named below were never applied to this tree.
 - [ ] Cut Out (RVM MobileNetV3, `POST /api/cutout`) has had no real run on a
       picture of a person: its one run had the striped picture above as
       source.
-- [ ] `neural/neuraltorchbin.pas` trusts sizes read from the file before it
-      allocates: the entry count in `ParseZipDirectory` (about 544), the
-      size in `ReadZipEntry` (about 672), the memo index in `MemoPut` (about
-      782), the tensor shape products and `QWord(StorageNumel) * ElemSize`
-      (about 1323 to 1369) are not checked for negative values or overflow,
-      and `RVMDim` (`neural/neuralpretrained.pas`, about 124663) truncates an
+- [ ] `neural/neuraltorchbin.pas` trusts sizes of a zip checkpoint before it
+      allocates: the entry count in `ParseZipDirectory` and the size in
+      `ReadZipEntry`. `RVMDim` (`neural/neuralpretrained.pas`) truncates an
       Int64. A crafted checkpoint can force allocations of many GB. The web
-      UI's pinned revisions fix the bytes it downloads (found by reading,
-      2026-12-15).
+      UI's pinned revisions fix the bytes it downloads.
+- [ ] `TNNetTorchBinReader` refuses a legacy `torch.save` file written with
+      `pickle_protocol` 3 or higher, and its message names the tar format.
+- [ ] Folder upload: when a proxy delivers the first POST after the page's cancel,
+      the server opens the upload that was cancelled. It stays until the next
+      upload offers to discard it (`CancelUnfinished` could remember the last
+      cancelled id, `webui/server/uwebuidatasetimports.pas`).
+- [ ] Image Enlarge and Video Enlarge: an access violation while the model
+      loads (too little memory) gives the advice to install the program again
+      (`CreateUpscaleSession`, `webui/server/uwebuiupscale.pas`). Read in the
+      code.
 - [ ] A Cut Out result used as the source of Image Enlarge or Image edit
       carries RVM's colour estimate under its transparent pixels.
 
@@ -2396,18 +2667,18 @@ Open points left by removed tasks:
 
 ### Open items from the code reviews of the web UI (2026-12-14)
 
-- [ ] JSON is parsed without a depth limit in `neural/`: fpjson parses
-      recursively, so a deeply nested file overflows the stack. Places:
-      `neural/neuralhfhub.pas` 375 (shard index), `neural/neuralsafetensors.pas`
-      621 (index) and 714 (safetensors header), the config readers in
-      `neural/neuralpretrained.pas`, `neural/neuralchatengine.pas` 1730, 1763
-      and 1798, `neural/neuralhftokenizer.pas` 1516 (`HFParseJSONRaw`),
-      `neural/neuralchat.pas` 559. The web UI checks its own request bodies and
-      the Hub replies first with `IsJSONNestingWithin` (`uwebuihttp`), but the
-      files of a downloaded model reach these parsers unchecked.
+- [ ] Home: cells copied in a spreadsheet and pasted there open as a picture when
+      the clipboard also holds one of the cells, else nothing happens. The table
+      screens take such cells with `wireTablePaste` (`webui/client/js/file-choice.js`).
 - [ ] The whole-number flag reader exists twice: `TakeEngineSettingNumber`
       (`webui/server/uwebuioptions.pas` about 269) and `NextInt` in
       `ParseArgs` (`neural/neuralchatengine.pas` 1239).
+- [ ] `WebUIServer --selftest` with every section in one process reaches the
+      3 GB `ulimit -v` cap (address space; resident memory stays below 1 GB)
+      and then ends in an access violation or failed model loads from
+      `upscale` on. Each section alone passes under the cap. Run the
+      sections as separate processes; look for what keeps address space
+      between sections, and make a failed allocation say so.
 - [ ] `uwebuisettings.pas` and `uwebuiaddedmodels.pas` are not listed in
       `webui/server/WebUIServer.lpi` (the other eleven `uwebui*.pas` units
       are); the build finds them through the search path only.
@@ -2867,7 +3138,8 @@ Open points left by removed tasks:
       reassemble+fusion neck + 3-conv depth head, TDPTConfig.OutIndices block
       selection, pico parity TestDepthAnythingV2Parity max|diff|<1e-4 vs
       transformers float64 DepthAnythingForDepthEstimation; examples/DepthAnythingV2):
-  - [ ] real-checkpoint parity not run (no weights downloaded).
+  - [ ] compare the depth map of the real Small checkpoint with transformers
+        (the checkpoint loads and runs in examples/DepthAnythingV2).
   - [ ] metric-depth Depth-Anything-V2 (indoor/outdoor, depth_estimation_type
         "metric") untested on a real ckpt.
   - [ ] register-token DINOv2 backbones still rejected by BuildDPT:
@@ -3128,8 +3400,9 @@ Open points left by removed tasks:
             added tokens) covers only ASCII, Latin-1 and Latin Extended-A; HF
             lowercases all of Unicode (Greek, Cyrillic, ... differ). The
             added-token match needs the lowercase to keep the byte length.
-      - [ ] Old A1111 .pt embeddings saved before torch 1.6 (legacy non-zip
-            pickle) are rejected by TNNetTorchBinReader.
+      - [ ] Old A1111 .pt embeddings saved before torch 1.6: TNNetTorchBinReader
+            opens the legacy container; check that the embedding loader accepts
+            such a file.
       - [ ] Prompt control in TStableDiffusionPipeline follow-ups (long prompts:
             MaxPromptChunkCount / `--max-prompt-chunks`; A1111 weighting:
             ParseSDPromptWeights / `--no-prompt-weighting`; pico parity vs a
@@ -3428,10 +3701,15 @@ Open points left by removed tasks:
   - [ ] `--int8` on CodeFormer is unchecked: quantization error can flip the
         transformer's top-1 code choices. Compare the code ids and the restored
         face of `--int8` against FP32 on the real `codeformer.pth`.
-- [ ] DDColor follow-up (`BuildDDColorFromSafeTensors[Ex]` + examples/ColorizePhoto
-      landed; pico parity and OpenCL parity only): run `piddnad/ddcolor_paper_tiny`
-      and `ddcolor_modelscope` on real grayscale photos (CPU and `--gpu`) against
-      the official `basicsr` inference output before README calls it supported.
+- [ ] DDColor (`BuildDDColorFromSafeTensors`, examples/ColorizePhoto, the web UI's
+      Colorize). `piddnad/ddcolor_paper_tiny` works well on a real photo at input
+      256 on the CPU. Open:
+  - [ ] Memory: input 256 peaks at 4.4 GB and 512 above 13.6 GB, for 220 MB of
+        weights. Sharing or releasing layer outputs is not enough: at input 192 the
+        net still holds 2.4 GB after `ReleaseHostOutputs`, and at 256 the web UI
+        exceeds a 3 GB cap while it loads. Find what the layers keep.
+  - [ ] Compare with the official `basicsr` output on real photos, and run
+        `ddcolor_modelscope` and `--gpu`.
 - [ ] LPIPS follow-ups — the metric LANDED (ComputeLPIPSDistance /
       LPIPSStageDistance / LPIPSUnitNormalize in neuralpretrained.pas, reusing the
       VGG importer's 5 relu taps; unit-normalize -> squared-diff -> per-stage lin
@@ -3927,9 +4205,9 @@ Open points left by removed tasks:
 - [ ] TrOCR optical-character-recognition importer follow-up (BuildTrOCRFromSafeTensors
       LANDED, commit 2000f69; DeiT encoder + Bart decoder on the T5EncoderStates two-net
       convention, TestTrOCRParity decoder logits < 1e-4 + examples/OCRTranscribe):
-  - [ ] tensor-name mapping targets the transformers 5.11 layout
-        (encoder.layers.N.attention.q_proj, decoder.model.decoder.*); add the published
-        checkpoints' older DeiT naming if it differs (the fixture is the parity contract).
+  - [ ] microsoft/trocr-small-printed does not load: map its `encoder.encoder.layer.N.attention.attention.query` names to
+        `LoadTrOCREncoderBlock`, and accept its decoder `relu` and its `d_model` 256 beside encoder width 384
+        (`ReadTrOCRConfigFromJSONFile`, cross-attention K/V). Pico fixture with these names, `relu` and two widths.
 - [ ] DBNet text detection (Liao et al., AAAI 2020, arXiv:1911.08947; the docTR /
       PaddleOCR / mmocr detector) + examples/DocumentOCR follow-ups. LANDED: docTR
       db_mobilenet_v3_large / db_resnet50 importer + DB post-processing (c71d2c74,
@@ -4156,13 +4434,9 @@ Open points left by removed tasks:
       (BuildCLIPSegFromSafeTensors[WithConfig] + TCLIPSegConfig + RunCLIPSeg LANDED —
       frozen CLIP dual encoder + a FiLM-conditioned transposed-conv decoder emitting a
       single-channel mask for a free-text prompt; pico parity TestCLIPSegParity < 1e-4
-      vs the REAL HF CLIPSegForImageSegmentation float64 oracle; examples/CLIPSegPrompt
-      writes a binary-mask PPM; v1 = single text prompt -> one mask, inference-only):
-  - [ ] Real-checkpoint parity (CIDAS/clipseg-rd64-refined) — verify against the REAL
-        HF checkpoint logits (the offline env could not download it; the pico parity
-        already pins the math vs the real HF classes). Needs the ~600 MB checkpoint +
-        CLIP tokenizer ids; also exercises the default extract_layers [3,6,9] and
-        reduce_dim 64 (the pico uses [0,1]/6).
+      vs the REAL HF CLIPSegForImageSegmentation float64 oracle; the real
+      CIDAS/clipseg-rd64-refined logits match transformers < 1e-4; examples/CLIPSegPrompt
+      writes the mask of a picture and typed words; v1 = single text prompt -> one mask, inference-only):
   - [ ] Image-prompt (visual) conditioning — CLIPSeg can also condition on a PROMPT
         IMAGE (conditional_pixel_values -> clip.get_image_features pooled embedding)
         instead of text; v1 does text only. Add a RunCLIPSegImagePrompt path reusing
@@ -4732,13 +5006,12 @@ Open points left by removed tasks:
             layer-range split.
 - [ ] LaMa large-mask inpainting follow-ups. `BuildLaMaFromSafeTensors`
       (neuralpretrained.pas, `TestLaMaParity` on the pico fixture from
-      `tools/make_pico_lama_fixture.py`) and examples/LaMaInpaint are coded; the
-      real `anyisalin/big-lama` checkpoint is untested.
-      - [ ] Real 512x512 run on the user's box, then promote the README status
-            from "coded, real checkpoint untested". Memory estimate from the pico
-            net scaled to big-lama: about 8.6 GB at 512x512, of which 3.3 GB is the
-            im2col column matrix of the 7x7 64->3 output conv and 3.4 GB the
-            column matrices of the 36 FFC-unit 3x3 convs; releasing
+      `tools/make_pico_lama_fixture.py`) and examples/LaMaInpaint run the real
+      `anyisalin/big-lama` checkpoint: 1953 MB and 5 s at 192x192, 2731 MB and
+      7-8 s at 232x232; 248x248 and larger exceed 3 GB.
+      - [ ] Real 512x512 run on the user's box. The im2col column matrices alone
+            are estimated at 7.2 GB: 3.3 GB for the 7x7 64->3 output conv and
+            3.4 GB for the 36 FFC-unit 3x3 convs; releasing
             `FInputPrepared` is the user-decision item under "Layer follow-ups".
 - [ ] RAFT real-checkpoint support (`BuildRaftFromSafeTensors` /
       `RaftPredictFlow`, examples/OpticalFlow). Today only the pico
@@ -5326,8 +5599,8 @@ cannot pay for its own transfer.
 - [ ] Decision for the user: inference-time release of the convolution im2col
       matrix (`FInputPrepared`). Every CPU, int8, Winograd or explicit-OpenCL
       convolution keeps it after the forward in both memory modes (the FP32
-      inference implicit-GEMM OpenCL path, `ShouldOpenCLImplicitConv`, has none); for big-lama at 512x512 that is ~6.7 GB of the ~8.6 GB
-      estimate (EfficientLoFTR at 640x480 needs ~6.9 GB for the same reason,
+      inference implicit-GEMM OpenCL path, `ShouldOpenCLImplicitConv`, has none); for big-lama at 512x512 that is an
+      estimated ~6.7 GB (EfficientLoFTR at 640x480 needs ~6.9 GB for the same reason,
       and RT-DETR r18vd peaks at 1.86 GB at 640x640).
       Options: free/share it when the net is not trainable, or tile the
       im2col along Y. Library-wide; propose and wait for approval before coding.
@@ -5715,6 +5988,14 @@ copies of the layer list in `TNNet.CreateLayer`.
 
 Open points:
 
+- [ ] The selftest `classifiers` can fail at "a failed save of a better
+      network" (`EarlyEndChecks`): the check needs an epoch with a higher
+      held-out accuracy than the first saved one, and the random start weights
+      decide when it comes. It is mostly epoch 2 to 8, but can be after epoch
+      200, so 300 epochs or the 60 s wait can end first.
+- [ ] With Adam or AdamW the first batch of a training changes only the
+      biases: `TNeuralOptimizerAdam.Optimize` calls `ReSet`, which clears the
+      weights' deltas of that batch (`InitAdam`), before `CalcAdamDelta`.
 - Left as they are by the owner's decision (not authorised): an
   exception out of `FitLoading` skips `FreeMemory` and leaves the CSV
   file open; messages through `FMessageProc` ignore
@@ -5727,8 +6008,7 @@ Open points:
   checkpoints feature's lock; a `classify` output is not a source for
   Enlarge or Cut Out.
 - The Classify view: no "show more classes" control; Delete of a loaded
-  but idle model stays enabled (the page unloads it first); "Several pictures at
-  once" is not built and has no task number.
+  but idle model stays enabled (the page unloads it first).
 
 ## Qwen Image memory and time
 
@@ -5759,6 +6039,14 @@ reviewer.
 - [ ] NC4 — Interactive session on Windows: Ctrl-C ends the program instead of
       the running turn. `CatchInterrupts` (`ncrepl.pas`) needs a console control
       handler there.
+- [ ] NC18 — `ncedit` has its own `ReplaceFile` (`ncedit.lpr`) beside
+      `ReplaceByRename` (`ncfiles.pas`). One of the two should go; they differ
+      for hard links, for files of another owner and in the flush to disk.
+- [ ] NC19 — On Windows a save replaces a hard link by a new file, so the other
+      names of the file keep the old bytes: `ReplaceByRename` (`ncfiles.pas`)
+      does not read the number of links there.
+- [ ] NC20 — Two `NeuralCoder --selftest` started at the same time fail:
+      `TestInTemporaryFolder` (`nctesting.pas`) gives both the same folder.
 - [ ] NC17 — Two small leftovers. The Coder page shows "Older steps were
       shortened" also when steps were left out: `coder.js` ignores the text of
       the `reduction` event. The screenshot note of the system prompt is

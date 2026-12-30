@@ -360,6 +360,8 @@ begin
   inherited LoadTensorRawBytes(pQuantStateName, QuantStateBytes);
   SetString(QuantStateText, PAnsiChar(QuantStateBytes),
     Length(QuantStateBytes));
+  RaiseIfJSONNestsTooDeep(QuantStateText, pQuantStateName + ' in ' + FFileName,
+    ENF4Error);
   try
     QuantStateJson := GetJSON(QuantStateText);
   except

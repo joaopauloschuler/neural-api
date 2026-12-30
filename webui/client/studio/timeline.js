@@ -1,15 +1,16 @@
 // The timeline: the sections coloured and sized by their bars, the playhead,
 // the energy curve (the render's loudness bar by bar), a section's right edge dragged to change
 // its bars, a section's name clicked to select it, and the section bar below it (rename, bars,
-// its own chords, add, remove).
+// its own chords, move, add, duplicate, remove).
 
+import { api } from "./api.js";
 import { html } from "./dom.js";
 
 const MAX_BARS = 64; // the most bars a drag or the bars field gives one section
 const barLabel = (bars) => `${bars} bar${bars > 1 ? "s" : ""}`;
 
 let ctx = null;
-let drag = null; // {section, index, startX, startBars, pxPerBar, bars}
+let drag = null; // {section, index, sections, startX, startBars, pxPerBar, bars, el}; sections: as drawn at the press
 
 export function initTimeline(context) {
   ctx = context;
@@ -44,7 +45,7 @@ export function initTimeline(context) {
     if (!edge || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
     e.preventDefault();
     const s = sectionOf(edge);
-    if (s) setBars(s.index, s.section.bars + (e.key === "ArrowRight" ? 1 : -1));
+    if (s) setBars(s.section, { by: e.key === "ArrowRight" ? 1 : -1 });
   });
   document.getElementById("section-bar").addEventListener("change", onSectionBarChange);
   document.getElementById("section-bar").addEventListener("click", onSectionBarClick);
@@ -69,15 +70,27 @@ function sectionOf(el) {
   return index < 0 ? null : { section: sections[index], index };
 }
 
-function barsPath(index) {
-  return ctx.outline().sections_written ? `sections[${index}].bars` : "bars";
-}
-
-function setBars(index, bars) {
-  const section = ctx.outline().sections[index];
-  bars = Math.max(1, Math.min(MAX_BARS, Math.round(bars)));
-  if (!section || bars === section.bars) return;
-  ctx.commit([{ op: "set", path: barsPath(index), value: bars }], `section ${section.name}: ${section.bars} → ${bars} bars`);
+// Give the section `to` bars, or `by` more than it has once the edits before this one are saved,
+// so that quick arrow keys add up.
+function setBars(section, { to, by }) {
+  const build = (name, path, saved) => {
+    const bars = to ?? Math.max(1, Math.min(MAX_BARS, saved + by));
+    if (bars === saved) return UNCHANGED;
+    return { ops: [{ op: "set", path, value: bars }], label: `section ${name}: ${saved} → ${bars} bars` };
+  };
+  const saving = ctx.outline().sections_written
+    ? commitSection(section.name, ({ name, index }) => build(name, `sections[${index}].bars`, ctx.outline().sections[index].bars))
+    : ctx.commitWith((version) => sendEdit(version, build(section.name, "bars", ctx.outline().bars)));
+  saving.then((r) => {
+    if (r.ok) return;
+    // refused: the timeline and the field go back to the score's length; a newer typed value stays
+    ctx.whenReleased("timeline", () => {
+      showTimeline();
+      const field = document.getElementById("sec-bars");
+      const shown = ctx.outline()?.sections.find((s) => s.name === ctx.state.selectedSection);
+      if (field && shown && Number(field.value) === to) field.value = shown.bars;
+    });
+  });
 }
 
 // ----- dragging an edge ----------------------------------------------------------------------
@@ -90,7 +103,7 @@ function startDrag(e) {
   e.preventDefault();
   const timeline = document.getElementById("timeline");
   const pxPerBar = timeline.getBoundingClientRect().width / ctx.outline().bars;
-  drag = { ...s, startX: e.clientX, startBars: s.section.bars, pxPerBar, bars: s.section.bars, el: edge.closest(".section") };
+  drag = { ...s, sections: ctx.outline().sections, startX: e.clientX, startBars: s.section.bars, pxPerBar, bars: s.section.bars, el: edge.closest(".section") };
   edge.setPointerCapture(e.pointerId);
   timeline.classList.add("dragging");
   edge.addEventListener("pointermove", moveDrag);
@@ -103,7 +116,7 @@ function moveDrag(e) {
   const bars = Math.max(1, Math.min(MAX_BARS, Math.round(drag.startBars + (e.clientX - drag.startX) / drag.pxPerBar)));
   if (bars === drag.bars) return;
   drag.bars = bars;
-  sizeSections(ctx.outline().sections, drag);
+  sizeSections(drag.sections, drag);
   drag.el.querySelector(".bars").textContent = barLabel(bars);
   drag.el.dataset.drag = barLabel(bars);
 }
@@ -116,10 +129,12 @@ function endDrag(e) {
   setTimeout(() => { drag = null; }, 0); // the click that ends a drag is not a seek
   if (!done) return;
   delete done.el.dataset.drag;
-  if (done.bars !== done.startBars) {
-    sizeSections(ctx.outline().sections);
-    setBars(done.index, done.bars);
-  }
+  if (done.bars === done.startBars) return;
+  sizeSections(done.sections);
+  const sections = ctx.outline()?.sections || [];
+  const isSame = sections.length === done.sections.length && sections.every((s, i) => s.name === done.sections[i].name);
+  if (isSame && sections[done.index].bars === done.startBars) setBars(sections[done.index], { to: done.bars });
+  else ctx.problem("The sections changed. Try again.");
 }
 
 // ----- drawing -------------------------------------------------------------------------------
@@ -138,6 +153,8 @@ export function showTimeline() {
   const outline = ctx.outline();
   const timeline = document.getElementById("timeline");
   const edge = document.activeElement?.closest("#timeline .edge")?.closest(".section").dataset.name;
+  drag = null; // its edge goes with the sections
+  timeline.classList.remove("dragging");
   for (const el of timeline.querySelectorAll(".section, .empty")) el.remove();
   const loop = document.getElementById("loop");
   loop.replaceChildren(new Option("whole", ""));
@@ -152,7 +169,6 @@ export function showTimeline() {
   const names = outline.sections.map((s) => s.name);
   sizeSections(outline.sections);
   nav.append(html`<span class="dim">Show section</span>`);
-  if (ctx.state.loop && !names.includes(ctx.state.loop)) ctx.state.loop = null;
   if (ctx.state.selectedSection && !names.includes(ctx.state.selectedSection)) ctx.state.selectedSection = null;
   outline.sections.forEach((s, i) => {
     const el = document.createElement("div");
@@ -261,9 +277,12 @@ export function showSectionBar() {
       <button class="btn small" data-act="own" disabled="${!(written && s.progression)}" title="${ownReason}">own chords</button>`;
   }
   const removable = written && outline.sections.length > 1;
+  const noEarlier = noList || (index === 0 ? `${s.name} is already the first section` : null);
+  const noLater = noList || (index === outline.sections.length - 1 ? `${s.name} is already the last section` : null);
   const name = bar.querySelector("#sec-name");
   const bars = bar.querySelector("#sec-bars");
   const focused = document.activeElement;
+  const pressed = focused?.closest("#section-bar button")?.dataset.act;
   // A commit can return after Tab has moved to the next field. Keep that input and its pending change.
   if (name && (focused === name || focused === bars) && name.disabled === !written &&
       (name.defaultValue === s.name || name.value.trim() === s.name)) {
@@ -281,9 +300,18 @@ export function showSectionBar() {
     <span class="sec-chords">${chords}</span>
     <span class="spacer"></span>
     <button class="btn small" data-act="loop" aria-pressed="${ctx.state.loop === s.name}">⟳ loop</button>
+    <span class="sec-move">
+      <button class="btn small" data-act="earlier" disabled="${Boolean(noEarlier)}" title="${noEarlier}" aria-label="Move ${s.name} earlier">← <span class="move-word">earlier</span></button>
+      <button class="btn small" data-act="later" disabled="${Boolean(noLater)}" title="${noLater}" aria-label="Move ${s.name} later"><span class="move-word">later</span> →</button>
+    </span>
     <button class="btn small" data-act="add" disabled="${!written}" title="${noList}">+ section after</button>
+    <button class="btn small" data-act="duplicate" disabled="${!written}" title="${noList || `Add a copy of ${s.name} after it, with every track's settings`}">duplicate</button>
     <button class="btn small danger" data-act="remove" disabled="${!removable}" title="${removable ? null : written ? "The only section cannot be removed" : noList}">remove</button>`);
   bar.querySelector(".sec-dot").style.background = ctx.colour(index);
+  // The buttons are new: the one that had the focus keeps it. A move button now disabled gives it to the other.
+  const button = pressed && bar.querySelector(`button[data-act="${pressed}"]`);
+  const target = button?.disabled ? button.closest(".sec-move")?.querySelector("button:enabled") : button;
+  target?.focus({ preventScroll: true });
 }
 
 function onSectionBarChange(e) {
@@ -298,11 +326,14 @@ function onSectionBarChange(e) {
       e.target.value = s.bars;
       return;
     }
-    setBars(index, bars);
+    setBars(s, { to: bars });
   } else if (e.target.id === "sec-name") {
     const to = e.target.value.trim();
     if (to === s.name) return;
     ctx.commit([{ op: "rename_section", name: s.name, to }], `section ${s.name} → ${to}`, () => {
+      renames.push({ from: s.name, to });
+      // the timeline drawn before the rename can stay on screen while other edits wait
+      for (const el of document.querySelectorAll("#timeline .section")) if (el.dataset.name === s.name) el.dataset.name = to;
       if (ctx.state.selectedSection === s.name) ctx.state.selectedSection = to;
       if (ctx.state.loop === s.name) ctx.state.loop = to;
     }).then((r) => {
@@ -311,25 +342,184 @@ function onSectionBarChange(e) {
   }
 }
 
+// The name for a copy of `name`: chorus_2, chorus_3... with the first number not in `taken`.
+export function copyName(name, taken) {
+  const base = name.replace(/_\d+$/, "");
+  let number = 2;
+  while (taken.includes(`${base}_${number}`)) number++;
+  return `${base}_${number}`;
+}
+
+// The edits that put a copy of section `name` right after it, played by the same tracks with the
+// same settings. The first edit inserts the copy, named by copyName.
+export function duplicateSectionOps(data, name) {
+  const index = data.sections.findIndex((section) => section.name === name);
+  const copy = copyName(name, data.sections.map((section) => section.name));
+  const ops = [{ op: "insert", path: "sections", index: index + 1, value: { ...data.sections[index], name: copy } }];
+  for (const [track, spec] of Object.entries(data.tracks || {})) {
+    for (const field of ["only", "rest"]) {
+      const listed = [spec[field] ?? []].flat();
+      if (listed.includes(name)) ops.push({ op: "set", path: `tracks.${track}.${field}`, value: [...listed, copy] });
+    }
+    if (Object.hasOwn(spec.sections || {}, name)) {
+      ops.push({ op: "set", path: `tracks.${track}.sections.${copy}`, value: spec.sections[name] });
+    }
+  }
+  return ops;
+}
+
+export const refuse = (message) => ({ ok: false, problems: [{ where: "", message }] });
+
+// Every section rename saved from the section bar, in order, as {from, to}.
+const renames = [];
+
+// Follow the section named `name` at the click through later renames, also when Undo takes one back.
+// Returns a reader of the current score: {data, name}, or {refused}, the answer that says why not.
+export function followSection(name) {
+  const known = renames.length;
+  return () => {
+    let data;
+    try {
+      data = JSON.parse(ctx.state.score.text);
+    } catch {
+      return { refused: refuse("Fix the score text first.") };
+    }
+    const names = [name];
+    for (const { from, to } of renames.slice(known)) if (from === names.at(-1)) names.push(to);
+    const current = Array.isArray(data.sections) && names.findLast((past) => data.sections.some((section) => section.name === past));
+    if (current) return { data, name: current };
+    return { refused: refuse(`there is no section ${names.at(-1)} any more`) };
+  };
+}
+
+// ----- typed text that was not saved ----------------------------------------------------------------
+// The steps and chords the server refused: a Map of {text, problem, session, section, readSection, isMissing, isTold}
+// by the key of their place. readSection, from followSection, is null for text of no section.
+
+// Key each text of `kept` by the place it has in the score now and forget those of another project. Text without
+// a place, or whose place has other text, waits as `isMissing` under a key that no place has: itself.
+export function placeKept(kept, keyOf, hasTrack = () => true) {
+  for (const [key, typed] of kept) if (typed.session !== ctx.state.session?.id) kept.delete(key);
+  const outline = ctx.outline();
+  if (!outline) return;
+  const placedFirst = [...kept.values()].sort((a, b) => Boolean(a.isMissing) - Boolean(b.isMissing));
+  kept.clear();
+  for (const typed of placedFirst) {
+    // a score without a list of sections has one that followSection does not find
+    const { name = typed.section } = typed.readSection?.() ?? {};
+    const hasPlace = (name === null || outline.sections.some((s) => s.name === name)) && hasTrack(typed);
+    if (hasPlace) typed.section = name;
+    const key = keyOf(typed);
+    typed.isMissing = !hasPlace || kept.has(key);
+    if (!typed.isMissing) typed.isTold = false;
+    kept.set(typed.isMissing ? typed : key, typed);
+  }
+}
+
+// The first text of `kept` that has a place; while the score text is invalid every one counts.
+export const firstPlaced = (kept) => [...kept.values()].find((typed) => !typed.isMissing || !ctx.outline());
+
+// `words(typed)` for each text of `kept` that went missing since the last call, as one text; "" for none.
+export function missingNotice(kept, words) {
+  const untold = [...kept.values()].filter((typed) => typed.isMissing && !typed.isTold);
+  for (const typed of untold) typed.isTold = true;
+  return untold.map(words).join(" ");
+}
+
+// ----- edits of a section ---------------------------------------------------------------------------
+
+// Edit the section named `clicked` where the score has it once the edits before this one are saved.
+// `build` gets {data, name, index} and returns {ops, label}, or the answer when nothing is to be sent.
+function commitSection(clicked, build, beforeShow) {
+  const readSection = followSection(clicked);
+  return ctx.commitWith((version) => {
+    const { data, name, refused } = readSection();
+    if (refused) return refused;
+    return sendEdit(version, build({ data, name, index: data.sections.findIndex((section) => section.name === name) }));
+  }, beforeShow);
+}
+
+const UNCHANGED = { ok: true, unchanged: true };
+const sendEdit = (version, edit) => (edit.ops ? api.edit(version, edit.ops, edit.label) : edit);
+
+async function duplicateSection(clicked) {
+  let source = null;
+  let copy = null;
+  const r = await commitSection(clicked, ({ data, name }) => {
+    source = name;
+    const ops = duplicateSectionOps(data, source);
+    copy = ops[0].value.name;
+    return { ops, label: `+ section ${copy} (copy of ${source})` };
+  }, () => {
+    if (ctx.state.selectedSection === source) ctx.state.selectedSection = copy;
+  });
+  if (r.ok && ctx.state.selectedSection === copy) ctx.whenReleased("reveal", () => revealSection(copy));
+}
+
+// Swap the section with the one before it (step -1) or after it (step 1). Tracks name their
+// sections, so their settings follow.
+async function moveSection(clicked, step) {
+  let moved = null;
+  const r = await commitSection(clicked, ({ data, name, index }) => {
+    moved = name;
+    const to = index + step;
+    if (to < 0 || to >= data.sections.length) return UNCHANGED;
+    return {
+      ops: [
+        { op: "delete", path: `sections[${index}]` },
+        { op: "insert", path: "sections", index: to, value: data.sections[index] },
+      ],
+      label: `section ${name} moved ${step < 0 ? "earlier" : "later"}`,
+    };
+  });
+  if (r.ok && ctx.state.selectedSection === moved) ctx.whenReleased("reveal", () => revealSection(moved));
+}
+
+// Add a section after the one named `clicked`, or after the last one when it is null, and select it
+// unless the selection has changed since.
+function addSection(clicked) {
+  let source = null;
+  let after = 0;
+  const build = ({ name, index }) => {
+    source = name;
+    after = index;
+    return { ops: [{ op: "add_section", after, bars: 4 }], label: null };
+  };
+  const select = (next) => {
+    if (ctx.state.selectedSection === source) ctx.state.selectedSection = next.sections[after + 1]?.name ?? null;
+  };
+  if (clicked !== null) return commitSection(clicked, build, select);
+  return ctx.commitWith((version) => sendEdit(version, build({ name: null, index: ctx.outline().sections.length - 1 })), select);
+}
+
+// Copy the chords the section plays by then into the section itself.
+function giveOwnChords(clicked) {
+  return commitSection(clicked, ({ name, index }) => {
+    const { own_progression: hasOwnChords, progression } = ctx.outline().sections[index];
+    if (hasOwnChords) return UNCHANGED;
+    if (!progression) return refuse("The score has no chords to copy (drums only)");
+    return { ops: [{ op: "set", path: `sections[${index}].progression`, value: progression.text }], label: `${name} gets its own chords` };
+  });
+}
+
+function useSharedChords(clicked) {
+  return commitSection(clicked, ({ data, name, index }) => {
+    if (!Object.hasOwn(data.sections[index], "progression")) return UNCHANGED;
+    return { ops: [{ op: "delete", path: `sections[${index}].progression` }], label: `${name} plays the score's chords` };
+  });
+}
+
 function onSectionBarClick(e) {
   const button = e.target.closest("button[data-act]");
   if (!button || button.disabled) return;
-  const outline = ctx.outline();
-  const index = outline.sections.findIndex((s) => s.name === ctx.state.selectedSection);
-  const s = outline.sections[index];
+  const name = ctx.outline().sections.find((s) => s.name === ctx.state.selectedSection)?.name ?? null;
   const act = button.dataset.act;
-  if (act === "loop" && s) {
-    ctx.setLoop(ctx.state.loop === s.name ? null : s.name);
-  } else if (act === "add") {
-    const after = index < 0 ? outline.sections.length - 1 : index;
-    ctx.commit([{ op: "add_section", after, bars: 4 }], null, (next) => {
-      if (ctx.state.selectedSection === (s?.name ?? null)) ctx.state.selectedSection = next.sections[after + 1]?.name ?? null;
-    });
-  } else if (act === "remove" && s) {
-    ctx.commit([{ op: "remove_section", name: s.name }]);
-  } else if (act === "own" && s) {
-    ctx.commit([{ op: "set", path: `sections[${index}].progression`, value: s.progression.text }], `${s.name} gets its own chords`);
-  } else if (act === "shared" && s) {
-    ctx.commit([{ op: "delete", path: `sections[${index}].progression` }], `${s.name} plays the score's chords`);
-  }
+  if (act === "add") addSection(name);
+  else if (name === null) return;
+  else if (act === "loop") ctx.setLoop(ctx.state.loop === name ? null : name);
+  else if (act === "duplicate") duplicateSection(name);
+  else if (act === "earlier" || act === "later") moveSection(name, act === "earlier" ? -1 : 1);
+  else if (act === "remove") commitSection(name, (now) => ({ ops: [{ op: "remove_section", name: now.name }], label: null }));
+  else if (act === "own") giveOwnChords(name);
+  else if (act === "shared") useSharedChords(name);
 }

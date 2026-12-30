@@ -12,11 +12,14 @@ are relative to the `webui/` folder.
 - [Request checks](#request-checks)
 - [Response headers](#response-headers)
 - [Files served](#files-served)
+- [Excel files](#excel-files)
 - [Uploaded images](#uploaded-images)
 - [Uploaded sounds](#uploaded-sounds)
 - [Datasets](#datasets)
 - [Hugging Face datasets](#hugging-face-datasets)
+- [Model files](#model-files)
 - [Trained classifiers](#trained-classifiers)
+- [Saved classifiers](#saved-classifiers)
 - [Networks built by hand](#networks-built-by-hand)
 - [Audio prompts and replies](#audio-prompts-and-replies)
 - [Synth studio sessions](#synth-studio-sessions)
@@ -31,7 +34,8 @@ are relative to the `webui/` folder.
 `WebUIServer` listens on 127.0.0.1 by default, so only this computer can
 reach it. There is no login. `--host` with any other address prints a
 warning at start: other computers can then use the program
-([`RUNNING.md`](RUNNING.md#command-line-options)).
+([`RUNNING.md`](RUNNING.md#command-line-options)). With `--host 0.0.0.0` they
+open it at this computer's IPv4 address; host names are refused.
 
 ## Request checks
 
@@ -40,15 +44,15 @@ validation, not a login: anyone who can reach the port can use the UI.
 
 | Check | Answer |
 | --- | --- |
-| `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>` (stops DNS rebinding) | 403 |
+| `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>`; with `--host 0.0.0.0`, any `A.B.C.D:<port>` in plain decimal form passes too. Without a port, port 80 is meant, here and in `Origin`. Other names never pass (stops DNS rebinding) | 403 |
 | A `Content-Length` that is not 1 to 18 plain digits (`$10`, `+16`, `0x10`, 19 or more digits) | 400 `invalid_content_length` |
-| `Content-Length` over the route's limit (1 MiB; 32 MiB for `POST /api/uploads`, `POST /api/uploads/audio` and `POST /api/datasets/pictures/...`); the body is not read | 413, `error.code` `request_too_large` |
-| A binary route (`POST /api/uploads`, `POST /api/uploads/audio`, `POST /api/datasets/pictures/...`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
-| Not GET/HEAD, and an `Origin` header whose `host:port` is not one of the above (`null` included) | 403 |
-| Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for `/api/uploads` and `/api/datasets/pictures/` `application/octet-stream` or `image/`, for `/api/uploads/audio` `application/octet-stream` or `audio/`) | 415 |
-| The route's transfer slots are all taken (uploads: one in transfer per kind, so one image and one sound at a time; dataset pictures: one at a time, on their own slot) | 429 `busy` |
+| `Content-Length` over the route's limit (1 MiB; 4 MiB for `POST /api/sort-texts`, `POST /api/text-tables` and `POST /api/forecast`; 16 MiB for `POST /api/predict-column`, its `fill` and its `try`, for `POST /api/label-texts`, its `fill` and its `try`, and for `POST /api/find-duplicates`, `POST /api/match-tables`, `POST /api/stack-tables`, `POST /api/group-rows`, `POST /api/unusual-rows`, `POST /api/table-totals`, `POST /api/similar-photos` and `POST /api/search-texts`; 32 MiB for `POST /api/animated-gif`, `POST /api/find-photos`, `POST /api/uploads` and `POST /api/datasets/pictures/...`; 110 MiB for `POST /api/uploads/audio`; 64 MiB for `POST /api/uploads/classifier`); the body is not read | 413, `error.code` `request_too_large` |
+| A binary route (`POST /api/uploads`, `POST /api/uploads/audio`, `POST /api/uploads/classifier`, `POST /api/datasets/pictures/...`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
+| Not GET/HEAD, and an `Origin` header whose `host:port` is not one of the above (`null` included). With `--host 0.0.0.0` it must equal the `Host` of the same request, so a page on another computer's address cannot change things here | 403 |
+| Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for `/api/uploads` and `/api/datasets/pictures/` `application/octet-stream` or `image/`, for `/api/uploads/audio` `application/octet-stream` or `audio/`, for `/api/uploads/classifier` `application/octet-stream` or `application/zip`) | 415 |
+| The route's transfer slots are all taken (uploads: one in transfer per kind, so one image and one sound at a time; dataset pictures: one at a time, on their own slot; tables of Predict a Column, tables of Forecast a Column, tables of Find Duplicates, requests of Match Two Tables, requests of Put Tables Together, tables of Label Texts from Examples, tables of Group Rows, tables of Find Unusual Rows, copies of Find Similar Photos, copies of Find Photos by Words, pictures of Make an Animated GIF, tables of Search by Meaning, lists of Sort Texts and lists of Make a Table from Texts: two each) | 429 `busy` |
 | The body stopped before its `Content-Length` (the peer ended the stream) | 400 `body_incomplete`; the body is dropped |
-| No byte for `csWebUIReceiveTimeoutMs` (30 s) while the body is read, or the whole body not in the route's time (30 s for JSON, 120 s for uploads) | 408 `request_timeout`; the body is dropped |
+| No byte for `csWebUIReceiveTimeoutMs` (30 s) while the body is read, or the whole body not in the route's time (30 s for JSON, 120 s for uploads, tables of Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Put Tables Together, Label Texts from Examples, Group Rows, Find Unusual Rows and Search by Meaning, the copies of Find Similar Photos and Find Photos by Words, the pictures of Make an Animated GIF, and the lists of Sort Texts and Make a Table from Texts) | 408 `request_timeout`; the body is dropped |
 
 A body-less POST (cancel) passes with no `Origin` or this page's `Origin`.
 No CORS header is ever sent, so other sites' pages cannot read replies.
@@ -80,16 +84,21 @@ instead of the 413 or 429. The page should check the size and type before it
 sends and send one image at a time.
 
 **Time limits.** Every connection's socket gets a receive timeout
-(`SO_RCVTIMEO`, `csWebUIReceiveTimeoutMs`, 30 s; never a send timeout, so
-streamed replies such as chat's server-sent events and long `/files/`
-downloads have no limit: fcl-web never reads after the request). The
+(`SO_RCVTIMEO`, `csWebUIReceiveTimeoutMs`, 30 s; fcl-web never reads after the
+request, so it does not limit replies). Only a streamed chat or completion
+reply also gets a send timeout (`SO_SNDTIMEO`, `csWebUIStreamSendTimeoutMs`,
+30 s): the compute thread writes it, so a client that takes no data for that
+long ends its answer as if it had left, and the next job starts. The limit is
+on time without progress, not on the whole answer. Other replies have no send
+limit, so a `/files/` download may be paused; when the program stops, the
+server shuts down connections still open after `csWebUIStopGraceMs` (2 s). The
 request line and headers must arrive within `csWebUIRequestHeadTimeMs`
 (30 s), a body within the rule's `MaxBodyMs`: `TWebUISocketHandler` (the
 server's `GetSocketHandler`) fails a read once that deadline has passed. So a
 stalled or trickling client frees its thread and the upload's slot. 30 s
 without a byte does not happen while a browser is sending. The selftest sets
-shorter limits (`TWebUIHTTPServer.ReceiveTimeoutMs`,
-`TWebUIUploadsFeature.BodyTimeMs`).
+shorter limits (`TWebUIHTTPServer.ReceiveTimeoutMs`, `StreamSendTimeoutMs` and
+`StopGraceMs`, `TWebUIUploadsFeature.BodyTimeMs`).
 
 What else fcl-web 3.2.2 does not do, and what follows from it:
 
@@ -135,10 +144,17 @@ Every response, refusals included, carries `csWebUISecurityHeaders`
 
 `'unsafe-inline'` styles are needed for the `style="width: ..."` of the
 progress bars that `webui.setProgress` sets; `data:` images for Bootstrap's
-icons in its CSS (select arrows, check marks, close buttons). A request that
+icons in its CSS (select arrows, check marks, close buttons). No header
+restricts the microphone, which Transcribe records from after the browser asks
+the user; browsers offer it only to secure pages (HTTPS, or `127.0.0.1` and
+`localhost`). A request that
 raises an exception answers 500 with "The program could not do this. Try
 again; if it keeps failing, restart the program."; the class and message go
 to stdout.
+
+The page sanitizes a model's answer with DOMPurify, which removes `<math>`.
+KaTeX makes the formulas after that, from text and with `trust` off, so a
+formula cannot add a link, a picture or a script.
 
 ## Files served
 
@@ -165,6 +181,12 @@ fcl-web's `fpwebfile` is not used: it serves one root from a class variable,
 answers only GET, plugs into the `httproute`/module framework instead of
 `TFPHTTPServer.OnRequest`, and takes content types from a `mime.types` file.
 `ServeStaticFile` in `server/uwebuihttp.pas` is the small replacement.
+
+## Excel files
+
+The server gets the cells of an Excel file, never the file: the page unpacks it, up to a 20 MB file, 64 MB per part and 100 MB
+together, counted while it unpacks, and 1,000,000 filled cells with 100 million characters, and refuses one with `<!DOCTYPE`
+([`CLIENT.md`](CLIENT.md#zip-and-xml)). The page reads a Word file with the same limits, and the server gets only its text.
 
 ## Uploaded images
 
@@ -216,9 +238,8 @@ second. The page decodes every other format (MP3, M4A, Ogg, FLAC, WebM, ...)
 with the browser's own decoders (Web Audio) and sends 16 kHz mono 16-bit WAV,
 so no compressed-audio decoder runs in the server: such decoders are large
 and a usual place of memory faults on crafted files. The library's WAV reader
-(`LoadWav16ToVolume`) is not safe on hostile input on its own (a chunk size
-near 2^31 turns its seek negative and it loops; it reads any rate), so it
-only ever reads files that passed the check below.
+(`LoadWav16ToVolume`) takes any rate, any length and any number of chunks, so
+of the uploads it only ever reads files that passed the check below.
 
 **The check** (`CheckUploadedWav`, `server/uwebuiuploads.pas`), on the bytes
 in memory, before anything is stored or allocated by a size from the file;
@@ -229,8 +250,8 @@ every size read is compared with the bytes present, in 64-bit arithmetic:
 - every chunk, with its pad byte, lies inside the file, and there are at
   most 16 chunks (usual files have 2 to 5; a file of millions of empty
   chunks would cost millions of reads in the library's reader);
-- exactly one `fmt ` chunk of 16, 18 or 40 bytes (the sizes the reader skips
-  correctly), before the `data` chunk;
+- exactly one `fmt ` chunk of 16, 18 or 40 bytes (the sizes the format
+  defines), before the `data` chunk;
 - format tag 1 (PCM; compressed, floating point and extensible files are
   `audio_format_not_accepted`), 16 bits, 1 or 2 channels, 8,000 to 48,000
   samples per second, block align 2 × channels and byte rate
@@ -244,8 +265,8 @@ every size read is compared with the bytes present, in 64-bit arithmetic:
 Files without `RIFF`/`WAVE` are named by their signature when it is a known
 sound format (MP3, Ogg, FLAC, M4A/MP4, WebM/Matroska, AIFF:
 `audio_format_not_accepted`) and are `not_audio` otherwise. The checked bytes
-are stored unchanged (`<id>.wav`). Transcribe reads it once and deletes it
-when the job ends; a chat conversation holds it for its later turns (see Chat
+are stored unchanged (`<id>.wav`). Transcribe and the sound check read it
+once and delete it when the job ends; a chat conversation holds it for its later turns (see Chat
 attachments above). No copy of the sound is kept with the result.
 
 The header fields are read as unsigned 32-bit values and range-checked
@@ -254,9 +275,9 @@ second is refused (`audio_empty`), so the resampled sound is never empty.
 
 What the check cannot rule out: samples that are noise, silence or another
 recording than the user meant; they give a wrong or empty text, not a fault.
-Size bound: the 32 MiB body limit caps every file, so 600 s is reachable only
-at low rates in mono (16 kHz mono: about 18.3 MiB); at 48 kHz stereo 32 MiB
-holds about 175 s.
+Size bound: the 110 MiB body limit caps every file; 600 s at 48 kHz stereo just
+fits. The server holds one sound in memory while it arrives, and at most 10
+waiting ones on disk (1.1 GiB).
 
 ## Datasets
 
@@ -265,21 +286,37 @@ server write and read there:
 
 - **Write**: below `<data>/datasets/` only, and only names the server makes:
   `<id>/` (a time id it chose), `dataset.json`, `training/` and `held-out/`,
-  `<nnn>/` (a category's position, three digits) and `<pppppp>.png` (a
-  picture number). The dataset name and the class names are checked
+  `<nnn>/` (a category's position, three digits), `<pppppp>.png` (a
+  picture number), `removed.png` (a picture on its way out) and `added.png`
+  (a new picture of a ready dataset on its way in). The dataset name and the class names are checked
   (`IsWebUIDisplayText`: UTF-8, 1 to 80 or 100 characters, no control
   characters or text-direction marks) and kept as data in `dataset.json`;
   none of them is ever part of a path, so `../`, `a/b`, `CON` or `%2e%2e` as
   a class name changes nothing on disk (the selftest checks it). For uploads
   the server checks each picture with `DecodeUploadedImage` (see "Uploaded
   images") and writes its own PNG. It keeps both dimensions unless the client requests
-  a smaller `max_side`. It discards the original file bytes.
+  a smaller `max_side` or adds to a ready dataset whose pictures all have one
+  size. It discards the original file bytes.
 - **Storage limits.** The server keeps up to 20 image datasets with at most
   1,000 classes and 120,000 pictures each. It accepts one picture upload
   at a time, up to 32 MiB. The server may write up to 4 GiB of PNGs per
   dataset. This limit also applies to transformed copies. For a registered
   folder, the server writes only the registration record and reads the
   original pictures in place.
+- **Adding to a ready dataset.** `POST /api/datasets/pictures/<id>/<class>?add=`
+  has the checks, the upload slot and the limits of an upload to a new dataset.
+  The server chooses the file name, notes the picture in `dataset.json` before
+  the rename and never replaces a file. It refuses a dataset that a job uses and
+  registered folders.
+- **Moving and removing pictures.** `POST .../pictures/move` and
+  `.../pictures/remove` name a class index, a part and a file name. The server
+  accepts only a six-digit PNG name in that class folder, refuses links on the
+  way there, and chooses the new name itself. It never replaces a picture:
+  the target must be missing. It notes the change in `dataset.json` before it
+  renames the file, and deletes a removed picture only after the new record is
+  saved. At start-up it checks a noted change by the same name rules; when the
+  files do not show how the change ended, it leaves them alone. It refuses
+  registered folders, so the original pictures never change.
 - **Cleanup**: a ready dataset stays until the user deletes it. A dataset
   still being sent is deleted after 1 hour without a request addressed to it,
   and at every start; so is a broken one (a finish that failed after it began
@@ -295,9 +332,16 @@ server write and read there:
   plain `datasets` folder is neither listed, read nor deleted. Every deletion
   goes through `RemoveFolderTree`, which removes a link without following it
   and refuses an empty, relative or root path.
-- **Reading pictures.** The server looks up a dataset by id. No route serves
-  dataset pictures. `ListPictures` checks both splits before training or a
-  transform, including dimensions, file sizes and counts. Registered folders
+- **Showing pictures.** `GET /api/datasets/<id>/pictures/...` sends only PNGs
+  the server wrote. The request gives a class index, a part and a position,
+  or a file name. `StoredPictureFile` takes only a six-digit PNG name, so no
+  path gets through, and checks a position against the record. It refuses a
+  link at `datasets`, `<id>`, the part or the class folder, for a position a
+  file count or name that does not match, and a picture that is not a regular
+  file.
+  The route refuses registered folders.
+- **Reading pictures.** The server looks up a dataset by id. `ListPictures` checks both splits before training, a
+  transform or a classifier check, including dimensions, file sizes and counts. Registered folders
   require the saved fingerprint of their files to match.
 - **Transforms.** A preview scans the source. A job reserves it, checks it
   again before finishing, and writes only to a new dataset. The store hides
@@ -351,7 +395,7 @@ answers, can make the server do:
   limits of 2 × its planned pictures + 2,000 requests and planned pictures
   × 1 MiB + 256 MiB. Before each request the reader reserves one request and
   space for the reply under a lock, then releases unused bytes when it
-  finishes. Each reader retries at most 4 times per request and limits each
+  finishes. Each reader retries at most 12 times per request and limits each
   pause to 60 s. All readers observe the latest retry deadline.
 - **Counts from the remote JSON.** The server treats whole numbers from 0
   to 1,000,000,000 as counts and other values as unknown. A small plan can
@@ -383,11 +427,37 @@ answers, can make the server do:
   later viewer answer (look-up or download page) with another commit or
   none stops with a sentence, so a download never mixes two versions.
 - **Clean-up.** The download writes into a receiving dataset of the store;
-  Stop and every failure delete it while it is still receiving
-  (`Delete(Id, true)`: a dataset another request finished meanwhile is not
-  the download's to delete; its next `AddPicture` is refused and the task
-  fails), and a server stopped meanwhile leaves it receiving, which the next
-  start deletes (as under "Datasets").
+  after Stop or a failure the task finishes it with the pictures saved so
+  far. If the store refuses that, or the server is stopping, the task deletes
+  it while it is still receiving (`Delete(Id, true)`: a dataset another
+  request finished meanwhile is not the download's to delete); if finishing
+  fails part-way, the task deletes it in any state. A server that exited
+  meanwhile leaves it receiving, and the next start deletes it (as under
+  "Datasets").
+
+## Model files
+
+A downloaded or imported model is data from someone else.
+
+- **JSON nesting.** fpjson parses recursively without a limit, so deep nesting
+  could overflow the stack and end the program. `RaiseIfJSONNestsTooDeep`
+  (`neural/neuralvolume.pas`) refuses text that nests deeper than 64 levels
+  before the parse, with an error that names the file. The readers in
+  `neural/` call it at each load, so it also covers downloads and files that
+  changed after the import. A folder import checks every `.json` file before
+  it lists the model.
+- **SafeTensors headers.** The reader refuses a header above 100,000,000
+  bytes and a tensor shape with more elements than the data section can hold.
+- **Image styles.** An uploaded style is one SafeTensors file of at most 1 GiB.
+  The server keeps it as `<data>/image-styles/<id>/style.safetensors`, never
+  under the name the page sent, and checks its header before listing it. An
+  id must have the form the server makes, and links are not followed. No
+  reply or output record has the path; `/files/` never serves it.
+- **GGUF headers.** `TNNetGGUFReader` refuses a count of metadata pairs,
+  tensors or array elements that the rest of the file cannot hold, before it
+  allocates memory for them, and tensor shapes and offsets that overflow.
+  `CreateLlamaGGUFReader` compares the layer count and the widths in the
+  metadata with the stored tensors before a network is built from them.
 
 ## Trained classifiers
 
@@ -396,8 +466,9 @@ The routes are in [`API.md`](API.md#classifier-training).
 - **Write**: below `<data>/classifiers/` only: `<folder>.partial/` while a
   training runs, renamed to `<folder>/` when a network is kept, both names
   made by the server (a time id), holding `classifier.nn`, `categories.json`,
-  `training.json` and, while training, the library's `fit.nn` and `fit.csv`
-  (deleted before the rename). The name a request gives and the class names
+  `training.json` and, while training, the `.tmp` files of the network and the
+  record and the library's `fit.nn` and `fit.csv` (deleted before the rename).
+  The name a request gives and the class names
   are data in `training.json`, `categories.json` and `added-models.json`, never
   part of a path. When `<data>/classifiers` is a link, the training fails with a
   sentence that names it and writes nothing.
@@ -410,13 +481,18 @@ The routes are in [`API.md`](API.md#classifier-training).
 - **Delete**: removing the model deletes `<data>/classifiers/<folder>/` with
   `RemoveFolderTree`, only after `IsSafeCheckpointPath` found no link between
   `<data>` and the network file (else 409 `unsafe_path`, nothing deleted). A
-  failed or stopped training deletes its `.partial` folder. Start-up
-  (`RemoveUnusedClassifierFolders`, below a plain `classifiers` folder)
-  deletes every `<time id>.partial` folder and, only when `added-models.json`
-  was read whole and listed every item, every `<time id>` folder no item
-  names, after the same `IsSafeCheckpointPath` check; a folder of any other
-  name is never deleted, and a link is removed, never followed.
-- **Continuing a trained model** (C12): `start_from` is an id looked up in
+  training that ends without a saved epoch deletes its `.partial` folder; one
+  that cannot be listed renames its folder to `<folder>.kept/`. Start-up
+  (`RestoreClassifierFolders`, below a plain `classifiers` folder) deletes a
+  `<time id>.partial` folder, or a `<time id>` folder no item names, only when
+  its `classifier.nn` is missing or empty, after the same
+  `IsSafeCheckpointPath` check; it lists, renames or leaves the ones with a network.
+  It lists a `.partial` folder only after `ReadTrainedClassifierFacts` and
+  `LoadTrainedClassifierNetwork` accept its files.
+  While `added-models.json` may name a model that is not listed, it leaves
+  every `<time id>` folder, and every `.partial` folder with a network, alone.
+  It never touches a folder of any other name or a link.
+- **Continuing or reusing a trained model**: `start_from` or `reuse_from` is an id looked up in
   the catalogue (`FindById`), never a path; the entry must be a trained
   classifier of this program (`IsTrainedByUser`, family
   `cai-image-classifier`), so its folder is the one its `added-models.json`
@@ -442,8 +518,8 @@ The routes are in [`API.md`](API.md#classifier-training).
   and prepares the RGB input at the dimensions in `training.json`.
   The loader checks both dimensions and the output count against the model
   files. `top` cannot exceed the category count (at most 1,000). The server
-  keeps the original pictures for the newest 200 results in
-  `<data>/outputs/classify/`.
+  keeps the original pictures of at most 200 results in
+  `<data>/outputs/classify/`; it deletes the oldest result not marked Keep first.
 - **Memory.** The compute lane runs one training at a time, at most 500
   epochs per run and a batch of at most 1,024. `ClassifierTrainingThreadLimit`
   budgets half of available memory, taking the smaller of `MemAvailable`
@@ -453,6 +529,34 @@ The routes are in [`API.md`](API.md#classifier-training).
   neuron allocations, weights, gradients, optimizer state and layer buffers.
   The job fails if one worker would exceed the budget. This estimate cannot
   guarantee that all allocations will succeed.
+
+## Saved classifiers
+
+A classifier file (`POST /api/classifiers`,
+[`API.md`](API.md#post-apiclassifiers)) can come from anyone. The server
+unpacks it into memory and writes nothing before the network, the class names
+and the shape of the record have passed (`server/uwebuiclassifierfiles.pas`):
+
+- **ZIP**: exactly the three known names, once each; no folder, link, other
+  file, ZIP comment or Zip64 end record. The file count is read from the end record before
+  the directory. Limits of 128 MiB for `classifier.nn` and 8 MiB for each JSON
+  file hold for the declared size and for the bytes that really come out; the
+  checksums must match. No name in the ZIP becomes part of a path.
+- **Network**: `ReadSavedNetworkLayers` reads the layers from the structure
+  text, `BuildClassifierNetwork` checks them against the limits of the Train
+  screen before it allocates, and the structure of the network it builds must
+  equal the text, letter for letter. The data must hold exactly one finite
+  number per weight of that network. The library's `LoadFromFile` trusts the
+  sizes in the file, so it only ever reads a file that passed.
+- **JSON**: nesting is limited before parsing, and an object may have at most 100
+  fields (`TFewFieldsParser`), so names made to share one hash cannot keep the
+  server busy. `PortableTrainingRecord` copies only known fields of the right
+  type; names pass `IsWebUIDisplayText`. The server writes both JSON files anew.
+- **Publish**: into a new `<folder>.partial/` with the network last, so a start
+  after a crash deletes the folder or lists a checked classifier.
+
+A saved file names the classes, the dataset and a starting model, as its
+training record does; it holds no picture and no path of this computer.
 
 ## Networks built by hand
 
@@ -482,7 +586,7 @@ The routes are in [`API.md`](API.md#networks-built-by-hand).
 
 ## Audio prompts and replies
 
-[Ask an AI agent](../README.md#ask-an-ai-agent) lets you copy the preview
+**Ask an AI agent** lets you copy the preview
 and decide where to paste it. On Synth Sound and in Synth Music Studio,
 **Ask local model** and **Load and ask** send the preview as one message
 to the Chat model on the WebUI server. WebUI contacts no external provider
@@ -635,8 +739,9 @@ count as no file of the model.
 
 ## Hugging Face token
 
-`HF_TOKEN` goes only to huggingface.co, but `fphttpclient` keeps it when it
-follows a redirect to another host; see
+`HF_TOKEN` goes only to https://huggingface.co. When a redirect leads to
+another origin (scheme, host or port), the client of `HubCreateClient`
+(`neural/neuralhfhub.pas`) drops the token before it follows; see
 [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face).
 
 ## The program ffmpeg
@@ -646,7 +751,7 @@ follows a redirect to another host; see
 the `PATH` of the server (the person who starts the server chooses both; on
 the `PATH` only absolute folders count, and only a file this user may run).
 It runs twice at start (`-version`, `-encoders`), once per MP3
-(`POST /api/outputs/<kind>/<id>/mp3`) and three times per video, four for a Video Cut Out with its WebM (below);
+(`POST /api/outputs/<kind>/<id>/mp3`) and three times per video, four for a Video Cut Out with its WebM and for hiding faces, which runs the frame reader twice (below), and once per video that gets subtitles;
 `ffprobe` from the same folder runs once at start (`-version`) and on each
 video. `TWebUIFfmpegRun` gives the program
 an argument list through `TProcess.Parameters`: no shell, no command string,
@@ -758,6 +863,15 @@ refused):
 -frames:v <frames_max + 1> -f rawvideo -pix_fmt rgb24 pipe:1
 ```
 
+A part of the video reads exactly its own frames (`-frames:v <frames of the
+part>`). When it starts at frame F > 0, reading begins at frame S, 10 seconds
+earlier (`csWebUIVideoPrerollSeconds`) or at the video's start, and the frames
+before F are dropped: `-ss <(2S - 1) × D / 2N in microseconds>us` before
+`-protocol_whitelist` and `fps=<N>/<D>:round=down` (both only when S > 0), then
+`,trim=start_pts=<F - S>,setpts=PTS-<F - S>` after `fps`. The times of the
+request are checked as numbers and turned into frame numbers; every number in
+an argument is computed from those.
+
 **The encoders** (raw frames from the server on stdin; the sound stream is
 the only thing they read of the upload). Every video gets the H.264 MP4;
 Video Cut Out adds the see-through WebM (VP9 with alpha) when ffmpeg has
@@ -766,6 +880,7 @@ Video Cut Out adds the see-through WebM (VP9 with alpha) when ffmpeg has
 ```
 -hide_banner -nostdin -nostats -loglevel error -xerror
 -f rawvideo -pixel_format rgb24|rgba -video_size <W>x<H> -framerate <N>/<D> -i pipe:0
+-ss <F × D / N in microseconds>us   (only for a part that starts at frame F > 0)
 -t <frames × D / N in microseconds>us -protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4   (only with sound)
 -map 0:v:0
 -map 1:<sound stream index> -c:a copy | -c:a aac -b:a 192k | -c:a libopus -b:a 128k (WebM)   (only with sound)
@@ -776,6 +891,25 @@ MP4:  -c:v libx264 -preset medium -crf 18 -movflags +faststart -f mp4 -y file:<o
 WebM: -c:v libvpx-vp9 -crf 30 -b:v 0 -deadline good -cpu-used 4 -row-mt 1 -auto-alt-ref 0 -f webm -y file:<outputs>/video_cutout/<id>.webm.tmp
 ```
 
+**Subtitles into a video** (`FfmpegSubtitleVideoArguments`; one run, 10 minutes at most, no
+frame is decoded). The second file is an SRT the server writes from the stored lines as
+`<id>.srt.tmp`, deleted after the run; their text is never in an argument:
+
+```
+-hide_banner -nostdin -nostats -loglevel error -xerror
+-protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4
+-c:s text -keep_ass_markup 1
+-protocol_whitelist file -f srt -i file:<outputs>/video_subtitle/<id>.srt.tmp
+-map 0:<video stream index> -c:v copy [-tag:v hvc1]   (the tag: HEVC only)
+-map 0:<sound stream index> -c:a copy | -c:a aac -b:a 192k   (only with sound)
+-map 1:0 -c:s mov_text -disposition:s:0 default -map_metadata -1 -map_chapters -1
+-movflags +faststart -f mp4 -y file:<outputs>/video_subtitle/<id>.mp4.tmp
+```
+
+Its uploads (`POST /api/uploads/subtitle-video`) pass the same box check and ffprobe run, but not
+the frame limits, so they are a kind of their own (`wukSubtitleVideo`) that no frame job takes.
+
+The `style` of hiding faces is one of two fixed words and is never in an argument.
 The background colour of Video Cut Out is a name from a fixed list
 (`csWebUICutoutBackgrounds`; another value is refused) and is never in an
 argument: the server composites the frames itself.
@@ -842,6 +976,25 @@ updated from the system's packages.
   `NEURALCODER_AUTO_APPROVE` has no effect. An answer counts only for the request
   whose id it names, once; a page left open from before a restart cannot answer a
   new request.
+- **A write is of the file that was shown.** The server looks at `write_target`
+  when it asks and again after the yes. It does not write when the path now leads to
+  another place, when a file appeared or went away, or when a file to replace has
+  other content (above 16 MB: another size or time). It still appends to a file
+  whose content changed, because that loses nothing. Between this check and the
+  write there is a very short time in which another program can still change the
+  file.
+- **The old text goes to the page.** While a request to replace a file waits,
+  `GET /api/coder` holds its text of up to 128 KB, whatever file the model named. It
+  is not in the events and goes away with the answer. The server does not open pipes
+  and devices to look at them.
+- **An undo touches only what the Coder wrote.** `POST /api/coder/undo` names a
+  save of this conversation, never a path. The server restores or deletes the file
+  only when no symbolic link has come into its path and the MD5 of its whole
+  content is that of the save, or of what a failed undo of it left. Between this check and the change there is the same
+  very short time as for a write.
+- **The old content stays in memory.** For the undo the server keeps the bytes of each
+  replaced file (up to 4 MB each, 32 MB together) until New task or the end of the
+  program. It never sends them, or their MD5, to the page.
 - **What the page shows is written by a model.** A command or a file can hold
   control characters that hide a part of it, and text it read from a file or the
   network can steer the model. The page shows the whole content as plain text

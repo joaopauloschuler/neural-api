@@ -7,23 +7,34 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout', 'classify'];
+  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'detect', 'erase', 'translate', 'search', 'photo-search', 'describe', 'classify'];
   // Classify is a view of the Classifiers screen; its parts carry the ids classify-*.
   var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image', upscale: 'enlarge',
-    transcribe: 'transcribe', cutout: 'cutout', classify: 'classify' };
+    transcribe: 'transcribe', translate: 'translate', cutout: 'cutout', colorize: 'colorize', blur: 'blur',
+    detect: 'detect', erase: 'erase', search: 'search-texts', 'photo-search': 'find-photos', describe: 'describe', classify: 'classify' };
   var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image', upscale: 'Image Enlarge',
-    transcribe: 'Transcribe', cutout: 'Cut Out', classify: 'Classifiers' };
+    transcribe: 'Transcribe', translate: 'Translate', cutout: 'Cut Out', colorize: 'Colorize', blur: 'Blur Background',
+    detect: 'Find Objects', erase: 'Erase', search: 'Search by Meaning', 'photo-search': 'Find Photos by Words', describe: 'Describe Pictures',
+    classify: 'Classifiers' };
   var MISSING_TITLE = {
     chat: 'Chat needs a model',
     speech: 'Speak needs a voice model',
     music: 'Music needs a model',
     image: 'Image needs a model',
     transcribe: 'Transcribe needs a model',
-    cutout: 'Cut Out needs a model'
+    translate: 'Translate needs a model',
+    cutout: 'Cut Out needs a model',
+    colorize: 'Colorize needs a model',
+    blur: 'Blur Background needs a model',
+    detect: 'Find Objects needs a model',
+    erase: 'Erase needs a model',
+    search: 'Search by Meaning needs a model',
+    'photo-search': 'Find Photos by Words needs a model',
+    describe: 'Describe Pictures needs a model'
   };
   // The tasks whose screen has a model choice and the line about the model in
-  // memory; Image Enlarge and Cut Out have no settings.
-  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'classify'];
+  // memory; Image Enlarge, Colorize, Blur Background, Moving 3D Photo, Erase, Search by Meaning, Find Photos by Words and Describe Pictures have none.
+  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'translate', 'cutout', 'detect', 'classify'];
   // The submit button and the label the reason names (its reason element is its aria-describedby).
   var SUBMIT = {
     chat: { button: 'chat-send', label: 'Send' },
@@ -32,7 +43,15 @@
     image: { button: 'image-submit', label: 'Generate' },
     upscale: { button: 'enlarge-submit', label: 'Enlarge' },
     transcribe: { button: 'transcribe-submit', label: 'Transcribe' },
+    translate: { button: 'translate-submit', label: 'Translate' },
     cutout: { button: 'cutout-submit', label: 'Cut out' },
+    colorize: { button: 'colorize-submit', label: 'Colorize' },
+    blur: { button: 'blur-submit', label: 'Blur background' },
+    detect: { button: 'detect-submit', label: 'Find objects' },
+    erase: { button: 'erase-submit', label: 'Erase' },
+    search: { button: 'search-texts-submit', label: 'Search' },
+    'photo-search': { button: 'find-photos-submit', label: 'Find photos' },
+    describe: { button: 'describe-submit', label: 'Describe' },
     classify: { button: 'classify-submit', label: 'Classify' }
   };
   var STORAGE_PREFIX = 'webui.checkpoint.';
@@ -40,8 +59,12 @@
   var RECENT_COUNT = 5;
   // The word for the task's models in "Choose another chat model".
   var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image', upscale: 'image enlarge',
-    transcribe: 'transcription', cutout: 'cut out', classify: 'trained' };
+    transcribe: 'transcription', translate: 'translation', cutout: 'cut out', colorize: 'colorize', blur: 'blur background',
+    detect: 'object', erase: 'erase', search: 'search', 'photo-search': 'photo search', describe: 'description', classify: 'trained' };
   var UNLOAD_WAIT_MS = 10 * 60 * 1000;
+  // The wait before the details of a model are asked for again; it doubles after each failure.
+  var DETAIL_RETRY_FIRST_MS = 5000;
+  var DETAIL_RETRY_MAX_MS = 60000;
   // Below this many bytes on disk a count would read "0 MB".
   var HALF_MB = 512 * 1024;
 
@@ -107,7 +130,7 @@
   var MISSING_STATE = { state: 'missing', disk_state: 'missing', bytes_on_disk: 0, job_id: null, download_error: '',
     unusable_message: '', missing_files: [], missing_bytes: null, file_list_outdated: false };
   // The fields only GET /api/checkpoints/<id> gives.
-  var DETAIL_FIELDS = ['family', 'folders', 'voices', 'default_voice', 'sizes', 'limits', 'defaults', 'classifier'];
+  var DETAIL_FIELDS = ['folders', 'voices', 'default_voice', 'sizes', 'limits', 'defaults', 'classifier'];
 
   // What the details of an entry read on disk; they are dropped when it changes.
   function diskKey(entry) {
@@ -132,7 +155,7 @@
     entriesByGroup: newMap(),   // group (id for a version 1 entry) -> its entries in catalogue order
     downloadEntryIds: newMap(), // download job id -> entry id, as the states named them
     detailRequests: newMap(),   // id -> GET /api/checkpoints/<id> in flight
-    failedDetailIds: newMap(),  // id -> true when that request failed, until the next fetch
+    detailFailures: newMap(),   // id -> {delayMs, timer} once that request failed; timer null: ask again
     requestErrors: newMap(),    // id -> sentence of a failed download or delete request
     pins: newMap(),             // task -> {id, onChoose} while a view of this page fixes the task's model
     unsavedSelections: newMap(), // task -> model id when the browser refuses to save the choice
@@ -169,10 +192,10 @@
       var statesPath = '/api/checkpoint-states' + (this.isRescanWanted ? '?rescan=1' : '');
       this.isFetchWanted = false;
       this.isRescanWanted = false;
-      this.failedDetailIds = newMap();
       this.fetchPromise = this.fetchCatalogue().then(function () {
         return webui.api.get(statesPath);
       }).then(function (reply) {
+        checkpointStore.clearDetailFailures();
         checkpointStore.applyStates(reply);
         checkpointStore.notify();
         return checkpointStore;
@@ -234,6 +257,7 @@
       this.recommendedByTask = recommendedByTask;
       this.stateIds = newMap();
       this.detailRequests = newMap();
+      this.clearDetailFailures();
       this.catalogueVersion = catalogue.catalogue_version;
     },
 
@@ -295,6 +319,7 @@
         }
       });
       entry.detailKey = diskKey(entry);
+      this.clearDetailFailure(entry.id);
     },
 
     // True when the entry carries the DETAIL_FIELDS its task has.
@@ -302,18 +327,53 @@
       return entry.detailKey !== undefined;
     },
 
-    // GET /api/checkpoints/<id> unless the details are here, on their way, or failed
-    // since the last fetch; resolves the entry. A reply for another catalogue is dropped.
+    // True from a failed request for the details until they are here or the states are read again.
+    hasDetailFailure: function (entry) {
+      return this.detailFailures[entry.id] !== undefined;
+    },
+
+    // Waits longer after each failure, then lets the views that still show the entry ask again.
+    noteDetailFailure: function (id) {
+      var checkpointStore = this;
+      var former = this.detailFailures[id];
+      var failure = { delayMs: former ? Math.min(former.delayMs * 2, DETAIL_RETRY_MAX_MS) : DETAIL_RETRY_FIRST_MS };
+      failure.timer = window.setTimeout(function () {
+        failure.timer = null;
+        checkpointStore.notify();
+      }, failure.delayMs);
+      this.detailFailures[id] = failure;
+      this.notify();
+    },
+
+    clearDetailFailure: function (id) {
+      if (this.detailFailures[id]) {
+        window.clearTimeout(this.detailFailures[id].timer);
+        delete this.detailFailures[id];
+      }
+    },
+
+    clearDetailFailures: function () {
+      Object.keys(this.detailFailures).forEach(this.clearDetailFailure, this);
+    },
+
+    // GET /api/checkpoints/<id> unless the details are here, on their way, or wait for
+    // their retry; resolves the entry. A reply for another catalogue is dropped.
     fetchDetails: function (id) {
       var checkpointStore = this;
       var entry = this.entryById[id];
-      if (!entry || this.hasDetails(entry) || this.failedDetailIds[id]) {
+      var failure = this.detailFailures[id];
+      if (!entry || this.hasDetails(entry) || (failure && failure.timer !== null)) {
         return Promise.resolve(entry || null);
       }
       if (!this.detailRequests[id]) {
         var catalogueVersion = this.catalogueVersion;
         var statesCount = this.statesCount;
-        var request = webui.api.get('/api/checkpoints/' + encodeURIComponent(id)).then(function (reply) {
+        // No longer in flight before notify(), so a view can ask again after a dropped reply.
+        var request = webui.api.get('/api/checkpoints/' + encodeURIComponent(id)).finally(function () {
+          if (checkpointStore.detailRequests[id] === request) {
+            delete checkpointStore.detailRequests[id];
+          }
+        }).then(function (reply) {
           if (checkpointStore.catalogueVersion === catalogueVersion) {
             checkpointStore.applyDetails(reply.checkpoint, statesCount);
             checkpointStore.notify();
@@ -321,13 +381,9 @@
           return checkpointStore.entryById[id] || null;
         }, function (error) {
           if (checkpointStore.catalogueVersion === catalogueVersion) {
-            checkpointStore.failedDetailIds[id] = true;
+            checkpointStore.noteDetailFailure(id);
           }
           throw error;
-        }).finally(function () {
-          if (checkpointStore.detailRequests[id] === request) {
-            delete checkpointStore.detailRequests[id];
-          }
         });
         this.detailRequests[id] = request;
       }
@@ -360,7 +416,8 @@
         return recommendedEntry;
       }
       var fitting = this.groupOf(recommendedEntry).filter(function (entry) {
-        return entry.ram_bytes && !needsMoreMemory(entry);
+        var need = memoryNeed(entry);
+        return need && !need.isLowerBound && !needsMoreMemory(entry);
       }).sort(function (entryA, entryB) {
         return entryB.size_bytes - entryA.size_bytes;
       });
@@ -462,8 +519,7 @@
       return this.requestErrors[entry.id] || entry.download_error || '';
     },
 
-    // The model the task uses: the remembered choice, else the recommended one,
-    // else the first; only among models on disk. null when none is on disk.
+    // The model the task uses: the pinned one, else preferred(); null when it is not on disk.
     selected: function (task) {
       var onDisk = this.onDisk(task);
       var pin = this.pins[task];
@@ -472,13 +528,32 @@
           return entry.id === pin.id;
         })[0] || null;
       }
+      return this.preferred(task, onDisk);
+    },
+
+    // Of entries of the task: the remembered choice, else the recommended one, else the first; null without entries.
+    preferred: function (task, entries) {
       var rememberedId = this.unsavedSelections[task] || webui.storage.get(STORAGE_PREFIX + task);
-      var pick = onDisk.filter(function (entry) {
+      return entries.filter(function (entry) {
         return entry.id === rememberedId;
-      })[0] || onDisk.filter(function (entry) {
+      })[0] || entries.filter(function (entry) {
         return entry.recommended;
-      })[0] || onDisk[0];
-      return pick || null;
+      })[0] || entries[0] || null;
+    },
+
+    // The model of the task's Video mode among those with takes_video: one on disk, else the one
+    // downloading, else the one to download. null when the task has none.
+    videoEntry: function (task) {
+      var takers = this.byTask(task).filter(function (entry) {
+        return entry.takes_video;
+      });
+      return this.preferred(task, takers.filter(function (entry) {
+        return entry.disk_state === 'on_disk';
+      })) || takers.filter(function (entry) {
+        return entry.state === 'downloading';
+      })[0] || takers.filter(function (entry) {
+        return entry.recommended;
+      })[0] || takers[0] || null;
     },
 
     select: function (task, id) {
@@ -489,7 +564,7 @@
     },
 
     // In this page the task's model is id (null: the remembered choice again), whatever other tabs
-    // choose; the model choice then calls onChoose(id) in place of select.
+    // choose; the model choice then calls onChoose(id), when given, in place of select.
     pin: function (task, id, onChoose) {
       if (id === null) {
         delete this.pins[task];
@@ -500,8 +575,13 @@
     },
 
     // {state: 'ready' | 'downloading' | 'missing' | 'unusable', entry} for a task
-    // screen; unusable: its model is part of the program and its file is not usable.
+    // screen; unusable: its model is part of the program and its file is not usable. A pinned
+    // model answers for itself, unless it was trained here: that one has no download to offer.
     availability: function (task) {
+      var pinnedEntry = this.pins[task] ? this.find(this.pins[task].id) : null;
+      if (pinnedEntry && !pinnedEntry.trained_by_user) {
+        return this.availabilityOf(pinnedEntry);
+      }
       var readyEntry = this.selected(task);
       if (readyEntry) {
         return { state: 'ready', entry: readyEntry };
@@ -519,11 +599,26 @@
       return { state: 'missing', entry: offeredEntry };
     },
 
+    // availability for this one entry, whatever else its task has.
+    availabilityOf: function (entry) {
+      return { state: entry.disk_state === 'on_disk' ? 'ready'
+        : entry.bundled || entry.model_folder ? 'unusable'
+          : entry.state === 'downloading' ? 'downloading' : 'missing', entry: entry };
+    },
+
     // The server's "unusable_message" for a bundled entry whose file is missing or
     // damaged; a fixed sentence when the reply has none.
     unusableText: function (entry) {
       return entry.unusable_message || entry.name + ' is part of this program, but its file is missing or' +
         ' damaged. Install the program again to get the file back.';
+    },
+
+    // " <purpose>, choose <the task's first model that isWanted> under Model.", or '' without such a model.
+    pointerTo: function (task, purpose, isWanted) {
+      var other = this.byTask(task).filter(isWanted)[0];
+      // "More models" shows with the model choice, so not before a model is on disk.
+      return !other ? '' : ' ' + purpose + ', choose ' + other.name + (other.disk_state === 'on_disk' ? ' under Model.'
+        : this.onDisk(task).length ? ' in More models.' : ' in Models.');
     },
 
     // Resolves null when the user cancelled at the memory question.
@@ -606,24 +701,40 @@
       });
     },
 
-    // Unloads the model first when it is in memory, then deletes its files.
-    remove: function (id) {
+    // Unloads the model first when it is in memory, then deletes its files; resolves the
+    // DELETE reply. It announces nothing; it reads the states again only when it fails.
+    deleteFiles: function (id) {
       var checkpointStore = this;
       delete this.requestErrors[id];
       return this.unloadIfLoaded(id, 'Delete').then(function () {
         return webui.api.del('/api/checkpoints/' + encodeURIComponent(id));
       }).then(function (reply) {
         checkpointStore.applyDetails(reply.checkpoint);
+        return reply;
+      }, function (error) {
+        checkpointStore.notes[id] = '';
+        checkpointStore.requestErrors[id] = error.message;
+        checkpointStore.notify();
+        checkpointStore.readAfterFailedDeletion();
+        throw error;
+      });
+    },
+
+    // The server may have deleted some of the files before it failed.
+    readAfterFailedDeletion: function () {
+      webui.refreshSystem().catch(function () {});
+      this.fetch().catch(function () {});
+    },
+
+    // deleteFiles, announced; then the system line and the states are read again.
+    remove: function (id) {
+      var checkpointStore = this;
+      return this.deleteFiles(id).then(function (reply) {
         webui.announce(reply.freed_bytes > 0
           ? 'Deleted ' + reply.checkpoint.name + '. ' + webui.formatBytes(reply.freed_bytes) + ' freed.'
           : 'Deleted ' + reply.checkpoint.name + '.');
         webui.refreshSystem().catch(function () {});
         return checkpointStore.fetch();
-      }, function (error) {
-        checkpointStore.notes[id] = '';
-        checkpointStore.requestErrors[id] = error.message;
-        checkpointStore.notify();
-        throw error;
       });
     },
 
@@ -687,6 +798,7 @@
         return checkpointStore.applyListChange(reply);
       }, function (error) {
         checkpointStore.setNote(id, '');
+        checkpointStore.readAfterFailedDeletion();
         throw error;
       });
     },
@@ -713,8 +825,11 @@
     }
   };
 
-  // Ids of the models the user chose "Try anyway" for, this page load.
-  var memoryConfirmedIds = newMap();
+  // The models (memoryConfirmKey) the user chose "Try anyway" for, this page load.
+  var memoryConfirmedKeys = newMap();
+
+  // The words of the settings panel for the precisions above 4-bit.
+  var PRECISION_LABELS = { int8: 'Balanced (8-bit)', fp32: 'Full (32-bit)' };
 
   // Bytes in GB as formatBytes shows them: one decimal below 10 GB, else whole.
   function shownGB(bytes) {
@@ -722,11 +837,47 @@
     return gb < 10 ? Math.round(gb * 10) / 10 : Math.round(gb);
   }
 
-  // True when the entry's ram_bytes is above the server's memory as both are shown.
-  function needsMoreMemory(entry) {
+  // The precision a Chat model loads with; '' for the models of the other tasks.
+  function precisionOf(entry) {
+    return entry.task === 'chat' && webui.system ? webui.system.precision || '' : '';
+  }
+
+  // False while the server has not tried the graphics card yet ("not_checked").
+  function runsOnCpu() {
+    return Boolean(webui.system) && ['off', 'not_built', 'unusable'].indexOf(webui.system.graphics_card_state) >= 0;
+  }
+
+  // { bytes, isLowerBound } at the entry's precision, or null when nothing is known. The catalogue's
+  // ram_bytes is for 4-bit, so it is the least that 8-bit and 32-bit need. At 32-bit the weights also
+  // take the size of their files, and twice that on the CPU for the catalogue's models, whose files are 16-bit.
+  function memoryNeed(entry) {
+    var precision = precisionOf(entry);
+    var bytes = entry.ram_bytes || 0;
+    var isLowerBound = entry.ram_bytes_is_lower_bound;
+    if (precision === 'int8') {
+      isLowerBound = true;
+    } else if (precision === 'fp32') {
+      var hasFilesOf16Bit = !entry.added_by_user && !entry.model_folder && !entry.trained_by_user;
+      bytes = Math.max(bytes, entry.ram_bytes_fp32 || entry.size_bytes * (runsOnCpu() && hasFilesOf16Bit ? 2 : 1));
+      isLowerBound = !entry.ram_bytes_fp32;
+    }
+    return bytes > 0 ? { bytes: bytes, isLowerBound: isLowerBound } : null;
+  }
+
+  function isAboveServerMemory(bytes) {
     var system = webui.system;
-    return Boolean(entry && entry.ram_bytes && system && system.total_ram_bytes &&
-      shownGB(entry.ram_bytes) > shownGB(system.total_ram_bytes));
+    return Boolean(system && system.total_ram_bytes && shownGB(bytes) > shownGB(system.total_ram_bytes));
+  }
+
+  // True when the entry's memoryNeed is above the server's memory as both are shown.
+  function needsMoreMemory(entry) {
+    var need = entry ? memoryNeed(entry) : null;
+    return Boolean(need && isAboveServerMemory(need.bytes));
+  }
+
+  // Changes when needsMoreMemory can answer otherwise for the same entry.
+  function memoryConditions() {
+    return webui.system ? webui.system.total_ram_bytes + ' ' + webui.system.precision + ' ' + runsOnCpu() : '';
   }
 
   // "Qwen-Image 2.1 needs about 17 GB of memory ..." when needsMoreMemory(entry); else ''.
@@ -734,20 +885,44 @@
     if (!needsMoreMemory(entry)) {
       return '';
     }
-    var need = webui.formatBytes(entry.ram_bytes);
-    var have = webui.formatBytes(webui.system.total_ram_bytes);
-    return entry.name + (entry.ram_bytes_is_lower_bound
-      ? ' needs at least about ' + need + ' of memory while it works.'
-      : ' needs about ' + need + ' of memory while it works (an estimate).') +
-      ' The server has ' + have + '. The program may become very slow or stop.' +
-      ' Choose a smaller model, or use a computer with more memory.';
+    var need = memoryNeed(entry);
+    var precisionLabel = PRECISION_LABELS[precisionOf(entry)];
+    var canFitAt4Bit = precisionLabel && !isAboveServerMemory(entry.ram_bytes || 0);
+    return entry.name + ' needs ' + (need.isLowerBound ? 'at least ' : '') + 'about ' +
+      webui.formatBytes(need.bytes) + ' of memory' +
+      (precisionLabel ? ' at ' + precisionLabel : ' while it works' + (need.isLowerBound ? '' : ' (an estimate)')) +
+      '. The server has ' + webui.formatBytes(webui.system.total_ram_bytes) +
+      '. The program may become very slow or stop.' +
+      (canFitAt4Bit
+        ? ' Choose Smallest (4-bit) under Speed and memory in the Chat settings, or a smaller model.'
+        : ' Choose a smaller model, or use a computer with more memory.');
+  }
+
+  // "This needs about 6.2 GB more disk space ..." when the server would refuse the
+  // download: its free space is below the exact bytes still to fetch; else ''.
+  function diskWarning(entry) {
+    var freeBytes = store.reply ? store.reply.free_bytes : null;
+    if (!entry || (entry.state !== 'missing' && entry.state !== 'partial') || entry.bundled || entry.trained_by_user ||
+        entry.model_folder || typeof freeBytes !== 'number' || freeBytes >= entry.size_bytes - entry.bytes_on_disk) {
+      return '';
+    }
+    return 'This needs about ' + webui.formatBytes(entry.size_bytes - entry.bytes_on_disk) +
+      ' more disk space; the server has ' + diskBytesText(freeBytes) +
+      ' free. The download cannot start until there is enough room.';
+  }
+
+  // At 32-bit the need depends on where the model runs, so a "Try anyway" counts only there.
+  function memoryConfirmKey(entry) {
+    var precision = precisionOf(entry);
+    return entry.id + ' ' + precision + (precision === 'fp32' && runsOnCpu() ? ' cpu' : '');
   }
 
   // Resolves true at once when the entry fits or the user already chose "Try
-  // anyway" for it; else asks through the confirm dialog.
+  // anyway" for it under these conditions; else asks through the confirm dialog.
   function confirmMemory(entry) {
     var text = memoryWarning(entry);
-    if (!text || memoryConfirmedIds[entry.id]) {
+    var confirmKey = memoryConfirmKey(entry);
+    if (!text || memoryConfirmedKeys[confirmKey]) {
       return Promise.resolve(true);
     }
     return webui.confirm({
@@ -757,17 +932,44 @@
       cancelLabel: 'Cancel'
     }).then(function (isAccepted) {
       if (isAccepted) {
-        memoryConfirmedIds[entry.id] = true;
+        memoryConfirmedKeys[confirmKey] = true;
       }
       return isAccepted;
     });
   }
 
-  function showMemoryWarning(element, entry) {
+  // Shows a warning sentence in its element; '' hides it.
+  function showWarning(element, text) {
     if (element) {
-      var text = memoryWarning(entry);
       webui.setTextIfChanged(element, text);
       element.hidden = text === '';
+    }
+  }
+
+  // The disk space warning of a checkpoint panel or a size item (root), with "Free up space…"
+  // while another model can be deleted. A focus on that button moves on when it goes.
+  function showDiskWarning(root, entry) {
+    var text = diskWarning(entry);
+    var button = root.querySelector('[data-action="free-space"]');
+    var hadFocus = document.activeElement === button;
+    webui.setTextIfChanged(webui.field(root, 'disk-warning-text'), text);
+    webui.field(root, 'disk-warning').hidden = text === '';
+    button.hidden = text === '' || !webui.freeSpace || !webui.freeSpace.hasModels(entry.id);
+    button.setAttribute('aria-label', 'Free up space… for ' + entry.name);
+    if (hadFocus && button.hidden) {
+      focusDownload(root);
+    }
+  }
+
+  // Focuses the Download button shown in root (may be null), else the heading of the screen or the pane.
+  function focusDownload(root) {
+    var candidates = root ? Array.from(root.querySelectorAll('[data-action="download"]')) : [];
+    candidates.push(document.querySelector('[data-screen]:not([hidden]) h1'), byId('checkpoint-pane-heading'));
+    var target = candidates.filter(function (element) {
+      return element && element.offsetParent !== null;
+    })[0];
+    if (target) {
+      target.focus();
     }
   }
 
@@ -779,24 +981,43 @@
     return runningJob ? 'Waiting for ' + runningJob.title + ' to finish before freeing memory.' : '';
   }
 
-  // Resolves when the job has finished (any final state); onChange(job, jobsStore) meanwhile.
+  // Resolves when the job has finished (any final state), rejects when the program restarted or after
+  // UNLOAD_WAIT_MS; onChange(job, jobsStore) meanwhile.
   function waitForJob(jobId, buttonLabel, onChange) {
     return new Promise(function (resolve, reject) {
       var startMs = Date.now();
+      var isEnded = false;
+      var unsubscribe = null;
+      function end() {
+        isEnded = true;
+        document.removeEventListener('webui:server-restart', onRestart);
+        if (unsubscribe) {
+          unsubscribe();
+        }
+      }
+      function onRestart() {
+        end();
+        reject(new webui.ApiError(0, webui.RESTART_TEXT + ' Press ' + buttonLabel + ' again.'));
+      }
+      document.addEventListener('webui:server-restart', onRestart);
       webui.jobs.follow(jobId);
-      var unsubscribe = webui.jobs.subscribe(function (jobsStore) {
+      unsubscribe = webui.jobs.subscribe(function (jobsStore) {
         var job = jobsStore.find(jobId);
         if (job && !webui.isActiveJob(job)) {
-          unsubscribe();
+          end();
           resolve(job);
         } else if (Date.now() - startMs > UNLOAD_WAIT_MS) {
-          unsubscribe();
+          end();
           reject(new webui.ApiError(0, 'Freeing the memory took too long. Wait until the running task ends, then press ' +
             buttonLabel + ' again.'));
         } else if (job && onChange) {
           onChange(job, jobsStore);
         }
       });
+      // subscribe calls the listener at once: the job may have ended already.
+      if (isEnded) {
+        unsubscribe();
+      }
       webui.jobs.refresh().catch(function () {});
     });
   }
@@ -804,6 +1025,9 @@
   webui.checkpoints = store;
   store.confirmMemory = confirmMemory;
   store.memoryWarning = memoryWarning;
+  store.memoryNeed = memoryNeed;
+  store.memoryConditions = memoryConditions;
+  store.diskWarning = diskWarning;
   store.needsMoreMemory = needsMoreMemory;
 
   // ---------------------------------------------------------------- shared rendering
@@ -914,7 +1138,7 @@
       return webui.confirm({
         title: 'Delete ' + entry.name + '?',
         text: 'The trained model is deleted from the server. ' + freedText +
-          'Its dataset stays; to have the model again, train it again.' + memoryText,
+          'Datasets stay. To have the model again, you need a file you saved with “Save to a file”, or you train it again.' + memoryText,
         acceptLabel: 'Delete',
         cancelLabel: 'Keep'
       });
@@ -929,82 +1153,17 @@
     });
   }
 
-  // The inline name box of a model the user added or trained (the Models screen's pane, a row of the
-  // Trained models list). el: box (data-state idle / renaming), form, input, error, save, cancel, renameButton.
+  // The name box of a model the user added or trained (the Models screen's pane, a row of the
+  // Trained models list). el: see webui.wireNameBox.
   function wireAddedRename(el) {
-    var renamingId = null;
-
-    function showError(text) {
-      el.input.classList.toggle('is-invalid', text !== '');
-      el.input.setAttribute('aria-invalid', String(text !== ''));
-      webui.setAlertText(el.error, text);
-    }
-
-    function start(entry) {
-      renamingId = entry.id;
-      el.input.value = entry.name;
-      showError('');
-      el.box.setAttribute('data-state', 'renaming');
-      el.input.focus();
-      el.input.select();
-    }
-
-    // isFocusBack: the user ended it, so the focus goes to Rename.
-    function stop(isFocusBack) {
-      renamingId = null;
-      el.box.setAttribute('data-state', 'idle');
-      if (isFocusBack) {
-        el.renameButton.focus();
-      }
-    }
-
-    function save() {
-      var id = renamingId;
-      var problem = addedNameProblem(el.input.value);
-      if (id === null || el.save.disabled) {
-        return;
-      }
-      showError(problem);
-      if (problem) {
-        el.input.focus();
-        return;
-      }
-      webui.setDisabledReason(el.save, 'running', 'Saving the name…');
-      store.renameAdded(id, trimAddedName(el.input.value)).then(function (reply) {
-        if (renamingId === id) {
-          stop(true);
-        }
-        webui.announce('Renamed to ' + reply.checkpoint.name + '.');
-      }, function (error) {
-        if (renamingId === id) {
-          showError(error.message);
-        }
-      }).then(function () {
-        webui.setDisabledReason(el.save, 'running', null);
-      });
-    }
-
-    el.form.addEventListener('submit', function (event) {
-      event.preventDefault();
-      save();
-    });
-    el.cancel.addEventListener('click', function () {
-      stop(true);
-    });
-    // Escape ends the renaming, not what holds the box.
-    el.input.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        stop(true);
+    return webui.wireNameBox(el, {
+      problem: addedNameProblem,
+      save: function (id, name) {
+        return store.renameAdded(id, trimAddedName(name)).then(function (reply) {
+          return 'Renamed to ' + reply.checkpoint.name + '.';
+        });
       }
     });
-    return {
-      start: start,
-      stop: stop,
-      renamingId: function () {
-        return renamingId;
-      }
-    };
   }
 
   // The parts the Models screen (checkpoints-screen.js) shares with the panels.
@@ -1014,7 +1173,9 @@
     removeBlockedReason: removeBlockedReason,
     confirmRemoveAdded: confirmRemoveAdded,
     fillDownloadProgress: fillDownloadProgress,
-    showMemoryWarning: showMemoryWarning,
+    showWarning: showWarning,
+    showDiskWarning: showDiskWarning,
+    focusDownload: focusDownload,
     runAction: runAction,
     confirmDelete: confirmDelete,
     diskBytesText: diskBytesText,
@@ -1043,12 +1204,22 @@
 
   // ---------------------------------------------------------------- checkpoint panel
 
+  // One record per screen with a panel: a task's own screen, and Moving 3D Photo, which uses the models of Blur Background.
+  function panelRecords() {
+    return TASKS.map(function (task) {
+      return { task: task, screen: SCREEN_OF_TASK[task], title: SCREEN_TITLE_OF_TASK[task], missingTitle: MISSING_TITLE[task],
+        submitButton: SUBMIT[task].button, submitLabel: SUBMIT[task].label };
+    }).concat({ task: 'blur', screen: 'moving-photo', title: 'Moving 3D Photo', missingTitle: 'Moving 3D Photo needs a model',
+      submitButton: 'moving-photo-submit', submitLabel: 'Make moving photo' });
+  }
+
   // The in-place panel of a task screen: the download of the offered model while
   // none is on disk, its progress, and the screen state missing / downloading / ready.
-  function attachPanel(task) {
-    var screen = byId('screen-' + SCREEN_OF_TASK[task]);
-    var slot = byId(SCREEN_OF_TASK[task] + '-checkpoint-panel');
-    var submit = SUBMIT[task];
+  // panelRecord: one of panelRecords().
+  function attachPanel(panelRecord) {
+    var task = panelRecord.task;
+    var screen = byId('screen-' + panelRecord.screen);
+    var slot = byId(panelRecord.screen + '-checkpoint-panel');
     var panel = null;
     var shownId = null;
 
@@ -1072,7 +1243,7 @@
 
     // The screen scripts add their own reasons under other keys.
     function setSubmitBlocked(reasonText) {
-      webui.setDisabledReason(byId(submit.button), 'checkpoint', reasonText || null);
+      webui.setDisabledReason(byId(panelRecord.submitButton), 'checkpoint', reasonText || null);
     }
 
     // webui:checkpoint goes out only once the entry's details are here, so the
@@ -1082,19 +1253,23 @@
       var entry = availability.entry;
       var hasDetails = !entry || store.hasDetails(entry);
       var screenState = screen.getAttribute('data-screen-state');
+      // The Video mode shows and its model may not be this screen's (store.pin): this screen keeps
+      // its state and its failure message until it shows again.
+      var isStateKept = Boolean(store.pins[task]) && screen.hidden;
       if (!hasDetails) {
         store.fetchDetails(entry.id).catch(function () {});
       }
       // Before generating: the screen's line; before downloading: the panel's.
-      showMemoryWarning(byId(SCREEN_OF_TASK[task] + '-memory-warning'),
-        availability.state === 'ready' ? entry : null);
+      showWarning(byId(panelRecord.screen + '-memory-warning'),
+        availability.state === 'ready' ? memoryWarning(entry) : '');
       if (availability.state === 'ready') {
         // Without the details the screen keeps what it shows and its button waits.
-        setSubmitBlocked(hasDetails ? '' : true);
+        setSubmitBlocked(hasDetails ? '' : !store.hasDetailFailure(entry) ||
+          'The details of this model could not be read. Trying again.');
         if (!hasDetails) {
           return;
         }
-        if (screenState === 'missing' || screenState === 'downloading' || screenState === 'unusable') {
+        if (!isStateKept && (screenState === 'missing' || screenState === 'downloading' || screenState === 'unusable')) {
           webui.setScreenState(screen, 'ready');
         }
         screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: availability }));
@@ -1104,7 +1279,7 @@
         return;
       }
       if (availability.state === 'unusable') {
-        renderUnusable(entry, screenState, hasDetails);
+        renderUnusable(entry, screenState, hasDetails, isStateKept);
         return;
       }
       if (!panel) {
@@ -1113,22 +1288,27 @@
       shownId = entry.id;
       panel.setAttribute('data-checkpoint-id', entry.id);
       webui.fillFields(panel, {
-        'missing-title': MISSING_TITLE[task],
+        'missing-title': panelRecord.missingTitle,
         description: entry.description + ' It downloads once and stays on the server.',
         name: entry.name,
         'download-label': downloadLabel(entry),
         error: store.errorText(entry)
       });
       showLicence(webui.field(panel, 'licence'), entry);
-      webui.field(panel, 'other-checkpoints').hidden = store.byTask(task).length < 2;
-      showMemoryWarning(webui.field(panel, 'memory-warning'), entry);
+      // In the Video mode only another model that takes videos would help.
+      var isForVideo = Boolean(store.pins[task]) && entry.takes_video;
+      webui.field(panel, 'other-checkpoints').hidden = store.byTask(task).filter(function (other) {
+        return !isForVideo || other.takes_video;
+      }).length < 2;
+      showWarning(webui.field(panel, 'memory-warning'), memoryWarning(entry));
+      showDiskWarning(panel, entry);
       if (availability.state === 'downloading') {
         fillDownloadProgress(panel, entry);
-        setSubmitBlocked(submit.label + ' turns on when the download finishes.');
+        setSubmitBlocked(panelRecord.submitLabel + ' turns on when the download finishes.');
       } else {
         setSubmitBlocked(task === 'speech' ? 'Download the voice model first.' : 'Download the model first.');
       }
-      if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== availability.state) {
+      if (!isStateKept && !webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== availability.state) {
         webui.setScreenState(screen, availability.state);
       }
       if (hasDetails) {
@@ -1138,13 +1318,15 @@
 
     // A model that is part of the program cannot be downloaded: the error alert
     // shows the server's sentence and the submit button waits with it.
-    function renderUnusable(entry, screenState, hasDetails) {
+    function renderUnusable(entry, screenState, hasDetails, isStateKept) {
       var text = store.unusableText(entry);
       setSubmitBlocked(text);
-      webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-title'), SCREEN_TITLE_OF_TASK[task] + ' cannot run.');
-      webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-text'), text);
-      if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== 'unusable') {
-        webui.setScreenState(screen, 'unusable');
+      if (!isStateKept) {
+        webui.setTextIfChanged(byId(panelRecord.screen + '-error-title'), panelRecord.title + ' cannot run.');
+        webui.setTextIfChanged(byId(panelRecord.screen + '-error-text'), text);
+        if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== 'unusable') {
+          webui.setScreenState(screen, 'unusable');
+        }
       }
       if (hasDetails) {
         screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: { state: 'unusable', entry: entry } }));
@@ -1159,8 +1341,13 @@
   // Options above this count are split into "Recently used" and "Downloaded".
   var CHOICE_GROUPING_COUNT = 8;
 
+  // Translate chooses languages, so its models show as "English to German".
+  function choiceName(entry) {
+    return (entry.task === 'translate' && entry.variant) || entry.name;
+  }
+
   // The task's models on disk in choice order: the one in memory, the recently
-  // used ones, the others by name. [{entry, label, isRecent}]
+  // used ones, the others by name. [{entry, name, label, isRecent}]
   function choiceOptions(task) {
     var onDisk = store.onDisk(task);
     var recentIds = store.recent(task);
@@ -1176,7 +1363,8 @@
     }).map(function (entry) {
       return {
         entry: entry,
-        label: entry.name + (entry.state === 'loaded' ? ' (in memory)' : ''),
+        name: choiceName(entry),
+        label: choiceName(entry) + (entry.state === 'loaded' ? ' (in memory)' : ''),
         isRecent: rank(entry) < RECENT_COUNT
       };
     });
@@ -1187,7 +1375,7 @@
   function renderChoiceBox(box, select, options, selectedEntry) {
     box.hidden = options.length === 0;
     box.setAttribute('data-state', options.length === 1 ? 'one' : 'many');
-    webui.fillFields(box, { name: options.length > 0 ? options[0].entry.name : '' });
+    webui.fillFields(box, { name: options.length > 0 ? options[0].name : '' });
     var isGrouped = options.length > CHOICE_GROUPING_COUNT;
     var wantedKey = options.map(function (option) {
       return option.entry.id + '\t' + option.label + '\t' + (isGrouped && option.isRecent);
@@ -1219,16 +1407,17 @@
 
   // The model choice #<screen>-checkpoint-choice with its select and "More
   // models" link; Chat has a second one in its settings panel for narrow screens,
-  // and the Coder shows the same choice.
+  // and the Coder, Sort Texts and Make a Table from Texts show the same choice.
   function attachChoice(task) {
     var boxIds = [SCREEN_OF_TASK[task] + '-checkpoint-choice'].concat(task === 'chat'
-      ? ['chat-settings-checkpoint-choice', 'coder-checkpoint-choice'] : []);
+      ? ['chat-settings-checkpoint-choice', 'coder-checkpoint-choice', 'sort-texts-checkpoint-choice',
+        'text-table-checkpoint-choice'] : []);
     var boxes = boxIds.map(byId);
     boxes.forEach(function (box) {
       var select = box.querySelector('select');
       select.addEventListener('change', function () {
         var pin = store.pins[task];
-        if (pin) {
+        if (pin && pin.onChoose) {
           pin.onChoose(select.value);
         } else {
           store.select(task, select.value);
@@ -1286,7 +1475,7 @@
 
   function start() {
     store.subscribe(renderHomeTiles);
-    TASKS.forEach(attachPanel);
+    panelRecords().forEach(attachPanel);
     CHOICE_TASKS.forEach(attachChoice);
     CHOICE_TASKS.forEach(attachSwapNote);
     document.addEventListener('webui:server-restart', function () {
@@ -1305,11 +1494,10 @@
         store.notify();
       }
     });
-    var totalRamBytes = null;
+    var shownMemoryConditions = null;
     webui.onSystem(function (system) {
-      // The memory warnings compare with this number.
-      if (system.total_ram_bytes !== totalRamBytes) {
-        totalRamBytes = system.total_ram_bytes;
+      if (memoryConditions() !== shownMemoryConditions) {
+        shownMemoryConditions = memoryConditions();
         if (store.reply) {
           store.notify();
         }
@@ -1317,7 +1505,9 @@
       store.wantedCatalogueVersion = system.catalogue_version;
       var key = slotKey(system);
       var isCatalogueChanged = store.catalogueVersion !== null && system.catalogue_version !== store.catalogueVersion;
-      if (isCatalogueChanged || (store.lastSlotKey !== null && key !== store.lastSlotKey)) {
+      // The list is still unread after a failed first fetch: ask again.
+      var isListMissing = !store.reply && !store.fetchPromise;
+      if (isCatalogueChanged || (store.lastSlotKey !== null && (key !== store.lastSlotKey || isListMissing))) {
         store.fetch().catch(function () {});
       }
       store.lastSlotKey = key;

@@ -19,7 +19,7 @@ uses
   {$IFDEF OpenCL}
   cl, neuralopencl, // platform/device for the audio-holder conv OpenCL parity test
   {$ENDIF}
-  Classes, SysUtils, Math, fpcunit, testregistry, testutils, fpjson, jsonparser,
+  Classes, SysUtils, StrUtils, Math, fpcunit, testregistry, testutils, fpjson, jsonparser,
   neuralvolume, neuralnetwork, neuralsafetensors, neuraltorchbin,
   neuralgguf, neuralmxfp4, neuralnf4, neuralpretrained, neuralhftokenizer, neuralaudio,
   neuralg2p, neuralfit,
@@ -185,6 +185,7 @@ type
     // Checks tests/fixtures/torch_head/<pFixtureName>/head.pt against that
     // entry of torch_head/expected.json: every tensor and metadata leaf.
     procedure CheckTorchHeadFixture(const pFixtureName: string);
+    procedure CheckTinyTorchStateFixture(const pFixtureName: string);
     // The hexgrad/Kokoro-82M snapshot folder (NEURAL_KOKORO82M_DIR, else the
     // HF cache); '' when it has no voices/af_heart.pt.
     function KokoroRealSnapshotDir(): string;
@@ -245,6 +246,9 @@ type
     // Largest |A[i] - B[i]| over two volumes of the same size; NaN when any
     // difference is NaN, so every "< tolerance" and "> 0" check fails.
     function MaxAbsVolumeDiff(A, B: TNNetVolume): double;
+    // tiny_vae_decoder or tiny_vae_encoder saved with diffusers' old attention
+    // names (all, or only the query) gives the output of the original.
+    procedure CheckVaeOldAttentionNames(IsEncoder: boolean);
     // Max(A, B) that stays NaN when either is NaN (Math.Max drops a NaN A).
     function MaxKeepingNaN(A, B: double): double;
     // A tiny_sd15/unet IC-Light offset file (conv_in to InChannels) in the
@@ -540,6 +544,8 @@ type
     procedure WriteGitLfsPointer(const FileName: string);
     // Asserts that Msg is the Git LFS pointer error naming FileName.
     procedure AssertGitLfsPointerMessage(const What, Msg, FileName: string);
+    // The ESafeTensorsError of opening FileName, '' when it opens.
+    function SafeTensorsOpenError(const FileName: string): string;
     // Shared body for the EnCodec round-trip parity tests, parameterized by
     // fixture base name. MUST stay PRIVATE: a published parameterized method
     // is auto-run by FPCUnit with an empty BaseName and fails on the missing
@@ -662,6 +668,9 @@ type
     procedure TestM2M100SafeTensorsRoundTrip;
     procedure TestResizeTokenEmbeddings;
     procedure TestTorchBinMatchesSafeTensorsTwin;
+    procedure TestTorchBinLegacyMatchesSafeTensorsTwin;
+    procedure TestTorchBinLegacyRejectsDamagedFiles;
+    procedure TestTorchBinTransposedMatrix;
     procedure TestTorchBinRejectsMaliciousPickle;
     procedure TestTorchBinKevHeadMetadata;
     procedure TestTorchBinOpenJevHeadAnyLocation;
@@ -669,6 +678,8 @@ type
     procedure TestGitLfsPointerDetection;
     procedure TestGitLfsPointerCheckpointReaders;
     procedure TestGitLfsPointerTokenizerAndConfigs;
+    procedure TestDeeplyNestedJSONNamesTheFile;
+    procedure TestSafeTensorsHeaderLimits;
     procedure TestGPT2LogitParityFromTorchBin;
     procedure TestShardedTorchBinMatchesSingleFile;
     procedure TestShardedTorchBinIndexErrors;
@@ -714,10 +725,12 @@ type
     procedure TestLlamaLogitParity;
     procedure TestNoPELayerWithPartialRotaryCarriesNoRoPE;
     procedure TestGGUFReaderMetadataAndTensors;
+    procedure TestGGUFReaderRefusesFalseCounts;
     procedure TestGGUFTensorDecodeParity;
     procedure TestGGUFKQuantDecodeParity;
     procedure TestGGUFQ3KAndLegacyDecodeParity;
     procedure TestGGUFLlamaLogitParity;
+    procedure TestGGUFLlamaRopeFreqsTensor;
     procedure TestGGUFLlamaQ8AndF16ImportDrift;
     procedure TestGGUFWriterRoundTrip;
     procedure TestGGUFQ4_0PackedRowStreaming;
@@ -1048,6 +1061,8 @@ type
     procedure TestT5V10Parity;
     procedure TestMarianConfigFromJSONFile;
     procedure TestMarianParity;
+    // The same weights as a legacy pytorch_model.bin give the same logits.
+    procedure TestMarianTorchBinParity;
     procedure TestBartConfigFromJSONFile;
     procedure TestBartParity;
     procedure TestPegasusConfigFromJSONFile;
@@ -1061,8 +1076,10 @@ type
     procedure TestSeamlessM4Tv2RelKeyConfigFromJSONFile;
     procedure TestSeamlessM4Tv2RelKeyS2TTParity;
     procedure TestWhisperConfigFromJSONFile;
+    procedure TestWhisperPrologue;
     procedure TestWhisperParity;
     procedure TestWhisperWordTimestamps;
+    procedure TestWhisperWordTimestampsSplitOnCharacters;
     procedure TestWav2Vec2ConfigFromJSONFile;
     procedure TestWav2Vec2CTCParity;
     procedure TestHubertCTCParity;
@@ -1224,6 +1241,9 @@ type
     // English text on the tiny fixture with the G2P fixture dictionaries: one
     // chunk equals SynthesizePhonemes; several equal the per-chunk audio joined.
     procedure TestKokoroTinySynthesizeText;
+    // KokoroTokenTimes on made-up chunks (skipped symbol, empty token, leading
+    // white space, cut) and on the tiny fixture's report at speeds 1 and 1.5.
+    procedure TestKokoroTokenTimes;
     // The G2P follows the voice's accent: a* -> b* re-creates it, a* -> a*
     // keeps it; a non-English voice or a missing folder raises.
     procedure TestKokoroEnglishG2PAccentSwitch;
@@ -1516,6 +1536,7 @@ type
     procedure TestSegformerConfigFromJSONFile;
     procedure TestSegformerSemanticSegmentationParity;
     procedure TestDPTConfigFromJSONFile;
+    procedure TestDepthAnythingV2SmallConfigDefaults;
     procedure TestDPTDepthEstimationParity;
     procedure TestDPTHybridConfigFromJSONFile;
     procedure TestDPTHybridDepthEstimationParity;
@@ -1573,6 +1594,7 @@ type
     procedure TestBlipConfigFromJSONFile;
     procedure TestBlipCaptioningParity;
     procedure TestBlipCaptionGreedy;
+    procedure TestBlipCaptionOfSecondImage;
     procedure TestTrOCRConfigFromJSONFile;
     procedure TestTrOCRParity;
     // A DecSeqLen=1 TrOCR decoder (KV cache) emits the full-prefix ids, and
@@ -1608,6 +1630,7 @@ type
     procedure TestPerceptualLossTrainingHook;
     procedure TestVaeDecoderConfigFromJSONFile;
     procedure TestVaeDecoderParity;
+    procedure TestVaeDecoderOldAttentionNames;
     procedure TestTiledVaeDecodeParity;
     procedure TestTiledVaeEncodeParity;
     procedure TestTinyVaeDecoderConfigFromJSONFile;
@@ -1616,6 +1639,7 @@ type
     procedure TestTinyVaeDecoderOriginalKeyLayout;
     procedure TestTinyVaeDecoderOpenCLParity;
     procedure TestVaeEncoderParity;
+    procedure TestVaeEncoderOldAttentionNames;
     procedure TestSDUNetConfigFromJSONFile;
     procedure TestSDUNetParity;
     procedure TestSDUNetLinearProjParity;
@@ -2063,6 +2087,8 @@ type
     procedure TestCLIPSegConfigFromJSONFile;
     procedure TestCLIPSegParity;
     procedure TestCLIPSegComplexUpsampleParity;
+    procedure TestCLIPSegResizedParity;
+    procedure TestCLIPSegRefusesNonSquarePositionTable;
     procedure TestStyleGAN2ConfigFromJSONFile;
     procedure TestStyleGAN2GeneratorParity;
     procedure TestStyleGAN2BroadcastNoiseMatchesTiled;
@@ -2101,6 +2127,7 @@ type
     // equals pasting each face through ParseNetFaceMaskOfFace by hand.
     procedure TestRestoreFacesInImageParseNet;
     procedure TestBiRefNetParity;
+    procedure TestBiRefNetSharedHostOutputs;
     procedure TestBiRefNetInfersConfig;
     procedure TestBiRefNetPrepareAndCompose;
     // The tiny fixture with EnableOpenCL against the host net, every layer.
@@ -2174,6 +2201,7 @@ type
     procedure TestLoRAMergeSDUNetLayouts;
     procedure TestLoRAMergeSDTextEncoder;
     procedure TestStableDiffusionPipelineLoRA;
+    procedure TestStableDiffusionPipelineCheckLoRA;
     procedure TestRaftConfigFromJSONFile;
     procedure TestRaftOpticalFlowParity;
     procedure TestGenerationDefaultsFromJSONFile;
@@ -2551,6 +2579,97 @@ begin
     if ValidFile <> '' then DeleteFile(ValidFile);
     RemoveDir(Dir);
   end;
+end;
+
+function TTestNeuralPretrained.SafeTensorsOpenError(const FileName: string): string;
+begin
+  Result := '';
+  try
+    TNNetSafeTensorsReader.Create(FileName).Free;
+  except
+    on E: ESafeTensorsError do Result := E.Message;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestDeeplyNestedJSONNamesTheFile;
+const
+  csTooDeep = ' nests lists and objects deeper than 64 levels, so it cannot be read';
+var
+  Dir, GoodShard, BadShard, IndexFile, ConfigFile, NestedText, Msg: string;
+begin
+  Dir := GetTempDir(false) + 'cai_nested_' + IntToStr(Random(1000000)) +
+    DirectorySeparator;
+  ForceDirectories(Dir);
+  GoodShard := Dir + 'good.safetensors';
+  BadShard := Dir + 'bad.safetensors';
+  IndexFile := Dir + 'model.safetensors.index.json';
+  ConfigFile := Dir + 'config.json';
+  NestedText := '{"a":[''"'',' + StringOfChar('[', 200000);
+  try
+    AssertTrue(RenameFile(WriteTempSafeTensors(
+      '{"w":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}', [0, 0, 128, 63]),
+      GoodShard));
+    AssertTrue(RenameFile(WriteTempSafeTensors(NestedText, []), BadShard));
+    AssertEquals('header', BadShard + csTooDeep, SafeTensorsOpenError(BadShard));
+
+    WriteTextFile(IndexFile,
+      '{"weight_map": {"w": "good.safetensors", "v": "bad.safetensors"}}');
+    AssertEquals('header of the second shard', BadShard + csTooDeep,
+      SafeTensorsOpenError(IndexFile));
+    WriteTextFile(IndexFile, NestedText);
+    AssertEquals('index', IndexFile + csTooDeep, SafeTensorsOpenError(IndexFile));
+
+    WriteTextFile(ConfigFile, NestedText);
+    Msg := '';
+    try
+      ReadLlamaConfigFromJSONFile(ConfigFile);
+    except
+      on E: EPretrainedImportError do Msg := E.Message;
+    end;
+    AssertEquals('config', ConfigFile + csTooDeep, Msg);
+  finally
+    DeleteFile(GoodShard);
+    DeleteFile(BadShard);
+    DeleteFile(IndexFile);
+    DeleteFile(ConfigFile);
+    RemoveDir(Dir);
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestSafeTensorsHeaderLimits;
+const
+  // 2^32 * 2^32 wraps to 0 in Int64, 2^40 is far beyond the 4 data bytes.
+  csBadShapes: array[0..2] of string = ('4294967296,4294967296', '1099511627776',
+    '4294967296,4294967296,2');
+var
+  Path: string;
+  FS: TFileStream;
+  HeaderBytes: Int64;
+  ShapePos: integer;
+begin
+  for ShapePos := 0 to High(csBadShapes) do
+  begin
+    Path := WriteTempSafeTensors('{"t":{"dtype":"F32","shape":[' +
+      csBadShapes[ShapePos] + '],"data_offsets":[0,0]}}', [0, 0, 128, 63]);
+    AssertTrue('shape ' + csBadShapes[ShapePos],
+      Pos('more elements than the data section', SafeTensorsOpenError(Path)) > 0);
+    DeleteFile(Path);
+  end;
+  Path := WriteTempSafeTensors('{"t":{"dtype":"F32","shape":[4294967296,' +
+    '4294967296,0],"data_offsets":[0,0]},"s":{"dtype":"F32","shape":[],' +
+    '"data_offsets":[0,4]}}', [0, 0, 128, 63]);
+  AssertEquals('a zero dimension and a scalar', '', SafeTensorsOpenError(Path));
+  DeleteFile(Path);
+
+  Path := GetTempDir(false) + 'cai_st_header_limit.safetensors';
+  HeaderBytes := 100000001;
+  FS := TFileStream.Create(Path, fmCreate);
+  FS.WriteBuffer(HeaderBytes, 8);
+  FS.Size := HeaderBytes + 8;
+  FS.Free;
+  AssertTrue('a header above the limit',
+    Pos('more than the limit of 100000000', SafeTensorsOpenError(Path)) > 0);
+  DeleteFile(Path);
 end;
 
 procedure TTestNeuralPretrained.TestGitLfsPointerTokenizerAndConfigs;
@@ -5253,7 +5372,8 @@ end;
 // same names, dtypes and shapes, and bit-for-bit identical decoded f32
 // values for every supported dtype (F32/F16/BF16/I64) including a 3-D
 // tensor and a 0-d scalar.
-procedure TTestNeuralPretrained.TestTorchBinMatchesSafeTensorsTwin;
+procedure TTestNeuralPretrained.CheckTinyTorchStateFixture(
+  const pFixtureName: string);
 var
   Bin: TNNetTorchBinReader;
   St: TNNetSafeTensorsReader;
@@ -5262,7 +5382,7 @@ var
   TName: string;
 begin
   RandSeed := 424242;
-  Bin := TNNetTorchBinReader.Create(FixturePath('tiny_torch_state.bin'));
+  Bin := TNNetTorchBinReader.Create(FixturePath(pFixtureName));
   St := TNNetSafeTensorsReader.Create(
     FixturePath('tiny_torch_state.safetensors'));
   VolBin := TNNetVolume.Create;
@@ -5301,6 +5421,224 @@ begin
     VolBin.Free;
     St.Free;
     Bin.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestTorchBinMatchesSafeTensorsTwin;
+begin
+  CheckTinyTorchStateFixture('tiny_torch_state.bin');
+end;
+
+// The same state_dict in the container torch.save wrote before torch 1.6.
+procedure TTestNeuralPretrained.TestTorchBinLegacyMatchesSafeTensorsTwin;
+begin
+  CheckTinyTorchStateFixture('tiny_torch_state_legacy.bin');
+end;
+
+// A damaged or hostile legacy file must raise ETorchBinError with a message
+// about the damage, never another exception.
+procedure TTestNeuralPretrained.TestTorchBinLegacyRejectsDamagedFiles;
+const
+  // The first storage in the file: tensor ids_i64, 7 elements.
+  FirstCount = #7#0#0#0#0#0#0#0;
+  FirstStorageReference = 'K'#7'Nt';
+  LastStorageKeyLength = 'X'#9#0#0#0;
+var
+  Intact, TempPath: string;
+
+  function OpenErrorMessage(const Contents: string): string;
+  var
+    FileStream: TFileStream;
+  begin
+    FileStream := TFileStream.Create(TempPath, fmCreate);
+    try
+      FileStream.WriteBuffer(Contents[1], Length(Contents));
+    finally
+      FileStream.Free;
+    end;
+    Result := '';
+    try
+      TNNetTorchBinReader.Create(TempPath).Free;
+    except
+      on E: ETorchBinError do Result := E.Message;
+    end;
+  end;
+
+  // Contents with the only occurrence of Original replaced.
+  function Patched(const Contents, Original, Replacement: string): string;
+  var
+    PatchPos: integer;
+  begin
+    PatchPos := Pos(Original, Contents);
+    AssertTrue('the fixture must hold the bytes to patch', PatchPos > 0);
+    AssertEquals('the bytes to patch must be unique', 0,
+      Pos(Original, Contents, PatchPos + 1));
+    Result := Copy(Contents, 1, PatchPos - 1) + Replacement +
+      Copy(Contents, PatchPos + Length(Original), MaxInt);
+  end;
+
+  procedure CheckRefused(const Contents, ExpectedText: string);
+  var
+    Msg: string;
+  begin
+    Msg := OpenErrorMessage(Contents);
+    AssertTrue('expected an error with "' + ExpectedText + '", got: ' + Msg,
+      Pos(ExpectedText, Msg) > 0);
+  end;
+
+var
+  FixtureStream: TFileStream;
+  KeptLength, MaxKeptLength, LastKeyPos, KeyListEndPos: integer;
+begin
+  RandSeed := 424242;
+  FixtureStream := TFileStream.Create(
+    FixturePath('tiny_torch_state_legacy.bin'), fmOpenRead);
+  try
+    SetLength(Intact, FixtureStream.Size);
+    FixtureStream.ReadBuffer(Intact[1], Length(Intact));
+  finally
+    FixtureStream.Free;
+  end;
+  TempPath := GetTempDir(false) + 'cai_legacy_torch_' +
+    IntToStr(Random(1000000)) + '.bin';
+  try
+    AssertEquals('the unpatched copy opens', '', OpenErrorMessage(Intact));
+    MaxKeptLength := Length(Intact) - 1;
+    for KeptLength := 1 to MaxKeptLength do
+      AssertTrue('a file cut to ' + IntToStr(KeptLength) + ' bytes must raise',
+        OpenErrorMessage(Copy(Intact, 1, KeptLength)) <> '');
+
+    // Facts at the start of the file.
+    CheckRefused(Patched(Intact, #$80#2'M'#$E9#3'.', #$80#2'M'#$EA#3'.'),
+      'protocol version');
+    CheckRefused(Patched(Intact, 'little_endianq'#2#$88,
+      'little_endianq'#2#$89), 'little-endian');
+
+    // Element counts, in the file alone and in the file and the pickle.
+    CheckRefused(Patched(Intact, 'e.' + FirstCount,
+      'e.'#$FF#$FF#$FF#$FF#$FF#$FF#$FF#$7F), 'elements in the file but');
+    CheckRefused(Patched(Intact, 'e.' + FirstCount,
+      'e.'#$FF#$FF#$FF#$FF#$FF#$FF#$FF#$FF), 'elements in the file but');
+    CheckRefused(Patched(Patched(Intact, 'e.' + FirstCount,
+      'e.'#1#0#0#0#0#0#0#$20), FirstStorageReference,
+      #$8A#8#1#0#0#0#0#0#0#$20'Nt'), 'bytes are left');
+    CheckRefused(Patched(Intact, FirstStorageReference,
+      'J'#$F9#$FF#$FF#$FF'Nt'), 'negative storage numel');
+
+    // Tensor sizes.
+    CheckRefused(Patched(Intact, 'K'#7#$85, 'J'#$F9#$FF#$FF#$FF#$85),
+      'negative tensor size');
+    CheckRefused(Patched(Intact, 'K'#2'K'#3'K'#5#$87,
+      #$8A#8#0#0#0#0#0#0#0#$40'K'#3'K'#5#$87), 'more elements than');
+
+    // The list of storage keys.
+    KeyListEndPos := Pos('e.' + FirstCount, Intact);
+    LastKeyPos := RPos(LastStorageKeyLength, Copy(Intact, 1, KeyListEndPos));
+    AssertTrue('the fixture must list storage keys', LastKeyPos > 0);
+    CheckRefused(Copy(Intact, 1, LastKeyPos - 1) +
+      Copy(Intact, KeyListEndPos, MaxInt), 'not in the list of storage keys');
+    CheckRefused(Copy(Intact, 1, LastKeyPos + 4) + 'x' +
+      Copy(Intact, LastKeyPos + 6, MaxInt), 'belongs to no tensor');
+
+    // The pickle machine.
+    CheckRefused(Patched(Intact, FirstStorageReference, 'K'#7'K'#1't'),
+      'view');
+    CheckRefused(Patched(Intact, 'ctorch'#10'HalfStorage'#10,
+      'cposix'#10'system'#10), 'posix system');
+    CheckRefused(Patched(Intact, 'w_f16q'#14, 'w_f16r'#$FF#$FF#$FF#$FF),
+      'memo index');
+    CheckRefused(Patched(Intact, 'w_f16q'#14, 'w_f16r'#100#0#0#0),
+      'memo index');
+  finally
+    DeleteFile(TempPath);
+  end;
+end;
+
+// A matrix that torch.save wrote as the .T of another, as the projections of
+// openai/clip-vit-base-patch32: w_f32 (3 x 4) with its size and stride patched.
+procedure TTestNeuralPretrained.TestTorchBinTransposedMatrix;
+const
+  csSizeAndStride = 'K'#3'K'#4#$86'q'#8'K'#4'K'#1#$86;
+  csTransposed = 'K'#4'K'#3#$86'q'#8'K'#1'K'#4#$86;
+  csOtherStride = 'K'#4'K'#3#$86'q'#8'K'#2'K'#4#$86;
+var
+  Fixture: TStringStream;
+  Reader: TNNetTorchBinReader;
+  Original, Transposed: TNNetVolume;
+  TempPath, Msg: string;
+  RowPos, ColumnPos: integer;
+  Bytes: TBytes;
+
+  procedure SaveFixtureWith(const SizeAndStride: string);
+  var
+    Patched: TStringStream;
+  begin
+    AssertTrue('the fixture must hold the bytes to patch',
+      Pos(csSizeAndStride, Fixture.DataString) > 0);
+    Patched := TStringStream.Create(StringReplace(Fixture.DataString,
+      csSizeAndStride, SizeAndStride, []));
+    try
+      Patched.SaveToFile(TempPath);
+    finally
+      Patched.Free;
+    end;
+  end;
+
+begin
+  TempPath := GetTempFileName(GetTempDir(false), 'cai_transposed_torch_');
+  Reader := nil;
+  Fixture := TStringStream.Create('');
+  Original := TNNetVolume.Create;
+  Transposed := TNNetVolume.Create;
+  try
+    Fixture.LoadFromFile(FixturePath('tiny_torch_state.bin'));
+    Reader := TNNetTorchBinReader.Create(FixturePath('tiny_torch_state.bin'));
+    Reader.LoadTensorFlat('w_f32', Original);
+    AssertTrue('a contiguous matrix streams its rows',
+      Reader.CanStreamTensorRows('w_f32'));
+    FreeAndNil(Reader);
+    SaveFixtureWith(csTransposed);
+    Reader := TNNetTorchBinReader.Create(TempPath);
+    AssertEquals('rows', 4, Reader.DimSize('w_f32', 0));
+    AssertEquals('columns', 3, Reader.DimSize('w_f32', 1));
+    Reader.LoadTensorFlat('w_f32', Transposed);
+    AssertEquals('element count', 12, Transposed.SizeX);
+    for RowPos := 0 to 3 do
+      for ColumnPos := 0 to 2 do
+        AssertEquals('element ' + IntToStr(RowPos) + ', ' + IntToStr(ColumnPos),
+          Original.FData[ColumnPos * 4 + RowPos],
+          Transposed.FData[RowPos * 3 + ColumnPos], 0);
+    AssertFalse('a transposed matrix does not stream its rows',
+      Reader.CanStreamTensorRows('w_f32'));
+    Msg := '';
+    try
+      Reader.LoadTensorRowsFlat('w_f32', 0, 1, 3, Transposed);
+    except
+      on E: ETorchBinError do Msg := E.Message;
+    end;
+    AssertTrue('rows of a transposed matrix: ' + Msg, Pos('transposed', Msg) > 0);
+    Msg := '';
+    try
+      Reader.LoadTensorRawBytes('w_f32', Bytes);
+    except
+      on E: ETorchBinError do Msg := E.Message;
+    end;
+    AssertTrue('bytes of a transposed matrix: ' + Msg, Pos('transposed', Msg) > 0);
+    FreeAndNil(Reader);
+    SaveFixtureWith(csOtherStride);
+    Msg := '';
+    try
+      Reader := TNNetTorchBinReader.Create(TempPath);
+    except
+      on E: ETorchBinError do Msg := E.Message;
+    end;
+    AssertTrue('another stride: ' + Msg, Pos('not contiguous', Msg) > 0);
+  finally
+    Reader.Free;
+    Transposed.Free;
+    Original.Free;
+    Fixture.Free;
+    DeleteFile(TempPath);
   end;
 end;
 
@@ -8094,6 +8432,108 @@ begin
   end;
 end;
 
+// Counts, shapes and offsets a damaged or hostile .gguf may claim raise a
+// sentence before anything is sized by them. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGGUFReaderRefusesFalseCounts;
+var
+  Path: string;
+
+  // The error of reading the file at Path as a Llama-family model, else ''.
+  function ReadError(): string;
+  var
+    Config: TLlamaConfig;
+  begin
+    Result := '';
+    try
+      CreateLlamaGGUFReader(Path, Config).Free;
+    except
+      on E: Exception do Result := E.ClassName + ' ' + E.Message;
+    end;
+  end;
+
+  // Expects Expected of FixtureName with ByteCount bytes of Value written
+  // SkipBytes after the first Mark ('': after the start of the file).
+  procedure CheckPatched(const FixtureName, Mark: string; SkipBytes: integer;
+    Value: QWord; ByteCount: integer; const Expected: string;
+    PatchCount: integer = 1);
+  var
+    Stream: TMemoryStream;
+    Text, Message: string;
+    PatchPos: integer;
+  begin
+    Stream := TMemoryStream.Create;
+    try
+      Stream.LoadFromFile(FixturePath(FixtureName));
+      SetString(Text, PChar(Stream.Memory), Stream.Size);
+      if Mark = '' then Stream.Position := SkipBytes
+      else
+      begin
+        AssertTrue('the fixture has ' + Mark, Pos(Mark, Text) > 0);
+        Stream.Position := Pos(Mark, Text) - 1 + Length(Mark) + SkipBytes;
+      end;
+      for PatchPos := 1 to PatchCount do Stream.WriteBuffer(Value, ByteCount);
+      Stream.SaveToFile(Path);
+    finally
+      Stream.Free;
+    end;
+    Message := ReadError();
+    AssertTrue(FixtureName + ' ' + Mark + ' gives "' + Expected + '": ' + Message,
+      Pos(Expected, Message) > 0);
+  end;
+
+const
+  csLlama = 'tiny_llama_f32.gguf';
+  csManyElements = QWord(High(integer));
+var
+  Writer: TNNetGGUFWriter;
+  Weights: TNNetVolume;
+begin
+  Path := GetTempDir(false) + 'cai_gguf_false_counts_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  try
+    CheckPatched(csLlama, '', 8, csManyElements, 8, 'implausible header counts');
+    CheckPatched(csLlama, '', 16, csManyElements, 8, 'implausible header counts');
+    // After an array key: u32 type, u32 element type, u64 count.
+    CheckPatched(csLlama, 'tokenizer.ggml.tokens', 8, csManyElements, 8,
+      'elements) runs past the end of file');
+    CheckPatched('tiny_llama_chat.gguf', 'tokenizer.ggml.token_type', 8,
+      csManyElements, 8, 'elements) runs past the end of file');
+    // After a tensor name: u32 n_dims, two u64 dimensions, u32 dtype, u64 offset.
+    CheckPatched(csLlama, 'token_embd.weight', 4, csManyElements, 8,
+      'too many elements', 2);
+    CheckPatched(csLlama, 'token_embd.weight', 24, QWord(High(Int64)) - 7, 8,
+      'implausible data offset');
+    // After a scalar key: u32 type, the value.
+    CheckPatched(csLlama, 'llama.embedding_length', 4, High(cardinal), 4,
+      'not an integer from 1 to');
+    CheckPatched(csLlama, 'llama.block_count', 4, 1000, 4,
+      'llama.block_count=1000 exceeds the 21 tensors');
+    CheckPatched(csLlama, 'llama.block_count', 4, 1, 4,
+      'with the tensor "blk.1.');
+    CheckPatched(csLlama, 'llama.vocab_size', 4, 12, 4,
+      '"token_embd.weight" the shape [12, 8]');
+    CheckPatched(csLlama, 'llama.feed_forward_length', 4, 13, 4,
+      '"blk.0.ffn_down.weight" the shape [8, 13]');
+    CheckPatched('tiny_gemma3_f32.gguf', 'gemma3.attention.key_length', 4,
+      1000000000, 4, '"blk.0.attn_output.weight" the shape');
+    Writer := TNNetGGUFWriter.Create(Path);
+    Weights := TNNetVolume.Create(4, 1, 1);
+    try
+      Writer.AddMetaUInt32('split.count', 2);
+      Writer.AddTensorFlat('blk.1.attn_q.weight', [2, 2], Weights, gwF32);
+      Writer.SaveToFile;
+    finally
+      Weights.Free;
+      Writer.Free;
+    end;
+    AssertEquals('a later part of a split model', 'EPretrainedImportError ' +
+      'This is one part of a split GGUF model. Choose a model in a single file.',
+      ReadError());
+  finally
+    DeleteFile(Path);
+  end;
+end;
+
 // Tensor decode parity against the safetensors twin of the same weights:
 // F32 must be bit-exact, F16 within half-precision rounding, Q8_0 within
 // the block-quantization error - and llama.cpp's q/k row permute must
@@ -8638,6 +9078,117 @@ begin
       Config.VocabSize);
   finally
     NN.Free;
+  end;
+end;
+
+// rope_freqs.weight as llama.cpp's converter computes it for rope_type llama3
+// gives the logits of rsmLlama3 on the same weights. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGGUFLlamaRopeFreqsTensor;
+var
+  Path: string;
+  Config: TLlamaConfig;
+
+  // tiny_llama_f32.gguf with rope_freqs.weight = Factors.
+  procedure WriteFile(const Factors: array of TNeuralFloat);
+  const
+    cMetaKeys: array[0..5] of string = ('block_count', 'context_length',
+      'embedding_length', 'feed_forward_length', 'attention.head_count',
+      'attention.head_count_kv');
+  var
+    Reader: TNNetGGUFReader;
+    Writer: TNNetGGUFWriter;
+    Weights: TNNetVolume;
+    Shape: array of Int64;
+    MetaName, TensorName: string;
+    TensorPos, DimPos: integer;
+  begin
+    Reader := TNNetGGUFReader.Create(FixturePath('tiny_llama_f32.gguf'));
+    Writer := TNNetGGUFWriter.Create(Path);
+    Weights := TNNetVolume.Create(Factors);
+    try
+      Writer.AddMetaString('general.architecture', 'llama');
+      for MetaName in cMetaKeys do
+        Writer.AddMetaUInt32('llama.' + MetaName,
+          Reader.GetMetaInt('llama.' + MetaName, 0));
+      Writer.AddTensorFlat('rope_freqs.weight', [Length(Factors)], Weights);
+      for TensorPos := 0 to Reader.Count - 1 do
+      begin
+        TensorName := Reader.TensorName(TensorPos);
+        Reader.LoadTensorFlat(TensorName, Weights);
+        SetLength(Shape, Reader.DimCount(TensorName));
+        for DimPos := 0 to High(Shape) do
+          Shape[DimPos] := Reader.DimSize(TensorName, DimPos);
+        Writer.AddTensorFlat(TensorName, Shape, Weights);
+      end;
+      Writer.SaveToFile;
+    finally
+      Weights.Free;
+      Writer.Free;
+      Reader.Free;
+    end;
+  end;
+
+  procedure CheckRefused(const Factors: array of TNeuralFloat;
+    const Expected: string);
+  var
+    Message: string;
+  begin
+    WriteFile(Factors);
+    Message := '';
+    try
+      CreateLlamaGGUFReader(Path, Config).Free;
+    except
+      on E: EPretrainedImportError do Message := E.Message;
+    end;
+    AssertTrue(Expected + ': ' + Message, Pos(Expected, Message) > 0);
+  end;
+
+const
+  csFactor = 8;
+  csTrainLen = 1000;
+  csTokens: array[0..15] of TNeuralFloat =
+    (1, 5, 3, 9, 2, 7, 4, 10, 6, 8, 1, 3, 2, 5, 9, 4);
+var
+  Expected, Actual: TNNet;
+  Input: TNNetVolume;
+  Smooth: TNeuralFloat;
+begin
+  Path := GetTempDir(false) + 'cai_gguf_rope_freqs_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Expected := nil;
+  Actual := nil;
+  Input := TNNetVolume.Create(csTokens);
+  try
+    // Pair 1 has the wavelength 2*Pi*100, between the two band edges.
+    Smooth := (csTrainLen / (2 * Pi * 100) - 1) / (4 - 1);
+    WriteFile([1, 1 / ((1 - Smooth) / csFactor + Smooth)]);
+    Actual := BuildLlamaFromGGUFEx(Path, Config);
+    Config := ReadLlamaConfigFromJSONFile(FixturePath('tiny_llama_config.json'));
+    Config.RopeScaling.Mode := rsmLlama3;
+    Config.RopeScaling.Factor := csFactor;
+    Config.RopeScaling.OriginalContextLen := csTrainLen;
+    Config.RopeScaling.YarnAlpha := 1;
+    Config.RopeScaling.YarnBeta := 4;
+    Expected := BuildLlamaFromSafeTensorsWithConfig(
+      FixturePath('tiny_llama.safetensors'), Config);
+    Expected.Compute(Input);
+    Actual.Compute(Input);
+    AssertEquals('logits differ from llama3 rope scaling', 0,
+      Expected.GetLastLayer().Output.SumDiff(Actual.GetLastLayer().Output) /
+      Expected.GetLastLayer().Output.Size, 1e-5);
+    FreeAndNil(Actual);
+    Actual := BuildLlamaFromGGUF(FixturePath('tiny_llama_f32.gguf'));
+    Actual.Compute(Input);
+    AssertTrue('the factors change the logits',
+      Expected.GetLastLayer().Output.SumDiff(Actual.GetLastLayer().Output) /
+      Expected.GetLastLayer().Output.Size > 1e-4);
+    CheckRefused([1, 2, 3], 'must have 2 values');
+    CheckRefused([1, 0], 'not positive');
+  finally
+    Input.Free;
+    Actual.Free;
+    Expected.Free;
+    DeleteFile(Path);
   end;
 end;
 
@@ -9882,8 +10433,8 @@ var
   const
     cBlockTensors: array[0..8] of string = ('attn_norm', 'attn_q', 'attn_k',
       'attn_v', 'attn_output', 'ffn_gate', 'ffn_up', 'ffn_down', 'ffn_norm');
-    cPhi3BlockTensors: array[0..5] of string = ('attn_norm', 'attn_qkv',
-      'attn_output', 'ffn_up', 'ffn_down', 'ffn_norm');
+    cPhi3BlockTensors: array[0..4] of string = ('attn_norm', 'attn_qkv',
+      'ffn_up', 'ffn_down', 'ffn_norm');
     cBiasTensors: array[0..2] of string = ('attn_q', 'attn_k', 'attn_v');
   var
     Writer: TNNetGGUFWriter;
@@ -9914,13 +10465,23 @@ var
       if ExtraTensor <> '' then
         Writer.AddTensorFlat(ExtraTensor, [4], Dummy, gwF32);
       if Arch = 'phi3' then
+      begin
         for TensorName in cPhi3BlockTensors do
           Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
-            Dummy, gwF32)
+            Dummy, gwF32);
+        // One head: as wide as attention.key_length, else embedding_length.
+        if KeyLength = 0 then KeyLength := 2;
+        Dummy.ReSize(2 * KeyLength, 1, 1);
+        Writer.AddTensorFlat('blk.0.attn_output.weight', [2, KeyLength],
+          Dummy, gwF32);
+      end
       else
         for TensorName in cBlockTensors do
-          Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
-            Dummy, gwF32);
+          // OLMo-2 has neither of the two norms before a sub-block.
+          if (Arch <> 'olmo2') or
+            ((TensorName <> 'attn_norm') and (TensorName <> 'ffn_norm')) then
+            Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
+              Dummy, gwF32);
       if (Arch = 'qwen3') or (Arch = 'gemma3') or (Arch = 'olmo2') then
       begin
         Writer.AddTensorFlat('blk.0.attn_q_norm.weight', [4], Dummy, gwF32);
@@ -29078,6 +29639,24 @@ begin
   end;
 end;
 
+procedure TTestNeuralPretrained.TestMarianTorchBinParity;
+var
+  Enc, Dec: TNNet;
+  Config: TMarianConfig;
+begin
+  BuildMarianFromSafeTensors(FixturePath('tiny_marian.bin'),
+    Enc, Dec, Config, {EncSeqLen=}10, {DecSeqLen=}6,
+    {pTrainable=}false, FixturePath('tiny_marian_config.json'));
+  try
+    AssertT5ParityWithFixture(Enc, Dec,
+      FixturePath('tiny_marian_logits.json'), 10, 6, Config.DModel,
+      Config.VocabSize);
+  finally
+    Dec.Free;
+    Enc.Free;
+  end;
+end;
+
 // Verifies ReadBartConfigFromJSONFile on the committed BART pico config
 // (gelu FFN, learned positions, scale_embedding off, eos decoder start)
 // plus the BuildFromPretrained "bart" rejection (an encoder-decoder cannot
@@ -29719,6 +30298,60 @@ begin
   NN.Free;
 end;
 
+// WhisperPrologue for both tasks, and its refusal to translate with a
+// tokenizer that has no <|translate|>.
+procedure TTestNeuralPretrained.TestWhisperPrologue;
+
+  // The prologue ids of a tokenizer with TaskTokens, joined by spaces.
+  function PrologueText(const TaskTokens, LanguageCode: string;
+    IsTranslating: boolean): string;
+  var
+    Tokenizer: TNeuralHFTokenizer;
+    Config: TWhisperConfig;
+    FileName: string;
+    Token: integer;
+  begin
+    Config := Default(TWhisperConfig);
+    Config.DecoderStartTokenId := 1;
+    FileName := WriteTempJSON('{"added_tokens": [' +
+      '{"id": 1, "content": "<|startoftranscript|>", "special": true},' +
+      '{"id": 2, "content": "<|pt|>", "special": true},' + TaskTokens +
+      '{"id": 5, "content": "<|notimestamps|>", "special": true}],' +
+      ' "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []}}');
+    Tokenizer := TNeuralHFTokenizer.Create;
+    try
+      Tokenizer.LoadFromFile(FileName);
+      Result := '';
+      for Token in WhisperPrologue(Tokenizer, Config, LanguageCode,
+        IsTranslating) do Result := Result + ' ' + IntToStr(Token);
+    finally
+      Tokenizer.Free;
+      DeleteFile(FileName);
+    end;
+  end;
+
+const
+  csTranscribeToken =
+    '{"id": 4, "content": "<|transcribe|>", "special": true},';
+  csTranslateToken =
+    '{"id": 3, "content": "<|translate|>", "special": true},';
+begin
+  AssertEquals('transcribe', ' 1 2 4 5', PrologueText(csTranslateToken +
+    csTranscribeToken, 'pt', false));
+  AssertEquals('translate', ' 1 2 3 5', PrologueText(csTranslateToken +
+    csTranscribeToken, 'pt', true));
+  AssertEquals('transcribe without language and task tokens', ' 1 5',
+    PrologueText('', '', false));
+  try
+    PrologueText(csTranscribeToken, 'pt', true);
+    Fail('a tokenizer without <|translate|> must be refused');
+  except
+    on E: EPretrainedImportError do
+      AssertTrue('the refusal names the token: ' + E.Message,
+        Pos('<|translate|>', E.Message) > 0);
+  end;
+end;
+
 // Verifies the Whisper import target - the FIRST SPEECH model parity test:
 // tests/fixtures/tiny_whisper.* is a pico randomly-initialized HF
 // WhisperForConditionalGeneration (2+2 layers, 2 heads, d_model 12, the
@@ -30143,6 +30776,75 @@ begin
     EncInput.Free;
     LogJson.Free;
     RefJson.Free;
+    Dec.Free;
+    Enc.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestWhisperWordTimestampsSplitOnCharacters;
+const
+  DecLen = 6;
+  // The byte-level tokens of a 2-byte and a 3-byte character, one per byte.
+  ByteTokens: array[0..4] of string = (#$C3#$83, #$C2#$A9, #$C3#$A4, #$C2#$B8,
+    #$C5#$83);
+var
+  Enc, Dec: TNNet;
+  Config: TWhisperConfig;
+  EncInput, DecInput, Logits: TNNetVolume;
+  Tokenizer: TNeuralHFTokenizer;
+  Tokens: array of integer;
+  TokenPos: integer;
+
+  function WordsText(SplitOnCharacters: boolean): string;
+  var
+    Words: TWhisperWordTimestamps;
+    WordPos: integer;
+  begin
+    Words := WhisperWordTimestamps(Dec, Config, Tokenizer, Tokens,
+      {TextStart=}1, nil, {MedianKernel=}0, SplitOnCharacters);
+    Result := '';
+    for WordPos := 0 to High(Words) do
+    begin
+      Result := Result + '|' + Words[WordPos].Word;
+      AssertTrue('word start < end', Words[WordPos].StartS < Words[WordPos].EndS);
+      if WordPos > 0 then
+        AssertTrue('starts do not decrease',
+          Words[WordPos].StartS >= Words[WordPos - 1].StartS);
+    end;
+  end;
+
+begin
+  BuildWhisperFromSafeTensors(FixturePath('tiny_whisper.safetensors'),
+    Enc, Dec, Config, DecLen, {pTrainable=}false,
+    FixturePath('tiny_whisper_config.json'));
+  EncInput := TNNetVolume.Create(2 * Config.MaxSourcePositions, 1,
+    Config.NumMelBins);
+  DecInput := TNNetVolume.Create(DecLen, 1, 1);
+  Logits := TNNetVolume.Create;
+  Tokenizer := TNeuralHFTokenizer.Create;
+  try
+    Tokenizer.LoadFromFile(FixturePath('tiny_bpe_bytelevel_tokenizer.json'));
+    EncInput.Fill(0.1);
+    DecInput.Fill(Config.DecoderStartTokenId);
+    RunT5(Enc, Dec, EncInput, DecInput, Logits);
+    // The tokenizer's ids are text for this check, not the pico model's specials.
+    Config.EosTokenId := Tokenizer.GetVocabSize();
+    SetLength(Tokens, DecLen);
+    Tokens[0] := 0;
+    for TokenPos := 0 to High(ByteTokens) do
+    begin
+      Tokens[TokenPos + 1] := Tokenizer.TokenToId(ByteTokens[TokenPos]);
+      AssertTrue('the fixture has the byte token', Tokens[TokenPos + 1] >= 0);
+    end;
+    AssertEquals('one word without the split', '|'#$C3#$A9#$E4#$B8#$AD,
+      WordsText(false));
+    AssertEquals('a word per whole character', '|'#$C3#$A9'|'#$E4#$B8#$AD,
+      WordsText(true));
+  finally
+    Tokenizer.Free;
+    Logits.Free;
+    DecInput.Free;
+    EncInput.Free;
     Dec.Free;
     Enc.Free;
   end;
@@ -33878,6 +34580,135 @@ begin
   end;
 end;
 
+procedure TTestNeuralPretrained.TestKokoroTokenTimes;
+const
+  cLongText = 'The quick brown fox jumps over the lazy dog.' + #10#10 +
+    'The sunflowerfield.';
+  cSpeeds: array[0..1] of TNeuralFloat = (1.0, 1.5);
+var
+  Kokoro: TNNetKokoro;
+  Voice: TKokoroVoicePack;
+  Audio, ChunkAudio: TNNetVolume;
+  Report: TKokoroTextReport;
+  Chunk: TKokoroTextChunk;
+  Times: TKokoroTokenTimeArray;
+  Durations: TNeuralIntegerArray;
+  SkippedSymbols: string;
+  SpeedPos, ChunkPos, TokenPos, LastEnd, SpokenCount: integer;
+
+  procedure AddToken(const Phonemes, Whitespace: string);
+  var
+    TokenCount: integer;
+  begin
+    TokenCount := Length(Chunk.G2PChunk.Tokens);
+    SetLength(Chunk.G2PChunk.Tokens, TokenCount + 1);
+    Chunk.G2PChunk.Tokens[TokenCount] := Default(TNeuralG2PToken);
+    Chunk.G2PChunk.Tokens[TokenCount].Phonemes := Phonemes;
+    Chunk.G2PChunk.Tokens[TokenCount].Whitespace := Whitespace;
+  end;
+
+  // FirstFrame and EndFrame count from the start of Chunk's audio.
+  procedure CheckTime(const TokenName: string; Token, FirstFrame,
+    EndFrame: integer; IsBeyondCut: boolean = false);
+  begin
+    AssertEquals(TokenName + ' first sample', 1200 + 600 * FirstFrame,
+      Times[Token].FirstSample);
+    AssertEquals(TokenName + ' end sample', 1200 + 600 * EndFrame,
+      Times[Token].EndSample);
+    AssertEquals(TokenName + ' beyond the cut', IsBeyondCut,
+      Times[Token].IsBeyondCut);
+  end;
+
+begin
+  // Joined 'ab O~ .': O is a two-byte code point, ~ the skipped symbol.
+  Chunk := Default(TKokoroTextChunk);
+  AddToken('', ' ');
+  AddToken(' ab', ' ');
+  AddToken(#$C9#$94 + '~', ' ');
+  AddToken('', '');
+  AddToken('.', ' ');
+  Chunk.FirstSample := 1200;
+  Chunk.G2PChunk.Phonemes := 'ab ' + #$C9#$94 + '~ .';
+  Chunk.SkippedSymbols := '~';
+  SetKokoroPhonemeFrames(Chunk, [3, 1, 2, 4, 5, 6, 7, 8]);
+  AssertEquals('lead frames', 3, Chunk.LeadFrames);
+  AssertEquals('one count per code point', 7, Length(Chunk.PhonemeFrames));
+  AssertEquals('skipped symbol', 0, Chunk.PhonemeFrames[4]);
+  Times := KokoroTokenTimes(Chunk);
+  AssertEquals('one time per token', 5, Length(Times));
+  CheckTime('empty first token', 0, 3, 3);
+  CheckTime('leading white space', 1, 3, 6);
+  CheckTime('skipped symbol', 2, 10, 15);
+  CheckTime('empty token', 3, 21, 21);
+  CheckTime('full stop', 4, 21, 28);
+  // the same tokens cut after two and after one code point
+  Chunk.SkippedSymbols := '';
+  Chunk.G2PChunk.IsTruncated := true;
+  Chunk.G2PChunk.Phonemes := 'ab';
+  SetKokoroPhonemeFrames(Chunk, [3, 1, 2, 9]);
+  Times := KokoroTokenTimes(Chunk);
+  CheckTime('last token before the cut', 1, 3, 6);
+  CheckTime('first token beyond the cut', 2, 6, 6, true);
+  CheckTime('last token beyond the cut', 4, 6, 6, true);
+  Chunk.G2PChunk.Phonemes := 'a';
+  SetKokoroPhonemeFrames(Chunk, [3, 1, 9]);
+  Times := KokoroTokenTimes(Chunk);
+  CheckTime('token with the cut inside', 1, 3, 4);
+
+  Kokoro := CreateTinyKokoro({IsParallel=}false);
+  Audio := TNNetVolume.Create;
+  ChunkAudio := TNNetVolume.Create;
+  try
+    Voice := LoadKokoroVoicePack(FixturePath('tiny_kokoro82m' +
+      DirectorySeparator + 'voices' + DirectorySeparator + 'af_heart.pt'),
+      Kokoro.Config.StyleDim);
+    Kokoro.EnglishDictionaryDir := ExtractFileDir(FixturePath('g2p_english' +
+      DirectorySeparator + 'us_gold.json'));
+    for SpeedPos := 0 to High(cSpeeds) do
+    begin
+      Kokoro.SynthesizeText(cLongText, Voice, cSpeeds[SpeedPos], Audio, Report);
+      AssertTrue('several chunks', Length(Report) >= 3);
+      LastEnd := 0;
+      SpokenCount := 0;
+      for ChunkPos := 0 to High(Report) do
+      begin
+        Kokoro.SynthesizePhonemes(Report[ChunkPos].G2PChunk.Phonemes, Voice,
+          cSpeeds[SpeedPos], ChunkAudio, SkippedSymbols, Durations);
+        AssertEquals('every frame is KokoroFrameSamples samples',
+          Report[ChunkPos].SampleCount, SumInt(Durations) * KokoroFrameSamples);
+        AssertEquals('the chunk holds every frame but those of the last 0',
+          SumInt(Durations) - Durations[High(Durations)],
+          Report[ChunkPos].LeadFrames + SumInt(Report[ChunkPos].PhonemeFrames));
+        Times := KokoroTokenTimes(Report[ChunkPos]);
+        AssertEquals('times of the chunk', Length(Report[ChunkPos].G2PChunk.Tokens),
+          Length(Times));
+        AssertTrue('the chunk starts after the one before',
+          Report[ChunkPos].FirstSample >= LastEnd);
+        LastEnd := Report[ChunkPos].FirstSample;
+        for TokenPos := 0 to High(Times) do
+        begin
+          AssertTrue('times rise', Times[TokenPos].FirstSample >= LastEnd);
+          if Report[ChunkPos].G2PChunk.Tokens[TokenPos].Phonemes <> '' then
+          begin
+            AssertTrue('a spoken token lasts',
+              Times[TokenPos].EndSample > Times[TokenPos].FirstSample);
+            Inc(SpokenCount);
+          end;
+          LastEnd := Times[TokenPos].EndSample;
+          AssertFalse('nothing cut', Times[TokenPos].IsBeyondCut);
+        end;
+        AssertTrue('times inside the chunk', LastEnd <
+          Report[ChunkPos].FirstSample + Report[ChunkPos].SampleCount);
+      end;
+      AssertTrue('words spoken', SpokenCount >= 11);
+    end;
+  finally
+    ChunkAudio.Free;
+    Audio.Free;
+    Kokoro.Free;
+  end;
+end;
+
 procedure TTestNeuralPretrained.TestKokoroEnglishG2PAccentSwitch;
 var
   Kokoro: TNNetKokoro;
@@ -34041,6 +34872,8 @@ begin
     AssertEquals('phoneme line chunks', 1, Length(LineResult.Report));
     AssertEquals('phoneme line count', 4, LineResult.PhonemeCount);
     AssertTrue('phoneme line audio', LineResult.SampleCount > 0);
+    AssertEquals('phoneme line has no token times', 0,
+      Length(KokoroTokenTimes(LineResult.Report[0])));
   finally
     Audio.Free;
     Session.Free;
@@ -36701,6 +37534,7 @@ var
   FileName: string;
   X, Y, C: integer;
   Expected: TNeuralFloat;
+  IsRefused: boolean;
 begin
   FileName := GetTempDir(false) + 'cai_clip_pp_hw.json';
   ConfigFile := TStringList.Create;
@@ -36738,6 +37572,32 @@ begin
           AssertEquals(Format('direct (%d,%d,%d)', [X, Y, C]), Expected,
             Dst[X, Y, C], 1e-5);
         end;
+
+    // OWL-ViT's form: "size" as a [height, width] list, no center crop.
+    ConfigFile.Text := '{"size":[4,6],"crop_size":[4,6],"resample":3,' +
+      '"do_center_crop":false,"image_mean":[0.5,0.4,0.3],' +
+      '"image_std":[0.2,0.25,0.3]}';
+    ConfigFile.SaveToFile(FileName);
+    Config := ReadClipImageProcessorConfig(FileName);
+    AssertFalse('list: direct mode', Config.ResizeKeepsAspect);
+    AssertFalse('list: no center crop', Config.DoCenterCrop);
+    AssertEquals('list: resize H', 4, Config.ResizeHeight);
+    AssertEquals('list: resize W', 6, Config.ResizeWidth);
+    AssertEquals('list: crop H', 4, Config.CropHeight);
+    AssertEquals('list: crop W', 6, Config.CropWidth);
+    ClipPreprocessImage(Src, ShortestEdgeDst, Config);
+    AssertEquals('list: same pixels as the height/width object', 0.0,
+      Dst.SumDiff(ShortestEdgeDst), 0.0);
+    ConfigFile.Text := '{"size":[4]}';
+    ConfigFile.SaveToFile(FileName);
+    IsRefused := false;
+    try
+      ReadClipImageProcessorConfig(FileName);
+    except
+      on E: EPretrainedImportError do
+        IsRefused := Pos('"size"', E.Message) > 0;
+    end;
+    AssertTrue('a list of one number is refused', IsRefused);
 
     // Square image: {"height":4,"width":4} and shortest_edge 4 agree exactly.
     Src.ReSize(9, 9, 3);
@@ -51971,6 +52831,72 @@ begin
   AssertEquals('bk patch', 2, Config.Backbone.PatchSize);
 end;
 
+// The config.json of depth-anything/Depth-Anything-V2-Small-hf: its
+// backbone_config leaves out every value equal to the Dinov2Config default.
+procedure TTestNeuralPretrained.TestDepthAnythingV2SmallConfigDefaults;
+
+  function ReadSmallConfig(const ExtraBackboneFields: string): TDPTConfig;
+  var
+    Path: string;
+  begin
+    Path := WriteTempJSON(
+      '{"_commit_hash": null, ' +
+      '"architectures": ["DepthAnythingForDepthEstimation"], ' +
+      '"backbone": null, "backbone_config": {' + ExtraBackboneFields +
+      '"architectures": ["Dinov2Model"], "hidden_size": 384, ' +
+      '"image_size": 518, "model_type": "dinov2", "num_attention_heads": 6, ' +
+      '"out_features": ["stage3", "stage6", "stage9", "stage12"], ' +
+      '"out_indices": [3, 6, 9, 12], "patch_size": 14, ' +
+      '"reshape_hidden_states": false, "torch_dtype": "float32"}, ' +
+      '"fusion_hidden_size": 64, "head_hidden_size": 32, ' +
+      '"head_in_index": -1, "initializer_range": 0.02, ' +
+      '"model_type": "depth_anything", ' +
+      '"neck_hidden_sizes": [48, 96, 192, 384], "patch_size": 14, ' +
+      '"reassemble_factors": [4, 2, 1, 0.5], "reassemble_hidden_size": 384, ' +
+      '"torch_dtype": "float32", "transformers_version": null, ' +
+      '"use_pretrained_backbone": false}');
+    try
+      Result := ReadDPTConfigFromJSONFile(Path);
+    finally
+      DeleteFile(Path);
+    end;
+  end;
+
+  procedure AssertLayerCountRefused(const LayerCountJson: string);
+  var
+    ErrorText: string;
+  begin
+    ErrorText := '';
+    try
+      ReadSmallConfig('"num_hidden_layers": ' + LayerCountJson + ', ');
+    except
+      on E: EPretrainedImportError do ErrorText := E.Message;
+    end;
+    AssertTrue('num_hidden_layers ' + LayerCountJson + ' must be refused: ' +
+      ErrorText, Pos('"num_hidden_layers" must be a positive', ErrorText) > 0);
+  end;
+
+var
+  Config: TDPTConfig;
+  StagePos: integer;
+begin
+  Config := ReadSmallConfig('');
+  AssertEquals('layers', 12, Config.Backbone.NumLayers);
+  AssertEquals('mlp_ratio', 4, Config.Backbone.MlpRatio);
+  AssertEquals('ffn', 1536, Config.Backbone.IntermediateSize);
+  AssertEquals('channels', 3, Config.Backbone.NumChannels);
+  AssertEquals('layer_norm_eps', 1e-6, Config.Backbone.LayerNormEps, 1e-9);
+  AssertTrue('hidden_act gelu', Config.Backbone.HiddenAct = chaGeluExact);
+  for StagePos := 0 to 3 do
+    AssertEquals('out_indices[' + IntToStr(StagePos) + ']',
+      3 * (StagePos + 1), Config.OutIndices[StagePos]);
+
+  Config := ReadSmallConfig('"num_hidden_layers": 24, ');
+  AssertEquals('a present value wins', 24, Config.Backbone.NumLayers);
+  AssertLayerCountRefused('0');
+  AssertLayerCountRefused('-1');
+end;
+
 // HF Depth-Anything monocular-depth parity (the FIRST dense per-pixel REGRESSION
 // vision importer). tiny_dpt.* is a pico DepthAnythingForDepthEstimation (DINOv2
 // ViT backbone + DPT reassemble/fusion neck + 3-conv depth head) with
@@ -54269,6 +55195,74 @@ begin
     RefJson.Free;
     VisionNet.Free;
     TextNet.Free;
+  end;
+end;
+
+// Two images in turn on one kept pair of nets give the logits and the caption of
+// a new pair: nothing of the first image stays in the decoder.
+procedure TTestNeuralPretrained.TestBlipCaptionOfSecondImage;
+const
+  csMaxNewTokens = 11;
+var
+  KeptVision, KeptText, NewVision, NewText: TNNet;
+  Config: TBlipConfig;
+  Images: array[0..1] of TNNetVolume;
+  KeptLogits, NewLogits, FirstLogits: TNNetVolume;
+  KeptIds, NewIds: TNeuralIntegerArray;
+  ImagePos, ValuePos, IdPos: integer;
+
+  procedure BuildNets(out VisionNet, TextNet: TNNet);
+  begin
+    BuildBlipForCaptioningFromSafeTensors(FixturePath('tiny_blip.safetensors'),
+      VisionNet, TextNet, Config, {DecSeqLen=}csMaxNewTokens,
+      {pTrainable=}false, FixturePath('tiny_blip_config.json'));
+  end;
+
+begin
+  KeptVision := nil;
+  KeptText := nil;
+  NewVision := nil;
+  NewText := nil;
+  KeptLogits := TNNetVolume.Create;
+  NewLogits := TNNetVolume.Create;
+  FirstLogits := TNNetVolume.Create;
+  for ImagePos := 0 to 1 do Images[ImagePos] := TNNetVolume.Create;
+  try
+    BuildNets(KeptVision, KeptText);
+    for ImagePos := 0 to 1 do
+    begin
+      Images[ImagePos].ReSize(Config.ImageSize, Config.ImageSize,
+        Config.NumChannels);
+      for ValuePos := 0 to Images[ImagePos].Size - 1 do
+        Images[ImagePos].FData[ValuePos] :=
+          ((ValuePos * (5 + 6 * ImagePos)) mod 17 - 8) / 8;
+      BuildNets(NewVision, NewText);
+      KeptIds := DecodeBlipCaptionGreedy(KeptVision, KeptText,
+        Images[ImagePos], Config, csMaxNewTokens, {Parallel=}true);
+      NewIds := DecodeBlipCaptionGreedy(NewVision, NewText, Images[ImagePos],
+        Config, csMaxNewTokens);
+      AssertEquals('caption length', Length(NewIds), Length(KeptIds));
+      for IdPos := 0 to High(NewIds) do
+        AssertEquals('caption id', NewIds[IdPos], KeptIds[IdPos]);
+      KeptText.GetOutput(KeptLogits);
+      NewText.GetOutput(NewLogits);
+      AssertTrue('the kept nets give the logits of new nets',
+        KeptLogits.SumDiff(NewLogits) = 0);
+      if ImagePos = 0 then FirstLogits.Copy(KeptLogits);
+      FreeAndNil(NewText);
+      FreeAndNil(NewVision);
+    end;
+    AssertTrue('the two images give different logits',
+      FirstLogits.SumDiff(KeptLogits) > 0);
+  finally
+    NewText.Free;
+    NewVision.Free;
+    KeptText.Free;
+    KeptVision.Free;
+    for ImagePos := 0 to 1 do Images[ImagePos].Free;
+    FirstLogits.Free;
+    NewLogits.Free;
+    KeptLogits.Free;
   end;
 end;
 
@@ -56900,6 +57894,133 @@ begin
     RefJson.Free;
     NN.Free;
   end;
+end;
+
+procedure TTestNeuralPretrained.CheckVaeOldAttentionNames(IsEncoder: boolean);
+const
+  csNewNames: array[0..3] of string = ('to_q.', 'to_k.', 'to_v.', 'to_out.0.');
+  csOldNames: array[0..3] of string = ('query.', 'key.', 'value.', 'proj_attn.');
+var
+  FixtureName, AttnPrefix, OldNamesFile: string;
+  OriginalNet: TNNet;
+  Input: TNNetVolume;
+
+  // Copies the fixture without the tensor DroppedTensor and with the first
+  // OldNameCount attention names old; a "key" of other values joins a kept "to_k".
+  procedure WriteOldNamesFile(OldNameCount: integer; const DroppedTensor: string);
+  var
+    Reader: TNNetSafeTensorsReader;
+    Writer: TNNetSafeTensorsWriter;
+    Tensor: TNNetVolume;
+    TensorName, SavedName: string;
+    TensorPos, NamePos, RenamedCount: integer;
+  begin
+    RenamedCount := 0;
+    Reader := TNNetSafeTensorsReader.Create(
+      FixturePath(FixtureName + '.safetensors'));
+    Writer := TNNetSafeTensorsWriter.Create(OldNamesFile);
+    Tensor := TNNetVolume.Create;
+    try
+      for TensorPos := 0 to Reader.Count - 1 do
+      begin
+        TensorName := Reader.TensorName(TensorPos);
+        if TensorName = AttnPrefix + DroppedTensor then continue;
+        SavedName := TensorName;
+        for NamePos := 0 to OldNameCount - 1 do
+          SavedName := StringReplace(SavedName, AttnPrefix + csNewNames[NamePos],
+            AttnPrefix + csOldNames[NamePos], []);
+        if SavedName <> TensorName then Inc(RenamedCount);
+        Reader.LoadTensorFlat(TensorName, Tensor);
+        Writer.AddTensorFlat(SavedName, Reader.GetInfo(TensorName).Shape, Tensor);
+        if (OldNameCount = 1) and (TensorName = AttnPrefix + 'to_q.weight') then
+          Writer.AddTensorFlat(AttnPrefix + 'key.weight',
+            Reader.GetInfo(TensorName).Shape, Tensor);
+      end;
+      Writer.SaveToFile;
+    finally
+      Tensor.Free;
+      Writer.Free;
+      Reader.Free;
+    end;
+    AssertEquals('tensors saved with an old name',
+      2 * OldNameCount - Ord(DroppedTensor <> ''), RenamedCount);
+  end;
+
+  function BuildNet(const WeightsFile: string): TNNet;
+  var
+    Config: TVaeDecoderConfig;
+  begin
+    if IsEncoder then
+      Result := BuildVaeEncoderFromSafeTensors(WeightsFile, Config,
+        {pTrainable=}false, FixturePath(FixtureName + '_config.json'))
+    else
+      Result := BuildVaeDecoderFromSafeTensors(WeightsFile, Config,
+        {pTrainable=}false, FixturePath(FixtureName + '_config.json'));
+  end;
+
+  procedure CheckSameOutput(const What: string);
+  var
+    OldNamesNet: TNNet;
+  begin
+    OldNamesNet := BuildNet(OldNamesFile);
+    try
+      OldNamesNet.Compute(Input);
+      AssertEquals(What, 0.0, MaxAbsVolumeDiff(OriginalNet.GetLastLayer().Output,
+        OldNamesNet.GetLastLayer().Output), 0.0);
+    finally
+      OldNamesNet.Free;
+    end;
+  end;
+
+var
+  ErrorText: string;
+begin
+  if IsEncoder then FixtureName := 'tiny_vae_encoder'
+  else FixtureName := 'tiny_vae_decoder';
+  AttnPrefix := Copy(FixtureName, Length('tiny_vae_') + 1, MaxInt) +
+    '.mid_block.attentions.0.';
+  OldNamesFile := GetTempDir(false) + 'cai_' + FixtureName +
+    '_old_names.safetensors';
+  Input := TNNetVolume.Create;
+  OriginalNet := nil;
+  try
+    OriginalNet := BuildNet(FixturePath(FixtureName + '.safetensors'));
+    Input.ReSize(OriginalNet.Layers[0].Output);
+    RandSeed := 424242;
+    Input.RandomizeGaussian();
+    OriginalNet.Compute(Input);
+    AssertTrue('the original gives an output',
+      OriginalNet.GetLastLayer().Output.GetMaxAbs() > 0);
+
+    WriteOldNamesFile(Length(csOldNames), '');
+    CheckSameOutput('all attention names old');
+    WriteOldNamesFile(1, '');
+    CheckSameOutput('query old, to_k beside a "key" of other values');
+
+    WriteOldNamesFile(Length(csOldNames), 'to_v.bias');
+    ErrorText := '';
+    try
+      BuildNet(OldNamesFile).Free;
+    except
+      on E: EPretrainedImportError do ErrorText := E.Message;
+    end;
+    AssertTrue('a file without value.bias is refused: ' + ErrorText,
+      Pos('missing tensor "' + AttnPrefix + 'to_v.bias"', ErrorText) > 0);
+  finally
+    DeleteFile(OldNamesFile);
+    OriginalNet.Free;
+    Input.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestVaeDecoderOldAttentionNames;
+begin
+  CheckVaeOldAttentionNames({IsEncoder=}false);
+end;
+
+procedure TTestNeuralPretrained.TestVaeEncoderOldAttentionNames;
+begin
+  CheckVaeOldAttentionNames({IsEncoder=}true);
 end;
 
 procedure TTestNeuralPretrained.TestSDUNetConfigFromJSONFile;
@@ -60963,6 +62084,9 @@ begin
       AssertEquals(Entry.Get('name', '') + ' notice', '', Notice);
       Img2Img.Strength := Entry.Get('strength', 0.0);
       CheckSD15ConditionedParity(Pipeline, Entry);
+      AssertEquals(Entry.Get('name', '') + ' step count', FSD15StepCount,
+        Pipeline.Img2ImgStepCount(TJSONObject(FSD15Oracle).Get('steps', 0),
+        Img2Img.Strength));
     end;
     // diffusers get_default_height_width rounds the sides down.
     SourceImage.ReSize(17, 13, 3);
@@ -70928,7 +72052,8 @@ end;
 // global 48 bottleneck, 2 FFC resnet blocks, 24x16 input -> 3x2 bottleneck, so
 // the Fourier unit runs on an odd width). Covers key/shape discovery, every
 // BatchNorm fold, reflect padding, the rfft2 -> conv -> irfft2 unit and the
-// ConvTranspose2d(k3,s2,p1,op1) decoder; asserts < 1e-4 on the sigmoid output.
+// ConvTranspose2d(k3,s2,p1,op1) decoder; asserts < 1e-4 on the sigmoid output;
+// repeated forwards and one after ReleaseHostOutputs give the same.
 procedure TTestNeuralPretrained.TestLaMaParity;
 var
   NN: TNNet;
@@ -70938,7 +72063,28 @@ var
   InputArr, OutputArr: TJSONArray;
   ImgInput: TNNetVolume;
   ElemCnt: integer;
-  Diff, MaxDiff: double;
+
+  procedure CheckForward(const RunName: string);
+  var
+    ElemCnt: integer;
+    Diff, MaxDiff: double;
+  begin
+    NN.Compute(ImgInput);
+    AssertEquals(RunName + ': output width', 24, NN.GetLastLayer().Output.SizeX);
+    AssertEquals(RunName + ': output height', 16, NN.GetLastLayer().Output.SizeY);
+    AssertEquals(RunName + ': output size', NN.GetLastLayer().Output.Size,
+      OutputArr.Count);
+    MaxDiff := 0;
+    for ElemCnt := 0 to OutputArr.Count - 1 do
+    begin
+      Diff := Abs(NN.GetLastLayer().Output.FData[ElemCnt] -
+        OutputArr.Items[ElemCnt].AsFloat);
+      if Diff > MaxDiff then MaxDiff := Diff;
+    end;
+    AssertTrue(RunName + ': max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  end;
+
 begin
   NN := BuildLaMaFromSafeTensors(FixturePath('tiny_lama.safetensors'),
     {pInputWidth=}24, {pInputHeight=}16, Config, {pTrainable=}false);
@@ -70961,19 +72107,11 @@ begin
     AssertEquals('input size', ImgInput.Size, InputArr.Count);
     for ElemCnt := 0 to ImgInput.Size - 1 do
       ImgInput.FData[ElemCnt] := InputArr.Items[ElemCnt].AsFloat;
-    NN.Compute(ImgInput);
-    AssertEquals('output width', 24, NN.GetLastLayer().Output.SizeX);
-    AssertEquals('output height', 16, NN.GetLastLayer().Output.SizeY);
-    AssertEquals('output size', NN.GetLastLayer().Output.Size, OutputArr.Count);
-    MaxDiff := 0;
-    for ElemCnt := 0 to OutputArr.Count - 1 do
-    begin
-      Diff := Abs(NN.GetLastLayer().Output.FData[ElemCnt] -
-        OutputArr.Items[ElemCnt].AsFloat);
-      if Diff > MaxDiff then MaxDiff := Diff;
-    end;
-    AssertTrue('LaMa output: max |diff| = ' + FloatToStr(MaxDiff) +
-      ' must be < 1e-4', MaxDiff < 1e-4);
+    CheckForward('first forward');
+    AssertTrue('layers share host outputs', NN.HostSharedOutputLayerCount() > 0);
+    CheckForward('second forward');
+    NN.ReleaseHostOutputs();
+    CheckForward('forward after ReleaseHostOutputs');
   finally
     RefRoot.Free;
     ImgInput.Free;
@@ -76673,6 +77811,116 @@ begin
   end;
 end;
 
+// tiny_clipseg_complex at pImageSize 40 (native 24): the 3x3 position grid is
+// resized to 5x5 as transformers' interpolate_pos_encoding does; < 1e-4.
+procedure TTestNeuralPretrained.TestCLIPSegResizedParity;
+var
+  VisionNet, TextNet, DecoderNet: TNNet;
+  Config: TCLIPSegConfig;
+  Oracle: TJSONObject;
+  IdArr: TJSONArray;
+  Pixels, TokenIds, Logits, Expected: TNNetVolume;
+  ImageSize, TokenPos, MaxTokenPos: integer;
+  MaxDiff: double;
+begin
+  VisionNet := nil;
+  TextNet := nil;
+  DecoderNet := nil;
+  Pixels := TNNetVolume.Create;
+  TokenIds := TNNetVolume.Create;
+  Logits := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Oracle := TJSONObject(LoadSD15Fixture('tiny_clipseg_complex_resized_io.json'));
+  try
+    ImageSize := Oracle.Get('image_size', 0);
+    IdArr := TJSONArray(Oracle.Find('input_ids'));
+    LoadNestedOracleVolume(Oracle.Find('pixel'), {ChannelsFirst=}true, Pixels);
+    LoadNestedOracleVolume(Oracle.Find('logits'), {ChannelsFirst=}true, Expected);
+    TokenIds.ReSize(IdArr.Count, 1, 1);
+    MaxTokenPos := IdArr.Count - 1;
+    for TokenPos := 0 to MaxTokenPos do
+      TokenIds.FData[TokenPos] := IdArr.Integers[TokenPos];
+    BuildCLIPSegFromSafeTensors(
+      FixturePath('tiny_clipseg_complex.safetensors'),
+      VisionNet, TextNet, DecoderNet, Config, IdArr.Count,
+      {pTrainable=}false, FixturePath('tiny_clipseg_complex_config.json'),
+      ImageSize);
+    AssertEquals('pImageSize replaces image_size', 40, Config.ImageSize);
+    RunCLIPSeg(VisionNet, TextNet, DecoderNet, Config, Pixels, TokenIds, Logits);
+    AssertEquals('mask width = 5 * 2 * 2', 20, Logits.SizeX);
+    AssertEquals('mask height = 5 * 2 * 2', 20, Logits.SizeY);
+    MaxDiff := MaxAbsVolumeDiff(Expected, Logits);
+    WriteLn('  CLIPSeg resized logits max|diff| = ', MaxDiff:0:9);
+    AssertTrue('resized mask logits: max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    Oracle.Free;
+    Expected.Free;
+    Logits.Free;
+    TokenIds.Free;
+    Pixels.Free;
+    VisionNet.Free;
+    TextNet.Free;
+    DecoderNet.Free;
+  end;
+end;
+
+// A position table without a square grid, or with rows of another width, is refused
+// also when pImageSize asks for a resize; the message names the shape.
+procedure TTestNeuralPretrained.TestCLIPSegRefusesNonSquarePositionTable;
+const
+  csEmbeddings = 'clip.vision_model.embeddings.';
+  // (rows, width); the net wants width 8. 8x5 has the elements of a good 5x8.
+  csShapes: array[0..2, 0..1] of integer = ((6, 8), (1, 8), (8, 5));
+var
+  VisionNet, TextNet, DecoderNet: TNNet;
+  Config: TCLIPSegConfig;
+  Writer: TNNetSafeTensorsWriter;
+  Source: TNNetVolume;
+  FileName, Msg, ShapeText: string;
+  ShapePos: integer;
+begin
+  FileName := GetTempFileName('', 'clipseg') + '.safetensors';
+  Source := TNNetVolume.Create;
+  try
+    for ShapePos := 0 to High(csShapes) do
+    begin
+      Writer := TNNetSafeTensorsWriter.Create(FileName);
+      try
+        Source.ReSize(8 * 3 * 4 * 4, 1, 1);
+        Writer.AddTensorFlat(csEmbeddings + 'patch_embedding.weight',
+          [8, 3, 4, 4], Source);
+        Source.ReSize(csShapes[ShapePos, 0] * csShapes[ShapePos, 1], 1, 1);
+        Writer.AddTensorFlat(csEmbeddings + 'position_embedding.weight',
+          [csShapes[ShapePos, 0], csShapes[ShapePos, 1]], Source);
+        Source.ReSize(8, 1, 1);
+        Writer.AddTensorFlat(csEmbeddings + 'class_embedding', [8], Source);
+        Writer.SaveToFile;
+      finally
+        Writer.Free;
+      end;
+      Msg := '';
+      try
+        BuildCLIPSegFromSafeTensors(FileName, VisionNet, TextNet, DecoderNet,
+          Config, 5, {pTrainable=}false, FixturePath('tiny_clipseg_config.json'),
+          {pImageSize=}16);
+      except
+        on E: EPretrainedImportError do Msg := E.Message;
+      end;
+      ShapeText := IntToStr(csShapes[ShapePos, 0]) + ', ' +
+        IntToStr(csShapes[ShapePos, 1]);
+      AssertTrue(ShapeText + ' is refused: ' + Msg,
+        Pos('square grid of 8-wide rows', Msg) > 0);
+      AssertTrue(ShapeText + ' is named: ' + Msg, Pos(ShapeText, Msg) > 0);
+      AssertTrue('no net is left', (VisionNet = nil) and (TextNet = nil) and
+        (DecoderNet = nil));
+    end;
+  finally
+    Source.Free;
+    DeleteFile(FileName);
+  end;
+end;
+
 // Verifies ReadStyleGAN2ConfigFromJSONFile on the committed pico config.
 procedure TTestNeuralPretrained.TestStyleGAN2ConfigFromJSONFile;
 var
@@ -78158,6 +79406,46 @@ begin
     NetInput.Free;
     Reloaded.Free;
     IO.Free;
+    NN.Free;
+  end;
+end;
+
+// pShareHostOutputs changes the memory the net takes, never its mask: not on
+// the first forward, the next, or one after ReleaseHostOutputs.
+procedure TTestNeuralPretrained.TestBiRefNetSharedHostOutputs;
+var
+  Config: TBiRefNetConfig;
+  NN, Shared: TNNet;
+  IO: TNNetSafeTensorsReader;
+  NetInput: TNNetVolume;
+  ForwardPos: integer;
+begin
+  NN := BuildBiRefNetFromSafeTensors(FixturePath('tiny_birefnet.safetensors'),
+    Config, {pTrainable=}false, FixturePath('tiny_birefnet_config.json'));
+  Shared := nil;
+  IO := TNNetSafeTensorsReader.Create(FixturePath('tiny_birefnet_io.safetensors'));
+  NetInput := TNNetVolume.Create;
+  try
+    Shared := BuildBiRefNetFromSafeTensors(
+      FixturePath('tiny_birefnet.safetensors'), Config, {pTrainable=}false,
+      FixturePath('tiny_birefnet_config.json'), 0, {pShareHostOutputs=}true);
+    AssertFalse('off by default', NN.ShareHostOutputsByLiveness);
+    AssertTrue('on when asked', Shared.ShareHostOutputsByLiveness);
+    LoadDDColorTorchImage(IO, 'input', NetInput);
+    NN.Compute(NetInput);
+    for ForwardPos := 1 to 3 do
+    begin
+      Shared.Compute(NetInput);
+      AssertEquals('the mask of forward ' + IntToStr(ForwardPos), 0,
+        MaxAbsVolumeDiff(Shared.GetLastLayer().Output,
+        NN.GetLastLayer().Output), 0);
+      AssertTrue('layers share storage', Shared.HostSharedOutputLayerCount() > 0);
+      if ForwardPos = 2 then Shared.ReleaseHostOutputs();
+    end;
+  finally
+    NetInput.Free;
+    IO.Free;
+    Shared.Free;
     NN.Free;
   end;
 end;
@@ -81180,6 +82468,63 @@ begin
   finally
     Pipeline.Free;
     FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+// CheckLoRA takes both tiny_sd15_lora files, refuses SDXL ones and a file with
+// only text_encoder_2 keys, and leaves the kept nets and the LoRA list alone.
+procedure TTestNeuralPretrained.TestStableDiffusionPipelineCheckLoRA;
+var
+  Pipeline: TStableDiffusionPipeline;
+  Factor: TNNetVolume;
+  Writer: TNNetSafeTensorsWriter;
+  OtherEncoderFile, Refusal: string;
+  LoadCount: integer;
+
+  // The message of the refusal of AdapterFile; '' when it is accepted.
+  function RefusalOf(const AdapterFile: string): string;
+  begin
+    Result := '';
+    try
+      Pipeline.CheckLoRA(AdapterFile);
+    except
+      on E: EPretrainedLoRAMismatch do Result := E.Message;
+    end;
+  end;
+
+begin
+  Pipeline := nil;
+  OtherEncoderFile := GetTempFileName(GetTempDir(false), 'te2lora');
+  Writer := TNNetSafeTensorsWriter.Create(OtherEncoderFile);
+  Factor := TNNetVolume.Create(4, 1, 1, 0.5);
+  try
+    Writer.AddTensorFlat('lora_te2_x.lora_down.weight', [1, 4], Factor);
+    Writer.AddTensorFlat('lora_te2_x.lora_up.weight', [4, 1], Factor);
+    Writer.SaveToFile();
+    Pipeline := CreateSDPipeline('tiny_sd15');
+    Pipeline.LoadComponents(16, 16);
+    LoadCount := Pipeline.WeightFileLoadCount;
+    AssertEquals('PEFT file', '',
+      RefusalOf(FixturePath('tiny_sd15_lora/peft.safetensors')));
+    AssertEquals('kohya file', '',
+      RefusalOf(FixturePath('tiny_sd15_lora/kohya.safetensors')));
+    Refusal := RefusalOf(FixturePath('tiny_sdxl_lora/peft.safetensors'));
+    AssertTrue('SDXL PEFT file: ' + Refusal, Refusal <> '');
+    Refusal := RefusalOf(FixturePath('tiny_sdxl_lora/kohya.safetensors'));
+    AssertTrue('SDXL kohya file: ' + Refusal, Refusal <> '');
+    Refusal := RefusalOf(OtherEncoderFile);
+    AssertTrue('text encoder 2 keys only: ' + Refusal,
+      Pos('changes no part of this model', Refusal) > 0);
+    Refusal := RefusalOf(OtherEncoderFile + '.absent');
+    AssertTrue('a missing file: ' + Refusal, Pos('not found', Refusal) > 0);
+    AssertEquals('LoRA list', 0, Pipeline.LoRACount);
+    Pipeline.LoadComponents(16, 16);
+    AssertEquals('weights files read', LoadCount, Pipeline.WeightFileLoadCount);
+  finally
+    Pipeline.Free;
+    Factor.Free;
+    Writer.Free;
+    DeleteFile(OtherEncoderFile);
   end;
 end;
 

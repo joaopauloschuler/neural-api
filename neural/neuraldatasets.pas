@@ -199,12 +199,12 @@ type
   // pFullPrecision a 16-bit image loads as sample / 257; 8-bit ones load the same.
   procedure LoadImageIntoVolume(M: TFPMemoryImage; Vol:TNNetVolume;
     pWithAlpha: boolean = false; pFullPrecision: boolean = false);
-  // Depth 4 carries the 4th channel as alpha; smaller depths are opaque.
+  // Depth 4 carries the 4th channel as alpha; depth 1 gives equal R, G and B.
   procedure LoadVolumeIntoImage(Vol:TNNetVolume; M: TFPMemoryImage);
   // A depth-4 volume saved as .png keeps its alpha channel (0..255 each).
   function SaveImageFromVolumeIntoFile(V:TNNetVolume; ImageFileName:string):boolean;
   // Write PNG regardless of the extension. Set pByteSamples for 8-bit RGB.
-  // A depth-4 volume always keeps its alpha channel as 8-bit RGBA.
+  // Depth 4 always gives 8-bit RGBA, depth 1 an 8-bit grayscale PNG.
   function SaveImageFromVolumeIntoPNGFile(V: TNNetVolume;
     const FileName: string; pByteSamples: boolean = false): boolean;
   // Channel 0 of V, clamped to [0,1], as a 16-bit grayscale PNG (value*65535,
@@ -3142,8 +3142,10 @@ begin
     PngWriter := TFPWriterPNG.Create;
     LoadVolumeIntoImage(V, M);
     PngWriter.UseAlpha := V.Depth = 4;
+    PngWriter.GrayScale := V.Depth = 1;
     // LoadVolumeIntoImage puts each rounded sample in the high byte.
-    if pByteSamples or PngWriter.UseAlpha then PngWriter.WordSized := false;
+    if pByteSamples or PngWriter.UseAlpha or PngWriter.GrayScale then
+      PngWriter.WordSized := false;
     M.SaveToFile(FileName, PngWriter);
     Result := true;
   finally
@@ -3284,7 +3286,7 @@ procedure LoadVolumeIntoImage(Vol: TNNetVolume; M: TFPMemoryImage);
 var
   CountX, CountY, MaxX, MaxY: integer;
   LocalColor: TFPColor;
-  RawPos, PixelStride: integer;
+  RawPos, PixelStride, GreenOffset, BlueOffset: integer;
   HasAlpha: boolean;
 begin
   MaxX := Vol.SizeX - 1;
@@ -3292,6 +3294,14 @@ begin
   M.SetSize(Vol.SizeX, Vol.SizeY);
   HasAlpha := Vol.Depth = 4;
   if HasAlpha then PixelStride := 4 else PixelStride := 3;
+  GreenOffset := 1;
+  BlueOffset := 2;
+  if Vol.Depth = 1 then
+  begin
+    PixelStride := 1;
+    GreenOffset := 0;
+    BlueOffset := 0;
+  end;
   LocalColor.alpha := alphaOpaque;
   for CountY := 0 to MaxY do
   begin
@@ -3299,8 +3309,8 @@ begin
     for CountX := 0 to MaxX do
     begin
       LocalColor.red := NeuronForceMinMax(Round(Vol.FData[RawPos]),0,255) shl 8;
-      LocalColor.green := NeuronForceMinMax(Round(Vol.FData[RawPos + 1]),0,255) shl 8;
-      LocalColor.blue := NeuronForceMinMax(Round(Vol.FData[RawPos + 2]),0, 255) shl 8;
+      LocalColor.green := NeuronForceMinMax(Round(Vol.FData[RawPos + GreenOffset]),0,255) shl 8;
+      LocalColor.blue := NeuronForceMinMax(Round(Vol.FData[RawPos + BlueOffset]),0, 255) shl 8;
       if HasAlpha then
         LocalColor.alpha := NeuronForceMinMax(Round(Vol.FData[RawPos + 3]),0,255) shl 8;
       M.Colors[CountX, CountY] := LocalColor;
@@ -4130,6 +4140,7 @@ begin
   Root := nil;
   try
     JsonText.LoadFromFile(FileName);
+    RaiseIfJSONNestsTooDeep(JsonText.Text, FileName, Exception);
     try
       Root := GetJSON(JsonText.Text);
     except

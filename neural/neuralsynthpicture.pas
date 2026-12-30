@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 // original's colours and level range, the voice band's edges, ten-second ticks, section marks,
 // and a lane of each bar's voice-range level against the limit. Geometry and colours are the
 // original's; the words are drawn in the library's 5x7 bitmap font (the original: PIL's).
+// A recording's row (SynthCheckRecording) shows figures only, and no lane without a loudness.
 // Ported from the MIT-licensed schu-video-generator by the same authors.
 // Coded by Claude (AI).
 unit neuralsynthpicture;
@@ -84,10 +85,31 @@ begin
   DrawBitmapText(Image, X, Top + Y, Words, [Red, Green, Blue]);
 end;
 
+// The title line of a recording: its own figures.
+function RecordingWords(const Report: TSynthCheckReport): string;
+begin
+  Result := Format('peak %s dBTP   clipped places: %d', [SynthFixedText(Report.Facts.TruePeak, 1), Report.Facts.ClippedRuns]);
+  if not IsInfinite(Report.Facts.FileLufs) then
+    Result := Format('%s LUFS   %s', [SynthFixedText(Report.Facts.FileLufs, 1), Result]);
+  if not IsNan(Report.Facts.VoiceShare) then
+    Result := Result + Format('   voice range %s %%', [SynthFixedText(100 * Report.Facts.VoiceShare, 0)]);
+end;
+
+// The seconds between two time marks of a recording: the marks stand clear of each other.
+function RecordingTickSeconds(PixelsPerSecond: Double): integer;
+const
+  csLeastPixels = 40;
+  csSteps: array[0..6] of integer = (1, 2, 5, 10, 20, 30, 60);
+begin
+  for Result in csSteps do
+    if Result * PixelsPerSecond >= csLeastPixels then Exit;
+end;
+
 // check.py _row_image: Report's row with its top at Top of Image.
 procedure DrawRow(Image: TNNetVolume; const Report: TSynthCheckReport; Top: integer);
 var
-  Columns, Height, MarkPos, Y, X, Best, RowPos, Seconds, LaneTop, LimitY, BarPos, X1, BarTop, DX, DY: integer;
+  Columns, Height, MarkPos, Y, X, Best, RowPos, Seconds, LaneTop, LimitY, BarPos, X1, BarTop, DX, DY,
+    TickSeconds: integer;
   Red, Green, Blue: byte;
   RowHz, Distance, BestDistance, PixelsPerSecond, LowDb, HighDb, Level: Double;
   Words: string;
@@ -104,7 +126,8 @@ begin
       Image[csLeft + X, Top + csHead + RowPos, 1] := Green;
       Image[csLeft + X, Top + csHead + RowPos, 2] := Blue;
     end;
-  Words := Format('%s   %s   voice range %s %%, bass %s %%, highs %s dB', [Report.Name, SynthCheckVerdict(Report),
+  if Report.IsRecording then Words := RecordingWords(Report)
+  else Words := Format('%s   %s   voice range %s %%, bass %s %%, highs %s dB', [Report.Name, SynthCheckVerdict(Report),
     SynthFixedText(100 * Report.Facts.VoiceShare, 0), SynthFixedText(100 * Report.Facts.BassShare, 0),
     SynthFixedText(Report.Facts.HighsDb, 0)]);
   Text(Image, 4, 3, Top, Words, 235, 235, 235);
@@ -139,13 +162,15 @@ begin
   end;
   PixelsPerSecond := csSynthRate / Max(Report.Spectrogram.Hop, 1);
   LaneTop := csHead + csSynthSpectrogramRows;
+  TickSeconds := 10;
+  if Report.IsRecording then TickSeconds := RecordingTickSeconds(PixelsPerSecond);
   Seconds := 0;
   while Seconds <= Trunc(Report.Seconds) do
   begin
     X := csLeft + Trunc(Seconds * PixelsPerSecond);
     Fill(Image, X, LaneTop - 5, X, LaneTop, Top, 255, 255, 255);
     Text(Image, X + 2, LaneTop - 14, Top, IntToStr(Seconds) + 's', 255, 255, 255);
-    Inc(Seconds, 10);
+    Inc(Seconds, TickSeconds);
   end;
   for MarkPos := 0 to High(Report.Sections) do
   begin
@@ -157,6 +182,7 @@ begin
         if (DX <> 0) or (DY <> 0) then Text(Image, X + 3 + DX, csHead + 2 + DY, Top, Report.Sections[MarkPos].Name, 0, 0, 0);
     Text(Image, X + 3, csHead + 2, Top, Report.Sections[MarkPos].Name, 255, 255, 255);
   end;
+  if Report.IsRecording and (Report.Facts.BarVoiceDb = nil) then Exit;
   // The lane: each bar's voice-range level, red above the limit.
   LowDb := csSynthCheckVoiceBarLimitDb - 20;
   HighDb := csSynthCheckVoiceBarLimitDb + 4;
@@ -166,6 +192,8 @@ begin
     Level := Report.Facts.BarVoiceDb[BarPos];
     X := csLeft + Trunc(BarPos * Report.Bar / Report.Spectrogram.Hop);
     X1 := csLeft + Trunc((BarPos + 1) * Report.Bar / Report.Spectrogram.Hop) - 1;
+    // A recording's last block ends with the picture.
+    if Report.IsRecording then X1 := Min(X1, csLeft + Columns - 1);
     BarTop := LaneTop + csLane - 4 - Trunc((Min(Max(Level, LowDb), HighDb) - LowDb) / (HighDb - LowDb) * (csLane - 8));
     if Level > csSynthCheckVoiceBarLimitDb then Fill(Image, X, BarTop, Max(X, X1), LaneTop + csLane - 4, Top, 220, 70, 60)
     else Fill(Image, X, BarTop, Max(X, X1), LaneTop + csLane - 4, Top, 70, 150, 200);

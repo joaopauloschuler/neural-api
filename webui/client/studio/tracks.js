@@ -1,8 +1,13 @@
 // The track list: per track a level meter, mute / solo (what plays, not the score), a volume bar
 // and a pan knob (they edit the score), the steps text edited in place with its problems shown
-// under it, delete; [+ track] with an instrument picker.
+// under it, duplicate, delete; [+ track] with an instrument picker.
 
+import { api } from "./api.js";
 import { html } from "./dom.js";
+import { forgetRowSteps, isSavingSteps, keepRowSteps, keptRowSteps, showInspector } from "./inspector.js";
+import { readSteps } from "./stepgrid.js";
+import { editText, isTextTyped, problemText } from "./text-edit.js";
+import { copyName, refuse } from "./timeline.js";
 
 const VOLUME_LOW = -30;  // dB at the bar's left end
 const VOLUME_HIGH = 6;   // dB at its right end
@@ -115,6 +120,7 @@ export function showTracks() {
           <button class="mute" aria-pressed="${ctx.state.mute.has(t.name)}" aria-label="Mute ${t.name}" title="Mute: leave ${t.name} out of what plays (the score keeps it)">M</button>
           <button class="solo" aria-pressed="${ctx.state.solo.has(t.name)}" aria-label="Solo ${t.name}" title="Solo: play only the soloed tracks (the score keeps them all)">S</button>
         </span>
+        <button class="dup" aria-label="Duplicate track ${t.name}" title="Add a copy of ${t.name} with all its settings (Undo removes it)">⧉</button>
         <button class="del" aria-label="Delete track ${t.name}" disabled="${outline.tracks.length < 2}" title="${outline.tracks.length < 2 ? "The only track cannot be deleted" : "Delete the track (Undo restores it)"}">×</button>
         <div class="mix">
           <span class="vol${curve ? " curve" : ""}" role="slider" tabindex="${curve ? -1 : 0}" aria-label="Volume of ${t.name}"
@@ -131,7 +137,7 @@ export function showTracks() {
     row.querySelector(".pan i").style.transform = `rotate(${Math.round(pan * 135)}deg)`;
     list.appendChild(row);
     if (t.name === focusedTrack) {
-      const control = [".name", ".mute", ".solo", ".del", ".vol", ".pan", ".pattern"].find((selector) => focused.matches(selector));
+      const control = [".name", ".mute", ".solo", ".dup", ".del", ".vol", ".pan", ".pattern"].find((selector) => focused.matches(selector));
       const target = control ? row.querySelector(control) :
         [...row.querySelectorAll(".track-section")].find((cell) => cell.dataset.section === focused.dataset.section);
       (target || row).focus({ preventScroll: true });
@@ -164,6 +170,10 @@ function onClick(e) {
     else set.add(name);
     showMuted();
     ctx.refreshAudio();
+    return;
+  }
+  if (e.target.closest(".dup")) {
+    duplicateTrack(name);
     return;
   }
   if (e.target.closest(".del")) {
@@ -228,6 +238,37 @@ function onKey(e) {
   e.preventDefault();
 }
 
+// Add a copy of track `name`, all its settings included, after the last track and select it.
+async function duplicateTrack(name) {
+  await ctx.flushEdits(); // the copy includes waiting edits; score text the server refuses blocks it
+  let copy = null;
+  const r = await ctx.commitWith((version) => {
+    let data;
+    try {
+      data = JSON.parse(ctx.state.score.text);
+    } catch {
+      return refuse("Fix the score text first.");
+    }
+    if (!Object.hasOwn(data.tracks || {}, name)) return refuse(`there is no track ${name} any more`);
+    copy = copyName(name, Object.keys(data.tracks));
+    return api.edit(version, [{ op: "set", path: `tracks.${copy}`, value: data.tracks[name] }], `+ track ${copy} (copy of ${name})`);
+  });
+  if (!r.ok) return;
+  selectAdded(copy);
+  ctx.whenReleased("reveal", () => {
+    const row = [...document.querySelectorAll("#tracks .track")].find((el) => el.dataset.name === copy);
+    row?.scrollIntoView({ block: "nearest" });
+  });
+}
+
+// Select the added track `name`, unless the press under way selects another one.
+function selectAdded(name) {
+  const { selected } = ctx.state;
+  ctx.whenReleased("select", () => {
+    if (ctx.state.selected === selected) ctx.selectTrack(name);
+  });
+}
+
 // Keyboard steps: shown at once, written 0.6 s after the last key.
 function nudge(row, what, step) {
   const name = row.dataset.name;
@@ -257,16 +298,21 @@ function drawControl(row, what, value) {
   }
 }
 
+// A refused edit: the controls go back to the score's values.
+function showRefused(r) {
+  if (!r.ok) ctx.whenReleased("tracks", showTracks);
+}
+
 function commitVolume(name, value) {
   const t = track(name);
   if (!t || t.volume === value) return;
-  ctx.commit([{ op: "set", path: `tracks.${name}.volume`, value }], `${name}: volume ${dB(value)}`);
+  ctx.commit([{ op: "set", path: `tracks.${name}.volume`, value }], `${name}: volume ${dB(value)}`).then(showRefused);
 }
 
 function commitPan(name, value) {
   const t = track(name);
   if (!t || Number(t.pan || 0) === value) return;
-  ctx.commit([{ op: "set", path: `tracks.${name}.pan`, value }], `${name}: pan ${panText(value)}`);
+  ctx.commit([{ op: "set", path: `tracks.${name}.pan`, value }], `${name}: pan ${panText(value)}`).then(showRefused);
 }
 
 // ----- dragging the volume bar and the pan knob ----------------------------------------------
@@ -279,6 +325,7 @@ function onPointerDown(e) {
   const name = row.dataset.name;
   const isVol = control.classList.contains("vol");
   const t = track(name);
+  if (!t) return;
   const start = { x: e.clientY, value: isVol ? t.volume : Number(t.pan) || 0 };
   let value = start.value;
   const box = control.getBoundingClientRect();
@@ -305,73 +352,51 @@ function onPointerDown(e) {
 
 // ----- the steps text, edited in place ---------------------------------------------------------
 
+// Whether an open row holds steps not saved yet.
+export function hasTypedRowSteps() {
+  return [...document.querySelectorAll("#tracks .pattern-input")].some(isTextTyped);
+}
+
+// Steps not saved are kept for the inspector and the next edit here.
 function editPattern(row) {
   const name = row.dataset.name;
-  const t = track(name);
   const cell = row.querySelector(".pattern");
-  if (!t || row.querySelector(".pattern-input")) return;
+  if (!track(name) || row.querySelector(".pattern-input")) return;
   const input = document.createElement("input");
   input.className = "field pattern-input";
-  input.value = t.steps;
   input.spellcheck = false;
   input.autocomplete = "off";
   input.setAttribute("aria-label", `Steps of ${name}`);
   cell.replaceWith(input);
-  input.focus();
-  input.setSelectionRange(input.value.length, input.value.length);
   const problem = row.querySelector(".problem");
-  let valid = true;
-  let timer = 0;
-  let check = Promise.resolve();
-  const ops = () => [{ op: "set", path: `tracks.${name}.steps`, value: input.value.trim() }];
-  const showProblem = (r) => {
-    valid = r.ok;
-    const p = r.problems?.[0];
-    problem.hidden = r.ok;
-    problem.textContent = r.ok ? "" : `${p.where ? p.where + ": " : ""}${p.message}`;
-    input.setAttribute("aria-invalid", String(!r.ok));
-  };
-  input.addEventListener("input", () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => { check = ctx.check(ops()).then(showProblem); }, 250);
+  const ops = (text) => [{ op: "set", path: `tracks.${name}.steps`, value: text }];
+  editText(ctx, input, {
+    saved: () => track(name)?.steps ?? null,
+    kept: () => keptRowSteps(name),
+    keep: (text, r) => {
+      keepRowSteps(name, text, r);
+      ctx.status(`${name}: the steps were not saved. Fix them here or in the Inspector.`, "error");
+    },
+    forget: () => forgetRowSteps(name),
+    showForgotten: () => ctx.whenReleased("inspector", showInspector),
+    mistake: (text) => {
+      const { error } = readSteps(text);
+      return error ? refuse(error) : null;
+    },
+    check: (text) => ctx.check(ops(text)),
+    save: (text, beforeShow) => ctx.commit(ops(text), `${name}: steps`, beforeShow),
+    isSaving: () => isSavingSteps(name),
+    showProblem: (r) => {
+      problem.hidden = r.ok;
+      problem.textContent = r.ok ? "" : problemText(r);
+      input.setAttribute("aria-invalid", String(!r.ok));
+    },
+    close: () => {
+      problem.hidden = true;
+      input.replaceWith(cell);
+      ctx.whenReleased("tracks", showTracks);
+    },
   });
-  let done = false;
-  const finish = async (keep) => {
-    if (done) return;
-    done = true;
-    clearTimeout(timer);
-    const text = input.value.trim();
-    if (keep && text !== t.steps) {
-      const r = await ctx.commit(ops(), `${name}: steps`);
-      if (!r.ok) {
-        done = false;
-        showProblem(r);
-        input.focus();
-        return;
-      }
-    }
-    problem.hidden = true;
-    input.replaceWith(cell);
-    showTracks();
-  };
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      check.then(() => finish(true));
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      finish(false);
-    }
-  });
-  input.addEventListener("blur", () => ctx.delayEdit(input, 120, () => {
-    if (done || document.activeElement === input) return;
-    if (!valid) {
-      ctx.status(`${name}: the steps were not kept (they have a problem); the last good ones play`, "error");
-      finish(false);
-    } else {
-      finish(true);
-    }
-  }));
 }
 
 // ----- meters ----------------------------------------------------------------------------------
@@ -437,7 +462,7 @@ function wireInstrumentMenu() {
     close();
     const instrument = li.dataset.name;
     ctx.commit([{ op: "add_track", instrument }]).then((r) => {
-      if (r.ok) ctx.selectTrack(r.score.outline.tracks.at(-1).name);
+      if (r.ok) selectAdded(r.score.outline.tracks.at(-1).name);
     });
   };
   const activate = (li) => {

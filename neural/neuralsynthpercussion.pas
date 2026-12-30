@@ -233,8 +233,8 @@ var
   Made: THead;
 begin
   Made := Head(Kind);
-  // zwj: the original's pow(1.0, ByPitch) is exactly 1.0 (IEEE special case),
-  // but FPC's math.Power(1.0, y) lands 2 ulps below 1 (dcc's FPU-based Power is
+  // The original's pow(1.0, ByPitch) is exactly 1.0 (IEEE special case), but
+  // FPC's math.Power(1.0, y) lands 2 ulps below 1 (the FPU-based Power is
   // exact), and the ring length's Trunc then trims a sample off every
   // default-pitch struck drum (frame_drum 47399 vs the reference 47400). Pin
   // the exact cases; on Delphi both branches are bit-identical.

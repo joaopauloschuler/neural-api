@@ -459,9 +459,10 @@ type
       function IsStop(TokenId: integer): boolean;
       function TextAllowed(TokenId: integer): boolean;
     public
-      // Raises EAssertionFailed on a malformed grammar.
+      // Raises EAssertionFailed on a malformed grammar. MaxActiveCount: see
+      // TNNetGrammarMachine.
       constructor Create(const GBNFText: string; ATokenizer: TNeuralHFTokenizer;
-        const AStopIds: array of integer);
+        const AStopIds: array of integer; MaxActiveCount: integer = 0);
       destructor Destroy(); override;
       procedure Reset(const PromptTokens: array of integer); override;
       procedure ProcessRow(Row: TNNetVolume); override;
@@ -506,6 +507,8 @@ type
     Tokenizer: TNeuralHFTokenizer;
     Grammar: TChatGrammarProcessor;   // --grammar; nil without it
     ChatFormat: TNeuralChatFormat;
+    ChatTemplate: string;        // the checkpoint's own chat template, also
+                                 // under --format; '' when it has none
     RawMode: boolean;            // FormatName 'raw': no chat template at all
     GenCfg: TGenConfigDefaults;  // generation_config.json or GGUF metadata
     ReuseOK: boolean;            // KV-cache reuse sound for this architecture?
@@ -668,6 +671,11 @@ type
     // When the GPU cannot take the model or run its first step, a notice says
     // so and the model is loaded again as with Opt.Gpu = false.
     function LoadModel(const AOpt: TChatOptions; out ErrorMsg: string): boolean;
+    // The single tokens that end a reply; empty when only a token sequence does.
+    function GrammarStopIds(): TNeuralIntegerArray;
+    // A processor (the caller owns it) for Grammar that holds replies to GBNFText
+    // with bounded work per token. Raises on a bad grammar or without stop ids.
+    function CreateGrammarProcessor(const GBNFText: string): TChatGrammarProcessor;
     // One assistant reply from an assembled message list: renders the chat
     // template, encodes, generates. Raises ENeuralChatError on a template
     // error or a refused prompt (CheckQwen3VLMessageText), state untouched.
@@ -979,10 +987,6 @@ procedure FillTokenPrefixGuard(const Tokens: TNeuralIntegerArray;
 // True when Tokens holds exactly Guard's ids right before Position.
 function TokenPrefixGuardMatches(const Guard: TTokenPrefixGuard;
   const Tokens: TNeuralIntegerArray; Position: integer): boolean;
-// Number of trailing bytes of S that open a UTF-8 sequence S has not
-// finished (0 when S ends on a whole codepoint, on ASCII, or on bytes no
-// sequence could still complete).
-function Utf8IncompleteTailLen(const S: string): integer;
 // Streaming helper: Pending + S with any unfinished trailing UTF-8 sequence
 // held back into Pending. What is returned is always whole codepoints, so a
 // client decoding every chunk on its own never sees half a character.
@@ -1095,15 +1099,16 @@ end;
 { TChatGrammarProcessor }
 
 constructor TChatGrammarProcessor.Create(const GBNFText: string;
-  ATokenizer: TNeuralHFTokenizer; const AStopIds: array of integer);
+  ATokenizer: TNeuralHFTokenizer; const AStopIds: array of integer;
+  MaxActiveCount: integer);
 var
   I, Hi: integer;
   Added: TNeuralAddedToken;
 begin
   inherited Create();
   FGrammar := TNNetGrammar.Create(GBNFText);
-  FMachine := TNNetGrammarMachine.Create(FGrammar);
-  FProbe := TNNetGrammarMachine.Create(FGrammar);
+  FMachine := TNNetGrammarMachine.Create(FGrammar, MaxActiveCount);
+  FProbe := TNNetGrammarMachine.Create(FGrammar, MaxActiveCount);
   SetLength(FStopIds, Length(AStopIds));
   Hi := High(AStopIds);
   for I := 0 to Hi do FStopIds[I] := AStopIds[I];
@@ -2205,26 +2210,6 @@ begin
     @Guard.Tokens[0], Guard.Count * csIntegerSize);
 end;
 
-function Utf8IncompleteTailLen(const S: string): integer;
-var
-  Len, Pos, Need: integer;
-  B: byte;
-begin
-  Result := 0;
-  Len := Length(S);
-  Pos := Len;
-  // Back over at most three continuation bytes to the candidate lead byte.
-  while (Pos > 0) and (Len - Pos < 3) and ((Ord(S[Pos]) and $C0) = $80) do
-    Dec(Pos);
-  if Pos = 0 then exit;
-  B := Ord(S[Pos]);
-  if (B and $E0) = $C0 then Need := 2
-  else if (B and $F0) = $E0 then Need := 3
-  else if (B and $F8) = $F0 then Need := 4
-  else exit; // ASCII, a run of stray continuation bytes, or an invalid lead
-  if Len - Pos + 1 < Need then Result := Len - Pos + 1;
-end;
-
 function TakeCompleteUtf8(var Pending: string; const S: string): string;
 var
   HoldLen, WholeLen: integer;
@@ -2236,134 +2221,124 @@ begin
   SetLength(Result, WholeLen - HoldLen);
 end;
 
+// FileName parsed; the caller frees it. fpjson gotcha: options [], because
+// GetJSON mangles non-ASCII.
+function ParseModelJSONFile(const FileName: string): TJSONData;
+var
+  JsonLines: TStringList;
+  JsonText: string;
+  Parser: TJSONParser;
+begin
+  JsonLines := TStringList.Create();
+  try
+    JsonLines.LoadFromFile(FileName);
+    JsonText := QuoteNonFiniteJSONNumbers(JsonLines.Text);
+  finally
+    JsonLines.Free;
+  end;
+  RaiseIfJSONNestsTooDeep(JsonText, FileName, EPretrainedImportError);
+  Parser := TJSONParser.Create(JsonText, []);
+  try
+    Result := Parser.Parse();
+  finally
+    Parser.Free;
+  end;
+end;
+
 // Reads config.json's model_type for the one-line summary ('' on trouble).
-// fpjson gotcha: TJSONParser with options [] (GetJSON mangles non-ASCII).
 function ReadModelType(const ConfigFile: string): string;
 var
-  SL: TStringList;
-  Parser: TJSONParser;
   Root: TJSONData;
   Node: TJSONData;
 begin
   Result := '';
   if not FileExists(ConfigFile) then exit;
-  SL := TStringList.Create();
   try
-    SL.LoadFromFile(ConfigFile);
-    Parser := TJSONParser.Create(QuoteNonFiniteJSONNumbers(SL.Text), []);
+    Root := ParseModelJSONFile(ConfigFile);
     try
-      Root := Parser.Parse();
-      try
-        Node := Root.FindPath('model_type');
-        if Assigned(Node) then Result := Node.AsString;
-      finally
-        Root.Free;
-      end;
+      Node := Root.FindPath('model_type');
+      if Assigned(Node) then Result := Node.AsString;
     finally
-      Parser.Free;
+      Root.Free;
     end;
   except
     Result := '';
   end;
-  SL.Free;
 end;
 
 // Reads an integer field from config.json (e.g. max_position_embeddings),
-// returning Default on any trouble. Same fpjson stance as ReadModelType.
+// returning Default on any trouble.
 function ReadConfigInt(const ConfigFile, Field: string;
   Default: integer): integer;
 var
-  SL: TStringList;
-  Parser: TJSONParser;
   Root: TJSONData;
   Node: TJSONData;
 begin
   Result := Default;
   if not FileExists(ConfigFile) then exit;
-  SL := TStringList.Create();
   try
-    SL.LoadFromFile(ConfigFile);
-    Parser := TJSONParser.Create(QuoteNonFiniteJSONNumbers(SL.Text), []);
+    Root := ParseModelJSONFile(ConfigFile);
     try
-      Root := Parser.Parse();
-      try
-        Node := Root.FindPath(Field);
-        if Assigned(Node) and (Node.JSONType = jtNumber) then
-          Result := Node.AsInteger;
-      finally
-        Root.Free;
-      end;
+      Node := Root.FindPath(Field);
+      if Assigned(Node) and (Node.JSONType = jtNumber) then
+        Result := Node.AsInteger;
     finally
-      Parser.Free;
+      Root.Free;
     end;
   except
     Result := Default;
   end;
-  SL.Free;
 end;
 
 // Reads the sampling-relevant fields of the model's generation_config.json
 // (the checkpoint author's recommended decode settings). Absent file/fields
-// leave the presence flags false. Same fpjson stance as ReadModelType.
+// leave the presence flags false.
 function ReadGenerationConfig(const FileName: string): TGenConfigDefaults;
 var
-  SL: TStringList;
-  Parser: TJSONParser;
   Root: TJSONData;
   Node: TJSONData;
 begin
   FillChar(Result, SizeOf(Result), 0);
   if not FileExists(FileName) then exit;
-  SL := TStringList.Create();
   try
+    Root := ParseModelJSONFile(FileName);
     try
-      SL.LoadFromFile(FileName);
-      Parser := TJSONParser.Create(SL.Text, []);
-      try
-        Root := Parser.Parse();
-        try
-          Result.Found := true;
-          Node := Root.FindPath('do_sample');
-          if Assigned(Node) and (Node.JSONType = jtBoolean) then
-          begin
-            Result.HasDoSample := true;
-            Result.DoSample := Node.AsBoolean;
-          end;
-          Node := Root.FindPath('temperature');
-          if Assigned(Node) and (Node.JSONType = jtNumber) then
-          begin
-            Result.HasTemperature := true;
-            Result.Temperature := Node.AsFloat;
-          end;
-          Node := Root.FindPath('top_p');
-          if Assigned(Node) and (Node.JSONType = jtNumber) then
-          begin
-            Result.HasTopP := true;
-            Result.TopP := Node.AsFloat;
-          end;
-          Node := Root.FindPath('top_k');
-          if Assigned(Node) and (Node.JSONType = jtNumber) then
-          begin
-            Result.HasTopK := true;
-            Result.TopK := Node.AsInteger;
-          end;
-          Node := Root.FindPath('repetition_penalty');
-          if Assigned(Node) and (Node.JSONType = jtNumber) then
-          begin
-            Result.HasRepetitionPenalty := true;
-            Result.RepetitionPenalty := Node.AsFloat;
-          end;
-        finally
-          Root.Free;
-        end;
-      finally
-        Parser.Free;
+      Result.Found := true;
+      Node := Root.FindPath('do_sample');
+      if Assigned(Node) and (Node.JSONType = jtBoolean) then
+      begin
+        Result.HasDoSample := true;
+        Result.DoSample := Node.AsBoolean;
       end;
-    except
-      FillChar(Result, SizeOf(Result), 0); // unreadable/bad JSON = no config
+      Node := Root.FindPath('temperature');
+      if Assigned(Node) and (Node.JSONType = jtNumber) then
+      begin
+        Result.HasTemperature := true;
+        Result.Temperature := Node.AsFloat;
+      end;
+      Node := Root.FindPath('top_p');
+      if Assigned(Node) and (Node.JSONType = jtNumber) then
+      begin
+        Result.HasTopP := true;
+        Result.TopP := Node.AsFloat;
+      end;
+      Node := Root.FindPath('top_k');
+      if Assigned(Node) and (Node.JSONType = jtNumber) then
+      begin
+        Result.HasTopK := true;
+        Result.TopK := Node.AsInteger;
+      end;
+      Node := Root.FindPath('repetition_penalty');
+      if Assigned(Node) and (Node.JSONType = jtNumber) then
+      begin
+        Result.HasRepetitionPenalty := true;
+        Result.RepetitionPenalty := Node.AsFloat;
+      end;
+    finally
+      Root.Free;
     end;
-  finally
-    SL.Free;
+  except
+    FillChar(Result, SizeOf(Result), 0); // unreadable/bad JSON = no config
   end;
 end;
 
@@ -3145,6 +3120,29 @@ begin
   ActiveSession := Session;
 end;
 
+function TChatEngine.GrammarStopIds(): TNeuralIntegerArray;
+begin
+  Result := nil;
+  if Length(MarkerIds) = 1 then Result := Copy(MarkerIds);
+  if Tokenizer.EosId >= 0 then
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Tokenizer.EosId;
+  end;
+end;
+
+function TChatEngine.CreateGrammarProcessor(
+  const GBNFText: string): TChatGrammarProcessor;
+var
+  StopIds: TNeuralIntegerArray;
+begin
+  StopIds := GrammarStopIds();
+  if Length(StopIds) = 0 then
+    raise ENeuralChatError.Create('it has no single token that ends a reply');
+  Result := TChatGrammarProcessor.Create(GBNFText, Tokenizer, StopIds,
+    csJSONSchemaMaxActiveCount);
+end;
+
 // The options that lower the OpenCL memory of a model with these weights.
 function LessOpenCLMemoryAdvice(WeightMode: TChatWeightMode): string;
 begin
@@ -3400,7 +3398,6 @@ var
   IsGGUF: boolean;              // ResolvePretrainedGGUFFile found GGUFFile
   GGUFSettings: TGGUFChatSettings;
   SamplingSource: string;       // where the sampling defaults come from
-  StopIds: TNeuralIntegerArray; // --grammar: the ids that end a reply
   LoadStart: QWord;             // per-phase load wall clock (tokenizer,
                                 // checkpoint + caches, GPU weight upload)
   Cnt, LastIdx: integer;
@@ -3436,6 +3433,9 @@ begin
     IsGGUF := ResolvePretrainedGGUFFile(Opt.ModelDir, GGUFFile);
     if IsGGUF then GGUFSettings := ReadGGUFChatSettings(GGUFFile);
   except
+    // Too little memory is no fault of the file: the caller words it.
+    on E: EOutOfMemory do raise;
+    on E: EAccessViolation do raise;
     on E: Exception do
     begin
       ErrorMsg := E.Message;
@@ -3473,6 +3473,22 @@ begin
   Notice(Format('Tokenizer loaded in %.1fs.',
     [(GetTickCount64() - LoadStart) / 1000]));
 
+  ChatTemplate := '';
+  if IsGGUF then ChatTemplate := GGUFSettings.ChatTemplate
+  else
+  begin
+    TokenizerConfigFile := IncludeTrailingPathDelimiter(Opt.ModelDir) +
+      'tokenizer_config.json';
+    if FileExists(TokenizerConfigFile) then
+    try
+      ChatTemplate := LoadChatTemplateString(TokenizerConfigFile);
+    except
+      // --format names the format, so it loads past a damaged file.
+      on E: Exception do
+        if Opt.FormatName = '' then raise;
+    end;
+  end;
+
   // 'raw' is a frontend-level mode, not a chat template, so it is
   // intercepted here and never reaches ChatFormatFromName (which returns
   // cfUnknown for it). ChatFormat stays cfUnknown in raw mode - that also
@@ -3501,15 +3517,7 @@ begin
   end
   else
   begin
-    if IsGGUF then
-      ChatFormat := DetectChatFormat(GGUFSettings.ChatTemplate)
-    else
-    begin
-      TokenizerConfigFile := IncludeTrailingPathDelimiter(Opt.ModelDir) +
-        'tokenizer_config.json';
-      if FileExists(TokenizerConfigFile) then
-        ChatFormat := DetectChatFormatFromConfigFile(TokenizerConfigFile);
-    end;
+    ChatFormat := DetectChatFormat(ChatTemplate);
     if ChatFormat = cfUnknown then
     begin
       Notice('[no chat template detected - defaulting to ChatML; override' +
@@ -3547,6 +3555,8 @@ begin
   GpuCL := nil;
   if Opt.Gpu then
   begin
+    Notice('[--gpu: starting OpenCL; the driver compiles neural.cl, which can' +
+      ' take minutes the first time]');
     GpuCL := TEasyOpenCL.Create();
     if GpuCL.SelectPlatformAndDevice(Opt.GpuPlatform, Opt.GpuDevice,
       OpenCLProblem) then
@@ -4301,17 +4311,14 @@ begin
 
   if Opt.GrammarFile <> '' then
   begin
-    SetLength(StopIds, 0);
-    if Length(MarkerIds) = 1 then StopIds := Copy(MarkerIds);
-    if Tokenizer.EosId >= 0 then
-    begin
-      SetLength(StopIds, Length(StopIds) + 1);
-      StopIds[High(StopIds)] := Tokenizer.EosId;
-    end;
     try
+      // No stop id is no error here: the user's grammar may spell the
+      // end-of-turn marker out, and GenerateFromIds stops on its tokens.
       Grammar := TChatGrammarProcessor.Create(
-        ReadGrammarFile(Opt.GrammarFile), Tokenizer, StopIds);
+        ReadGrammarFile(Opt.GrammarFile), Tokenizer, GrammarStopIds());
     except
+      on E: EOutOfMemory do raise;
+      on E: EAccessViolation do raise;
       on E: Exception do
       begin
         ErrorMsg := '--grammar ' + Opt.GrammarFile + ': ' + E.Message;

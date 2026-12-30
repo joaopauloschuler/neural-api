@@ -3341,9 +3341,9 @@ var
   ValidationRecord: TNeuralFloat;
   CSVFileOpen: boolean;
 
-  // zwj: closes the CSV log only when this Fit has it open, so the
-  // try/finally below can run safely from any exit path (the guard makes the
-  // call a no-op before ReWrite and after the mid-fit reopen/close).
+  // Closes the CSV log only while this Fit has it open, so the
+  // try/finally below runs safely from any exit path (the guard makes
+  // the call a no-op before ReWrite and after the mid-fit reopen).
   procedure CloseCSV();
   begin
     if not CSVFileOpen then exit;
@@ -3351,9 +3351,9 @@ var
     CloseFile(CSVFile);
   end;
 begin
-  // zwj: without this try/finally, an exception raised mid-fit (a worker
-  // error, a callback, FSaveBest's file I/O) left the CSV handle open until
-  // the process ended, locking the .csv file on Windows.
+  // Without this try/finally, an exception raised mid-fit (a worker
+  // error, a callback, FSaveBest's file I/O) left the CSV handle open
+  // until the process ended, locking the .csv file on Windows.
   CSVFileOpen := false;
   try
   FRunning := true;

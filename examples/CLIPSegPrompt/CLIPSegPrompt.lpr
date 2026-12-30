@@ -7,7 +7,7 @@ CLIPSeg (Lueddecke & Ecker 2022, "Image Segmentation Using Text and Image
 Prompts", arXiv:2112.10003; CIDAS/clipseg-rd64-refined) runs an image through a
 FROZEN CLIP ViT, taps a few intermediate encoder layers (config.extract_layers),
 FiLM-modulates them with the CLIP TEXT embedding of an ARBITRARY prompt, refines
-through a small post-norm transformer decoder and upsamples (a single
+through a small post-norm transformer decoder and upsamples (one or two
 ConvTranspose2d) to an HxW logit map: the mask for "whatever the prompt names",
 with NO fixed label set.
 
@@ -16,29 +16,31 @@ encoder blocks as BuildClipFromSafeTensors; the new code is only the
 FiLM-conditioned decoder (TNNetFiLM + a post-norm CLIP-style block + a
 DepthToSpace transposed-conv upsample).
 
-NO NETWORK ACCESS / SELF-CONTAINED: the real CIDAS/clipseg-rd64-refined checkpoint
-is large and not obtainable offline, so -- exactly like the repo's NAFNet/SwinIR
-pico fixtures -- this falls back to the committed CONFIG-FAITHFUL random pico
-CLIPSeg (tests/fixtures/tiny_clipseg.*, built by tools/clipseg_tiny_fixture.py
-from the REAL HF CLIPSegForImageSegmentation and parity-checked < 1e-4 in
-tests/TestNeuralPretrained.pas TestCLIPSegParity). The pico net is random (not
-trained), so this is a wiring/throughput SMOKE demo: it builds the three nets,
-runs the full image+prompt pipeline (RunCLIPSeg), thresholds the logit map at 0
-and writes a binary-mask PPM. Pass a real .safetensors (+ config.json sibling)
-and real prompt token ids to segment with your own trained checkpoint.
-
-The prompt is supplied as TOKEN IDS (the pico fixture has no tokenizer); for a
-real checkpoint feed the ids your CLIP tokenizer produces for the prompt text.
-
 USAGE
-  ./CLIPSegPrompt                 use the committed pico fixture
-  ./CLIPSegPrompt model.safetensors [config.json]
-                                  use a real checkpoint
+  ./CLIPSegPrompt model_folder picture "words" [output_prefix]
+      Segments a picture with a real checkpoint, for example
+      CIDAS/clipseg-rd64-refined. model_folder holds model.safetensors,
+      config.json, vocab.json, merges.txt and preprocessor_config.json. The
+      words are English, such as "the red car", at most 77 tokens.
+  ./CLIPSegPrompt [model.safetensors [config.json]]
+      Wiring check on a synthetic image and hand-typed token ids; without
+      arguments it uses the random pico fixture tests/fixtures/tiny_clipseg.*.
 
 OUTPUT
-  Writes clipseg_image.ppm (the synthetic input) and clipseg_mask.ppm (the
-  thresholded binary mask) and prints the config plus an ASCII preview of the
-  image and the mask.
+  With words: <output_prefix>_mask.png (the probability per pixel, 0..255, at
+  the size of the picture) and <output_prefix>_overlay.png (the picture with the
+  mask in red). output_prefix is "clipseg" when absent. The program also prints
+  the highest probability, the picture share above 0.5, seconds and peak memory.
+  Wiring check: clipseg_image.ppm, clipseg_mask.ppm (logit > 0) and an ASCII
+  preview of both.
+
+The picture is squeezed to the square size of preprocessor_config.json (352).
+The mask has soft edges: the model sees one token per 16x16 pixels of that
+square, so an object of a few such cells is easily missed. A name for something
+absent can still light up a similar object.
+
+MEMORY
+  ( ulimit -v 3145728; ./CLIPSegPrompt model_folder picture "words" )
 
 Coded by Claude (AI).
 
@@ -52,8 +54,10 @@ any later version.
 {$mode objfpc}{$H+}
 
 uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
   SysUtils, Classes, Math,
-  neuralnetwork, neuralvolume, neuralpretrained;
+  neuralnetwork, neuralvolume, neuralpretrained, neuralhftokenizer,
+  neuralimageresize, neuraldatasets, neuralthread;
 
 const
   cFixtureST  = '../../tests/fixtures/tiny_clipseg.safetensors';
@@ -164,6 +168,120 @@ begin
       end;
 end;
 
+// Fills TokenIds with the text input for Words and prints the ids.
+procedure EncodeWords(const ModelFolder, Words: string; TokenIds: TNNetVolume);
+var
+  Tokenizer: TNeuralHFTokenizer;
+  TokenPos, MaxTokenPos: integer;
+begin
+  Tokenizer := TNeuralHFTokenizer.Create();
+  try
+    Tokenizer.LoadCLIPVocabAndMerges(ModelFolder + 'vocab.json',
+      ModelFolder + 'merges.txt');
+    Tokenizer.EncodeCLIPText(Words, TokenIds);
+  finally
+    Tokenizer.Free;
+  end;
+  Write('Token ids:');
+  MaxTokenPos := TokenIds.Size - 1;
+  for TokenPos := 0 to MaxTokenPos do
+    Write(' ', Round(TokenIds.FData[TokenPos]));
+  WriteLn;
+end;
+
+// Picture blended to pure red by the probability of each pixel (0..1).
+procedure BlendMaskInRed(Picture, Probabilities, Overlay: TNNetVolume);
+const
+  csMaxOpacity = 0.7;
+var
+  PixelPos, MaxPixelPos: integer;
+  Opacity: TNeuralFloat;
+begin
+  Overlay.Copy(Picture);
+  MaxPixelPos := Probabilities.Size - 1;
+  for PixelPos := 0 to MaxPixelPos do
+  begin
+    Opacity := csMaxOpacity * Probabilities.FData[PixelPos];
+    Overlay.FData[PixelPos * 3] :=
+      Overlay.FData[PixelPos * 3] * (1 - Opacity) + 255 * Opacity;
+    Overlay.FData[PixelPos * 3 + 1] := Overlay.FData[PixelPos * 3 + 1] * (1 - Opacity);
+    Overlay.FData[PixelPos * 3 + 2] := Overlay.FData[PixelPos * 3 + 2] * (1 - Opacity);
+  end;
+end;
+
+procedure SavePNG(Image: TNNetVolume; const FileName: string);
+begin
+  if not SaveImageFromVolumeIntoPNGFile(Image, FileName, {pByteSamples=}true) then
+    raise Exception.Create('Cannot write ' + FileName);
+  WriteLn('Wrote ', FileName);
+end;
+
+procedure SegmentPicture(const ModelFolder, PictureFile, Words,
+  OutputPrefix: string);
+var
+  VisionNet, TextNet, DecoderNet: TNNet;
+  Config: TCLIPSegConfig;
+  Processor: TClipImageProcessorConfig;
+  Picture, Pixels, TokenIds, Logits, Probabilities, Overlay: TNNetVolume;
+  PixelPos, MaxPixelPos, SelectedCount: integer;
+  StartTime, LoadedTime, DoneTime: QWord;
+begin
+  VisionNet := nil;
+  TextNet := nil;
+  DecoderNet := nil;
+  Picture := TNNetVolume.Create;
+  Pixels := TNNetVolume.Create;
+  TokenIds := TNNetVolume.Create;
+  Logits := TNNetVolume.Create;
+  Probabilities := TNNetVolume.Create;
+  Overlay := TNNetVolume.Create;
+  try
+    StartTime := GetTickCount64();
+    if not LoadImageFromFileIntoVolume(PictureFile, Picture) then
+      raise Exception.Create('Cannot read ' + PictureFile);
+    EncodeWords(ModelFolder, Words, TokenIds);
+    Processor := ReadClipImageProcessorConfig(
+      ModelFolder + 'preprocessor_config.json');
+    ClipPreprocessImage(Picture, Pixels, Processor);
+    BuildCLIPSegFromSafeTensors(ModelFolder + 'model.safetensors',
+      VisionNet, TextNet, DecoderNet, Config, TokenIds.Size,
+      {pTrainable=}false, {ConfigFileName=}'', {pImageSize=}Pixels.SizeX);
+    WriteLn(CLIPSegConfigToString(Config));
+    LoadedTime := GetTickCount64();
+    RunCLIPSeg(VisionNet, TextNet, DecoderNet, Config, Pixels, TokenIds, Logits);
+    DoneTime := GetTickCount64();
+
+    TNNetVolume.Sigmoid(Logits.DataPtr, Logits.DataPtr, Logits.Size);
+    ResizeImagePIL(Logits, Probabilities, Picture.SizeX, Picture.SizeY,
+      irfBilinear);
+    SelectedCount := 0;
+    MaxPixelPos := Probabilities.Size - 1;
+    for PixelPos := 0 to MaxPixelPos do
+      if Probabilities.FData[PixelPos] > 0.5 then Inc(SelectedCount);
+    WriteLn('"', Words, '": highest probability ',
+      Probabilities.GetMax():0:4, ', ',
+      100 * SelectedCount / Probabilities.Size:0:1, '% of the picture above 0.5');
+    BlendMaskInRed(Picture, Probabilities, Overlay);
+    Probabilities.Mul(255);
+    SavePNG(Probabilities, OutputPrefix + '_mask.png');
+    SavePNG(Overlay, OutputPrefix + '_overlay.png');
+    WriteLn('Seconds: ', (LoadedTime - StartTime) / 1000:0:1, ' to load, ',
+      (DoneTime - LoadedTime) / 1000:0:1, ' to run. Peak memory: ',
+      ProcessStatusKB('VmHWM') div 1024, ' MB');
+  finally
+    Overlay.Free;
+    Probabilities.Free;
+    Logits.Free;
+    TokenIds.Free;
+    Pixels.Free;
+    Picture.Free;
+    VisionNet.Free;
+    TextNet.Free;
+    DecoderNet.Free;
+  end;
+end;
+
+procedure RunWiringCheck();
 var
   VisionNet, TextNet, DecoderNet: TNNet;
   Config: TCLIPSegConfig;
@@ -221,5 +339,19 @@ begin
     VisionNet.Free;
     TextNet.Free;
     DecoderNet.Free;
+  end;
+end;
+
+var
+  OutputPrefix: string;
+begin
+  if ParamCount < 3 then
+    RunWiringCheck()
+  else
+  begin
+    OutputPrefix := 'clipseg';
+    if ParamCount >= 4 then OutputPrefix := ParamStr(4);
+    SegmentPicture(IncludeTrailingPathDelimiter(ParamStr(1)), ParamStr(2),
+      ParamStr(3), OutputPrefix);
   end;
 end.

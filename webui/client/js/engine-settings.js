@@ -134,6 +134,8 @@
       return webui.api.post('/api/settings', changes).then(function (reply) {
         webui.setTextIfChanged(errorText, '');
         render(reply);
+        // The memory warnings follow the precision and the graphics card state in GET /api/system.
+        webui.refreshSystem({ afterPending: true }).catch(function () {});
       }, function (error) {
         webui.setTextIfChanged(errorText, error.message);
         // Back to what the program holds; the sentence stays.
@@ -226,6 +228,7 @@
       webui.setTextIfChanged(invalidText, '');
       send(defaults);
     });
+    webui.guardOpeningPanel(panel);
     // The trigger names the scope: Chat's button the whole panel, Music's and
     // Image's link only this section.
     panel.addEventListener('show.bs.offcanvas', function (event) {

@@ -20,6 +20,7 @@
     // The input has a quarter of the pixels.
     isCardShowingInput: true,
     hasAgainAction: true,
+    canCrop: true,
     words: {
       taker: 'Image Enlarge',
       resultSizeWords: 'enlarged to',

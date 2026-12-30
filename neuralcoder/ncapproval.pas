@@ -73,6 +73,9 @@ type
     // Why a write cannot be shown as it is, '' when it can. It then fails with
     // that reason and is not asked for. Here always '': a terminal shows any byte.
     function WriteProblem(const Content, WriteTarget: string): string; virtual;
+    // Why an approved write must not happen now, because its target is no longer what
+    // the user saw; '' when it may. Here always '': the question shows the path only.
+    function ChangeProblem(const WriteTarget: string): string; virtual;
     property AutoApprove: boolean read FAutoApprove write FAutoApprove;
   end;
 
@@ -555,6 +558,11 @@ begin
 end;
 
 function TNCApproval.WriteProblem(const Content, WriteTarget: string): string;
+begin
+  Result := '';
+end;
+
+function TNCApproval.ChangeProblem(const WriteTarget: string): string;
 begin
   Result := '';
 end;

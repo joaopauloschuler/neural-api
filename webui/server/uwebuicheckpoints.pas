@@ -48,11 +48,26 @@ uses
 
 const
   // Also the task folders of the catalogue folder, read in this order.
-  csWebUITaskNames: array[0..7] of string = ('chat', 'speech', 'music', 'image',
-    'upscale', 'transcribe', 'cutout', 'classify');
+  csWebUITaskNames: array[0..15] of string = ('chat', 'speech', 'music', 'image',
+    'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'detect', 'erase',
+    'translate', 'search', 'photo-search', 'describe', 'classify');
   // Per task: true when the catalogue may have no entry of it.
   csWebUITaskIsOptional: array[0..High(csWebUITaskNames)] of boolean = (false,
-    false, false, false, true, true, true, true);
+    false, false, false, true, true, true, true, true, true, true, true, true,
+    true, true, true);
+  // The task of the Describe Pictures feature (uwebuidescribe), also the kind of
+  // its outputs and jobs, and its catalogue "family".
+  csWebUIDescribeTask = 'describe';
+  csWebUIBlipFamily = 'blip';
+  // The task and catalogue "family" of Search by Meaning (uwebuisearchtexts).
+  csWebUISearchTask = 'search';
+  csWebUIBertEmbeddingFamily = 'bert-embedding';
+  // The task and catalogue "family" of the photo search (uwebuifindphotos).
+  csWebUIPhotoSearchTask = 'photo-search';
+  csWebUIClipFamily = 'clip';
+  // The task and catalogue "family" of the Translate feature (uwebuitranslate).
+  csWebUITranslateTask = 'translate';
+  csWebUIMarianFamily = 'marian';
   // The task and catalogue "family" of the image classifiers the user trains
   // (uwebuiclassifiers).
   csWebUIClassifyTask = 'classify';
@@ -100,8 +115,20 @@ const
   csWebUICAISuperResolutionFamily = 'cai-super-resolution';
   // The catalogue "family" of the Transcribe feature (uwebuitranscribe).
   csWebUIWhisperFamily = 'whisper';
-  // The catalogue "family" of the Cut Out feature (uwebuicutout).
+  // The catalogue "families" of the Cut Out feature (uwebuicutout).
   csWebUIRVMFamily = 'rvm';
+  csWebUIBiRefNetFamily = 'birefnet';
+  csWebUICLIPSegFamily = 'clipseg';
+  // The catalogue "family" of the Colorize feature (uwebuicolorize).
+  csWebUIDDColorFamily = 'ddcolor';
+  // The catalogue "family" of the Blur Background feature (uwebuiblur).
+  csWebUIDepthAnythingV2Family = 'depth_anything_v2';
+  // The catalogue "families" of the Find Objects feature (uwebuidetect).
+  csWebUIRtDetrFamily = 'rt_detr';
+  csWebUIOwlViTFamily = 'owlvit';
+  csWebUIRetinaFaceFamily = 'retinaface';
+  // The catalogue "family" of the Erase feature (uwebuierase).
+  csWebUILaMaFamily = 'lama';
   // Image requests (POST /api/image checks them; "limits" sends them).
   csWebUIImageMaxPromptChars = 1000;
   // The largest side of a size preset of an entry whose family is not an
@@ -169,6 +196,10 @@ type
     // A request may ask for the high res fix ("highres_fix"); the enlarged
     // size obeys the side limit only.
     HasHighResFix: boolean;
+    // POST /api/image may start from a picture ("strength").
+    HasStartImage: boolean;
+    // A request may name a style, a LoRA file of <data>/image-styles ("style").
+    HasStyles: boolean;
     // The pipeline changes a picture by an instruction (POST /api/image-edit).
     CanEdit: boolean;
   end;
@@ -256,6 +287,7 @@ type
     SizeBytes: int64;             // for display, progress and the space check
     RamBytes: int64;              // 0 = unknown
     IsRamLowerBound: boolean;     // RamBytes counts only part of the use
+    RamBytesFP32: int64;          // chat: at --fp32; 0 = unknown
     // ImageConfigFacts's cache, guarded by its lock: the disk stamp it was
     // read at (-2: never) and the facts.
     ImageFactsStamp: int64;
@@ -272,8 +304,8 @@ type
     function Items(): TWebUICheckpointItems;
     function SnapshotDir(SourcePos: integer): string;
     function ItemPath(const Item: TWebUICheckpointItem): string;
-    // From the checkpoint folder; '.part' files do not count. PresentFiles
-    // (may be nil) receives the absolute paths of the entry's files present.
+    // From the checkpoint folder; a part counts only when it can resume.
+    // PresentFiles (may be nil) receives the paths of the finished files present.
     function DiskState(PresentFiles: TStrings; out BytesOnDisk: int64):
       TWebUIDiskState;
     // The optional files the entry names that are neither on disk nor marked
@@ -349,7 +381,6 @@ type
     FAddedSaveProblem: string;
     FAddedObjects: TJSONArray;    // the listed added entries as saved
     FKeptAddedItems: TJSONArray;  // skipped items, saved back as they are
-    FIsEveryAddedModelListed: boolean;
     FFilesLock: TCriticalSection;
     FReservedIds: TStringList;    // one line per reservation; guarded by FFilesLock
     // One RescanAll at a time; also serializes the changes of the lists.
@@ -411,8 +442,9 @@ type
     // Lists the models of FileName (<data>/added-models.json) after the
     // catalogue path's; one line per problem (docs/CATALOGUE.md "added-models.json").
     function LoadAddedModels(const FileName: string): string;
-    // True when LoadAddedModels found no file, or read it and listed every item.
-    property IsEveryAddedModelListed: boolean read FIsEveryAddedModelListed;
+    // True when added-models.json may name a model that is not listed: the file
+    // was left unread at its place, or an item of it is left out.
+    function MayHideAddedModels(): boolean;
     function Count(): integer;
     // The entries in list order; the array never changes (a change swaps it).
     function Entries(): TWebUICheckpointEntryArray;
@@ -442,6 +474,9 @@ type
       AbsentFiles: TStringArray; SizeBytes: int64): TWebUICheckpointEntry;
     // Unlists the added entry Id and saves the file; false when it is not one.
     function RemoveUserEntry(const Id: string): boolean;
+    // Saves the added models unchanged: raises EWebUIAddedModelsSaveError when
+    // RemoveUserEntry could not save, before the caller deletes any file.
+    procedure RequireAddedModelsSavable();
     // The snapshot folders of an on-disk entry; false + a two-sentence
     // ErrorText for an unknown id or files that are not all downloaded.
     function ResolveLocal(const Id: string; out Local: TWebUICheckpointLocal;
@@ -451,10 +486,10 @@ type
     function AreEntryFilesSafe(Entry: TWebUICheckpointEntry;
       out UnsafePath: string): boolean;
     // Deletes Entry's files but ProtectedFiles, then the folders left empty;
-    // deletes nothing and gives UnsafePath for a file outside or behind a link.
+    // false with UnsafePath (nothing deleted) or FirstUndeletedPath.
     function DeleteEntryFiles(Entry: TWebUICheckpointEntry;
       ProtectedFiles: TStrings; out FreedBytes: int64;
-      out UnsafePath: string): boolean;
+      out UnsafePath, FirstUndeletedPath: string): boolean;
     // Reserve under FilesLock; IsReserved / Unreserve take it themselves.
     procedure Reserve(const Id: string);
     procedure Unreserve(const Id: string);
@@ -584,8 +619,10 @@ type
       IsDeletingFiles: boolean; const Verb, ButtonLabel: string;
       out Status: integer; out ErrorCode, ErrorText: string): boolean;
     // Caller holds FilesLock and FLock, after CheckFilesIdle: deletes Entry's
-    // files that no other entry keeps; the bytes freed.
-    function DeleteIdleEntryFiles(Entry: TWebUICheckpointEntry): int64;
+    // files that no other entry keeps; false as CheckFilesIdle. FailedVerb: "deleted completely".
+    function DeleteIdleEntryFiles(Entry: TWebUICheckpointEntry;
+      const FailedVerb: string; out FreedBytes: int64; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean;
     procedure HandleCatalogue(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleStates(ARequest: TFPHTTPConnectionRequest;
@@ -598,7 +635,7 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleUnload(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
-    // Unlists a trained classifier or uploaded chat model before removing its folder.
+    // Deletes the folder of a trained classifier or uploaded model, then unlists it.
     function RemoveOwnedEntry(Entry: TWebUICheckpointEntry;
       IsKeepingFiles: boolean; out FreedBytes: int64; out Status: integer;
       out ErrorCode, ErrorText: string): boolean;
@@ -626,9 +663,8 @@ type
       AbsentFiles: TStringArray; SizeBytes: int64;
       out Entry: TWebUICheckpointEntry; out Status: integer;
       out ErrorCode, ErrorText: string): boolean;
-    // Unlists the added entry Id under DELETE's rules: checks, saves the list
-    // without it, then deletes its files unless IsKeepingFiles; false with
-    // Status, ErrorCode and ErrorText (nothing changed then).
+    // Under DELETE's rules deletes the added entry Id's files, unless
+    // IsKeepingFiles, then unlists it; false (still listed) with the error.
     function RemoveAddedEntry(const Id: string; IsKeepingFiles: boolean;
       out FreedBytes: int64; out Status: integer;
       out ErrorCode, ErrorText: string): boolean;
@@ -651,15 +687,27 @@ const
   csWebUIImageMaxHighResScale = 4.0;
   csWebUIImageDefaultHighResScale = 1.5;
   csWebUIImageDefaultHighResStrength = 0.5;
+  // How much an image changes the picture it starts from, 0 to 1.
+  csWebUIImageDefaultStartStrength = 0.6;
+  // How strongly a style acts: 1 is the LoRA file as its maker trained it.
+  csWebUIImageMinStyleStrength = 0.1;
+  csWebUIImageMaxStyleStrength = 2.0;
+  csWebUIImageDefaultStyleStrength = 1.0;
 
 // URL as the test server serves it: <Endpoint>/__url/<host>/<path>.
 function TestHubURL(const Endpoint, URL: string): string;
 // True when Path is a symbolic link; on Windows any reparse point (a junction
 // too). The link itself is tested, never its target.
 function IsSymbolicLink(const Path: string): boolean;
+// True only when the system answers that nothing has this name; false when it
+// could not look (rights, a disk error) and for a link whose target is gone.
+function IsFileMissing(const FileName: string): boolean;
 // Deletes Folder (absolute, not a root) and everything below it; a link is
 // removed, never followed. True when nothing is left at Folder.
 function RemoveFolderTree(const Folder: string): boolean;
+// The first file left below Folder after a failed RemoveFolderTree; Folder
+// itself when no file is left.
+function FirstRemainingPath(const Folder: string): string;
 // True when Path lies below Root (both absolute) and no folder between them
 // is a symbolic link (IsSymbolicLink); else ProblemPath is that link, or Path.
 function IsSafeCheckpointPath(const Root, Path: string;
@@ -695,6 +743,12 @@ function WebUITaskListText(IsQuoted: boolean): string;
 function IsWebUIMusicEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for a catalogue entry the Image feature loads.
 function IsWebUIImageEntry(Entry: TWebUICheckpointEntry): boolean;
+// True for an entry the video features (uwebuivideo) load: Image Enlarge's
+// models, Robust Video Matting and RetinaFace; "takes_video" of the catalogue reply.
+function IsWebUIVideoEntry(Entry: TWebUICheckpointEntry): boolean;
+// True for an entry that needs the request's "words", which name what to cut
+// out or to find; "takes_words" of the catalogue reply.
+function IsWebUIWordsEntry(Entry: TWebUICheckpointEntry): boolean;
 // The family record of an image Family; false when it is not one.
 function FindWebUIImageFamily(const Family: string;
   out Info: TWebUIImageFamilyInfo): boolean;
@@ -750,6 +804,10 @@ function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 function WebUISettingNumber(Value: double): double;
 // The job error when the loader of Name raised Reason.
 function CheckpointLoadFailureText(const Name, Reason: string): string;
+// The job error when the loader of Name raised E: too little memory is never
+// worded as damaged files. SmallerText: the advice when memory ran out.
+function CheckpointLoadExceptionText(const Name: string; E: Exception;
+  const SmallerText: string): string;
 // The two sentences of a bundled or trained entry whose file is missing or
 // damaged (a trained one's record: the registered problem, read again).
 function LocalFileUnusableText(Entry: TWebUICheckpointEntry): string;
@@ -802,8 +860,12 @@ function OpenSSLLoadError(const Detail: string): string;
 // FileName was being fetched.
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
   const FileName: string; E: Exception; IsMissingOnly: boolean = false): string;
-// Every catalogue load, on the compute lane: reserves Id (DELETE gets 409), then
-// Slot.EnsureLoaded with Loader, Settings and Kinds; a sentence when not on disk.
+// Reserves Id (DELETE gets 409) until the caller's Catalogue.Unreserve and gives
+// its folders; raises with a sentence, not reserved, when it is not on disk.
+procedure ReserveLocalCheckpoint(Catalogue: TWebUICheckpointCatalogue;
+  const Id: string; out Local: TWebUICheckpointLocal);
+// Every load into the slot, on the compute lane: ReserveLocalCheckpoint, then
+// Slot.EnsureLoaded with Loader, Settings and Kinds.
 function BeginCheckpointLoad(Job: TWebUIJob;
   Catalogue: TWebUICheckpointCatalogue; Slot: TWebUICheckpointSlot;
   const Id: string; Loader: TWebUICheckpointLoader;
@@ -936,9 +998,9 @@ const
   csIdChars = ['a'..'z', '0'..'9', '.', '_', '-'];
   csVoiceIdChars = ['a'..'z', '0'..'9', '_'];
   csMaxIdLength = 64;
-  csEntryFields: array[0..16] of string = ('id', 'name', 'task', 'family',
+  csEntryFields: array[0..17] of string = ('id', 'name', 'task', 'family',
     'description', 'recommended', 'size_bytes', 'ram_bytes',
-    'ram_bytes_is_lower_bound', 'licence',
+    'ram_bytes_is_lower_bound', 'ram_bytes_fp32', 'licence',
     'sources', 'sources_from', 'voices', 'sizes', 'defaults', 'can_edit',
     'attachments');
   csRootFields: array[0..1] of string = ('version', 'checkpoints');
@@ -947,9 +1009,10 @@ const
     'task', 'family', 'description', 'licence', 'licence_kind',
     'ram_bytes_is_lower_bound', 'sources', 'sources_from', 'voices', 'sizes',
     'defaults', 'variants', 'can_edit', 'attachments');
-  csVariantFields: array[0..16] of string = ('id', 'variant', 'name',
+  csVariantFields: array[0..17] of string = ('id', 'variant', 'name',
     'description', 'recommended', 'size_bytes', 'ram_bytes',
-    'ram_bytes_is_lower_bound', 'licence', 'licence_kind', 'sources',
+    'ram_bytes_is_lower_bound', 'ram_bytes_fp32', 'licence',
+    'licence_kind', 'sources',
     'sources_from', 'voices', 'sizes', 'defaults', 'can_edit', 'attachments');
   // The group fields that are not entry fields.
   csGroupOnlyFields: array[0..4] of string = ('version', 'group', 'name',
@@ -1034,13 +1097,24 @@ const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, csTrainedSourceField,
   // or '' for Hub sources.
-  csWebUITaskFamilies: array[0..8, 0..2] of string = (
+  csWebUITaskFamilies: array[0..20, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
     ('image', csWebUIQwenImageFamily, ''),
     ('upscale', csWebUICAISuperResolutionFamily, csBundledSourceField),
     ('transcribe', csWebUIWhisperFamily, ''), ('cutout', csWebUIRVMFamily, ''),
+    ('cutout', csWebUIBiRefNetFamily, ''),
+    ('cutout', csWebUICLIPSegFamily, ''),
+    ('colorize', csWebUIDDColorFamily, ''),
+    ('blur', csWebUIDepthAnythingV2Family, ''),
+    ('detect', csWebUIRtDetrFamily, ''), ('detect', csWebUIOwlViTFamily, ''),
+    ('detect', csWebUIRetinaFaceFamily, ''),
+    ('erase', csWebUILaMaFamily, ''),
+    (csWebUITranslateTask, csWebUIMarianFamily, ''),
+    (csWebUISearchTask, csWebUIBertEmbeddingFamily, ''),
+    (csWebUIPhotoSearchTask, csWebUIClipFamily, ''),
+    (csWebUIDescribeTask, csWebUIBlipFamily, ''),
     (csWebUIClassifyTask, csWebUIImageClassifierFamily, csTrainedSourceField));
 
 function WebUITaskFamiliesText(const Task: string): string;
@@ -1156,14 +1230,14 @@ const
     (Family: csWebUIStableDiffusionFamily; SizeMultiple: 8; MinSteps: 1;
      DefaultSteps: 25; DefaultGuidance: 7.5; IsNegativeGuided: true;
      IsGuidanceTwoPasses: false; NativeSide: 512; MaxSideScale: 2; MaxPixelScale: 2;
-     HasSamplers: true; HasHighResFix: true;
-     CanEdit: false),
+     HasSamplers: true; HasHighResFix: true; HasStartImage: true;
+     HasStyles: true; CanEdit: false),
     (Family: csWebUIQwenImageFamily;
      SizeMultiple: csQwenImage21ImageSideMultiple; MinSteps: 2;
      DefaultSteps: 18; DefaultGuidance: 1.0; IsNegativeGuided: true;
      IsGuidanceTwoPasses: true; NativeSide: 1024; MaxSideScale: 2; MaxPixelScale: 2;
-     HasSamplers: false; HasHighResFix: false;
-     CanEdit: true));
+     HasSamplers: false; HasHighResFix: false; HasStartImage: false;
+     HasStyles: false; CanEdit: true));
   // A square of this side when an entry has no size presets.
   csWebUIImageDefaultSide = 512;
 
@@ -1188,6 +1262,20 @@ var
 begin
   Result := (Entry <> nil) and (Entry.Task = 'image') and
     FindWebUIImageFamily(Entry.Family, Info);
+end;
+
+function IsWebUIVideoEntry(Entry: TWebUICheckpointEntry): boolean;
+begin
+  Result := (Entry <> nil) and
+    ((Entry.Family = csWebUICAISuperResolutionFamily) or
+    (Entry.Family = csWebUIRVMFamily) or
+    (Entry.Family = csWebUIRetinaFaceFamily));
+end;
+
+function IsWebUIWordsEntry(Entry: TWebUICheckpointEntry): boolean;
+begin
+  Result := (Entry <> nil) and ((Entry.Family = csWebUICLIPSegFamily) or
+    (Entry.Family = csWebUIOwlViTFamily) or (Entry.Family = csWebUIClipFamily));
 end;
 
 function ImageConfigFacts(Entry: TWebUICheckpointEntry): TWebUIImageConfigFacts;
@@ -1393,6 +1481,17 @@ begin
     Result.Add('highres_fix', TJSONObject.Create(['scales', Scales,
       'scale_max', WebUISettingNumber(csWebUIImageMaxHighResScale)]));
   end;
+  if Info.HasStartImage then
+    Result.Add('start_image', TJSONObject.Create(['strength_default',
+      WebUISettingNumber(csWebUIImageDefaultStartStrength),
+      'input_pixels_max', csWebUIMaxUploadPixels,
+      'input_side_max', csWebUIMaxUploadSide,
+      'upload_bytes_max', csWebUIMaxUploadBytes, 'mask', true]));
+  if Info.HasStyles then
+    Result.Add('styles', TJSONObject.Create([
+      'strength_min', WebUISettingNumber(csWebUIImageMinStyleStrength),
+      'strength_max', WebUISettingNumber(csWebUIImageMaxStyleStrength),
+      'strength_default', WebUISettingNumber(csWebUIImageDefaultStyleStrength)]));
   Samplers := TJSONArray.Create;
   Result.Add('samplers', Samplers);
   if not Info.HasSamplers then exit;
@@ -1510,8 +1609,28 @@ end;
 
 function CheckpointLoadFailureText(const Name, Reason: string): string;
 begin
-  Result := Format('%s could not be loaded (%s). If its files are damaged,' +
-    ' delete it on the Models screen and download it again.', [Name, Reason]);
+  Result := Format('%s could not be loaded (%s). ', [Name, Reason]);
+  if Pos('missing tensor', Reason) > 0 then
+    Result := Result + 'This program cannot read this kind of model file, so' +
+      ' downloading it again is unlikely to help.'
+  else
+    Result := Result + 'If its files are damaged, delete it on the Models' +
+      ' screen and download it again.';
+end;
+
+function CheckpointLoadExceptionText(const Name: string; E: Exception;
+  const SmallerText: string): string;
+begin
+  if E is EOutOfMemory then
+    Result := 'The server ran out of memory while loading ' + Name + '. ' +
+      SmallerText
+  else if E is EAccessViolation then
+    // Code that does not check an allocation meets a nil pointer.
+    Result := Name + ' could not be loaded: the program hit an internal error' +
+      ' (Access violation). Too little free memory can cause this. Free some' +
+      ' memory or choose a smaller model, then try again.'
+  else
+    Result := CheckpointLoadFailureText(Name, E.Message);
 end;
 
 function IsWebUIDisplayText(const Text: string; MaxChars: integer): boolean;
@@ -1567,6 +1686,22 @@ begin
     [Name, Reason]);
 end;
 
+// The files_not_deleted sentence; FailedVerb: "deleted completely", "removed".
+function FilesNotDeletedText(const Name, FailedVerb, Path: string): string;
+begin
+  Result := Format('%s was not %s: %s could not be deleted. Check that no' +
+    ' other program uses it and the rights of its folder, then try again.',
+    [Name, FailedVerb, Path]);
+end;
+
+// The unsafe_path sentence; Root: the folder the program deletes in.
+function UnsafePathText(const Name, Verb, Path, Root: string): string;
+begin
+  Result := Format('%s was not %s: %s is a link to another place or lies' +
+    ' outside %s, and this program deletes only files inside that folder.' +
+    ' Delete the files by hand.', [Name, Verb, Path, Root]);
+end;
+
 // The 404 sentence of an id the list does not have.
 function NoSuchModelText(const Id: string): string;
 begin
@@ -1599,6 +1734,19 @@ var
 begin
   PathAttr := FileGetAttr(Path);
   Result := (PathAttr <> -1) and ((PathAttr and faSymLink) <> 0);
+end;
+
+function IsFileMissing(const FileName: string): boolean;
+const
+  csNoSuchFile = 2; // ENOENT, and ERROR_FILE_NOT_FOUND on Windows
+  csNoSuchPath = 3; // ERROR_PATH_NOT_FOUND
+var
+  ErrorCode: integer;
+begin
+  Result := FileGetAttr(FileName) = -1;
+  if not Result then exit;
+  ErrorCode := GetLastOSError();
+  Result := (ErrorCode = csNoSuchFile) or (ErrorCode = csNoSuchPath);
 end;
 
 function RemoveFolderTree(const Folder: string): boolean;
@@ -1653,6 +1801,30 @@ begin
       Exit(false);
     end;
     Folder := ExcludeTrailingPathDelimiter(ExtractFileDir(Folder));
+  end;
+end;
+
+function FirstRemainingPath(const Folder: string): string;
+var
+  Info: TSearchRec;
+  Prefix: string;
+begin
+  Result := ExcludeTrailingPathDelimiter(Folder);
+  Prefix := IncludeTrailingPathDelimiter(Folder);
+  if FindFirst(Prefix + '*', faAnyFile or faSymLink, Info) <> 0 then
+  begin
+    FindClose(Info);
+    exit;
+  end;
+  try
+    repeat
+      if (Info.Name = '.') or (Info.Name = '..') then continue;
+      if (Info.Attr and (faDirectory or faSymLink)) = faDirectory then
+        Exit(FirstRemainingPath(Prefix + Info.Name));
+      Exit(Prefix + Info.Name);
+    until FindNext(Info) <> 0;
+  finally
+    FindClose(Info);
   end;
 end;
 
@@ -1958,8 +2130,9 @@ function TWebUICheckpointEntry.DiskState(PresentFiles: TStrings;
 var
   ItemList: TWebUICheckpointItems;
   ItemPos, FilePos: integer;
-  Found: TStringList;
-  IsComplete: boolean;
+  Found, PossibleFiles: TStringList;
+  PartBytes: int64;
+  IsComplete, HasPart: boolean;
   ProblemPath: string;
 begin
   if ModelFolder <> '' then
@@ -2006,8 +2179,24 @@ begin
       Inc(BytesOnDisk, Max(0, HubLocalFileSize(Found[FilePos])));
     if PresentFiles <> nil then PresentFiles.AddStrings(Found);
     if (ModelFolder <> '') and (not IsComplete or (BytesOnDisk <> SizeBytes)) then Exit(wdsUnusable);
-    if IsComplete then Result := wdsOnDisk
-    else if Found.Count > 0 then Result := wdsPartial
+    if IsComplete then Exit(wdsOnDisk);
+    HasPart := false;
+    PossibleFiles := TStringList.Create;
+    try
+      PossibleFiles.Sorted := true;
+      PossibleFiles.Duplicates := dupIgnore;
+      AddPossibleFiles(PossibleFiles);
+      for FilePos := 0 to PossibleFiles.Count - 1 do
+      begin
+        if Found.IndexOf(PossibleFiles[FilePos]) >= 0 then continue;
+        PartBytes := HubPartFileSize(PossibleFiles[FilePos]);
+        if PartBytes > 0 then HasPart := true;
+        Inc(BytesOnDisk, PartBytes);
+      end;
+    finally
+      PossibleFiles.Free;
+    end;
+    if HasPart or (Found.Count > 0) then Result := wdsPartial
     else Result := wdsMissing;
   finally
     Found.Free;
@@ -2093,6 +2282,7 @@ begin
   Result.Add('variant', TextOrNullJSON(Variant));
   Result.Add('name', Name);
   Result.Add('task', Task);
+  Result.Add('family', Family);
   Result.Add('maker', TextOrNullJSON(Maker));
   Result.Add('description', Description);
   Result.Add('size_bytes', TJSONInt64Number.Create(SizeBytes));
@@ -2100,6 +2290,9 @@ begin
     Result.Add('ram_bytes', TJSONInt64Number.Create(RamBytes))
   else Result.Add('ram_bytes', TJSONNull.Create());
   Result.Add('ram_bytes_is_lower_bound', IsRamLowerBound);
+  if RamBytesFP32 > 0 then
+    Result.Add('ram_bytes_fp32', TJSONInt64Number.Create(RamBytesFP32))
+  else Result.Add('ram_bytes_fp32', TJSONNull.Create());
   Result.Add('licence', TextOrNullJSON(Licence));
   Result.Add('licence_kind', TextOrNullJSON(LicenceKind));
   Result.Add('recommended', IsRecommended);
@@ -2114,6 +2307,8 @@ begin
     Result.Add('external', not IsUploadedModel);
   end;
   Result.Add('can_edit', CanEdit);
+  Result.Add('takes_video', IsWebUIVideoEntry(Self));
+  Result.Add('takes_words', IsWebUIWordsEntry(Self));
   Result.Add('attachments', StringArrayJSON(AttachmentKinds));
 end;
 
@@ -2735,6 +2930,9 @@ var
     Entry.RamBytes := NeedBytes(EntryObject, 'ram_bytes', false);
     Entry.IsRamLowerBound := (EntryObject.Find('ram_bytes_is_lower_bound') <> nil)
       and NeedBoolean(EntryObject, 'ram_bytes_is_lower_bound', '');
+    Entry.RamBytesFP32 := NeedBytes(EntryObject, 'ram_bytes_fp32', false);
+    if (Entry.RamBytesFP32 > 0) and (Entry.Task <> 'chat') then
+      Fail('field "ram_bytes_fp32" belongs to a "chat" entry.');
     SourcesFrom := NeedString(EntryObject, 'sources_from', '', false);
     if (SourcesFrom <> '') and (EntryObject.Find('sources') <> nil) then
       Fail('give either "sources" or "sources_from", not both.');
@@ -3117,7 +3315,7 @@ end;
 
 type
   // One snapshot folder of the catalogue ("repo@revision"): the entries with
-  // a source there and the bytes of their files in it, .part files included.
+  // a source there and the bytes of their files in it, parts included.
   TWebUISnapshotFolder = class(TObject)
   public
     Entries: TFPList;
@@ -3166,8 +3364,9 @@ begin
         if Copy(FileName, 1, Length(Dirs[DirPos]) + 1) =
           IncludeTrailingPathDelimiter(Dirs[DirPos]) then
         begin
-          Inc(Result, Max(0, HubLocalFileSize(FileName)) +
-            Max(0, HubLocalFileSize(FileName + '.part')));
+          // From the folder, as FolderByteCount: a running download locks its part.
+          Inc(Result, StoredFileBytes(FileName) + StoredFileBytes(FileName +
+            '.part') + StoredFileBytes(FileName + '.part.info'));
           break;
         end;
     end;
@@ -3859,8 +4058,7 @@ begin
     FAddedFileName := FileName;
     FAddedSaveProblem := '';
     FKeptAddedItems.Clear;
-    FIsEveryAddedModelListed := not FileExists(FileName);
-    if FileExists(FileName) then
+    if not IsFileMissing(FileName) then
     begin
       ReadProblem := '';
       ParseProblem := '';
@@ -3929,9 +4127,10 @@ begin
         end;
         if not FileExists(UnreadableName) and
           RenameFile(FileName, UnreadableName) then
-          Lines.Add(Format('%s cannot be read (%s), so the models you added' +
-            ' are not listed. It is kept as %s; the next model you add starts' +
-            ' a new file.', [FileName, ParseProblem, UnreadableName]))
+          Lines.Add(Format('%s cannot be read (%s). It is kept as %s; the' +
+            ' next change starts a new one. The models you added from Hugging' +
+            ' Face or a folder are not listed.', [FileName, ParseProblem,
+            UnreadableName]))
         else
         begin
           FAddedSaveProblem := Format('The models you add cannot be saved:' +
@@ -3995,7 +4194,6 @@ begin
         end;
         Lines.Add(Format('Models you added: %d, listed from %s.',
           [Added.Count, FileName]));
-        FIsEveryAddedModelListed := FKeptAddedItems.Count = 0;
       end;
     end;
     PublishUserEntries(Added, nil, NewObjects);
@@ -4009,6 +4207,16 @@ begin
     LoadedIds.Free;
     LoadedRepos.Free;
     Lines.Free;
+  end;
+end;
+
+function TWebUICheckpointCatalogue.MayHideAddedModels(): boolean;
+begin
+  FScanLock.Enter;
+  try
+    Result := (FAddedSaveProblem <> '') or (FKeptAddedItems.Count > 0);
+  finally
+    FScanLock.Leave;
   end;
 end;
 
@@ -4226,6 +4434,16 @@ begin
       raise;
     end;
     PublishUserEntries(nil, FindById(Id), NewObjects);
+  finally
+    FScanLock.Leave;
+  end;
+end;
+
+procedure TWebUICheckpointCatalogue.RequireAddedModelsSavable();
+begin
+  FScanLock.Enter;
+  try
+    SaveAddedModels(FAddedObjects);
   finally
     FScanLock.Leave;
   end;
@@ -4498,14 +4716,21 @@ end;
 
 function TWebUICheckpointCatalogue.DeleteEntryFiles(
   Entry: TWebUICheckpointEntry; ProtectedFiles: TStrings; out FreedBytes: int64;
-  out UnsafePath: string): boolean;
+  out UnsafePath, FirstUndeletedPath: string): boolean;
 var
   OwnFiles, KeptFolders: TStringList;
   Root, OwnFile, Folder: string;
   FilePos: integer;
   BytesOnDisk, FileBytes: int64;
+
+  procedure NoteUndeleted(const Path: string);
+  begin
+    if FirstUndeletedPath = '' then FirstUndeletedPath := Path;
+  end;
+
 begin
   FreedBytes := 0;
+  FirstUndeletedPath := '';
   if not AreEntryFilesSafe(Entry, UnsafePath) then Exit(false);
   Root := ExcludeTrailingPathDelimiter(ExpandFileName(HubGetCacheDir));
   OwnFiles := TStringList.Create;
@@ -4516,7 +4741,7 @@ begin
     KeptFolders.Sorted := true;
     KeptFolders.Duplicates := dupIgnore;
     Entry.DiskState(OwnFiles, BytesOnDisk);
-    // Every possible file too, for its leftover .part file.
+    // Every possible file too, for its part.
     Entry.AddPossibleFiles(OwnFiles);
     // A folder that holds a protected file, or will hold one, stays.
     for FilePos := 0 to ProtectedFiles.Count - 1 do
@@ -4535,15 +4760,20 @@ begin
       if FileExists(OwnFile) then
       begin
         FileBytes := Max(0, HubLocalFileSize(OwnFile));
-        if DeleteFile(OwnFile) then Inc(FreedBytes, FileBytes);
+        if DeleteFile(OwnFile) then Inc(FreedBytes, FileBytes)
+        else if FileExists(OwnFile) then NoteUndeleted(OwnFile);
       end;
-      if FileExists(OwnFile + '.part') then DeleteFile(OwnFile + '.part');
-      if FileExists(OwnFile + csAbsentFileSuffix) then
-        DeleteFile(OwnFile + csAbsentFileSuffix);
+      FileBytes := StoredFileBytes(OwnFile + '.part');
+      if HubDeletePartFiles(OwnFile) then Inc(FreedBytes, FileBytes)
+      else if FileExists(OwnFile + '.part') then NoteUndeleted(OwnFile + '.part')
+      else NoteUndeleted(OwnFile + '.part.info');
+      if FileExists(OwnFile + csAbsentFileSuffix) and
+        not DeleteFile(OwnFile + csAbsentFileSuffix) then
+        NoteUndeleted(OwnFile + csAbsentFileSuffix);
       RemoveEmptyFolders(Root, ExtractFileDir(OwnFile), KeptFolders);
     end;
     RefreshEntryDiskStates(Entry);
-    Result := true;
+    Result := FirstUndeletedPath = '';
   finally
     KeptFolders.Free;
     OwnFiles.Free;
@@ -4594,6 +4824,24 @@ begin
   Result := Loader(Job, Local);
 end;
 
+procedure ReserveLocalCheckpoint(Catalogue: TWebUICheckpointCatalogue;
+  const Id: string; out Local: TWebUICheckpointLocal);
+var
+  ErrorText: string;
+  IsResolved: boolean;
+begin
+  Catalogue.FilesLock.Enter;
+  try
+    Catalogue.Reserve(Id);
+    IsResolved := Catalogue.ResolveLocal(Id, Local, ErrorText);
+  finally
+    Catalogue.FilesLock.Leave;
+  end;
+  if IsResolved then exit;
+  Catalogue.Unreserve(Id);
+  raise Exception.Create(ErrorText);
+end;
+
 function BeginCheckpointLoad(Job: TWebUIJob;
   Catalogue: TWebUICheckpointCatalogue; Slot: TWebUICheckpointSlot;
   const Id: string; Loader: TWebUICheckpointLoader;
@@ -4601,21 +4849,12 @@ function BeginCheckpointLoad(Job: TWebUIJob;
   Kinds: TWebUIEngineSettingSet): TWebUILoadedCheckpoint;
 var
   Adapter: TWebUILoaderAdapter;
-  ErrorText: string;
-  IsResolved: boolean;
 begin
   Adapter := TWebUILoaderAdapter.Create;
   try
     Adapter.Loader := Loader;
-    Catalogue.FilesLock.Enter;
+    ReserveLocalCheckpoint(Catalogue, Id, Adapter.Local);
     try
-      Catalogue.Reserve(Id);
-      IsResolved := Catalogue.ResolveLocal(Id, Adapter.Local, ErrorText);
-    finally
-      Catalogue.FilesLock.Leave;
-    end;
-    try
-      if not IsResolved then raise Exception.Create(ErrorText);
       Result := Slot.EnsureLoaded(Job, Id, @Adapter.Build, Settings, Kinds);
     finally
       Catalogue.Unreserve(Id);
@@ -4671,6 +4910,8 @@ end;
 
 procedure TWebUICheckpointDownloadJob.FetcherProgress(Sender: TObject;
   const Progress: THubFetchProgress; var Cancel: boolean);
+var
+  BytesBefore: int64;
 begin
   if Progress.FileName <> FCurrentFileName then
   begin
@@ -4693,8 +4934,10 @@ begin
       ' than %d MB on the download server, too large for a settings file, so' +
       ' it was not downloaded. The model works as before.',
       [Progress.FileName, FEntry.Name, csWebUIMaxMissingFileBytes div (1024 * 1024)]);
-  if FIsCurrentTransfer and (Progress.FileBytesReceived > FCurrentFileBytes) then
-    Inc(FTransferredBytes, Progress.FileBytesReceived - FCurrentFileBytes);
+  // Resumed bytes were not transferred now: the speed must not count them.
+  BytesBefore := Max(FCurrentFileBytes, Progress.FileBytesResumed);
+  if FIsCurrentTransfer and (Progress.FileBytesReceived > BytesBefore) then
+    Inc(FTransferredBytes, Progress.FileBytesReceived - BytesBefore);
   FCurrentFileBytes := Progress.FileBytesReceived;
   if Progress.FileBytesTotal >= 0 then FCurrentFileTotal := Progress.FileBytesTotal;
   if (Progress.FileBytesTotal >= 0) and
@@ -4994,7 +5237,6 @@ var
   DetailName: string;
 begin
   Result := Entry.CatalogueJSON();
-  Result.Add('family', Entry.Family);
   AddEntryState(Result, Entry, SlotState, SlotId);
   Folders := TJSONArray.Create();
   for SourcePos := 0 to High(Entry.Sources) do
@@ -5311,32 +5553,46 @@ begin
   begin
     Root := ExcludeTrailingPathDelimiter(ExpandFileName(HubGetCacheDir));
     ErrorCode := 'unsafe_path';
-    ErrorText := Format('%s was not %s: %s is a link to another place or' +
-      ' lies outside %s, and this program deletes only files inside that' +
-      ' folder. Delete the files by hand.', [Entry.Name, Verb, UnsafePath,
-      Root]);
+    ErrorText := UnsafePathText(Entry.Name, Verb, UnsafePath, Root);
     exit;
   end;
   Result := true;
 end;
 
 function TWebUICheckpointFeature.DeleteIdleEntryFiles(
-  Entry: TWebUICheckpointEntry): int64;
+  Entry: TWebUICheckpointEntry; const FailedVerb: string;
+  out FreedBytes: int64; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
 var
   ProtectedFiles: TStringList;
-  UnsafePath: string;
+  UnsafePath, UndeletedPath: string;
 begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
   ProtectedFiles := TStringList.Create;
   try
     ProtectedFiles.Sorted := true;
     ProtectedFiles.Duplicates := dupIgnore;
     CollectProtectedFiles(Entry, ProtectedFiles);
-    // Checked by CheckFilesIdle under the same locks; deletes nothing when a
-    // link appeared since.
-    FCatalogue.DeleteEntryFiles(Entry, ProtectedFiles, Result, UnsafePath);
+    Result := FCatalogue.DeleteEntryFiles(Entry, ProtectedFiles, FreedBytes,
+      UnsafePath, UndeletedPath);
   finally
     ProtectedFiles.Free;
   end;
+  if Result then exit;
+  if UnsafePath <> '' then
+  begin
+    // A link that appeared since CheckFilesIdle.
+    Status := 409;
+    ErrorCode := 'unsafe_path';
+    ErrorText := UnsafePathText(Entry.Name, FailedVerb, UnsafePath,
+      ExcludeTrailingPathDelimiter(ExpandFileName(HubGetCacheDir)));
+    exit;
+  end;
+  Status := 500;
+  ErrorCode := 'files_not_deleted';
+  ErrorText := FilesNotDeletedText(Entry.Name, FailedVerb, UndeletedPath);
 end;
 
 function TWebUICheckpointFeature.RemoveOwnedEntry(
@@ -5344,6 +5600,8 @@ function TWebUICheckpointFeature.RemoveOwnedEntry(
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
   Folder, DataDir, UnsafePath, OwnedFile: string;
+  FolderBytes: int64;
+  IsFolderRemoved: boolean;
 begin
   FreedBytes := 0;
   Result := false;
@@ -5372,13 +5630,24 @@ begin
     UnsafePath) then
   begin
     ErrorCode := 'unsafe_path';
-    ErrorText := Format('%s was not removed: %s is a link to another place or' +
-      ' lies outside %s, and this program deletes only files inside that' +
-      ' folder. Delete the files by hand.', [Entry.Name, UnsafePath, DataDir]);
+    ErrorText := UnsafePathText(Entry.Name, 'removed', UnsafePath, DataDir);
     exit;
   end;
-  // The list first: when it cannot be saved, the files are still there.
   try
+    // First: when the list cannot be saved, the files are still there.
+    FCatalogue.RequireAddedModelsSavable();
+    FolderBytes := FolderByteCount(Folder);
+    IsFolderRemoved := RemoveFolderTree(Folder);
+    // Also after a full deletion: the entry stays when the save below fails.
+    FCatalogue.RefreshEntryDiskStates(Entry);
+    if not IsFolderRemoved then
+    begin
+      Status := 500;
+      ErrorCode := 'files_not_deleted';
+      ErrorText := FilesNotDeletedText(Entry.Name, 'removed',
+        FirstRemainingPath(Folder));
+      exit;
+    end;
     Result := FCatalogue.RemoveUserEntry(Entry.Id);
   except
     on E: EWebUIAddedModelsSaveError do
@@ -5396,9 +5665,7 @@ begin
     ErrorText := NoSuchModelText(Entry.Id);
     exit;
   end;
-  FreedBytes := FolderByteCount(Folder);
-  if not RemoveFolderTree(Folder) then
-    FreedBytes := FreedBytes - FolderByteCount(Folder);
+  FreedBytes := FolderBytes;
 end;
 
 function TWebUICheckpointFeature.RefreshAddedEntry(const Id: string;
@@ -5475,8 +5742,14 @@ begin
     Result := CheckFilesIdle(Entry, not IsKeepingFiles, 'removed',
       'Remove from list', Status, ErrorCode, ErrorText);
     if not Result then exit;
-    // The list first: when it cannot be saved, the files are still there.
     try
+      if not IsKeepingFiles then
+      begin
+        // First: when the list cannot be saved, the files are still there.
+        FCatalogue.RequireAddedModelsSavable();
+        if not DeleteIdleEntryFiles(Entry, 'removed', FreedBytes, Status,
+          ErrorCode, ErrorText) then Exit(false);
+      end;
       Result := FCatalogue.RemoveUserEntry(Id);
     except
       on E: EWebUIAddedModelsSaveError do
@@ -5493,7 +5766,6 @@ begin
       ErrorText := NoSuchModelText(Id);
       exit;
     end;
-    if not IsKeepingFiles then FreedBytes := DeleteIdleEntryFiles(Entry);
     ErrorPos := FDownloadErrors.IndexOfName(Id);
     if ErrorPos >= 0 then FDownloadErrors.Delete(ErrorPos);
   finally
@@ -5536,12 +5808,12 @@ begin
   FLock.Enter;
   try
     if not CheckFilesIdle(Entry, true, 'deleted', 'Delete', Status, ErrorCode,
-      ErrorText) then
+      ErrorText) or not DeleteIdleEntryFiles(Entry, 'deleted completely',
+      FreedBytes, Status, ErrorCode, ErrorText) then
     begin
-      SendError(AResponse, Status, ErrorText);
+      SendError(AResponse, Status, ErrorText, ErrorCode);
       exit;
     end;
-    FreedBytes := DeleteIdleEntryFiles(Entry);
     Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
     Reply := TJSONObject.Create(['now_ms', WebUIUnixMs()]);
     Reply.Add('freed_bytes', TJSONInt64Number.Create(FreedBytes));

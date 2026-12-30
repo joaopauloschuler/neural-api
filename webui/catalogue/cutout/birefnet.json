@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "group": "birefnet",
+  "name": "BiRefNet",
+  "maker": "ZhengPeng7",
+  "task": "cutout",
+  "family": "birefnet",
+  "licence_kind": "open",
+  "licence": "Licence: MIT.",
+  "variants": [
+    {
+      "id": "birefnet-lite",
+      "variant": "lite",
+      "name": "BiRefNet lite",
+      "description": "Removes the background behind the main subject of a picture: a person, an animal or a thing. Slower, and pictures only.",
+      "recommended": false,
+      "size_bytes": 177634392,
+      "ram_bytes": 6500000000,
+      "sources": [
+        {"repo": "ZhengPeng7/BiRefNet_lite", "revision": "2ae66b9b0d60c56f52edeb37328a1fa5e425bfcc", "files": ["model.safetensors"]}
+      ]
+    }
+  ]
+}

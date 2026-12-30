@@ -21,7 +21,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 Coded by Claude (AI).
 *)
 
-// uwebuivideo -- videos through ffmpeg: Video Enlarge and Video Cut Out:
+// uwebuivideo -- videos through ffmpeg: Video Enlarge, Video Cut Out and hiding
+// faces in a video:
 //   TWebUIVideoProber      ffprobe on a video the page sent: its facts
 //                          (TWebUIVideoInfo) and the limits of the features;
 //   TWebUIVideoFrameLoop   the frame loop: one ffmpeg decodes the video to raw
@@ -30,17 +31,21 @@ Coded by Claude (AI).
 //                          ffmpeg per output encodes them from its stdin (an
 //                          H.264 MP4; a VP9 WebM with alpha from RGBA frames)
 //                          with the video's sound; no frame touches the disk;
-//   TWebUIVideoSourceJob   what both video jobs share: probe, frame loop,
+//   TWebUIVideoSourceJob   what the video jobs share: probe, frame loop,
 //                          "Frame N of M", poster, the facts of the result;
 //   TWebUIVideoUpscaleJob  the Image Enlarge model of the slot on each frame;
 //   TWebUIVideoCutoutJob   the Cut Out model (RVM) on each frame, its recurrent
 //                          state carried from frame to frame, over a plain
 //                          colour, and a WebM with transparency when ffmpeg can;
-//   TWebUIVideoSourceFeature the request check both routes share;
+//   TWebUIVideoHideFacesJob the faces RetinaFace finds, in two readings of the
+//                          video: the first finds them in every frame, the
+//                          second covers those of each frame and its neighbours;
+//   TWebUIVideoSourceFeature the request check the routes share;
 //   TWebUIVideoUpscaleFeature POST /api/upscale/video {"upload", "name"?,
-//                          "model"?}: an upload of POST /api/uploads/video;
-//   TWebUIVideoCutoutFeature POST /api/cutout/video {"upload", "name"?,
-//                          "model"?, "background"?}.
+//                          "model"?, "start_seconds"?, "end_seconds"?}: an
+//                          upload of POST /api/uploads/video;
+//   TWebUIVideoCutoutFeature POST /api/cutout/video: these and "background"?;
+//   TWebUIVideoHideFacesFeature POST /api/detect/video: these and "style"?.
 // The upload is hostile input: every run on it fixes the demuxer (mov), takes
 // the local file system only and gets paths the server made
 // (docs/SECURITY.md "The program ffmpeg").
@@ -51,16 +56,24 @@ interface
 
 uses
   Classes, SysUtils, fpjson, neuralvolume, uwebuioptions, uwebuijobs,
-  uwebuicheckpoints, uwebuioutputs, uwebuiuploads, uwebuiffmpeg, uwebuiupscale, uwebuicutout;
+  uwebuicheckpoints, uwebuioutputs, uwebuiuploads, uwebuiffmpeg, uwebuiupscale, uwebuicutout, uwebuidetect;
 
 const
   csWebUIVideoUpscalePath = '/api/upscale/video';
   csWebUIVideoUpscaleKind = 'video_upscale';
   csWebUIVideoCutoutPath = '/api/cutout/video';
   csWebUIVideoCutoutKind = 'video_cutout';
+  csWebUIVideoHideFacesPath = '/api/detect/video';
+  csWebUIVideoHideFacesKind = 'video_detect';
+  csWebUISubtitleVideoKind = 'video_subtitle';    // uwebuisubtitlevideo
+  // The score, in percent, from which a face of a video is covered: lower than
+  // for a picture, where the user sees and chooses the faces.
+  csWebUIVideoFaceMinConfidence = 30;
+  // The faces this long before and after a frame are covered in it too.
+  csWebUIVideoFaceWindowSeconds = 0.5;
   // The output kinds of the video jobs (csWebUIMaxActiveVideoJobs counts them all).
-  csWebUIVideoJobKinds: array[0..1] of string = (csWebUIVideoUpscaleKind,
-    csWebUIVideoCutoutKind);
+  csWebUIVideoJobKinds: array[0..3] of string = (csWebUIVideoUpscaleKind,
+    csWebUIVideoCutoutKind, csWebUIVideoHideFacesKind, csWebUISubtitleVideoKind);
   // ffprobe reads the container's index only: seconds even for 512 MiB.
   csWebUIVideoProbeTimeLimitMs = 60 * 1000;
   // ffprobe's JSON kept: far above the few KB of a usual video; more is refused.
@@ -70,7 +83,10 @@ const
   csWebUIVideoStepTimeLimitMs = 300 * 1000;
   // A frame rate within this share of the container's average is fixed.
   csWebUIVideoFrameRateTolerance = 0.01;
-  // Video jobs of both kinds queued or running at once: each holds its upload (up to
+  // A part is decoded from this long before its first frame: a decoder that starts
+  // in an open GOP or an intra refresh gives damaged frames at first.
+  csWebUIVideoPrerollSeconds = 10;
+  // Video jobs of all kinds queued or running at once: each holds its upload (up to
   // csWebUIMaxUploadVideoBytes) on disk until it ends.
   csWebUIMaxActiveVideoJobs = 2;
 
@@ -80,6 +96,7 @@ type
   TWebUIVideoProber = class(TWebUIVideoProbe)
   private
     FFfmpeg: TWebUIFfmpeg;
+    FIsCopyOnly: boolean;
     // ffprobe's stdout on FileName (stderr kept apart), at most
     // csWebUIVideoProbeOutputBytes.
     function ProbeOutput(const FileName: string;
@@ -89,7 +106,9 @@ type
       out AverageRate: double);
   public
     MaxSeconds, MaxFrames, MaxSide, MaxPixels: integer;
-    constructor Create(AFfmpeg: TWebUIFfmpeg);
+    // AIsCopyOnly: for a video whose streams are only copied, so any size and
+    // frame rate, up to csWebUIMaxSubtitleVideoSeconds of the whole file.
+    constructor Create(AFfmpeg: TWebUIFfmpeg; AIsCopyOnly: boolean = false);
     function UnavailableText(): string; override;
     procedure Probe(const FileName: string; out Info: TWebUIVideoInfo;
       StopCheck: TWebUIStopCheck = nil); override;
@@ -121,12 +140,17 @@ type
     // EWebUIJobCancelled after a Stop (a run it ended fails too), else
     // EWebUIOutputError with Text.
     procedure Fail(const Text: string);
+    // The time of half HalfFrames frames in whole microseconds: "1000000us".
+    function HalfFramesTimeText(HalfFrames: int64): string;
   public
     // The frame rate of the outputs ("N/D"); the video's unless changed
     // before Start (V4: more frames per second).
     OutFrameRate: string;
+    // The frames to read, the whole video unless changed before Start
+    // (VideoPartFrames gives them); the sound is cut to the same time.
+    FirstFrame, PartFrameCount: integer;
     // VideoFileName: probed into AInfo; frames out are AOutWidth x AOutHeight;
-    // OutFileName: the H.264 MP4 (output 0).
+    // OutFileName: the H.264 MP4 (output 0); '': no output, the frames are only read.
     constructor Create(AFfmpeg: TWebUIFfmpeg; const VideoFileName: string;
       const AInfo: TWebUIVideoInfo; AOutWidth, AOutHeight, AMaxFrames: integer;
       const OutFileName: string; AStopCheck: TWebUIStopCheck);
@@ -144,10 +168,17 @@ type
     procedure WriteFrame(Frame: TNNetVolume; OutputPos: integer = 0);
     // Ends every encode; raises EWebUIOutputError unless each file was written.
     procedure Finish();
+    // Fewer frames than the whole video are to be read.
+    function IsPart(): boolean;
+    // The MP4 takes the video's sound as it is: only from the video's start, since
+    // a copied sound starts at one of its packets, not at the first frame.
+    function IsSoundCopied(): boolean;
     property FramesRead: integer read FFramesRead;
     // The frames written to output 0.
     property FramesWritten: integer read FFramesWritten;
   end;
+
+  TWebUIVideoFrameEvent = procedure(Frame: TNNetVolume) of object;
 
   // A job over every frame of a video upload: probes it, starts the frame loop
   // to an MP4 (and AddOutputs' files), writes the frame ConvertFrame gives for
@@ -156,10 +187,27 @@ type
   private
     FVideo: TWebUIVideoInfo;
     FLoop: TWebUIVideoFrameLoop;
+    FFirstFrame, FFrameCount: integer;    // the part of the video
+    FEvenFrame: TNNetVolume;
     function IsStopRequested(): boolean;
+    // The frame ConvertFrame gives to the MP4, the first also to the poster.
+    procedure WriteConvertedFrame(Frame: TNNetVolume);
   protected
     // The phase while the frames run: 'Enlarging the frames'.
     FFramesPhaseText: string;
+    // The part (0..1) of the progress that BeforeFrames takes; 0 by default.
+    FBeforeFramesShare: double;
+    // A loop over the video's part to OutFileName ('': only read), not started:
+    // every loop of one job reads the same frames.
+    function CreateFrameLoop(OutWidth, OutHeight: integer;
+      const OutFileName: string): TWebUIVideoFrameLoop;
+    // Starts ALoop and calls OnFrame for each frame; the progress goes from
+    // StartFraction to EndFraction.
+    procedure RunFrameLoop(ALoop: TWebUIVideoFrameLoop; const PhaseText: string;
+      StartFraction, EndFraction: double; OnFrame: TWebUIVideoFrameEvent);
+    // Frame, without its last column or row where that side is odd: H.264 and
+    // VP9 in 4:2:0 take even sides only.
+    function FrameOfEvenSides(Frame: TNNetVolume): TNNetVolume;
     // With the model loaded and the video probed: prepares the session for
     // AVideo's frames and gives the size of the frames out.
     procedure PrepareVideo(Loaded: TWebUILoadedCheckpoint;
@@ -167,6 +215,8 @@ type
       virtual; abstract;
     // Before the loop starts: more outputs (Loop.AddOutput); none by default.
     procedure AddOutputs(); virtual;
+    // Work on the whole video before its first frame is converted (default: nothing).
+    procedure BeforeFrames(); virtual;
     // Frame (W, H, 3 of 0..255) -> the MP4's frame, which the job keeps; it
     // writes the frames of the other outputs itself.
     function ConvertFrame(Frame: TNNetVolume): TNNetVolume; virtual; abstract;
@@ -185,6 +235,7 @@ type
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
       ASettings: TJSONObject; AStepDelayMs: integer);
+    destructor Destroy; override;
   end;
 
   // Enlarges every frame of a video upload with the Image Enlarge model.
@@ -215,12 +266,11 @@ type
   // a WebM (VP9 with alpha) companion "transparent".
   TWebUIVideoCutoutJob = class(TWebUIVideoSourceJob)
   private
-    FMatter: TWebUIRVMMatter;     // the session; not owned
+    FMatter: TWebUIMatter;        // the session; not owned
     FBackground: TWebUICutoutBackground;
     FIsTransparent: boolean;
     FTransparentOutputPos: integer;
-    FCutWidth, FCutHeight: integer;   // the result's even size
-    FCutFrame, FCutoutImage, FComposed: TNNetVolume;
+    FCutoutImage, FComposed: TNNetVolume;
   protected
     function CreateSession(const Local: TWebUICheckpointLocal;
       const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession; override;
@@ -239,6 +289,32 @@ type
     destructor Destroy; override;
   end;
 
+  // Covers the faces of a video upload as Settings.style says. The first reading
+  // finds the faces of every frame; the second, of the same frames, covers in each
+  // the faces found near it in time, and fails rather than write another frame.
+  TWebUIVideoHideFacesJob = class(TWebUIVideoSourceJob)
+  private
+    FDetector: TWebUIObjectDetector;    // the session; not owned
+    FFramesFaces: TWebUIFramesObjects;  // of each frame of the first reading
+    FWindowFrames: integer;
+    procedure FindFaces(Frame: TNNetVolume);
+    procedure RefuseOtherFrames();
+  protected
+    function CreateSession(const Local: TWebUICheckpointLocal;
+      const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession; override;
+    procedure PrepareVideo(Loaded: TWebUILoadedCheckpoint;
+      const AVideo: TWebUIVideoInfo; out OutWidth, OutHeight: integer); override;
+    procedure BeforeFrames(); override;
+    function ConvertFrame(Frame: TNNetVolume): TNNetVolume; override;
+    procedure AddVideoInfo(Info: TJSONObject); override;
+    function GenerateFailureText(const Reason: string): string; override;
+  public
+    constructor CreateForSource(const ATitle: string;
+      ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+      AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+      ASettings: TJSONObject; AStepDelayMs: integer); override;
+  end;
+
   // POST <Endpoint> {"upload", "name"?, "model"?} of a video job of Task:
   // ffmpeg, the model, the bound on video jobs, CheckOwnFields, then the
   // upload. The catalogue, the stores and the prober are not owned.
@@ -248,7 +324,8 @@ type
     FProber: TWebUIVideoProber;
     FJobClass: TWebUIImageSourceJobClass;
     FTask, FModelWord, FActionWord, FButtonName, FTitlePrefix: string;
-    // The feature's own request fields into Settings; true: accepted.
+    // The feature's own request fields into Settings (here start_seconds and
+    // end_seconds, also against the waiting upload); true: accepted.
     function CheckOwnFields(RequestObject, Settings: TJSONObject;
       out Status: integer; out ErrorCode, ErrorText: string): boolean; virtual;
     function CheckRequest(RequestObject: TJSONObject;
@@ -287,12 +364,34 @@ type
       AProber: TWebUIVideoProber);
   end;
 
+  // POST /api/detect/video: "style" as in POST /api/detect/hide.
+  TWebUIVideoHideFacesFeature = class(TWebUIVideoSourceFeature)
+  protected
+    function CheckOwnFields(RequestObject, Settings: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean; override;
+  public
+    constructor Create(ACatalogue: TWebUICheckpointCatalogue;
+      AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore;
+      AProber: TWebUIVideoProber);
+  end;
+
 // '' when videos can be read and made with Ffmpeg, else the sentence of the refusal.
 function VideoUnavailableText(Ffmpeg: TWebUIFfmpeg): string;
+// Counts one more start of a video job of any kind against csWebUIMaxActiveVideoJobs;
+// false with video_jobs_busy. After true: ReleaseVideoStart once the job is
+// submitted or refused.
+function ReserveVideoStart(Jobs: TWebUIJobList; const ButtonName: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+procedure ReleaseVideoStart();
 // "N/D" of Info's frame rate.
 function VideoFrameRateText(const Info: TWebUIVideoInfo): string;
 // True when the MP4 takes the sound codec as it is (and browsers play it).
 function IsVideoSoundCopied(const AudioCodec: string): boolean;
+// The frames of Info's video from Settings' start_seconds (absent: 0) to end_seconds
+// (absent: the end), each the nearest; false with the refusal when outside or empty.
+function VideoPartFrames(const Info: TWebUIVideoInfo; Settings: TJSONObject;
+  out FirstFrame, PartFrameCount: integer;
+  out ErrorCode, ErrorText: string): boolean;
 
 implementation
 
@@ -300,7 +399,7 @@ uses
   Math, syncobjs, jsonparser, neuraldatasets, uwebuihttp;
 
 var
-  // The bound on video jobs of both kinds: a start counts from its check to
+  // The bound on video jobs of all kinds: a start counts from its check to
   // its submit (VideoStartsReserved), so two requests cannot both pass.
   VideoStartLock: TCriticalSection;
   VideoStartsReserved: integer = 0;
@@ -313,6 +412,32 @@ begin
   finally
     VideoStartLock.Leave;
   end;
+end;
+
+function ReserveVideoStart(Jobs: TWebUIJobList; const ButtonName: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  KindPos, ActiveCount: integer;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  VideoStartLock.Enter;
+  try
+    ActiveCount := VideoStartsReserved;
+    for KindPos := 0 to High(csWebUIVideoJobKinds) do
+      Inc(ActiveCount, Jobs.ActiveCount(csWebUIVideoJobKinds[KindPos]));
+    Result := ActiveCount < csWebUIMaxActiveVideoJobs;
+    if Result then Inc(VideoStartsReserved);
+  finally
+    VideoStartLock.Leave;
+  end;
+  if not Result then
+    WebUIRefuse(429, 'video_jobs_busy', Format('%d videos are already' +
+      ' being made or waiting (Image Enlarge, Cut Out, Find Objects and' +
+      ' Transcribe together). Wait until one is done, or stop one, then press' +
+      ' %s again.', [csWebUIMaxActiveVideoJobs, ButtonName]), Status,
+      ErrorCode, ErrorText);
 end;
 
 const
@@ -336,6 +461,52 @@ end;
 function IsVideoSoundCopied(const AudioCodec: string): boolean;
 begin
   Result := (AudioCodec = 'aac') or (AudioCodec = 'mp3');
+end;
+
+function VideoPartFrames(const Info: TWebUIVideoInfo; Settings: TJSONObject;
+  out FirstFrame, PartFrameCount: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  EndFrame: integer;
+
+  // The nearest frame to the time Name (a half goes up, as in the page).
+  function FrameAt(const Name: string; AbsentFrame: integer): integer;
+  begin
+    if Settings.Find(Name) = nil then Exit(AbsentFrame);
+    Result := Trunc(Settings.Floats[Name] * Info.FrameRateNum /
+      Info.FrameRateDen + 0.5);
+  end;
+
+  function Refuse(const Code, Text: string): boolean;
+  begin
+    ErrorCode := Code;
+    ErrorText := Text;
+    Result := false;
+  end;
+
+  function RefuseTime(const Name, Caption: string): boolean;
+  begin
+    Result := Refuse(Name + '_out_of_range', Format('This video is %s seconds' +
+      ' long. Choose a %s time within it.', [FormatFloat('0.###',
+      Info.FrameCount * Info.FrameRateDen / Info.FrameRateNum), Caption]));
+  end;
+
+begin
+  ErrorCode := '';
+  ErrorText := '';
+  FirstFrame := FrameAt('start_seconds', 0);
+  EndFrame := FrameAt('end_seconds', Info.FrameCount);
+  PartFrameCount := 0;
+  // One frame more: the length as the page or a player shows it is rounded.
+  if EndFrame > Info.FrameCount + 1 then
+    Exit(RefuseTime('end_seconds', 'To'));
+  if FirstFrame >= Info.FrameCount then
+    Exit(RefuseTime('start_seconds', 'From'));
+  PartFrameCount := Min(EndFrame, Info.FrameCount) - FirstFrame;
+  if PartFrameCount <= 0 then
+    Exit(Refuse('video_part_empty', 'The part must hold at least one frame.' +
+      ' Choose a To time later than From.'));
+  Result := true;
 end;
 
 // "30000/1001" (Separator '/') into Num and Den, both 1..MaxDen; false otherwise.
@@ -404,7 +575,8 @@ end;
 
 { TWebUIVideoProber }
 
-constructor TWebUIVideoProber.Create(AFfmpeg: TWebUIFfmpeg);
+constructor TWebUIVideoProber.Create(AFfmpeg: TWebUIFfmpeg;
+  AIsCopyOnly: boolean);
 begin
   inherited Create;
   FFfmpeg := AFfmpeg;
@@ -412,6 +584,12 @@ begin
   MaxFrames := csWebUIMaxVideoFrames;
   MaxSide := csWebUIUpscaleMaxSide;
   MaxPixels := csWebUIUpscaleMaxPixels;
+  FIsCopyOnly := AIsCopyOnly;
+  if not FIsCopyOnly then exit;
+  MaxSeconds := csWebUIMaxSubtitleVideoSeconds;
+  MaxFrames := MaxInt - 1;
+  MaxSide := MaxInt;
+  MaxPixels := MaxInt;
 end;
 
 function TWebUIVideoProber.UnavailableText(): string;
@@ -471,9 +649,9 @@ procedure TWebUIVideoProber.ReadProbeReply(const Output: string;
 var
   Reply: TJSONData;
   Streams: TJSONArray;
-  Stream, Disposition: TJSONObject;
+  Stream, Disposition, Container: TJSONObject;
   StreamPos, AverageNum, AverageDen, Divisor: integer;
-  StreamFrames, BestFrames, Number: double;
+  StreamFrames, BestFrames, Number, SoundStart: double;
   IsDefault, IsBestDefault: boolean;
   Chosen: TJSONObject;
 
@@ -504,6 +682,7 @@ begin
   Info.SampleAspectNum := 1;
   Info.SampleAspectDen := 1;
   AverageRate := 0;
+  SoundStart := 0;
   Reply := nil;
   if IsJSONNestingWithin(Output) then Reply := GetJSON(Output);
   try
@@ -542,12 +721,14 @@ begin
         Info.AudioStreamIndex := Count(JSONTextNumber(Stream, 'index'), 65535);
         Info.HasAudio := true;
         Info.AudioCodec := Stream.Get('codec_name', '');
+        SoundStart := JSONTextNumber(Stream, 'start_time');
       end;
     end;
     if Chosen = nil then
       RefuseUpload('video_no_picture', 'This file holds no moving picture,' +
         ' only sound or data. Choose a video file.');
     Info.VideoStreamIndex := Count(JSONTextNumber(Chosen, 'index'), 65535);
+    Info.VideoCodec := Chosen.Get('codec_name', '');
     Info.Width := Count(JSONTextNumber(Chosen, 'width'), 1000000);
     Info.Height := Count(JSONTextNumber(Chosen, 'height'), 1000000);
     if not ParseRational(Chosen.Get('r_frame_rate', ''), '/', MaxInt,
@@ -561,8 +742,16 @@ begin
     // Frames beyond the limit are refused below; the count only has to fit.
     Info.FrameCount := Count(Min(BestFrames, MaxFrames + 1.0), MaxInt);
     Number := JSONTextNumber(Chosen, 'duration');
-    if (Number = 0) and (TJSONObject(Reply).Find('format') is TJSONObject) then
-      Number := JSONTextNumber(TJSONObject(Reply).Objects['format'], 'duration');
+    if TJSONObject(Reply).Find('format') is TJSONObject then
+    begin
+      Container := TJSONObject(Reply).Objects['format'];
+      // The whole file: its picture may start late or end before the sound.
+      if (Number = 0) or FIsCopyOnly then
+        Number := JSONTextNumber(Container, 'duration');
+      SoundStart := SoundStart - JSONTextNumber(Container, 'start_time');
+      if Info.HasAudio and not IsNan(SoundStart) then
+        Info.SoundDelaySeconds := EnsureRange(SoundStart, 0, MaxSeconds);
+    end;
     if IsNan(Number) or (Number < 0) then
       RefuseUpload('video_damaged', csVideoDamagedText);
     Info.DurationSeconds := Min(Number, MaxSeconds + 1.0);
@@ -623,10 +812,10 @@ begin
   end;
   RateValue := 0;
   if Info.FrameRateNum > 0 then RateValue := Info.FrameRateNum / Info.FrameRateDen;
-  if (RateValue < csWebUIMinVideoFrameRate) or
+  if not FIsCopyOnly and ((RateValue < csWebUIMinVideoFrameRate) or
     (RateValue > csWebUIMaxVideoFrameRate) or ((AverageRate > 0) and
-    (Abs(AverageRate - RateValue) > csWebUIVideoFrameRateTolerance * RateValue))
-  then
+    (Abs(AverageRate - RateValue) > csWebUIVideoFrameRateTolerance *
+    RateValue))) then
     RefuseUpload('video_frame_rate', Format('This video has no fixed frame' +
       ' rate between %d and %d frames a second, so this program cannot keep' +
       ' its timing. Save it again with a fixed frame rate (for example 30' +
@@ -642,7 +831,7 @@ begin
   if Info.FrameCount <= 0 then
     Info.FrameCount := Round(Min(Info.DurationSeconds * RateValue,
       MaxFrames + 1.0));
-  if Info.DurationSeconds <= 0 then
+  if (Info.DurationSeconds <= 0) and (RateValue > 0) then
     Info.DurationSeconds := Info.FrameCount / RateValue;
   if Info.FrameCount <= 0 then
     RefuseUpload('video_damaged', 'This video holds no frames.' +
@@ -674,7 +863,8 @@ begin
   FMaxFrames := AMaxFrames;
   FStopCheck := AStopCheck;
   OutFrameRate := VideoFrameRateText(FInfo);
-  AddOutput(wveH264Mp4, OutFileName);
+  PartFrameCount := FInfo.FrameCount;
+  if OutFileName <> '' then AddOutput(wveH264Mp4, OutFileName);
 end;
 
 destructor TWebUIVideoFrameLoop.Destroy;
@@ -698,28 +888,55 @@ begin
   FEncoders[Result] := nil;
 end;
 
+function TWebUIVideoFrameLoop.HalfFramesTimeText(HalfFrames: int64): string;
+var
+  RateTime: int64;
+begin
+  // Divided in two steps: the product of all three may not fit an int64.
+  RateTime := HalfFrames * FInfo.FrameRateDen;
+  Result := IntToStr(RateTime div FInfo.FrameRateNum * 500000 +
+    RateTime mod FInfo.FrameRateNum * 500000 div FInfo.FrameRateNum) + 'us';
+end;
+
+function TWebUIVideoFrameLoop.IsPart(): boolean;
+begin
+  Result := (FirstFrame > 0) or (PartFrameCount < FInfo.FrameCount);
+end;
+
+function TWebUIVideoFrameLoop.IsSoundCopied(): boolean;
+begin
+  Result := (FirstFrame = 0) and IsVideoSoundCopied(FInfo.AudioCodec);
+end;
+
 procedure TWebUIVideoFrameLoop.Start();
 var
-  FailureText, SoundSeconds: string;
-  OutputPos: integer;
+  FailureText, SeekTime, SoundStart: string;
+  OutputPos, SeekFrame, MaxFramesToRead: integer;
 begin
   SetLength(FInBytes, FInfo.Width * FInfo.Height * 3);
   SetLength(FOutBytes, FOutWidth * FOutHeight * 4);
   // One frame more than the limit: a video longer than probed is refused.
+  MaxFramesToRead := FMaxFrames + 1;
+  if IsPart() then MaxFramesToRead := PartFrameCount;
+  SeekFrame := Max(0, FirstFrame - Round(csWebUIVideoPrerollSeconds *
+    FInfo.FrameRateNum / FInfo.FrameRateDen));
+  SeekTime := '';
+  if SeekFrame > 0 then SeekTime := HalfFramesTimeText(2 * SeekFrame - 1);
+  SoundStart := '';
+  if FirstFrame > 0 then SoundStart := HalfFramesTimeText(2 * FirstFrame);
   FDecoder := TWebUIFfmpegRun.Create(FFfmpeg.Path, FfmpegRawFramesOutArguments(
     FVideoFileName, FInfo.VideoStreamIndex, VideoFrameRateText(FInfo),
-    FInfo.Width, FInfo.Height, FMaxFrames + 1), csWebUIVideoStepTimeLimitMs);
+    FInfo.Width, FInfo.Height, MaxFramesToRead, SeekTime,
+    FirstFrame - SeekFrame), csWebUIVideoStepTimeLimitMs);
   FDecoder.StopCheck := FStopCheck;
-  SoundSeconds := IntToStr(int64(FInfo.FrameCount) * FInfo.FrameRateDen *
-    1000000 div FInfo.FrameRateNum) + 'us';
   for OutputPos := 0 to High(FEncoders) do
   begin
     FEncoders[OutputPos] := TWebUIFfmpegRun.Create(FFfmpeg.Path,
       FfmpegVideoFromRawFramesArguments(FEncodings[OutputPos], FOutWidth,
       FOutHeight, OutFrameRate, IntToStr(FInfo.SampleAspectNum) + '/' +
-      IntToStr(FInfo.SampleAspectDen), FVideoFileName, SoundSeconds,
-      FInfo.AudioStreamIndex, IsVideoSoundCopied(FInfo.AudioCodec),
-      FOutFileNames[OutputPos]), csWebUIVideoStepTimeLimitMs);
+      IntToStr(FInfo.SampleAspectDen), FVideoFileName,
+      HalfFramesTimeText(2 * PartFrameCount), FInfo.AudioStreamIndex,
+      IsSoundCopied(), FOutFileNames[OutputPos], SoundStart), csWebUIVideoStepTimeLimitMs);
     FEncoders[OutputPos].StopCheck := FStopCheck;
   end;
   if not FDecoder.Start('The video could not be read', csVideoDamagedAdvice,
@@ -857,6 +1074,13 @@ begin
     AEntry, ASettings, AStepDelayMs, false, 'mp4');
   AddCompanion('poster', 'poster.png');
   FSmallerText := 'Choose a smaller video.';
+  FEvenFrame := TNNetVolume.Create;
+end;
+
+destructor TWebUIVideoSourceJob.Destroy;
+begin
+  FEvenFrame.Free;
+  inherited Destroy;
 end;
 
 function TWebUIVideoSourceJob.IsStopRequested(): boolean;
@@ -868,6 +1092,10 @@ procedure TWebUIVideoSourceJob.AddOutputs();
 begin
 end;
 
+procedure TWebUIVideoSourceJob.BeforeFrames();
+begin
+end;
+
 procedure TWebUIVideoSourceJob.EndFrames();
 begin
 end;
@@ -876,12 +1104,67 @@ procedure TWebUIVideoSourceJob.AddVideoInfo(Info: TJSONObject);
 begin
 end;
 
+function TWebUIVideoSourceJob.CreateFrameLoop(OutWidth, OutHeight: integer;
+  const OutFileName: string): TWebUIVideoFrameLoop;
+begin
+  Result := TWebUIVideoFrameLoop.Create(Prober.Ffmpeg, SourceFile.FileName,
+    FVideo, OutWidth, OutHeight, Prober.MaxFrames, OutFileName,
+    @IsStopRequested);
+  Result.FirstFrame := FFirstFrame;
+  Result.PartFrameCount := FFrameCount;
+end;
+
+procedure TWebUIVideoSourceJob.RunFrameLoop(ALoop: TWebUIVideoFrameLoop;
+  const PhaseText: string; StartFraction, EndFraction: double;
+  OnFrame: TWebUIVideoFrameEvent);
+var
+  Frame: TNNetVolume;
+  ShownCount: integer;
+begin
+  Frame := TNNetVolume.Create;
+  try
+    ALoop.Start();
+    ShownCount := FFrameCount;
+    while ALoop.ReadFrame(Frame) do
+    begin
+      // The index may count a frame more or less than the decoder gives.
+      ShownCount := Max(ShownCount, ALoop.FramesRead);
+      // With the first frame: the detail still names a frame of the reading before.
+      if ALoop.FramesRead = 1 then AddPhase(PhaseText);
+      ReportStep(StartFraction + (EndFraction - StartFraction) *
+        (ALoop.FramesRead - 1) / ShownCount, ALoop.FramesRead, ShownCount,
+        Format('Frame %d of %d', [ALoop.FramesRead, ShownCount]));
+      OnFrame(Frame);
+    end;
+  finally
+    Frame.Free;
+  end;
+end;
+
+function TWebUIVideoSourceJob.FrameOfEvenSides(Frame: TNNetVolume): TNNetVolume;
+begin
+  if not (Odd(Frame.SizeX) or Odd(Frame.SizeY)) then Exit(Frame);
+  FEvenFrame.CopyCropping(Frame, 0, 0, Frame.SizeX and not 1,
+    Frame.SizeY and not 1);
+  Result := FEvenFrame;
+end;
+
+procedure TWebUIVideoSourceJob.WriteConvertedFrame(Frame: TNNetVolume);
+var
+  OutFrame: TNNetVolume;
+begin
+  OutFrame := ConvertFrame(Frame);
+  if FLoop.FramesRead = 1 then
+    SaveImageFromVolumeIntoPNGFile(OutFrame, CompanionTempName('poster.png'));
+  FLoop.WriteFrame(OutFrame);
+end;
+
 procedure TWebUIVideoSourceJob.Generate(Loaded: TWebUILoadedCheckpoint;
   const FileName: string; Info: TJSONObject);
 var
-  Frame, OutFrame: TNNetVolume;
   StartTick, LoopStartTick: QWord;
-  FrameCount, OutWidth, OutHeight: integer;
+  OutWidth, OutHeight: integer;
+  PartErrorCode, PartErrorText: string;
 begin
   StartTick := GetTickCount64();
   AddPhase('Reading the video');
@@ -893,30 +1176,21 @@ begin
   except
     on E: EWebUIUploadRefused do raise EWebUIOutputError.Create(E.Message);
   end;
+  // The request check already refused these for the same facts.
+  if not VideoPartFrames(FVideo, Settings, FFirstFrame, FFrameCount,
+    PartErrorCode, PartErrorText) then
+    raise EWebUIOutputError.Create(PartErrorText);
   PrepareVideo(Loaded, FVideo, OutWidth, OutHeight);
-  FLoop := TWebUIVideoFrameLoop.Create(Prober.Ffmpeg, SourceFile.FileName,
-    FVideo, OutWidth, OutHeight, Prober.MaxFrames, FileName, @IsStopRequested);
-  Frame := TNNetVolume.Create;
+  FLoop := CreateFrameLoop(OutWidth, OutHeight, FileName);
   try
     try
       AddOutputs();
-      FLoop.Start();
-      AddPhase(FFramesPhaseText);
       // The ETA counts the frames only.
       RestartGeneratingClock();
       LoopStartTick := GetTickCount64();
-      FrameCount := FVideo.FrameCount;
-      while FLoop.ReadFrame(Frame) do
-      begin
-        // The index may count a frame more or less than the decoder gives.
-        FrameCount := Max(FrameCount, FLoop.FramesRead);
-        ReportStep((FLoop.FramesRead - 1) / FrameCount, FLoop.FramesRead,
-          FrameCount, Format('Frame %d of %d', [FLoop.FramesRead, FrameCount]));
-        OutFrame := ConvertFrame(Frame);
-        if FLoop.FramesRead = 1 then
-          SaveImageFromVolumeIntoPNGFile(OutFrame, CompanionTempName('poster.png'));
-        FLoop.WriteFrame(OutFrame);
-      end;
+      BeforeFrames();
+      RunFrameLoop(FLoop, FFramesPhaseText, FBeforeFramesShare, 1,
+        @WriteConvertedFrame);
     finally
       EndFrames();
     end;
@@ -936,8 +1210,15 @@ begin
       FVideo.FrameRateDen, 3));
     Info.Add('duration_seconds', RoundedNumberJSON(FLoop.FramesRead *
       FVideo.FrameRateDen / FVideo.FrameRateNum, 3));
+    if FLoop.IsPart() then
+    begin
+      Info.Add('start_seconds', RoundedNumberJSON(FFirstFrame *
+        FVideo.FrameRateDen / FVideo.FrameRateNum, 3));
+      Info.Add('end_seconds', RoundedNumberJSON((FFirstFrame +
+        FLoop.FramesRead) * FVideo.FrameRateDen / FVideo.FrameRateNum, 3));
+    end;
     if not FVideo.HasAudio then Info.Add('sound', 'none')
-    else if IsVideoSoundCopied(FVideo.AudioCodec) then Info.Add('sound', 'copied')
+    else if FLoop.IsSoundCopied() then Info.Add('sound', 'copied')
     else Info.Add('sound', 'aac');
     Info.Add('bytes', TJSONInt64Number.Create(FileByteSize(FileName)));
     AddVideoInfo(Info);
@@ -945,7 +1226,6 @@ begin
       LoopStartTick) / 1000 / FLoop.FramesRead, 3));
     Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
   finally
-    Frame.Free;
     FreeAndNil(FLoop);
   end;
 end;
@@ -1013,7 +1293,7 @@ constructor TWebUIVideoCutoutJob.CreateForSource(const ATitle: string;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  inherited Create(csWebUIVideoCutoutKind, ATitle, TWebUIRVMCheckpoint,
+  inherited Create(csWebUIVideoCutoutKind, ATitle, TWebUICutoutCheckpoint,
     ACatalogue, ASlot, AStore, AEntry, ASettings, AStepDelayMs);
   FDoingText := 'cutting out the video';
   FFramesPhaseText := 'Cutting out the frames';
@@ -1022,7 +1302,6 @@ begin
     Settings.Get('background', '')))];
   FIsTransparent := Settings.Get('transparent', false);
   if FIsTransparent then AddCompanion('transparent', 'webm');
-  FCutFrame := TNNetVolume.Create;
   FCutoutImage := TNNetVolume.Create;
   FComposed := TNNetVolume.Create;
 end;
@@ -1031,7 +1310,6 @@ destructor TWebUIVideoCutoutJob.Destroy;
 begin
   FComposed.Free;
   FCutoutImage.Free;
-  FCutFrame.Free;
   inherited Destroy;
 end;
 
@@ -1039,7 +1317,7 @@ function TWebUIVideoCutoutJob.CreateSession(
   const Local: TWebUICheckpointLocal;
   const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 begin
-  Result := CreateRVMSession(Local, OpenCL);
+  Result := CreateMatterSession(Local, OpenCL);
 end;
 
 procedure TWebUIVideoCutoutJob.PrepareVideo(Loaded: TWebUILoadedCheckpoint;
@@ -1047,21 +1325,17 @@ procedure TWebUIVideoCutoutJob.PrepareVideo(Loaded: TWebUILoadedCheckpoint;
 var
   ShapeText: string;
 begin
-  // H.264 and VP9 in 4:2:0 take even sides only: an odd side loses its last
-  // column or row, in both files.
-  FCutWidth := AVideo.Width and not 1;
-  FCutHeight := AVideo.Height and not 1;
-  ShapeText := CutoutShapeText('video', AVideo.Width, AVideo.Height, FCutWidth,
-    FCutHeight);
+  OutWidth := AVideo.Width and not 1;
+  OutHeight := AVideo.Height and not 1;
+  ShapeText := CutoutShapeText('video', AVideo.Width, AVideo.Height, OutWidth,
+    OutHeight);
   if ShapeText <> '' then raise EWebUIOutputError.Create(ShapeText);
-  FMatter := (Loaded as TWebUIRVMCheckpoint).Session;
-  if FMatter.NeedsBuild(FCutWidth, FCutHeight) then
-    BuildModelForSize(@FMatter.Build, FCutWidth, FCutHeight);
+  FMatter := (Loaded as TWebUICutoutCheckpoint).Session;
+  if FMatter.NeedsBuild(OutWidth, OutHeight) then
+    BuildModelForSize(@FMatter.Build, OutWidth, OutHeight);
   ReportSessionCompute(FMatter);
   // One video is one clip for RVM: its state starts empty here only.
   FMatter.ResetState();
-  OutWidth := FCutWidth;
-  OutHeight := FCutHeight;
 end;
 
 procedure TWebUIVideoCutoutJob.AddOutputs();
@@ -1073,12 +1347,7 @@ end;
 
 function TWebUIVideoCutoutJob.ConvertFrame(Frame: TNNetVolume): TNNetVolume;
 begin
-  if (Frame.SizeX <> FCutWidth) or (Frame.SizeY <> FCutHeight) then
-  begin
-    FCutFrame.CopyCropping(Frame, 0, 0, FCutWidth, FCutHeight);
-    Frame := FCutFrame;
-  end;
-  FMatter.CutOut(Frame, FCutoutImage);
+  FMatter.CutOut(FrameOfEvenSides(Frame), FCutoutImage);
   if FIsTransparent then Loop.WriteFrame(FCutoutImage, FTransparentOutputPos);
   ComposeOverBackground(FCutoutImage, FBackground, FComposed);
   Result := FComposed;
@@ -1096,13 +1365,111 @@ begin
   if FIsTransparent then
     Info.Add('transparent_bytes', TJSONInt64Number.Create(FileByteSize(
       CompanionTempName('webm'))));
-  Info.Add('variant', FMatter.Variant());
-  Info.Add('downsample_ratio', FMatter.DownsampleRatio());
+  FMatter.AddInfo(Info);
 end;
 
 function TWebUIVideoCutoutJob.GenerateFailureText(const Reason: string): string;
 begin
   Result := 'The video could not be cut out (' + Reason + '). Choose another' +
+    ' video and try again.';
+end;
+
+{ TWebUIVideoHideFacesJob }
+
+constructor TWebUIVideoHideFacesJob.CreateForSource(const ATitle: string;
+  ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+  AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+  ASettings: TJSONObject; AStepDelayMs: integer);
+begin
+  inherited Create(csWebUIVideoHideFacesKind, ATitle, TWebUIDetectCheckpoint,
+    ACatalogue, ASlot, AStore, AEntry, ASettings, AStepDelayMs);
+  FDoingText := 'hiding the faces';
+  FFramesPhaseText := 'Covering faces';
+  // The net takes far longer for a frame than reading and writing it does.
+  FBeforeFramesShare := 0.9;
+end;
+
+function TWebUIVideoHideFacesJob.CreateSession(
+  const Local: TWebUICheckpointLocal;
+  const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
+begin
+  Result := CreateDetectorSession(Local, OpenCL);
+end;
+
+procedure TWebUIVideoHideFacesJob.PrepareVideo(Loaded: TWebUILoadedCheckpoint;
+  const AVideo: TWebUIVideoInfo; out OutWidth, OutHeight: integer);
+begin
+  OutWidth := AVideo.Width and not 1;
+  OutHeight := AVideo.Height and not 1;
+  if (OutWidth = 0) or (OutHeight = 0) then
+    raise EWebUIOutputError.Create(Format('This video is %d × %d pixels, too' +
+      ' narrow to hide faces in. Choose another video.', [AVideo.Width,
+      AVideo.Height]));
+  FDetector := (Loaded as TWebUIDetectCheckpoint).Session;
+  FWindowFrames := Ceil(csWebUIVideoFaceWindowSeconds * AVideo.FrameRateNum /
+    AVideo.FrameRateDen);
+end;
+
+procedure TWebUIVideoHideFacesJob.FindFaces(Frame: TNNetVolume);
+begin
+  Frame := FrameOfEvenSides(Frame);
+  SetLength(FFramesFaces, Length(FFramesFaces) + 1);
+  FFramesFaces[High(FFramesFaces)] := JoinedFaces(FDetector.FindObjects(Frame,
+    csWebUIVideoFaceMinConfidence / 100), Frame.SizeX, Frame.SizeY);
+end;
+
+procedure TWebUIVideoHideFacesJob.BeforeFrames();
+var
+  SearchLoop: TWebUIVideoFrameLoop;
+begin
+  FDetector.IsForHiding := true;
+  SearchLoop := CreateFrameLoop(0, 0, '');
+  try
+    RunFrameLoop(SearchLoop, 'Finding faces', 0, FBeforeFramesShare, @FindFaces);
+  finally
+    SearchLoop.Free;
+    // The picture jobs use the same session.
+    FDetector.IsForHiding := false;
+  end;
+end;
+
+procedure TWebUIVideoHideFacesJob.RefuseOtherFrames();
+begin
+  raise EWebUIOutputError.Create('This video could not be read the same way' +
+    ' twice, so a face could stay visible. Save this video again, then choose' +
+    ' it again.');
+end;
+
+function TWebUIVideoHideFacesJob.ConvertFrame(Frame: TNNetVolume): TNNetVolume;
+begin
+  if Loop.FramesRead > Length(FFramesFaces) then RefuseOtherFrames();
+  Result := FrameOfEvenSides(Frame);
+  HideAreas(Result, FacesToCover(FFramesFaces, Loop.FramesRead - 1,
+    FWindowFrames, Result.SizeX, Result.SizeY),
+    Settings.Get('style', '') = csWebUIDetectPixelsStyle);
+end;
+
+procedure TWebUIVideoHideFacesJob.AddVideoInfo(Info: TJSONObject);
+var
+  FramePos, FramesWithFaces, MaxFaceCount: integer;
+begin
+  if Loop.FramesRead <> Length(FFramesFaces) then RefuseOtherFrames();
+  FramesWithFaces := 0;
+  MaxFaceCount := 0;
+  for FramePos := 0 to High(FFramesFaces) do
+  begin
+    if Length(FFramesFaces[FramePos]) > 0 then Inc(FramesWithFaces);
+    MaxFaceCount := Max(MaxFaceCount, DistinctFaceCount(FFramesFaces[FramePos]));
+  end;
+  Info.Add('style', Settings.Get('style', ''));
+  Info.Add('frames_with_faces', FramesWithFaces);
+  Info.Add('faces_max', MaxFaceCount);
+end;
+
+function TWebUIVideoHideFacesJob.GenerateFailureText(
+  const Reason: string): string;
+begin
+  Result := 'The faces could not be hidden (' + Reason + '). Choose another' +
     ' video and try again.';
 end;
 
@@ -1128,11 +1495,31 @@ end;
 function TWebUIVideoSourceFeature.CheckOwnFields(RequestObject,
   Settings: TJSONObject; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
+const
+  csNames: array[0..1] of string = ('start_seconds', 'end_seconds');
+  csCaptions: array[0..1] of string = ('From', 'To');
+var
+  Node, UploadNode: TJSONData;
+  Upload: TWebUIUpload;
+  NamePos, FirstFrame, PartFrameCount: integer;
 begin
-  Result := true;
-  Status := 200;
-  ErrorCode := '';
-  ErrorText := '';
+  for NamePos := 0 to High(csNames) do
+  begin
+    if not CheckAdvancedNumber(RequestObject, csNames[NamePos],
+      csCaptions[NamePos], 0, csWebUIMaxVideoSeconds, false, Node, Status,
+      ErrorCode, ErrorText, ' Give a time in seconds within the video, or' +
+      ' choose the whole video.') then Exit(false);
+    if Node <> nil then Settings.Add(csNames[NamePos], Node.Clone);
+  end;
+  Upload := Default(TWebUIUpload);
+  // An upload that is not there is refused when it is taken.
+  UploadNode := FindRequestValue(RequestObject, 'upload');
+  if not ((UploadNode is TJSONString) and
+    FUploads.Find(UploadNode.AsString, Upload) and (Upload.Kind = wukVideo)) then
+    Exit(true);
+  Result := VideoPartFrames(Upload.Video, Settings, FirstFrame, PartFrameCount,
+    ErrorCode, ErrorText);
+  if not Result then Status := 400;
 end;
 
 function TWebUIVideoSourceFeature.CheckRequest(RequestObject: TJSONObject;
@@ -1141,7 +1528,22 @@ function TWebUIVideoSourceFeature.CheckRequest(RequestObject: TJSONObject;
 var
   Source: TWebUISourceFile;
   Upload: TWebUIUpload;
-  KindPos, ActiveCount: integer;
+
+  // wrong_model for a model of FTask that takes pictures only.
+  function PicturesOnlyText(): string;
+  var
+    PictureEntry, VideoEntry: TWebUICheckpointEntry;
+  begin
+    Result := ErrorText;
+    PictureEntry := FCatalogue.FindById(FindRequestValue(RequestObject,
+      'model').AsString);
+    VideoEntry := FCatalogue.Recommended(FTask, @IsWebUIVideoEntry);
+    if (PictureEntry <> nil) and (PictureEntry.Task = FTask) and
+      (VideoEntry <> nil) then
+      Result := Format('%s can %s images, not videos. Choose %s.',
+        [PictureEntry.Name, FActionWord, VideoEntry.Name]);
+  end;
+
 begin
   Settings := nil;
   Entry := nil;
@@ -1149,23 +1551,13 @@ begin
     Exit(WebUIRefuse(409, 'ffmpeg_missing', FProber.UnavailableText(), Status,
       ErrorCode, ErrorText));
   if not FindGenerateEntry(FCatalogue, RequestObject, FTask, FModelWord, Entry,
-    Status, ErrorCode, ErrorText) then
+    Status, ErrorCode, ErrorText, @IsWebUIVideoEntry) then
+  begin
+    if ErrorCode = 'wrong_model' then ErrorText := PicturesOnlyText();
     Exit(false);
-  VideoStartLock.Enter;
-  try
-    ActiveCount := VideoStartsReserved;
-    for KindPos := 0 to High(csWebUIVideoJobKinds) do
-      Inc(ActiveCount, Handler.JobSystem.Jobs.ActiveCount(
-        csWebUIVideoJobKinds[KindPos]));
-    if ActiveCount < csWebUIMaxActiveVideoJobs then Inc(VideoStartsReserved);
-  finally
-    VideoStartLock.Leave;
   end;
-  if ActiveCount >= csWebUIMaxActiveVideoJobs then
-    Exit(WebUIRefuse(429, 'video_jobs_busy', Format('%d videos are already' +
-      ' being made or waiting (Image Enlarge and Cut Out together). Wait until' +
-      ' one is done, or stop one, then press %s again.',
-      [csWebUIMaxActiveVideoJobs, FButtonName]), Status, ErrorCode, ErrorText));
+  if not ReserveVideoStart(Handler.JobSystem.Jobs, FButtonName, Status,
+    ErrorCode, ErrorText) then Exit(false);
   Result := false;
   Settings := TJSONObject.Create;
   try
@@ -1237,6 +1629,7 @@ var
 begin
   Result := inherited CheckOwnFields(RequestObject, Settings, Status, ErrorCode,
     ErrorText);
+  if not Result then exit;
   Name := csWebUICutoutBackgrounds[0].Name;
   Value := FindRequestValue(RequestObject, 'background');
   if Value <> nil then
@@ -1255,6 +1648,29 @@ begin
   end;
   Settings.Add('background', Name);
   Settings.Add('transparent', FProber.Ffmpeg.TransparentVideoUnavailableText = '');
+end;
+
+{ TWebUIVideoHideFacesFeature }
+
+constructor TWebUIVideoHideFacesFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
+  AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore;
+  AProber: TWebUIVideoProber);
+begin
+  inherited Create(ACatalogue, AStore, AUploads, AProber, TWebUIVideoHideFacesJob,
+    csWebUIVideoHideFacesPath, 'detect', 'object detection model', 'search',
+    'Hide faces', 'Hide faces');
+end;
+
+function TWebUIVideoHideFacesFeature.CheckOwnFields(RequestObject,
+  Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Style: string;
+begin
+  Result := inherited CheckOwnFields(RequestObject, Settings, Status, ErrorCode,
+    ErrorText) and CheckHideStyle(RequestObject, Style, Status, ErrorCode,
+    ErrorText);
+  if Result then Settings.Add('style', Style);
 end;
 
 initialization

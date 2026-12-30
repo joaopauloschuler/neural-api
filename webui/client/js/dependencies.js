@@ -5,6 +5,7 @@
   var byId = webui.byId;
   var check = byId('dependencies-check');
   var message = byId('dependencies-message');
+  var summaries = document.querySelectorAll('.dependencies-summary'); // the tile on Home and its copy
   var hasResults = false;
   var serverGeneration = 0;
 
@@ -40,14 +41,17 @@
     row.querySelector('.dependency-detail').textContent = result.detail;
   }
 
+  function showSummary(text) {
+    summaries.forEach(function (summary) { summary.textContent = text; });
+  }
+
   function renderResults(results) {
     renderDependency('ffmpeg', results.ffmpeg);
     renderDependency('openssl', results.openssl);
-    var summary = byId('dependencies-summary');
     var available = results.ffmpeg.available && results.openssl.available;
-    summary.dataset.available = available;
-    summary.textContent = available ? 'Both available' : 'Missing dependencies';
-    message.textContent = summary.textContent;
+    summaries.forEach(function (summary) { summary.dataset.available = available; });
+    message.textContent = available ? 'Both available' : 'Missing dependencies';
+    showSummary(message.textContent);
     var install = byId('dependencies-install');
     install.querySelectorAll('[data-server-os]').forEach(function (instructions) {
       instructions.hidden = instructions.dataset.serverOs !== results.os;
@@ -78,7 +82,7 @@
     }).catch(function (error) {
       if (generation !== serverGeneration) return;
       message.textContent = 'Check failed. ' + error.message + (hasResults ? ' Showing the last results.' : '');
-      if (!hasResults) byId('dependencies-summary').textContent = 'Check failed';
+      if (!hasResults) showSummary('Check failed');
     }).finally(function () {
       if (generation === serverGeneration) check.disabled = false;
     });

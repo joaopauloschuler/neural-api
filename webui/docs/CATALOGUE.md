@@ -26,7 +26,7 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music`, `image`, `upscale`, `transcribe`, `cutout` and `classify` (whose
+`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translate`, `search`, `photo-search`, `describe` and `classify` (whose
 entries come only from training, so its folder can hold no valid entry);
 another folder, or a `.json` file outside a
 task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
@@ -48,7 +48,8 @@ error.
  "variants": [
    {"id": "qwen2.5-0.5b-instruct", "variant": "0.5B",
     "name": "Qwen2.5 0.5B Instruct", "recommended": true,
-    "size_bytes": 995137675, "ram_bytes": 2500000000, "sources": [...]},
+    "size_bytes": 995137675, "ram_bytes": 2500000000,
+    "ram_bytes_fp32": 9500000000, "sources": [...]},
    {"id": "qwen2.5-3b-instruct", "variant": "3B", "name": "Qwen2.5 3B Instruct",
     "size_bytes": 6179002426,
     "licence": "Licence: research and non-commercial use only (Qwen Research).",
@@ -57,8 +58,8 @@ error.
 
 `version`, `group`, `name`, `maker`, `task` and `family` belong to the group
 only. `id`, `variant` (optional; absent when the group has one unnamed
-size), `name`, `recommended`, `size_bytes` and `ram_bytes` belong to a variant
-only. Every other field of an entry (`description`, `licence`,
+size), `name`, `recommended`, `size_bytes`, `ram_bytes` and
+`ram_bytes_fp32` belong to a variant only. Every other field of an entry (`description`, `licence`,
 `licence_kind`, `ram_bytes_is_lower_bound`, `sources`, `sources_from`,
 `voices`, `sizes`, `defaults`, `can_edit`, `attachments`) may stand on the group, the variant or both: a
 variant's field replaces the group's (a variant's `sources` or
@@ -69,12 +70,12 @@ Rules over every file: an unknown field is an error naming the file and the
 field (a typing mistake is not silently ignored); a file that is not valid
 JSON names itself; an `id` in two files is an error naming both files; a
 group in two task folders likewise; chat, speech, music and image each have
-exactly one `recommended` entry, and so do upscale, transcribe and cutout
+exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur, detect, erase, translate, search, photo-search and describe
 when they have entries (the error lists the files of the ones marked; upscale,
-transcribe and cutout are the optional tasks: without entries their feature refuses with
+transcribe, cutout, colorize, blur, detect, erase, translate, search, photo-search and describe are the optional tasks: without entries their feature refuses with
 `unknown_model`). The
 order of the entries, which every list reply keeps: the task folders in the
-order chat, speech, music, image, upscale, transcribe, cutout; within a folder the files by name in byte order
+order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect, erase, translate, search, photo-search, describe; within a folder the files by name in byte order
 (`CompareStr`); within a file the variants as written.
 
 `--catalogue` also takes one file of version 1, the format before the
@@ -82,8 +83,8 @@ folder, which keeps working: `{"version": 1, "checkpoints": [entry, ...]}`
 with the entry fields below and without `variant`, `maker` and
 `licence_kind`; each entry is then its own group (`group` = `id`,
 `group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
-replies). It must hold one recommended entry per task (upscale, transcribe
-and cutout: none, or one when they have entries). A version 1 file
+replies). It must hold one recommended entry per task (upscale, transcribe,
+cutout, colorize, blur, detect, erase, translate, search, photo-search and describe: none, or one when they have entries). A version 1 file
 inside the folder is an error, and so is a version 2 file given alone: one
 group is one task, so it is read only inside a folder.
 
@@ -100,7 +101,7 @@ id is never `.` or `..`, and one source never lists the same file twice
 {"version": 1, "checkpoints": [{
   "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
   "name": "Qwen2.5 0.5B Instruct",
-  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | classify
+  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | colorize | blur | detect | erase | translate | search | describe | classify
   "family": "chat-engine",                 // which loader: see the table below
   "description": "One plain sentence.",
   "recommended": true,                     // exactly one per task
@@ -109,6 +110,8 @@ id is never `.` or `..`, and one source never lists the same file twice
                                            // works, an estimate (see below)
   "ram_bytes_is_lower_bound": false,       // optional: true when ram_bytes
                                            // counts only part of the use
+  "ram_bytes_fp32": 9500000000,            // optional, chat only: the same at
+                                           // the precision fp32
   "licence": "Licence: ...",               // optional: the full sentence the
                                            // page shows before Download
   "sources": [{
@@ -120,7 +123,7 @@ id is never `.` or `..`, and one source never lists the same file twice
     "weights": ["unet/diffusion_pytorch_model"],   // <stem>.safetensors.index.json
                              // with its shards, else <stem>.safetensors
     "url_files": [{"url": "https://...", "file": "misaki/us_gold.json"}]
-                             // https only; a same-host redirect is followed
+                             // https only, sent without a token; redirects are followed
   }],
   "sources_from": "musicgen",   // instead of "sources": MusicGenSessionFiles
                                 // (DefaultMusicGenRepos) at run time
@@ -195,6 +198,8 @@ pipeline has `HighResScale`), so every Stable Diffusion entry offers it and
 `csWebUIImageHighResScales`: 1.5 or 2) and `defaults.highres_strength` (the strength of
 a request without one, above 0 and at most 1); without them the family's 1.5
 and 0.5 apply. The loader refuses both for a family without the high res fix.
+Starting from a picture (`HasStartImage`, `limits.start_image`) also belongs to
+the family; no entry field changes it.
 
 The catalogue object keeps each entry's `IsAddedByUser` (`added_by_user`,
 true only for the models the user adds) and reads every file into a list that
@@ -215,6 +220,18 @@ the program at start with a sentence that names the allowed ones:
 | `upscale` | `cai-super-resolution` | `server/uwebuiupscale.pas` (`TWebUICAISuperResolutionUpscaler`) |
 | `transcribe` | `whisper` | `server/uwebuitranscribe.pas` (`TWebUIWhisperModel`); files `config.json`, `tokenizer.json`, `model.safetensors` of an `openai/whisper-*` repository (FP32 safetensors) |
 | `cutout` | `rvm` | `server/uwebuicutout.pas` (`TWebUIRVMMatter`); one source with one file, an RVM checkpoint `rvm_mobilenetv3.pth` or `rvm_resnet50.pth` as the RVM authors publish it (or a `.safetensors` copy), read by `BuildRVMFromSafeTensors` |
+| `cutout` | `birefnet` | `server/uwebuicutout.pas` (`TWebUIBiRefNetMatter`); one source with one file, the `model.safetensors` of a BiRefNet repository (`ZhengPeng7/BiRefNet_lite`, `ZhengPeng7/BiRefNet`), read by `BuildBiRefNetFromSafeTensors`, which takes every shape from the tensors. Pictures only |
+| `cutout` | `clipseg` | `server/uwebuicutout.pas` (`TWebUIWordsMatter`); one source with `model.safetensors`, `config.json`, `vocab.json`, `merges.txt` and `preprocessor_config.json` of a CLIPSeg repository, read by `BuildCLIPSegFromSafeTensors`. Pictures only; the request names what to cut out (`takes_words`) |
+| `colorize` | `ddcolor` | `server/uwebuicolorize.pas` (`TWebUIDDColorizer`); one source with `config.json` and `pytorch_model.bin` of a DDColor repository, read by `BuildDDColorFromSafeTensors` |
+| `blur` | `depth_anything_v2` | `server/uwebuiblur.pas` (`TWebUIDepthEstimator`); one source with `config.json`, `preprocessor_config.json` and `model.safetensors` of a Depth Anything V2 repository (`-hf`), read by `BuildDepthAnythingV2FromSafeTensors`. Moving 3D Photo uses it too |
+| `detect` | `rt_detr` | `server/uwebuidetect.pas` (`TWebUIRtDetrDetector`); one source with `config.json` and `model.safetensors` of an RT-DETR or RT-DETRv2 repository (`PekingU/rtdetr_*`), read by `BuildRtDetrFromSafeTensors` |
+| `detect` | `owlvit` | `server/uwebuidetect.pas` (`TWebUIOwlViTDetector`); one source with `model.safetensors`, `config.json`, `vocab.json`, `merges.txt` and `preprocessor_config.json` of an OWL-ViT repository (`google/owlvit-base-patch32`; not OWLv2), read by `BuildOwlViTFromSafeTensorsWithConfig`. The request names what to find (`takes_words`) |
+| `detect` | `retinaface` | `server/uwebuidetect.pas` (`TWebUIRetinaFaceDetector`); one source with the one file `detection_mobilenet0.25_Final.pth` of facexlib, read by `BuildRetinaFaceFromSafeTensors`. It finds faces, and takes videos too (`takes_video`) |
+| `erase` | `lama` | `server/uwebuierase.pas` (`TWebUILaMaEraser`); one source with the one file `big-lama.safetensors` of `anyisalin/big-lama`, read by `BuildLaMaFromSafeTensors` |
+| `translate` | `marian` | `server/uwebuitranslate.pas` (`TWebUITranslator`); one source with `config.json`, `pytorch_model.bin`, `source.spm` and `vocab.json` of an OPUS-MT repository (`Helsinki-NLP/opus-mt-*`), read by `TNeuralMarianTokenizer` and `BuildMarianFromSafeTensors`. `defaults` must name `source_language` and `target_language` (`en`, `de`) |
+| `search` | `bert-embedding` | `server/uwebuisearchtexts.pas` (`TWebUITextEmbedder`); one source with `config.json`, `model.safetensors` and `tokenizer.json` of a BERT sentence embedding repository with mean pooling and no prefix words (`sentence-transformers/all-MiniLM-L6-v2`), read by `BuildBertFromSafeTensorsWithConfig` |
+| `photo-search` | `clip` | `server/uwebuifindphotos.pas` (`TWebUIPhotoEmbedder`); one source with `config.json`, `preprocessor_config.json`, `vocab.json`, `merges.txt` and `model.safetensors` or `pytorch_model.bin` of a CLIP repository (`openai/clip-vit-base-patch32`), read by `BuildClipFromSafeTensors`. The request names what to find (`takes_words`) |
+| `describe` | `blip` | `server/uwebuidescribe.pas` (`TWebUIBlipCaptioner`); one source with `config.json`, `preprocessor_config.json`, `pytorch_model.bin` and `tokenizer.json` of a BLIP captioning repository (`Salesforce/blip-image-captioning-base`), read by `BuildBlipForCaptioningFromSafeTensorsWithConfig` |
 | `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
 ## Models that are part of the program (`bundled_file`)
@@ -251,7 +268,7 @@ without one shows no line. The entries of `webui/catalogue` give it
 for `qwen2.5-3b-instruct` and `qwen-image-2.1` (Qwen Research licence),
 `musicgen-small` (CC BY-NC 4.0) and `stable-diffusion-1.5` (CreativeML
 OpenRAIL-M), as their Hugging Face pages stated on 2026-12-14; the others are
-Apache 2.0 and have none, except `rvm-mobilenetv3` below.
+Apache 2.0 and have none, except `rvm-mobilenetv3`, `birefnet-lite`, `big-lama`, `blip-image-captioning-base` and `opus-mt-en-de` below.
 `facebook/encodec_32khz`, which `musicgen-small` also downloads, states no
 licence on its Hub page.
 
@@ -270,10 +287,78 @@ code and the weights under GPL-3.0, which the entry's `licence` sentence
 says (`licence_kind` `open`). No Hub copy of `rvm_resnet50.pth` was found,
 so the larger variant is not listed.
 
+`birefnet-lite` (Cut Out) comes from its author's own repository,
+`ZhengPeng7/BiRefNet_lite`, whose page states the MIT licence. The entry pins
+the commit `2ae66b9b0d60c56f52edeb37328a1fa5e425bfcc`; its `model.safetensors`
+has 177,634,392 bytes and the SHA-256
+`4417d89795250e698c3cb0ae8df15743810065f646f48a694fdfa7ca052d0815`.
+
+`clipseg-rd64-refined` (Cut Out) comes from `CIDAS/clipseg-rd64-refined`, whose
+page states the Apache 2.0 licence. The entry pins the commit
+`999e0328d9e10b484360c477313983f9afdd7050`; its `model.safetensors` has
+603,049,496 bytes and the SHA-256
+`d00ca85d6b859f9d07b7cfb8ef26fe9771cb275b34c9368f2ecf603139307f55`.
+
+`owlvit-base-patch32` (Find Objects) comes from `google/owlvit-base-patch32`, whose
+page states the Apache 2.0 licence. The entry pins the commit
+`cbc355fb364588351c5d51c7f74465e8e7ec6f72`; its `model.safetensors` has
+612,983,940 bytes and the SHA-256
+`4dbe0399f0b7d7c8dddf1535a98769cc30743bebc877aea681998c8d984ce52b`.
+
+`retinaface-mobilenet0.25` (Find Objects) comes from `leonelhs/facexlib`, a copy of
+facexlib's model files whose page states the MIT licence. The entry pins the commit
+`d3ad6bbf8333a8f4286c9cdd71b12dc7cd66fd8a`; its `detection_mobilenet0.25_Final.pth`
+has 1,789,735 bytes and the SHA-256
+`2979b33ffafda5d74b6948cd7a5b9a7a62f62b949cef24e95fd15d2883a65220`.
+
+`big-lama` (Erase) comes from `anyisalin/big-lama`, a copy of LaMa's Big LaMa
+weights whose page states no licence; the original LaMa project is Apache 2.0. The
+entry's `licence` sentence says both (`licence_kind` `other`). The entry pins the
+commit `77454256cf9ba493b3ddda9cc62afdc575872c65`; its `big-lama.safetensors` has
+496,800,380 bytes and the SHA-256
+`f8fcaae73ca8a96e463bf29c7583ea84a3c99075cb58ff90ceed6816243a1f09`.
+
+`blip-image-captioning-base` (Describe Pictures) comes from
+`Salesforce/blip-image-captioning-base`, whose page states the BSD 3-Clause licence. The
+entry pins the commit `82a37760796d32b1411fe092ab5d4e227313294b`; its `pytorch_model.bin`
+has 989,820,849 bytes and the SHA-256
+`d6638651a5526cc2ede56f2b5104d6851b0755816d220e5e046870430180c767`.
+
+`all-minilm-l6-v2` (Search by Meaning) comes from
+`sentence-transformers/all-MiniLM-L6-v2`, whose page states the Apache 2.0 licence. The
+entry pins the commit `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`; its `model.safetensors`
+has 90,868,376 bytes and the SHA-256
+`53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db`.
+
+`clip-vit-base-patch32` (Find Photos by Words) comes from `openai/clip-vit-base-patch32`, whose
+page states no licence; OpenAI's CLIP code is MIT. The page says that the model is for research and calls any
+deployed use, commercial or not, out of scope. The entry's `licence` sentence says all this (`licence_kind`
+`other`). The entry pins the commit `3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268`; its `pytorch_model.bin` has
+605,247,071 bytes and the SHA-256
+`a63082132ba4f97a80bea76823f544493bffa8082296d62d71581a4feff1576f`.
+
+The `opus-mt-*` entries (Translate) come from `Helsinki-NLP/opus-mt-*`. The page of
+`opus-mt-en-de` states CC BY 4.0, so its `licence` sentence names the authors; the pages of
+the others state Apache 2.0. The pinned commits are in the catalogue file. The SHA-256 of
+each `pytorch_model.bin`:
+
+| Entry | SHA-256 |
+| --- | --- |
+| `opus-mt-en-de` | `da068344b1b0c20e6d4a8f77f48e06646b90d679029006b18579e68977206bdd` |
+| `opus-mt-de-en` | `e743c3070f61f477cb62fe95ef2c9be2e77f3e488cb6b8030ff8a19e8295c87d` |
+| `opus-mt-en-fr` | `cc1de10b49342ad2f33e06bc4474ddd6eaca278474903c4a8636ce15680d64de` |
+| `opus-mt-fr-en` | `599b819e3488f0fb888fef09511370ce4c0388b6f0f6beeb49a1f4b19043bebc` |
+| `opus-mt-en-es` | `befce0f620e8e63f83bbb7f0818eb51d541cba28057a7cc14b00466d85c4994c` |
+| `opus-mt-es-en` | `586a4e69e0804459ac7c176a5dc76852652100d9af1ee0db796de719899a5deb` |
+| `opus-mt-en-it` | `1decb91168d69a3018363d61bc7130155a2821f949e74a40b66788b5bc07d7d1` |
+| `opus-mt-it-en` | `7b16287e467858b369c477d39498427197500a6b477e3d76c2fbcc54d915d8f3` |
+| `opus-mt-en-nl` | `8b2ff97027f9b35904984dca8508ab633dfffc4e58c7fbedb7eb236d2a937a36` |
+| `opus-mt-nl-en` | `70243188530be305eaee44a120fc768a1f7f52abad2f7bb4f87b70bd4fe2a6c1` |
+
 `licence_kind` sorts the licences for a filter: `open` (Apache 2.0: every
-entry without a `licence` sentence; GPL-3.0 for RVM), `non-commercial` (Qwen Research, CC BY-NC
+entry without a `licence` sentence; GPL-3.0 for RVM; MIT for BiRefNet and RetinaFace; BSD 3-Clause for BLIP; CC BY 4.0 for OPUS-MT English to German), `non-commercial` (Qwen Research, CC BY-NC
 4.0), `research` (none yet) and `other` (CreativeML OpenRAIL-M, whose use
-rules are neither). `maker` is who made the model, in plain words: `Meta` for
+rules are neither; Big LaMa, whose copy states none). `maker` is who made the model, in plain words: `Meta` for
 `facebook/`, `Hugging Face` for `HuggingFaceTB/`, `Runway` for Stable
 Diffusion 1.5 (its publisher; `stable-diffusion-v1-5/` is a community
 mirror), `ByteDance` for Robust Video Matting (where its authors made it, as
@@ -306,36 +391,76 @@ Hugging Face name (see "Models the user adds").
 
 `ram_bytes` is the memory a checkpoint needs while it makes an output, as an
 estimate; `ram_bytes_is_lower_bound` (default false) marks one that counts
-only part of the use. The client rounds it and `total_ram_bytes` of
+only part of the use. A chat entry's `ram_bytes` is for int4 weights, and
+`ram_bytes_fp32` for fp32. The page works out the need at the chosen
+precision (`memoryNeed` in `client/js/checkpoints.js`): at int8 `ram_bytes`,
+as a lower bound; at fp32 the larger of `ram_bytes` and `ram_bytes_fp32`, or
+without `ram_bytes_fp32` the larger of `ram_bytes` and the size of the weights, as a
+lower bound. That size is `size_bytes`; on the CPU (`graphics_card_state` of
+`GET /api/system` is `off`, `not_built` or `unusable`) it is twice `size_bytes`,
+because the files of the catalogue's chat models are 16-bit. A chat entry with
+32-bit files therefore needs its own `ram_bytes_fp32`. The page does not know
+the precision of the files of an added model and does not double them. The
+graphics card is `not_checked` until the first load that asks for it, so on a
+computer without one the page shows the lower figure until then. The client rounds the need and `total_ram_bytes` of
 `GET /api/system` to GB as it shows them (one decimal below 10 GB, else
 whole) and compares those numbers, so the sentence never contradicts itself.
 When the estimate is larger it shows "<name> needs about <ram> GB of memory
 while it works (an estimate)." ("needs at least about <ram> GB of memory
 while it works." for a lower bound) followed by "The server has <total>
 GB. The program may become very slow or stop. Choose a smaller model, or use
-a computer with more memory." in the checkpoint panel (before the download),
+a computer with more memory." (Chat at int8 and fp32 names the precision,
+and proposes int4 where that can fit) in the checkpoint panel (before the download),
 for the entry's size in the Models detail pane, and above the submit button of each
 task screen (`#chat-`, `#speak-`, `#music-`, `#image-memory-warning`) while
-that checkpoint is the chosen one. Download, Send, Speak and Generate then
-ask once per model and page load through the confirm dialog ("Try anyway" /
-"Cancel"; `webui.checkpoints.confirmMemory(entry)`); the server never refuses
-for memory. Where the two image numbers come from:
+that checkpoint is the chosen one. Download, Send (in Chat every action that
+starts an answer), Speak and Generate then ask once per model (in Chat, per
+model and precision, at fp32 also separately for the CPU and the graphics
+card) and page load
+through the confirm dialog ("Try anyway" / "Cancel"; `webui.checkpoints.confirmMemory(entry)`); the server never refuses
+for memory. Where the numbers come from:
 
 | Entry | `ram_bytes` | Source |
 | --- | --- | --- |
-| `stable-diffusion-1.5` | 4266665305, `ram_bytes_is_lower_bound` | The download size. The Image feature keeps the text encoder and the UNet in int8 and the VAE decoder in FP32 (`LoadComponents`); activations come on top, so the real need is higher. Measured peak RSS (Colab L4, OpenCL on, 25 steps, 2026-12-15, a VM build with the VAE loading patch "patch 1" of `tasklist.md`): 7.2 GB for a fresh server's first 256 x 256 image; 14.8 GB for a 512 x 512 image made by that server after it had made the 256 x 256 one (a fresh server's 512 x 512 peak was not measured) |
+| `stable-diffusion-1.5` | 7230000000, `ram_bytes_is_lower_bound` | The peak RSS of a fresh server's first 256 x 256 image (below); the page's sizes start at 512 x 512, so the real need is higher. The Image feature keeps the text encoder and the UNet in int8 and the VAE decoder in FP32 (`LoadComponents`), and from the first image that starts from a picture also the FP32 VAE encoder. Measured peak RSS (Colab L4, OpenCL on, 25 steps, 2026-12-15, a VM build with the VAE loading patch "patch 1" of `tasklist.md`): 7.23 GB for a fresh server's first 256 x 256 image; 14.8 GB for a 512 x 512 image made by that server after it had made the 256 x 256 one (a fresh server's 512 x 512 peak was not measured) |
 | `qwen-image-2.1` | 17000000000 | The web UI server process's peak (VmHWM) after each picture, with the parts kept loaded (task Q6 of `tasklist.md`, 2026-12-19, Colab L4, OpenCL on, int4 transformer and int8 text encoder, 18 steps): 16535272, 16560616 and 16581900 KiB for 1024 x 1024, 1024 x 1024 and 256 x 256 pictures in one server (16.98 GB at most), in the image decoder's stage with all three parts resident. A CPU-only run was not measured |
+| `ddcolor-paper-tiny` | 4600000000 | The peak RSS of `examples/ColorizePhoto` (which does not share layer outputs) at `--size 256` on a 941 × 518 photo: 4366 MB (AVX2, CPU). The server exceeds a 3 GB address-space cap while it loads the model |
+| `depth-anything-v2-small` | 1840000000 | The server's peak RSS while it blurs a 2720 × 1497 photo, the load included (AVX2, CPU). The model's input has at most 141,120 pixels, whatever the picture's size |
+| `rtdetr-r18vd` | 1900000000 | The peak RSS of `examples/ObjectDetection --rtdetr` on this checkpoint at its 640 × 640 input, 1.86 GB (CPU). Every picture is resized to that input |
+| `birefnet-lite` | 6500000000 | Computed, because the server's input size, 512, needs more than the 3 GB cap on experiments: a straight line in the input area through the peak RSS of the load and one picture with `pShareHostOutputs`, as the server builds the net (AVX2, CPU, FP32, a 640 × 480 photo), gives about 5500 MiB at 512, plus 13% margin. The peaks: 1485, 1908, 2103, 2513 and 2912 MiB at input sizes of 224, 256, 288, 320 and 352. They leave the line by up to 5%, as the Swin windows pad some sizes more than others. Without sharing, `examples/BackgroundRemoval` has a measured peak of 7514 MiB at `--size 512`; it takes 45 to 49 s per photo |
+| `clipseg-rd64-refined` | 1800000000 | The server's peak RSS while it cuts out of a 2700 × 1486 photo, the load included: 1.74 GB (AVX2, CPU); 1.6 GB for a 941 × 518 photo. Every picture is resized to the model's 352 × 352 input |
+| `owlvit-base-patch32` | 1300000000 | The server's peak RSS (VmHWM) while it finds objects in photos of up to 2048 × 2048, the load included: 1,214,880 KiB, 1.24 GB (AVX2, CPU). Every picture is resized to the model's 768 × 768 input |
+| `retinaface-mobilenet0.25` | 1250000000 | The server's peak RSS (VmHWM) while it finds faces in photos of up to 2048 × 2048, the load included: 1,166,108 KiB, 1.19 GB (AVX2, CPU). The 1280 × 1280 net takes most of it; a picture of at most 640 pixels a side does not need it and stays at 231,852 KiB |
+| `blip-image-captioning-base` | 2450000000 | The server's peak RSS (VmHWM) while it describes a 2048 × 2048 photo, the load included: 2,387,016 KiB, 2.44 GB (AVX2, CPU); 2,340,992 KiB for a 941 × 518 photo. Every picture is resized to the model's 384 × 384 input |
+| `opus-mt-*`, except the two below | 950000000 | The server's peak RSS (VmHWM) while it translates sentences of up to 235 tokens with Spanish to English, then English to German, the loads included: 885,000 KiB, 0.91 GB (AVX2, CPU). Short sentences stay near 0.75 GB |
+| `opus-mt-en-it`, `opus-mt-it-en` | 1000000000 | The server's peak RSS (VmHWM) while it translates with Italian to English, the load included: 957,492 KiB, 0.98 GB (AVX2, CPU). English to Italian has weights of about the same size |
+| `all-minilm-l6-v2` | 620000000 | The server's peak RSS while it searches, the load included: 574 MB (AVX2, CPU) |
+| `clip-vit-base-patch32` | 900000000 | The server's peak RSS (VmHWM) while it searches, the load included: 817,236 KiB, 0.84 GB (AVX2, CPU). One photo is computed at a time |
+| `musicgen-small` | 19700000000 | The server's peak RSS (VmHWM) for one 8 s clip at the page defaults (conditions below) |
+| `qwen3-0.6b` | 7200000000 | 7.13 GB, at the default context of 32768 tokens (conditions below) |
+| `qwen3.5-0.8b`, `qwen3.5-4b` | 2300000000, 6600000000 | 2.23 and 6.55 GB (conditions below) |
+| `qwen2.5-0.5b-instruct` | `ram_bytes_fp32` 9500000000 | 9.5 GB at fp32 (conditions below), with the whole net in main memory. On the graphics card the loader now uploads fp32 weights part by part, which needs less; on the CPU the net stays whole |
+| `kokoro-82m` | 820000000 | 0.81 GB (conditions below) |
 
-The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
-came with the catalogue and have no recorded source.
+"Conditions below": `VmHWM` of a fresh server per model with the page defaults
+(int4 unless said, graphics card on, prefill window 16), Colab L4, 12 threads,
+2026-12-14. A CPU-only run can need another amount.
+
+The `ram_bytes` of Qwen2.5 0.5B, 1.5B and 3B, SmolLM2 and TinyLlama (2.5, 7,
+14, 7.5 and 5 GB) came with the catalogue and have no recorded source. They
+are above the peaks measured under the same conditions (1.68, 3.38, 5.09,
+4.32 and 1.32 GB).
 
 ## Disk states: when the server reads the checkpoint folder
 
 Files live where `neuralhfhub` puts them: `<checkpoint folder>/<repo>/<revision>/<file>`;
 a URL file goes into the snapshot folder of its source. An entry is
 `on_disk` when every required file, URL file and weights group is present
-(a shard index counts only with all its shards), `partial` when some file is,
-else `missing`. Names ending in `.part` never count.
+(a shard index counts only with all its shards), `partial` when some file is
+or when a file has a part that can resume (`HubPartFileSize`: a `.part` file
+with its `.part.info`), else `missing`. The bytes on disk of a `partial` entry
+include these parts, so the check of the free space asks only for the rest. A
+`.part` file without `.part.info` does not count.
 
 An `on_disk` entry may still lack files of its `optional_files`
 (`MissingFiles`); the page offers to download only those. When the repository
@@ -369,7 +494,7 @@ sends it at page load and when the Models screen opens from another screen), and
 
 `folder_bytes` is exact after a rescan. In between it changes by the bytes
 of the snapshot folders a refresh reads again (every file any entry there may
-have, `.part` files included, each counted once), so files that are no
+have, `.part` and `.part.info` files included, each counted once), so files that are no
 entry's, or that another program changes, show only at the next rescan; a
 file written while a rescan walks the folder may be missed until the next.
 
@@ -404,11 +529,11 @@ Limits:
 - The server builds every Hub address itself from the name it parsed; it
   never fetches an address the user typed. It sets `HF_TOKEN` (as
   `Authorization: Bearer`) only on requests to huggingface.co
-  (`HubCreateClient` of `neuralhfhub`), never on those to a test server. But
-  `fphttpclient` keeps that header when it follows a redirect, to any host and
-  scheme: when huggingface.co sends a request on (for example a weights file
-  to its LFS or Xet download hosts), the token goes there too. The checks and
-  the downloads share this.
+  (`HubCreateClient` of `neuralhfhub`), never on those to a test server. That
+  client drops the header when a redirect leads to another scheme, host or
+  port (for example a weights file on the Hub's LFS or Xet download hosts) and
+  does not add it back on a later redirect. The checks and the downloads share
+  this client.
 
 **Accepted names**: `owner/name`, and `https://huggingface.co/owner/name`
 (also `http://`, `www.`, `hf.co/`, without a scheme), with an optional
@@ -430,7 +555,7 @@ pages together; a third is 429 `hub_busy`. A check makes at most three
 requests, each with 10 s to connect and 15 s per read, and reads at most 16 MB
 of model information and 4 MB of `config.json` or an index. fpjson parses
 recursively without a depth limit, so before each parse
-`IsJSONNestingWithin` (`uwebuihttp`, also used for every request body) scans
+`IsJSONNestingWithin` (`neural/neuralvolume.pas`, also used for every request body) scans
 the text once and refuses arrays and objects nested deeper than 64
 (`hub_error`; a request body: 400). At most 50000 siblings
 (`csHubMaxSiblings`, else `hub_error`) and 4096 shards of an index
@@ -447,6 +572,14 @@ to 1 TiB counts as not given (null); a sum above 100 TB is `hub_error`:
 3. For sharded weights, the index, for the shard names (`HubIndexShardPaths`).
 
 The endpoints are in [`API.md`](API.md#models): `POST /api/hub/inspect`, `POST /api/added-models`, `POST /api/added-models/<id>` and `DELETE /api/added-models/<id>`.
+
+**From a folder or an upload** (`POST /api/model-imports`): the Transformers
+layout above, or one `.gguf` file, which carries its own configuration,
+tokenizer and chat template. Architectures: `llama`, `qwen2`, `qwen3`,
+`gemma`, `gemma2`, `gemma3`, `olmo2`, `phi3`, `granite`. Weights: F32, F16,
+BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1 and the K types (Q2_K to Q6_K). The
+`files` of such an item name only the `.gguf` file. Split GGUF models, vision
+projector files and Hugging Face repositories with only GGUF files are refused.
 
 ## `added-models.json`
 
@@ -494,10 +627,18 @@ way (the first stays), but saved back with `"duplicate_id"` in place of
 `"id"`: it stays left out after the first is removed. A file that is not JSON,
 nests deeper than 64, is not an object, not `"version": 1` or has no `models`
 list is renamed to `added-models.json.unreadable` (or `.unreadable-2`, ...:
-never over an earlier one) with one line, and the next add starts a new file;
+never over an earlier one) with one line, and the next change starts a new file;
 when even the rename fails, changes answer `added_models_not_saved`. A file
 that cannot be read (rights, another program holding it) or is larger than
 32 MB (`csWebUIMaxAddedModelsFileBytes`) is left where it is with one line;
 the models it holds are not listed and every change answers
-`added_models_not_saved` with the reason, so the file is never overwritten. When a later catalogue ships a repository the user
+`added_models_not_saved` with the reason, so the file is never overwritten.
+
+At start the server lists the trained classifiers again that a missing or
+renamed file no longer names ([`API.md`](API.md#classifier-training), "On
+disk"), so an item removed by hand comes back: remove a classifier on the
+Models screen. Models from Hugging Face or a folder do not come back; their
+files stay on disk.
+
+When a later catalogue ships a repository the user
 added, both entries are listed and share the files; the user may remove theirs.

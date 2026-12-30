@@ -139,14 +139,14 @@
     var job = trackedJobId && webui.jobs.find(trackedJobId);
     if (job && !webui.isActiveJob(job)) {
       trackedJobId = null;
-      return job.state === 'done' && webui.jobDatasetId(job);
+      return webui.savedDatasetId(job);
     }
   }
 
   function perform(button, request) {
     showError('');
     webui.setDisabledReason(button, 'pending', true);
-    request.catch(failed).then(refresh).finally(function () {
+    return request.catch(failed).then(refresh).finally(function () {
       webui.setDisabledReason(button, 'pending', null);
     });
   }
@@ -165,7 +165,24 @@
     });
   }
 
-  function datasetImport(modal, imageControls, imageForm, saved) {
+  function removePartial(entry, button, download, path) {
+    webui.confirm({
+      title: 'Delete partial files?',
+      text: 'Delete the partial files of ' + classifiers.quoted(entry.name) + '? The next download starts from the beginning.'
+    }).then(function (accepted) {
+      if (accepted && button.isConnected && !button.hidden && !button.disabled && !screen.hidden) {
+        perform(button, webui.api.del(path + '/partial').then(function () {
+          webui.announce('Partial files of ' + classifiers.quoted(entry.name) + ' deleted.');
+        })).then(function () {
+          if (button.hidden && !screen.hidden) {
+            (download.getClientRects().length ? download : byId('datasets-heading')).focus();
+          }
+        });
+      }
+    });
+  }
+
+  function datasetImport(modal, guard, imageControls, imageForm, saved) {
     var inputs = byId('dataset-inputs');
     var source = byId('dataset-source');
     var kind = byId('dataset-kind');
@@ -338,7 +355,7 @@
         stop.hidden = false;
         webui.uploadFolder(imports, operation, body, selected, status, function () {
           return operation === active;
-        }).then(function (reply) {
+        }, guard).then(function (reply) {
           if (reply) {
             added(operation, reply.dataset.id);
           } else {
@@ -362,6 +379,7 @@
           }
         });
       } else {
+        guard.setSending(false);
         operation.cancelled = true;
         if (operation.controller) {
           operation.controller.abort();
@@ -371,10 +389,12 @@
       stop.hidden = true;
     };
     back.onclick = function () {
-      imageForm.close();
-      inputs.hidden = false;
-      back.hidden = imageControls.hidden = true;
-      kind.focus();
+      guard.ask('Stop and go back', function () {
+        imageForm.close();
+        inputs.hidden = false;
+        back.hidden = imageControls.hidden = true;
+        kind.focus();
+      });
     };
     source.onchange = function () {
       address.value = '';
@@ -418,10 +438,12 @@
 
   function datasetDialog(element) {
     var modal = window.bootstrap.Modal.getOrCreateInstance(element);
+    var guard = webui.guardUpload(element);
     var opener = null;
     var savedId = '';
     var dialog = {
       modal: modal,
+      guard: guard,
       isOpen: function () { return Boolean(opener); },
       show: function (button) {
         opener = button;
@@ -451,7 +473,7 @@
     });
     document.addEventListener('webui:route', function () {
       if (opener && screen.hidden) {
-        modal.hide();
+        guard.hide();
       }
     });
     return dialog;
@@ -491,10 +513,10 @@
     control('classifiers-hub-address-hint').hidden = true;
     var dialog = datasetDialog(element);
     var form = webui.createImageDatasetForm({
-      element: element, byId: control, catalogue: catalogueImage,
+      element: element, guard: dialog.guard, byId: control, catalogue: catalogueImage,
       isOpen: dialog.isOpen, refresh: reveal, saved: dialog.saved, watchDownload: watchDatasetJob
     });
-    var importer = catalogueImage ? null : datasetImport(dialog.modal, controls, form, dialog.saved);
+    var importer = catalogueImage ? null : datasetImport(dialog.modal, dialog.guard, controls, form, dialog.saved);
     dialog.close = function () {
       if (importer) {
         importer.close();
@@ -515,6 +537,15 @@
   var addDataset = imageDialog('add-dataset', false);
   var downloadImage = imageDialog('download-image-dataset', true);
   var transform = webui.createDatasetTransform(datasetDialog(byId('dataset-transform')));
+  // A dataset that arrives while the classes are shown takes the focus after the dialog closes.
+  byId('dataset-pictures').addEventListener('show.bs.modal', function () { dialogOpen = true; });
+  byId('dataset-pictures').addEventListener('hidden.bs.modal', function () {
+    dialogOpen = false;
+    var id = !screen.hidden && (completedDataset() || pendingId);
+    if (id) {
+      reveal(id);
+    }
+  });
   byId('datasets-add').addEventListener('click', function () {
     addDataset(this);
   });
@@ -536,7 +567,9 @@
     var download = webui.field(row, 'download');
     var cancel = webui.field(row, 'cancel');
     var deleteButton = webui.field(row, 'delete');
-    link.hidden = download.hidden = cancel.hidden = deleteButton.hidden = true;
+    var deletePartial = webui.field(row, 'delete-partial');
+    webui.field(row, 'view').hidden = true;
+    link.hidden = download.hidden = cancel.hidden = deleteButton.hidden = deletePartial.hidden = true;
     hub.hidden = !entry.repo;
     if (entry.repo) {
       hub.textContent = entry.repo + ' on Hugging Face ↗';
@@ -581,6 +614,11 @@
         cancel.onclick = function () { perform(cancel, webui.jobs.cancel(entry.job_id)); };
       } else {
         download.hidden = false;
+        deletePartial.hidden = !entry.partial_bytes;
+        download.textContent = entry.partial_bytes ?
+          'Continue download (' + webui.formatBytesOf(entry.partial_bytes, entry.download_bytes) + ')' : 'Download';
+        deletePartial.setAttribute('aria-label', 'Delete partial files of ' + entry.name);
+        deletePartial.onclick = function () { removePartial(entry, deletePartial, download, path); };
         download.onclick = function () {
           perform(download, webui.api.post(path + '/download').then(function (reply) {
             watchDatasetJob(reply.job.id);
@@ -732,6 +770,14 @@
   search.addEventListener('change', filter);
   document.addEventListener('webui:route', open);
   document.addEventListener('webui:server-restart', open);
+  // View pictures or Classify added, moved or removed pictures.
+  document.addEventListener('webui:dataset-changed', function () {
+    if (!screen.hidden) {
+      refresh();
+    } else if (classifiers.isDatasetListShown()) {
+      classifiers.refreshList();
+    }
+  });
   webui.connection.subscribe(function (lost) {
     if (!lost && !screen.hidden) {
       refresh();
@@ -742,8 +788,8 @@
   var imageJobs = '';
   webui.jobs.subscribe(function (store, changes) {
     var key = store.jobs.filter(function (job) {
-      return job.kind === 'training' || job.kind === 'dataset_transform' || (job.kind === 'dataset_download' && job.result &&
-        (job.result.source || job.result.dataset));
+      return job.kind === 'training' || job.kind === 'dataset_transform' || job.kind === 'classifier_check' ||
+        (job.kind === 'dataset_download' && job.result && (job.result.source || job.result.dataset));
     }).map(function (job) {
       return job.id + ':' + job.state + ':' + (webui.jobDatasetId(job) || '');
     }).join(',');
@@ -760,7 +806,7 @@
       if (job.kind === 'dataset_download' || job.kind === 'dataset_transform') {
         changed = true;
         if (job.state === 'failed' && !(job.kind === 'dataset_transform' && dialogOpen && trackedJobId === job.id)) {
-          showError(job.error || webui.api.INTERNAL_ERROR_TEXT);
+          showError((job.result && job.result.kept && job.result.summary) || job.error || webui.api.INTERNAL_ERROR_TEXT);
         }
       }
     });

@@ -28,7 +28,7 @@
   };
   var OPEN_LICENCE_TEXT = 'Licence: free for any use.';
   var BUNDLED_TEXT = 'Part of the program';
-  var TRAINED_TEXT = 'Trained on the server';
+  var TRAINED_TEXT = 'Saved on the server';
 
   // What the user chose; all but task and search stay in localStorage.
   var filters = { task: 'all', search: '', downloadedOnly: false, fits: true, maker: '', size: 'any', licence: 'any', sort: 'recommended' };
@@ -49,7 +49,7 @@
   var pendingRouteId = null; // the entry #checkpoints/<task>/<id> asks for, until it can open
   var routeCheck = null;
   var searchTimer = null;
-  var shownTotalRamBytes;
+  var shownMemoryConditions;
   // Download job id -> entry id of downloads started on the Models screen.
   var modelsScreenDownloads = newMap();
 
@@ -142,7 +142,7 @@
       group.isAddedByUser = group.entries.some(function (entry) {
         return entry.added_by_user === true;
       });
-      // A classifier trained here is also added_by_user; it is marked "Trained by you" instead.
+      // A classifier trained here or added from a file is also added_by_user; it is marked "Your classifier" instead.
       group.isTrainedByUser = group.entries.some(function (entry) {
         return entry.trained_by_user === true;
       });
@@ -211,23 +211,10 @@
 
   // ---------------------------------------------------------------- filtering
 
-  function searchWords() {
-    return filters.search.toLowerCase().split(/\s+/).filter(Boolean);
-  }
-
-  function matchesWords(searchText, words) {
-    for (var wordPos = 0; wordPos < words.length; wordPos++) {
-      if (searchText.indexOf(words[wordPos]) < 0) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   // The group's sizes whose search text holds every word.
   function matchingEntries(group, words) {
     return words.length === 0 ? group.entries : group.entries.filter(function (entry, entryPos) {
-      return matchesWords(group.searchTexts[entryPos], words);
+      return webui.matchesWords(group.searchTexts[entryPos], words);
     });
   }
 
@@ -271,7 +258,7 @@
   // (of the groups the list would show: local ones under "Downloaded only"), and
   // how many groups only the memory filter hides.
   function computeResults() {
-    var words = searchWords();
+    var words = webui.searchWords(filters.search);
     var isFits = isFitsActive();
     var counts = zeroCounts();
     var shown = [];
@@ -313,12 +300,12 @@
 
   // Groups with a variant that is not missing, in the task and matching the search.
   function localGroups() {
-    return localGroupsOfAnyTask(searchWords()).filter(isInTask);
+    return localGroupsOfAnyTask(webui.searchWords(filters.search)).filter(isInTask);
   }
 
   // ---------------------------------------------------------------- rows
 
-  // "0.5B to 3B": the labels of the smallest and the largest download.
+  // "0.5B to 3B": the labels of the smallest and the largest download; "6 language pairs" of Translate.
   function variantRangeText(variants) {
     var labels = variants.slice().sort(function (entryA, entryB) {
       return entryA.size_bytes - entryB.size_bytes;
@@ -327,6 +314,9 @@
     }).filter(Boolean);
     if (labels.length < 2) {
       return labels[0] || '';
+    }
+    if (variants[0].task === 'translate') {
+      return labels.length + ' language pairs';
     }
     return labels[0] + ' to ' + labels[labels.length - 1];
   }
@@ -442,11 +432,14 @@
     labelRow(row, 'all');
   }
 
-  // "0.5B Downloaded · in memory now", one span per variant on the server.
+  // "0.5B Downloaded · in memory now · 949 MB", one span per variant on the server;
+  // the size on disk (kept on one line) only once every file is there and no download runs.
   function fillLocalRow(row, group) {
     var localEntries = group.entries.filter(isLocal);
     var texts = localEntries.map(function (entry) {
-      return (entry.variant ? entry.variant + ' ' : '') + store.stateText(entry);
+      var hasDiskSize = entry.disk_state === 'on_disk' && entry.state !== 'downloading' && !entry.bundled && !entry.model_folder;
+      return (entry.variant ? entry.variant + ' ' : '') + store.stateText(entry) +
+        (hasDiskSize ? ' · ' + parts.diskBytesText(entry.bytes_on_disk).replace(/ /g, '\u00a0') : '');
     });
     var statesElement = webui.field(row, 'states');
     if (statesElement.getAttribute('data-texts') !== texts.join('\n')) {
@@ -474,6 +467,7 @@
     byId('checkpoints-folder-path').textContent = reply.folder;
     byId('checkpoints-disk-use').textContent = webui.formatBytes(reply.folder_bytes) + ' used';
     byId('checkpoints-disk-free').textContent = reply.free_bytes === null ? 'free space unknown' : webui.formatBytes(reply.free_bytes) + ' free';
+    byId('checkpoints-free-space').hidden = !webui.freeSpace.hasModels(null);
   }
 
   // The search box is written only where the code changes the search (routes, Clear filters).
@@ -592,7 +586,7 @@
       shownRowCount = ROWS_PER_STEP;
     }
     results = computeResults();
-    shownTotalRamBytes = webui.system ? webui.system.total_ram_bytes : undefined;
+    shownMemoryConditions = store.memoryConditions();
     var focused = document.activeElement;
     renderTools();
     renderAllBlock();
@@ -608,17 +602,16 @@
     }
   }
 
-  // After each store change: a new catalogue or memory size filters again;
+  // After each store change: a new catalogue or other memoryConditions() filter again;
   // otherwise only the disk summary, the local rows and the pane change.
   function onStoreChange() {
     if (screen().hidden || !store.reply) {
       return;
     }
-    var totalRamBytes = webui.system ? webui.system.total_ram_bytes : undefined;
     if (!index || index.version !== store.catalogueVersion) {
       buildIndex();
       refresh(false);
-    } else if (!results || totalRamBytes !== shownTotalRamBytes) {
+    } else if (!results || store.memoryConditions() !== shownMemoryConditions) {
       refresh(false);
     } else {
       renderEmpty(renderLocalBlock());
@@ -634,13 +627,13 @@
     return entry.licence || (entry.licence_kind === 'open' ? OPEN_LICENCE_TEXT : '');
   }
 
-  // "Needs about 2.3 GB of memory", "Needs at least about 4.0 GB of memory", "Memory use not known".
+  // "Needs about 2.3 GB of memory", "Needs at least about 6.7 GB of memory", "Memory use not known".
   function memoryNeedText(entry) {
-    if (!entry.ram_bytes) {
+    var need = store.memoryNeed(entry);
+    if (!need) {
       return 'Memory use not known';
     }
-    return 'Needs ' + (entry.ram_bytes_is_lower_bound ? 'at least ' : '') + 'about ' +
-      webui.formatBytes(entry.ram_bytes) + ' of memory';
+    return 'Needs ' + (need.isLowerBound ? 'at least ' : '') + 'about ' + webui.formatBytes(need.bytes) + ' of memory';
   }
 
   // From GET /api/checkpoints/<id>: "12 voices", "Image sizes: 512 × 512, 768 × 512".
@@ -799,7 +792,8 @@
     var licenceElement = webui.field(item, 'licence');
     webui.setTextIfChanged(licenceElement, licence !== groupLicence ? licence : '');
     licenceElement.hidden = licence === groupLicence || licence === '';
-    parts.showMemoryWarning(webui.field(item, 'memory-warning'), entry);
+    parts.showWarning(webui.field(item, 'memory-warning'), store.memoryWarning(entry));
+    parts.showDiskWarning(item, entry);
     if (entry.state === 'downloading') {
       parts.fillDownloadProgress(item, entry);
     }
@@ -1037,7 +1031,7 @@
       window.history.replaceState({ fromModelsList: true }, '');
     }
     // The add dialog can open from an empty search. Keep the search when the new model matches.
-    if (!opener && filters.search && !matchingEntries(index.byKey[key], searchWords()).length) {
+    if (!opener && filters.search && !matchingEntries(index.byKey[key], webui.searchWords(filters.search)).length) {
       clearSearch();
       refresh(false);
     }

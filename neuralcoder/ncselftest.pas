@@ -33,7 +33,7 @@ implementation
 
 uses
   Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, neuralhftokenizer, nctags,
-  ncbackend, nccommand, ncoutput, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
+  ncbackend, nccommand, ncoutput, ncprompt, ncfiles, ncreplace, ncapproval, ncagent, nclocalbackend,
   {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralchatengine,
   nchttpbackend, ncproviders, ncconversation, ncsession, nctools, nctesting, ncmessages,
   ncmemberstart, nclisten, ncrepl, neuralvolume, neuraldatasets, base64;
@@ -146,7 +146,15 @@ type
     procedure TakeEvent(const Event: TNCAgentEvent);
   end;
 
-  // Requests a stop, then approves.
+  // Says that the target of each write to changed.txt changed.
+  // Coded by Claude (AI).
+  TNCChangedTargetApproval = class(TNCApproval)
+  public
+    function ChangeProblem(const WriteTarget: string): string; override;
+  end;
+
+  // Approves. Requests a stop before it approves commands, and for a file only while
+  // its target is checked.
   // Coded by Claude (AI).
   TNCStoppingApproval = class(TNCApproval)
   private
@@ -154,6 +162,7 @@ type
   public
     function Approved(const TagType, Content: string; const WriteTarget: string = '';
       const Change: string = ''): boolean; override;
+    function ChangeProblem(const WriteTarget: string): string; override;
   end;
 
   // Gives input lines ('^C' is Ctrl-C) and collects what is shown.
@@ -1580,8 +1589,22 @@ end;
 function TNCStoppingApproval.Approved(const TagType, Content: string;
   const WriteTarget, Change: string): boolean;
 begin
-  FAgentLoop.RequestStop();
+  if WriteTarget = '' then FAgentLoop.RequestStop();
   Result := true;
+end;
+
+function TNCStoppingApproval.ChangeProblem(const WriteTarget: string): string;
+begin
+  FAgentLoop.RequestStop();
+  Result := '';
+end;
+
+{ TNCChangedTargetApproval }
+
+function TNCChangedTargetApproval.ChangeProblem(const WriteTarget: string): string;
+begin
+  Result := '';
+  if ExtractFileName(WriteTarget) = 'changed.txt' then Result := 'it changed.';
 end;
 
 { TNCDelayedStop }
@@ -1669,6 +1692,288 @@ begin
     Backend.Free;
   end;
 end;
+
+procedure TestStopDuringTargetCheck(const Folder: string);
+var
+  Backend: TNCScriptedBackend;
+  Approval: TNCStoppingApproval;
+begin
+  Backend := TNCScriptedBackend.Create(['<savetofile filename="stopped.txt">x' +
+    '</savetofile>']);
+  Approval := TNCStoppingApproval.Create(nil, false);
+  Approval.FAgentLoop := TNCAgentLoop.Create(Backend, Approval, '', nil);
+  try
+    Approval.FAgentLoop.WorkingDirectory := ExcludeTrailingPathDelimiter(Folder);
+    Check((Approval.FAgentLoop.RunTurn('the task') = ntrStopped) and
+      (FileText(Folder + 'stopped.txt') = '(no file)'),
+      'a stop while the target is checked: the file is not written');
+  finally
+    Approval.FAgentLoop.Free;
+    Approval.Free;
+    Backend.Free;
+  end;
+end;
+
+// A write that ChangeProblem refuses goes back to the model like any failed write.
+procedure TestChangedTarget(const Folder: string);
+var
+  Backend: TNCScriptedBackend;
+  Approval: TNCApproval;
+  AgentLoop: TNCAgentLoop;
+  TurnResult: TNCTurnResult;
+begin
+  Backend := TNCScriptedBackend.Create(['<savetofile filename="changed.txt">x' +
+    '</savetofile><runcode>echo ran</runcode>',
+    '<savetofile filename="same.txt">x</savetofile>' +
+    '<final_answer>ok</final_answer>']);
+  Approval := TNCChangedTargetApproval.Create(nil, false);
+  AgentLoop := TNCAgentLoop.Create(Backend, Approval, '', nil);
+  try
+    AgentLoop.WorkingDirectory := ExcludeTrailingPathDelimiter(Folder);
+    Approval.AutoApprove := true;
+    TurnResult := AgentLoop.RunTurn('the task');
+    Check((TurnResult = ntrAnswered) and
+      (FileText(Folder + 'changed.txt') = '(no file)') and
+      (FileText(Folder + 'same.txt') = 'x') and
+      (AgentLoop.Messages[3].Content = 'Could not write file ''changed.txt'' from' +
+      ' <savetofile>: it changed.' + LineEnding + csWriteFailedMessage),
+      'a target that changed is not written: ' + AgentLoop.Messages[3].Content);
+  finally
+    AgentLoop.Free;
+    Approval.Free;
+    Backend.Free;
+  end;
+end;
+
+type
+  // Notes the undo fields of each file.
+  // Coded by Claude (AI).
+  TNCUndoObserver = class(TObject)
+    FNotes: string;
+    procedure TakeEvent(const Event: TNCAgentEvent);
+  end;
+
+procedure TNCUndoObserver.TakeEvent(const Event: TNCAgentEvent);
+begin
+  if Event.Kind <> nakFileOutcome then exit;
+  FNotes := FNotes + Format('|%d:%s:%s:%s', [Ord(Event.UndoProblem),
+    BoolToStr(Event.HadFile, 'had', 'new'), Event.OldContent,
+    BoolToStr(Event.NewDigest = InspectWriteTarget(Event.WriteTarget, true).Digest,
+    'same', 'other')]);
+end;
+
+// What an undo needs comes with each write, only for a front end that asks.
+procedure TestKeptOldContent(const Folder: string);
+var
+  Backend: TNCScriptedBackend;
+  Approval: TNCApproval;
+  AgentLoop: TNCAgentLoop;
+  Observer: TNCUndoObserver;
+begin
+  Backend := TNCScriptedBackend.Create(['<savetofile filename="a.txt">one</savetofile>' +
+    '<appendtofile filename="a.txt"> two</appendtofile><replaceinfile' +
+    ' filename="a.txt"><old>one</old><new>1</new></replaceinfile>',
+    '<savetofile filename="a.txt"></savetofile><appendtofile filename="b/c.txt">x' +
+    '</appendtofile>', '<savetofile filename="large.txt">x</savetofile>',
+    '<final_answer>ok</final_answer>',
+    '<savetofile filename="a.txt">y</savetofile><final_answer>ok</final_answer>']);
+  Approval := TNCApproval.Create(nil, false);
+  AgentLoop := TNCAgentLoop.Create(Backend, Approval, '', nil);
+  Observer := TNCUndoObserver.Create();
+  try
+    WriteTextFile(Folder + 'large.txt', StringOfChar('x', csMaxKeptOldBytes + 1), false);
+    AgentLoop.WorkingDirectory := ExcludeTrailingPathDelimiter(Folder);
+    AgentLoop.OnEvent := @Observer.TakeEvent;
+    AgentLoop.KeepsOldContent := true;
+    Approval.AutoApprove := true;
+    AgentLoop.RunTurn('the task');
+    Check((Observer.FNotes = '|0:new::same|0:had:one:same|0:had:one two:same' +
+      '|0:had:1 two:same|0:new::same|1:had::other') and
+      (FileText(Folder + 'large.txt') = 'x'),
+      'the old content and the new digest of each write: ' + Observer.FNotes);
+    Observer.FNotes := '';
+    AgentLoop.KeepsOldContent := false;
+    AgentLoop.AddReport('First.');
+    AgentLoop.AddReport('Second.');
+    AgentLoop.RunTurn('more');
+    Check((Observer.FNotes = '|0:new::other') and (Pos('First.' + LineEnding +
+      'Second.' + LineEnding + LineEnding + 'more', AgentLoop.Messages[
+      High(AgentLoop.Messages) - 1].Content) > 0), 'no old content unless asked for;' +
+      ' reports go before the next task: ' + Observer.FNotes);
+  finally
+    Observer.Free;
+    AgentLoop.Free;
+    Approval.Free;
+    Backend.Free;
+  end;
+end;
+
+procedure TestInspectWriteTarget(const Folder: string);
+var
+  Before, Now: TNCTargetInfo;
+  Large: string;
+begin
+  Before := InspectWriteTarget(Folder + 'absent/a.txt', true);
+  Check((Before.State = ntsNew) and not Before.IsRead, 'no file and no folder: new');
+  WriteTextFile(Folder + 'old.txt', 'old', false);
+  Before := InspectWriteTarget(Folder + 'old.txt', true);
+  Check((Before.State = ntsExists) and (Before.Size = 3) and Before.IsRead and
+    (Before.Text = 'old'), 'an existing file is read');
+  Check(not InspectWriteTarget(Folder + 'old.txt', false).IsRead,
+    'the content is read only when asked for');
+  Check((InspectWriteTarget(Folder, true).State = ntsUnreadable) and
+    (InspectWriteTarget(Folder + 'old.txt'#0, true).State = ntsUnreadable),
+    'a folder and a path with a NUL byte are unreadable');
+  WriteTextFile(Folder + 'old.txt', 'new', false);
+  Now := InspectWriteTarget(Folder + 'old.txt', true);
+  Check(TargetHasChanged(Before, Now, {IsAppend=}false) and
+    not TargetHasChanged(Before, Now, {IsAppend=}true) and
+    not TargetHasChanged(Now, InspectWriteTarget(Folder + 'old.txt', true), false),
+    'other bytes of the same size are a change for a save only');
+  // Above the limit of the digest the size and the time decide.
+  Large := StringOfChar('x', csMaxDigestBytes);
+  WriteTextFile(Folder + 'old.txt', Large, false);
+  Now := InspectWriteTarget(Folder + 'old.txt', true);
+  Check((Now.Digest <> '') and (Now.Text = '') and (Now.Size = csMaxDigestBytes),
+    'the largest file with a digest');
+  WriteTextFile(Folder + 'old.txt', 'x', {IsAppend=}true);
+  Before := InspectWriteTarget(Folder + 'old.txt', true);
+  Check(Before.IsRead and (Before.Digest = '') and
+    not TargetHasChanged(Before, InspectWriteTarget(Folder + 'old.txt', true), false),
+    'a larger file has no digest');
+  FileSetDate(Folder + 'old.txt', DateTimeToFileDate(EncodeDate(2001, 2, 3)));
+  Now := InspectWriteTarget(Folder + 'old.txt', true);
+  Check((Now.Size = Before.Size) and TargetHasChanged(Before, Now, false),
+    'a larger file with another time has changed');
+  DeleteFile(Folder + 'old.txt');
+end;
+
+{$IFDEF UNIX}
+// The reason why a write failed, '' when it did not.
+function WriteFailure(const FileName, Content: string; IsAppend: boolean): string;
+begin
+  Result := '';
+  try
+    WriteTextFile(FileName, Content, IsAppend);
+  except
+    on E: EInOutError do Result := E.Message;
+  end;
+end;
+
+procedure TestWriteRoutes(const Folder: string);
+var
+  LongName: string;
+  Info: TStat;
+  IsAppend: boolean;
+
+  procedure CheckLinkedSave(const Content, Name: string);
+  begin
+    Check((WriteTextFile(Folder + 'linked', Content, false) = Length(Content)) and
+      (FileText(Folder + 'linked') = Content) and (FileText(Folder + 'other') = Content),
+      'a hard link is kept: ' + Name);
+  end;
+
+begin
+  WriteTextFile(Folder + 'old', 'old', false);
+  FpChmod(Folder + 'old', &751);
+  FpSymlink('old', PChar(Folder + 'link'));
+  WriteTextFile(Folder + 'link', 'new', false);
+  Check((FpStat(Folder + 'old', Info) = 0) and (Info.st_mode and &7777 = &751) and
+    (FileText(Folder + 'old') = 'new') and (FpReadLink(Folder + 'link') = 'old'),
+    'a save keeps the mode and a symbolic link');
+  // The file that a killed program left is longer than the new text.
+  WriteTextFile(Folder + 'old.bpsa-save.tmp', 'left there', false);
+  WriteTextFile(Folder + 'old', 'new', false);
+  Check((FileText(Folder + 'old') = 'new') and
+    not FileExists(Folder + 'old.bpsa-save.tmp') and
+    (FpStat(Folder + 'old', Info) = 0) and (Info.st_mode and &7777 = &751),
+    'a save uses up the new file of a killed program');
+  WriteTextFile(Folder + 'linked', 'four', false);
+  FpLink(Folder + 'linked', Folder + 'other');
+  CheckLinkedSave('longer', 'a longer text');
+  CheckLinkedSave('abc', 'a shorter text');
+  CheckLinkedSave('', 'an empty text');
+  // The name of the new file would be too long.
+  LongName := Folder + StringOfChar('n', 250);
+  WriteTextFile(LongName, 'first', false);
+  WriteTextFile(LongName, 'next', false);
+  Check(FileText(LongName) = 'next', 'a save without a new file beside the old one');
+  FpMkfifo(PChar(Folder + 'pipe'), &600);
+  for IsAppend in boolean do
+    Check(Pos('not a regular file', WriteFailure(Folder + 'pipe', 'x', IsAppend)) > 0,
+      'a pipe that nobody reads is refused');
+  if FpGetEUid() = 0 then exit; // root writes everywhere
+  FpChmod(Folder, &555);
+  try
+    Check((WriteFailure(Folder + 'old', 'x', false) = '') and
+      (FileText(Folder + 'old') = 'x'), 'a file in a read-only folder is saved');
+  finally
+    FpChmod(Folder, &755);
+  end;
+end;
+{$ENDIF}
+
+{$IFDEF LINUX}
+// A limit for the size of files takes the place of a full disk.
+procedure TestFailedWrites(const Folder: string);
+const
+  csLimitBytes = 4096;
+var
+  OldText, Name, Failure: string;
+  IsAppend, IsEdit: boolean;
+
+  function FailureAtLimit(const Name, Content: string; IsAppend, IsEdit: boolean): string;
+  var
+    OldLimit, LowLimit: TRLimit;
+    OldHandler: SignalHandler;
+  begin
+    Result := '';
+    FpGetRLimit(RLIMIT_FSIZE, @OldLimit);
+    LowLimit := OldLimit;
+    LowLimit.rlim_cur := csLimitBytes;
+    OldHandler := FpSignal(SIGXFSZ, SignalHandler(SIG_IGN));
+    FpSetRLimit(RLIMIT_FSIZE, @LowLimit);
+    try
+      if not IsEdit then exit(WriteFailure(Folder + Name, Content, IsAppend));
+      try
+        ReplaceFile(Folder + Name, Content);
+      except
+        on E: EEditError do Result := E.Message;
+      end;
+    finally
+      FpSetRLimit(RLIMIT_FSIZE, @OldLimit);
+      FpSignal(SIGXFSZ, OldHandler);
+    end;
+  end;
+
+begin
+  OldText := StringOfChar('o', 1000);
+  WriteTextFile(Folder + 'old', OldText, false);
+  WriteTextFile(Folder + 'linked', OldText, false);
+  FpLink(Folder + 'linked', Folder + 'other');
+  for Name in TStringArray.Create('old', 'linked', 'new') do
+    for IsAppend in boolean do
+    begin
+      Failure := FailureAtLimit(Name, StringOfChar('n', 2 * csLimitBytes), IsAppend,
+        {IsEdit=}false);
+      Check((Pos(SysErrorMessage(ESysEFBIG), Failure) > 0) and
+        (Pos('damaged', Failure) = 0) and (FileText(Folder + Name) = IfThen(Name = 'new', '(no file)',
+        OldText)) and not FileExists(Folder + Name + '.bpsa-save.tmp'),
+        'a failed write keeps the old bytes: ' + Name + IfThen(IsAppend, ', append'));
+    end;
+  // Within the old size, the limit stops the write after it replaced old bytes.
+  OldText := StringOfChar('o', csLimitBytes) + StringOfChar('p', csLimitBytes);
+  WriteTextFile(Folder + 'linked', OldText, false);
+  for IsEdit in boolean do
+  begin
+    Failure := FailureAtLimit('linked', StringOfChar('n', 6000), {IsAppend=}false, IsEdit);
+    Check((Pos(SysErrorMessage(ESysEFBIG), Failure) > 0) and
+      (Pos('damaged', Failure) = 0) and (FileText(Folder + 'linked') = OldText) and
+      (FileText(Folder + 'other') = OldText), 'a write that fails halfway puts the old' +
+      ' bytes back' + IfThen(IsEdit, ', edit') + ': ' + Failure);
+  end;
+end;
+{$ENDIF}
 
 // The chat engine has no model: only what surrounds its reply is checked.
 procedure TestBorrowedEngine();
@@ -5143,6 +5448,16 @@ begin
   TestInterruptedTurn();
   {$ENDIF}
   TestInTemporaryFolder(@TestFileTags);
+  TestInTemporaryFolder(@TestStopDuringTargetCheck);
+  TestInTemporaryFolder(@TestChangedTarget);
+  TestInTemporaryFolder(@TestKeptOldContent);
+  TestInTemporaryFolder(@TestInspectWriteTarget);
+  {$IFDEF UNIX}
+  TestInTemporaryFolder(@TestWriteRoutes);
+  {$ENDIF}
+  {$IFDEF LINUX}
+  TestInTemporaryFolder(@TestFailedWrites);
+  {$ENDIF}
   TestInTemporaryFolder(@TestReplaceInFile);
   TestInTemporaryFolder(@TestQuotedTags);
   TestInTemporaryFolder(@TestChangeDuringApproval);

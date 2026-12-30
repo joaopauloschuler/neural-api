@@ -12,7 +12,7 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry, FPImage, FPReadGif,
-  neuralvolume, neuralgif;
+  md5, neuralvolume, neuralgif;
 
 type
   TTestNeuralGIF = class(TTestCase)
@@ -23,9 +23,21 @@ type
     // A 120x90 noise frame overflows the 4096-code table several times; the
     // 256-gray palette makes the decode exact.
     procedure TestGrayNoiseFrameDecodesExactly;
+    // Without Dither the bytes are those of the plain palette lookup.
+    procedure TestUnditheredBytesAreUnchanged;
+    // The means of 8x8 blocks of a gradient are closer with Dither; a frame
+    // passes no error to the next one, and a palette color stays plain.
+    procedure TestDitherKeepsBlockMeans;
+    // A loop count below 0 leaves out only the NETSCAPE2.0 block.
+    procedure TestNegativeLoopCountPlaysOnce;
   end;
 
 implementation
+
+const
+  // The NETSCAPE2.0 block in a file read as a string.
+  LoopStart = 6 + 7 + 768 + 1;
+  LoopBytes = 19;
 
 function DecodeFirstFrame(Stream: TStream): TFPMemoryImage;
 var
@@ -218,6 +230,149 @@ begin
     Img.Free;
     Frame.Free;
     Stream.Free;
+  end;
+end;
+
+// A gradient of 64x48 pixels with another slope per channel.
+procedure FillGradient(Frame: TNNetVolume);
+var
+  X, Y: integer;
+begin
+  Frame.ReSize(64, 48, 3);
+  for Y := 0 to 47 do
+    for X := 0 to 63 do
+    begin
+      Frame[X, Y, 0] := X * 4;
+      Frame[X, Y, 1] := 40 + X + Y * 2;
+      Frame[X, Y, 2] := 230 - Y * 4;
+    end;
+end;
+
+// The GIF of FrameCount equal frames.
+function GIFOf(Frame: TNNetVolume; FrameCount: integer; Dither: boolean;
+  LoopCount: integer = 0; Palette: TNNetGIFPalette = gpColorCube): string;
+var
+  Stream: TMemoryStream;
+  Writer: TNNetAnimatedGIFWriter;
+  FramePos: integer;
+begin
+  Stream := TMemoryStream.Create;
+  try
+    Writer := TNNetAnimatedGIFWriter.CreateOnStream(Stream, Frame.SizeX,
+      Frame.SizeY, 10, Palette, LoopCount);
+    try
+      Writer.Dither := Dither;
+      for FramePos := 1 to FrameCount do Writer.AddFrame(Frame);
+    finally
+      Writer.Free;
+    end;
+    SetString(Result, PChar(Stream.Memory), Stream.Size);
+  finally
+    Stream.Free;
+  end;
+end;
+
+procedure TTestNeuralGIF.TestUnditheredBytesAreUnchanged;
+var
+  Frame: TNNetVolume;
+begin
+  Frame := TNNetVolume.Create;
+  try
+    FillGradient(Frame);
+    AssertEquals('two frames, looping', '66dbc65b85c3f2dbe9dd4f1ec2071be6',
+      MD5Print(MD5String(GIFOf(Frame, 2, false))));
+    AssertTrue('Dither leaves gpGrayscale alone', GIFOf(Frame, 1, true, 0,
+      gpGrayscale) = GIFOf(Frame, 1, false, 0, gpGrayscale));
+  finally
+    Frame.Free;
+  end;
+end;
+
+procedure TTestNeuralGIF.TestDitherKeepsBlockMeans;
+const
+  BlockSide = 8;
+var
+  Frame: TNNetVolume;
+  TwoFrames: string;
+  FrameBytes: integer;
+  PlainError, DitheredError: double;
+
+  // The mean difference between the block means of Frame and those of its GIF.
+  function BlockMeanError(Dither: boolean): double;
+  var
+    Stream: TMemoryStream;
+    Img: TFPMemoryImage;
+    GIF: string;
+    BlockX, BlockY, X, Y, BlockCount: integer;
+    Differences: array[0..2] of double;
+  begin
+    Result := 0;
+    BlockCount := 0;
+    Img := nil;
+    Stream := TMemoryStream.Create;
+    try
+      GIF := GIFOf(Frame, 1, Dither);
+      Stream.WriteBuffer(GIF[1], Length(GIF));
+      Img := DecodeFirstFrame(Stream);
+      for BlockY := 0 to Img.Height div BlockSide - 1 do
+        for BlockX := 0 to Img.Width div BlockSide - 1 do
+        begin
+          FillChar(Differences, SizeOf(Differences), 0);
+          for Y := BlockY * BlockSide to (BlockY + 1) * BlockSide - 1 do
+            for X := BlockX * BlockSide to (BlockX + 1) * BlockSide - 1 do
+              with Img.Colors[X, Y] do
+              begin
+                Differences[0] := Differences[0] + (Red shr 8) - Frame[X, Y, 0];
+                Differences[1] := Differences[1] + (Green shr 8) - Frame[X, Y, 1];
+                Differences[2] := Differences[2] + (Blue shr 8) - Frame[X, Y, 2];
+              end;
+          Result := Result + (Abs(Differences[0]) + Abs(Differences[1]) +
+            Abs(Differences[2])) / (3 * Sqr(BlockSide));
+          Inc(BlockCount);
+        end;
+    finally
+      Img.Free;
+      Stream.Free;
+    end;
+    Result := Result / BlockCount;
+  end;
+
+begin
+  Frame := TNNetVolume.Create;
+  try
+    FillGradient(Frame);
+    PlainError := BlockMeanError(false);
+    DitheredError := BlockMeanError(true);
+    AssertTrue(Format('block means: %.2f levels off with Dither, %.2f without',
+      [DitheredError, PlainError]), DitheredError < PlainError / 4);
+    TwoFrames := GIFOf(Frame, 2, true);
+    FrameBytes := (Length(TwoFrames) - LoopStart - LoopBytes) div 2;
+    AssertTrue('a frame passes no error to the next', Copy(TwoFrames,
+      LoopStart + LoopBytes, FrameBytes) = Copy(TwoFrames, LoopStart +
+      LoopBytes + FrameBytes, FrameBytes));
+    Frame.Fill(255);
+    AssertTrue('a palette color stays plain', GIFOf(Frame, 1, true) =
+      GIFOf(Frame, 1, false));
+  finally
+    Frame.Free;
+  end;
+end;
+
+procedure TTestNeuralGIF.TestNegativeLoopCountPlaysOnce;
+var
+  Frame: TNNetVolume;
+  Looping: string;
+begin
+  Frame := TNNetVolume.Create;
+  try
+    FillGradient(Frame);
+    Looping := GIFOf(Frame, 2, false);
+    AssertEquals('loop block', 'NETSCAPE2.0', Copy(Looping, LoopStart + 3, 11));
+    Delete(Looping, LoopStart, LoopBytes);
+    AssertTrue('the same file without the loop block',
+      GIFOf(Frame, 2, false, -1) = Looping);
+  finally
+    Frame.Free;
   end;
 end;
 

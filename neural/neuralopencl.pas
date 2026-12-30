@@ -57,14 +57,13 @@ type
   cl_mem_flags     = TCL_mem_flags;
   cl_mem           = PCL_mem ;
   cl_kernel        = PCL_kernel;
-
-  // zwj: the Delphi CL unit headers spell these with the TCL_/PCL_ prefixes,
-  // while the code below uses the OpenCL C names (FPC's CL unit defines the
-  // C names itself, so the aliases are only needed in the Delphi branch).
+  // The code below also uses these OpenCL C names, which the Delphi CL
+  // unit headers spell with the TCL_/PCL_ prefixes (FPC's cl.pp defines
+  // the C names itself, so the aliases are only needed for Delphi).
   Pcsize_t         = CL.PSize_t;
   cl_ulong         = TCL_ulong;
   cl_event         = CL.PCL_event;
-  cl_command_queue_properties     = CL.TCL_command_queue_properties;
+  cl_command_queue_properties = CL.TCL_command_queue_properties;
   {$ENDIF}
 
 const

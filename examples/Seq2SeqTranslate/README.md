@@ -36,11 +36,10 @@ fails.
 ## Translating real text
 
 To translate real text, point the same `DecodeSeq2SeqBeamSearch` call at a
-real `Helsinki-NLP/opus-mt-*` checkpoint (`model.safetensors` +
-`config.json` + `tokenizer.json`) and feed it ids from that checkpoint's
-tokenizer — the Marian importer and beam search are unchanged; only the
-tokenizer (a SentencePiece/Unigram `tokenizer.json` read by
-`TNeuralHFTokenizer`) and the detokenize step differ. See
+real `Helsinki-NLP/opus-mt-*` checkpoint (`pytorch_model.bin` +
+`config.json`) and convert the text with `TNeuralMarianTokenizer`
+(`neural/neuralhftokenizer.pas`), which reads the checkpoint's `source.spm`
+and `vocab.json`. See
 [`examples/Summarize`](../Summarize/README.md) for the BART **text** path
 over a downloaded checkpoint; this example deliberately stays offline so it
 runs in CI on the committed fixture.

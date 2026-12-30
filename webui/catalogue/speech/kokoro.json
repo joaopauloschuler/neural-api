@@ -14,7 +14,7 @@
       "description": "Reads English text aloud in American and British voices.",
       "recommended": true,
       "size_bytes": 354495768,
-      "ram_bytes": 700000000,
+      "ram_bytes": 820000000,
       "sources": [
         {
           "repo": "hexgrad/Kokoro-82M",
