@@ -347,13 +347,13 @@ var fansView = (function () {
     function catShare(row) { return data.cat[row].cat / Math.max(1, data.cat[row].habits); }
     LEARNERS.forEach(function (learner) {
       var row = data.luck[learner.row];
-      addBar(parent, 'Learn ' + learner.name, row.habits / data.fans, row.habits ? 'half of these had it after ' + plural(row.goals, 'goal') : 'nobody got one');
+      addBar(parent, 'Learn ' + learner.name, row.habits / data.fans, row.goals ? 'half of those who ever got one had it after ' + plural(row.goals, 'goal') : 'nobody got one');
     });
     html(parent, 'h2', 'fans-next', 'And if the cat really helps?');
     html(parent, 'p', 'page-rule', data.catFans + ' fans, ten seasons. With the cat in the arms a goal was twice as likely. How many of the habits were the cat?');
     LEARNERS.forEach(function (learner) { addBar(parent, 'Learn ' + learner.name, catShare(learner.row)); });
     setText(examplePage.lesson(parent), '“More of what I did when it worked” makes a habit out of pure luck.' +
-      (catShare(slow) > catShare(fast) && data.luck[slow].goals > data.luck[fast].goals ? ' Learning slowly takes more goals, but ' + (catShare(slow) > 0.9 ? '' : 'more often ') + 'finds what really helps.' : ''));
+      (catShare(slow) > catShare(fast) && data.luck[slow].goals > data.luck[fast].goals ? ' Learning very slowly takes more goals, but ' + (catShare(slow) > 0.9 ? '' : 'more often ') + 'finds what really helps.' : ''));
   }
 
   function show(root, data) {
@@ -468,8 +468,9 @@ var fansView = (function () {
       if (!goals) return 'They do each thing ' + Math.round(100 * low) + ' to ' + percent(high) + ' of the time. Press “Goal!” or wait for the wheel.';
       if (!best) return plural(goals, 'goal') + ' so far. What they do most now takes up to ' + percent(high) + ' of their time.';
       if (!best.fan.goals.all) return best.name + ' has one after ' + plural(goals, 'goal') + ': ' + MOST[best.fan.habit] + '.';
-      words = 'Since it is a habit, ' + best.name + ' ' + DID[best.fan.habit] + ' at ' + best.fan.goals.same + ' of ' + plural(best.fan.goals.all, 'goal');
-      return words + (best.fan.others.all ? ', and also in ' + best.fan.others.same + ' of ' + plural(best.fan.others.all, 'moment') + ' without a goal.' : '.');
+      words = 'Since it is a habit, ' + best.name + ' ' + DID[best.fan.habit] + ' at ' + best.fan.goals.same + ' of ' + plural(best.fan.goals.all, 'goal') + '.';
+      if (best.fan.goals.same === best.fan.goals.all) words += ' It seems to work!';
+      return words + (best.fan.others.all ? ' But it was the same in ' + best.fan.others.same + ' of ' + plural(best.fan.others.all, 'moment') + ' without a goal.' : '');
     }
 
     function showRecords() {
@@ -488,7 +489,7 @@ var fansView = (function () {
       function between(a, b) { return [a[0] + (b[0] - a[0]) * slide, a[1] + (b[1] - a[1]) * slide]; }
       slide = slide * slide * (3 - 2 * slide);
       setText(number, habits() + ' of ' + FANS);
-      setText(status, (habits() === 1 ? 'has a habit' : 'have a habit') + ': one thing, more than ' + percent(data.habit) + ' of the time. ' + statusText());
+      setText(status, statusText());
       family.forEach(function (fan, n) {
         var most = favourite(fan), card = cards[n];
         card.signs.forEach(function (sign, thing) { reveal(sign, thing === most); });
@@ -505,10 +506,18 @@ var fansView = (function () {
     }
 
     for (n = 2; n <= data.minutes; n += 3) tests.push(watchMatch(data, n, Math.random).picture);
-    examplePage.heading(root, 'Football fans get superstitious', 'At every goal each fan learns one thing: more of what I did just now. But goals come only from the wheel on the wall, and from you.');
+    examplePage.heading(root, 'Football fans get superstitious', 'At every goal each fan learns one thing: more of what I did just now. But the goals come from the wheel on the wall, which cannot see them, and from you.');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('fans-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'Your five fans', 'Below each fan: what they do most, and how often. Past the white mark it is a habit.');
+    left = examplePage.panel(player.panels, 'var(--orange)', 'Your five fans', 'Below each fan: what they do most, and how often. Past the white mark, ' + percent(data.habit) + ', it is a habit.');
+    row = html(left, 'div', 'fans-acts');
+    act = html(row, 'p');
+    number = html(act, 'b');
+    html(act, 'span', '', 'with a habit');
+    act = html(row, 'button', 'fans-act fans-goal', 'Goal!');
+    act.onclick = pressGoal;
+    fresh = html(row, 'button', 'fans-act', 'Five new fans');
+    fresh.onclick = function () { chooseLearner(learner); };
     scene = makeScene(left, share);
     row = html(left, 'div', 'fans-cards');
     cards = PEOPLE.map(function (look) {
@@ -523,14 +532,7 @@ var fansView = (function () {
       html(track, 'u').style.left = 100 * data.habit + '%';
       return card;
     });
-    row = html(left, 'div', 'fans-acts');
-    act = html(row, 'button', 'fans-act', 'Goal!');
-    act.onclick = pressGoal;
-    fresh = html(row, 'button', 'fans-act', 'Five new fans');
-    fresh.onclick = function () { chooseLearner(learner); };
-    row = html(left, 'div', 'fans-row');
-    number = html(row, 'b');
-    status = html(row, 'p');
+    status = html(left, 'p', 'fans-status');
     speeds = examplePage.buttons(html(left, 'div', 'fans-speeds'), 'They learn', LEARNERS.map(function (one) { return one.name; }), chooseLearner);
     html(left, 'p', 'fans-note', 'Each fan is a small neural network that sees the TV and learns in this page. Can you teach Mia the sock? Press “Goal!” whenever she has it on.');
 

@@ -13,12 +13,14 @@
 .fans-cards>div>i{position:relative;width:84%;height:9px;border-radius:5px;background:var(--edge)}
 .fans-cards i i{display:block;height:100%;border-radius:5px;background:var(--orange)}
 .fans-cards u{position:absolute;top:-4px;width:3px;height:17px;margin-left:-1px;background:var(--ink)}
-.fans-acts{display:grid;grid-template-columns:2fr 1fr;gap:10px;margin-top:10px}
+.fans-acts{display:grid;grid-template-columns:auto 2fr 1fr;align-items:center;gap:14px;margin:8px 0 10px}
+.fans-acts p{display:grid;text-align:center}
+.fans-acts b{font-size:40px;line-height:1.05;white-space:nowrap;font-variant-numeric:tabular-nums;color:#ffb27a}
+.fans-acts span{font-size:14px;color:var(--soft)}
 .page-view .fans-act{min-height:60px;font-size:20px;font-weight:700}
-.page-view .fans-act:first-child{font-size:26px;background:var(--ink);color:var(--page)}
-.page-view .fans-act:first-child:hover{background:var(--soft)}
-.fans-row{display:flex;align-items:center;gap:18px;margin-top:12px;min-height:72px}
-.fans-row b{flex:none;min-width:112px;font-size:44px;line-height:1.15;white-space:nowrap;font-variant-numeric:tabular-nums;color:#ffb27a}
+.page-view .fans-goal{font-size:26px;background:var(--ink);color:var(--page)}
+.page-view .fans-goal:hover{background:var(--soft)}
+.page-view .fans-status{margin-top:12px;font-size:18px;min-height:52px}
 .fans-speeds{margin-top:10px}
 .fans-speeds>div{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .fans-bar{display:grid;grid-template-columns:1fr auto;gap:3px 12px;align-items:baseline;margin-top:8px}
@@ -33,4 +35,4 @@
 @media(max-width:820px){.page-view .fans-panels{grid-template-columns:minmax(0,1fr)}.page-view .page-intro,.page-bar{margin-bottom:10px}
  .page-view .page-panel{padding:10px 12px 12px}.fans-cards{gap:2px;padding:0}.fans-cards b{font-size:14px}.fans-cards span{font-size:13px;line-height:1.2;min-height:32px}
  .page-view .fans-cards svg{width:34px;height:34px}.fans-cards strong{font-size:18px}.page-view .fans-act{font-size:17px;padding:6px}
- .fans-row{gap:12px;min-height:138px}.fans-row b{font-size:32px;min-width:80px}}
+ .fans-acts{grid-template-columns:auto 1fr 1fr;gap:8px}.fans-acts b{font-size:29px}.fans-acts span{font-size:13px}.page-view .fans-status{font-size:16px;min-height:92px}}
