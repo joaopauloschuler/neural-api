@@ -14,6 +14,7 @@ there. Nothing is painted on the glass: its ripples only move the light, like th
 
 Usage: ClearGlassPicture [SEED [STEPS]]      (1 and 600)
 Prints the light as text and writes ClearGlassPicture.pgm: wanted, before the training, after it, tiles shuffled.
+It also writes ClearGlassPicture.html, a page where the visitor holds the glass into the light. glassview.js draws it.
 
 Lengths are in pane widths: with a pane of 100 mm the table is 250 mm below.
 
@@ -22,10 +23,11 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
+{$R glassview.res}
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, Math, neuralnetwork, neuralvolume;
+  Classes, SysUtils, Math, neuralnetwork, neuralvolume, examplepage;
 
 const
   INDEX = 1.49;                         // refractive index of acrylic glass
@@ -41,6 +43,8 @@ const
   RATE = 0.004;
   CURVED = 0.01;                        // the price of curved glass
   TILES = 4;                            // the test looks at the pane in 4 x 4 tiles, each with a full grid of rays
+  DIM = 0.15;                           // the dark parts of the wanted picture, where the cat is 1
+  KEPT: array[0..5] of double = (0, 0.05, 0.1, 0.2, 0.3, 0.5);    // the page also gets the glass at these parts of the training
 
 type
   TNumbers = array of double;
@@ -53,6 +57,7 @@ var
   Ray: array[0..RAYS * RAYS - 1] of TRay;
   Light, Heights, Slope: TNumbers;      // on the table; at the corners; of the error, for every height
   NN: TNNet; Places, Error: TNNetVolume;
+  Stages: string;                       // the glasses for the page, as JSON
 
 // The wanted picture, x and y from 0 to 1: a cat's face, bright on dim.
 function Cat(x, y: double): double;
@@ -64,7 +69,7 @@ begin
   if Sqr((u - 0.14) / 0.065) + Sqr((y - 0.52) / 0.075) < 1 then Lit := u - 0.14 > 0.03;            // eyes
   if (y > 0.64) and (y < 0.70) and (u < 0.70 - y) then Lit := False;                              // nose
   if (Abs(Hypot(u - 0.065, y - 0.72) - 0.06) < 0.013) and (y > 0.72) then Lit := False;           // mouth
-  Result := IfThen(Lit, 1, 0.15);
+  Result := IfThen(Lit, 1, DIM);
 end;
 
 // Halves a picture: every new pixel is a 1 3 3 1 average each way. Backwards it carries the slopes of the small picture
@@ -249,11 +254,22 @@ begin
   for i := 0 to WAVES - 1 do begin WaveX[i] := RandG(0, WAVESIZE); WaveY[i] := RandG(0, WAVESIZE); end;
 end;
 
+// Keeps the glass as it is now for the page: its heights at a grid of places, with one row outside each edge of the pane.
+procedure KeepGlass(StepsDone: integer);
+var k: integer; Grid: array of single;
+begin
+  AskHeights(-1 / (RAYS - 2), -1 / (RAYS - 2), 1 / (RAYS - 2), 1E9);
+  SetLength(Grid, Length(Heights));
+  for k := 0 to High(Grid) do Grid[k] := Heights[k];
+  AddItem(Stages, Format('{"steps":%d,"heights":%s}', [StepsDone, JsonSingles(Grid)]));
+end;
+
 procedure Train(Steps: integer);
 var t, i, k: integer; Done, Left, Top, Finest: double;
 begin
   for t := 0 to Steps - 1 do
   begin
+    for i := 0 to High(KEPT) do if t = Round(KEPT[i] * Steps) then begin KeepGlass(t); break; end;
     Done := t / Steps;
     Finest := 2 * Power(10, Min(1, Done / 0.7));                   // fine waves come in late
     Left := (Random - 0.5) / RAYS; Top := (Random - 0.5) / RAYS;
@@ -287,6 +303,21 @@ begin
     sa := sa + a; sb := sb + b; saa := saa + a * a; sbb := sbb + b * b; sab := sab + a * b;
   end;
   Result := (sab - sa * sb / n) / Sqrt((saa - sa * sa / n) * (sbb - sb * sb / n));
+end;
+
+procedure WritePage(Before, After, Shuffled: double);
+var x, y: integer; Lit: string;
+begin
+  Lit := '';
+  for y := 0 to PIXELS - 1 do for x := 0 to PIXELS - 1 do
+    if Cat((x + 0.5) / PIXELS, (y + 0.5) / PIXELS) > DIM then Lit := Lit + '1' else Lit := Lit + '0';
+  SavePage('ClearGlassPicture.html', PageText('Can clear glass draw a cat?', 'glassView',
+    '{"index":' + JsonNumber(INDEX, 2) + ',"table":' + JsonNumber(TABLE, 2) + ',"thick":' + JsonNumber(THICK, 2) +
+    ',"unitHeight":' + JsonNumber(UNITHEIGHT, 6) + ',"gain":' + JsonNumber(GAIN, 0) + ',"rate":' + JsonNumber(RATE, 4) +
+    ',"curved":' + JsonNumber(CURVED, 3) + ',"waveSize":' + JsonNumber(WAVESIZE, 2) + ',"dim":' + JsonNumber(DIM, 2) +
+    Format(',"rays":%d,"testRays":%d,"weights":%d,"pixels":%d,"tiles":%d', [RAYS * RAYS, Sqr(RAYS * TILES), NN.CountWeights(), PIXELS, TILES]) +
+    ',"before":' + JsonNumber(Before, 3) + ',"after":' + JsonNumber(After, 3) + ',"shuffled":' + JsonNumber(Shuffled, 3) +
+    ',"lit":"' + Lit + '","stages":[' + Stages + ']}'));
 end;
 
 // A picture as text, one letter for 1 x 2 pixels.
@@ -344,5 +375,8 @@ begin
   WriteLn('From its lowest to its highest place the top of a pane of 100 mm rises ', 100 * (Highest - Lowest):0:1, ' mm.');
   SavePictures('ClearGlassPicture.pgm', [Wanted[0], Before, After, Shuffled]);
   WriteLn('ClearGlassPicture.pgm: wanted, before, after, shuffled.');
+  KeepGlass(Steps);
+  WritePage(First, Last, Mixed);
   Error.Free; Places.Free; NN.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

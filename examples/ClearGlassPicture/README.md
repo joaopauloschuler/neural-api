@@ -4,6 +4,11 @@ Nothing is painted on this simulated pane of glass. Its faint ripples only move 
 pool on the pool's floor, and on the table the light becomes a cat. A small network *is* the shape of the glass, and it learns from
 where the light lands.
 
+![The page: light falls through a clear pane and draws a cat on the table](ClearGlassPicture.png)
+
+The program writes `ClearGlassPicture.html`. In this page the browser bends 262,144 rays anew for every move: visitors lift and lower the glass, slant the light,
+shuffle the 16 tiles, watch the training, and draw a picture of their own, for which a smaller network learns a glass in the browser in about a minute.
+
 - **The pane**: 100 x 100 mm of acrylic glass (refractive index 1.49), 5 mm thick, 250 mm above the table, shaped top, flat underside.
   The rays bend by its slopes; that its thickness also varies by up to 3 mm is left out of their path.
 - **The network**: a place on the pane goes in, as sines and cosines of 80 random waves; the height of the glass there comes out. Two
@@ -71,7 +76,13 @@ ClearGlassPicture [SEED [STEPS]]
 ```
 
 `STEPS` is the number of training steps (600). About two minutes on one CPU core. Besides the text it writes `ClearGlassPicture.pgm`: the wanted
-picture, then the light before the training, after it, and with the tiles shuffled. For another picture, change the function `Cat`.
+picture, then the light before the training, after it, and with the tiles shuffled, and the page `ClearGlassPicture.html`. For another picture, change the function `Cat`.
+
+## Files
+
+- `ClearGlassPicture.lpr`: the glass, the light, the training, the test and the data of the page.
+- `glassview.js`, `glassview.css`: draw the page, follow the rays and teach the visitor's glass, with the parts of [examples/shared](../shared). `glassview.rc` puts
+  them into `glassview.res`.
 
 Reference for real panes, made with another method: Schwartzburg, Testuz, Tagliasacchi and Pauly (2014),
 [*High-contrast Computational Caustic Design*](https://doi.org/10.1145/2601097.2601200).
