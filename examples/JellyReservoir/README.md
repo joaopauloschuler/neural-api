@@ -4,6 +4,11 @@ A finger pokes a simulated jelly on the left and a pen draws a cat; a poke on th
 never trained. One linear layer that feels only how the jelly is bent right now moves the pen. This is physical reservoir
 computing: a body that wobbles is a memory, and reading it out can be enough.
 
+![The page: a finger beside a red jelly full of springs, and a pen that draws a cat](JellyReservoir.png)
+
+The program writes this page, `JellyReservoir.html`. The visitor pokes the jelly or the wood with the mouse, a finger or the keys ← and →, and the block and the
+readout run in the browser. Other pokes than those of the training are welcome: harder, from above, with two fingers, or again while the pen draws.
+
 - **The body**: 273 masses in a 21 x 13 block, 972 springs of uneven stiffness, light damping, a bottom row glued to the
   plate. A poke lasts 0.3 seconds; its height, depth and angle vary a little every time.
 - **The readout**: every spring has a sensor with 1 % noise and two signals, how far it is stretched and how far it is
@@ -58,7 +63,12 @@ JellyReservoir [SEED [POKES]]
 ```
 
 `POKES` is the number of training pokes (200). About 1 minute and 40 seconds on 4 CPU cores; the simulation uses all cores.
-It needs about 520 MB of memory.
+It needs about 520 MB of memory. The page goes into the current folder.
+
+## Files
+
+- `JellyReservoir.lpr`: the block, the training, the tests, and the data of the page.
+- `jellyview.js`, `jellyview.css`: simulate the block and draw the page, with the parts of [examples/shared](../shared). `jellyview.rc` puts them into `jellyview.res`.
 
 References: Hauser, Ijspeert, Füchslin, Pfeifer and Maass (2011),
 [*Towards a theoretical foundation for morphological computation with compliant bodies*](https://doi.org/10.1007/s00422-012-0471-0);

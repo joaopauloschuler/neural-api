@@ -13,6 +13,8 @@ The control is the same block, with the same springs, pokes, noise and training,
 Wood hardly bends, so it gets a second chance with sensors so fine that their noise is as small, compared with its own
 bending, as the jelly's.
 
+At the end it writes the page JellyReservoir.html, on which visitors poke the jelly and the wood themselves.
+
 Usage: JellyReservoir [SEED [POKES]]      (1 and 200 training pokes; the test is 100 new pokes)
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
@@ -23,7 +25,10 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   SysUtils, Math,
-  neuralnetwork, neuralvolume, neuralthread;
+  neuralnetwork, neuralvolume, neuralthread,
+  examplepage, examplenet;   // of ../shared
+
+{$R jellyview.res}
 
 const
   // the block: 2 wide at the plate, 1.25 high, every mass is 1; the bottom row is glued to the plate
@@ -533,6 +538,60 @@ begin
       end;
 end;
 
+// ---- the page ----------------------------------------------------------------------------------------------------------
+
+// The block at rest and how its masses are linked, for the script of the page.
+function JsonBlock(): string;
+var
+  Places, Links, Corners: array of single;
+  i: integer;
+begin
+  SetLength(Places, 2 * cMasses);
+  for i := 0 to cMasses - 1 do
+  begin
+    Places[2 * i] := Home.x[i];
+    Places[2 * i + 1] := Home.y[i];
+  end;
+  SetLength(Links, 3 * Length(Springs));
+  for i := 0 to High(Springs) do
+  begin
+    Links[3 * i] := Springs[i].a;
+    Links[3 * i + 1] := Springs[i].b;
+    Links[3 * i + 2] := Springs[i].Stiffness;
+  end;
+  SetLength(Corners, 3 * Length(Triangles));
+  for i := 0 to High(Triangles) do
+  begin
+    Corners[3 * i] := Triangles[i].a;
+    Corners[3 * i + 1] := Triangles[i].b;
+    Corners[3 * i + 2] := Triangles[i].c;
+  end;
+  Result := Format('"columns":%d,"rows":%d,"home":%s,"springs":%s,"triangles":%s',
+    [cCols, cRows, JsonSingles(Places), JsonSingles(Links), JsonSingles(Corners)]);
+end;
+
+// The wanted pen paths: x, y and pen down for each reading, first the cat, then the fish.
+function JsonDrawings(): string;
+var
+  Values: array of single;
+  side, r, o: integer;
+begin
+  SetLength(Values, 2 * cDrawReads * cOutputs);
+  for side := 0 to 1 do
+    for r := 0 to cDrawReads - 1 do
+      for o := 0 to cOutputs - 1 do Values[(side * cDrawReads + r) * cOutputs + o] := Drawings[side][r, o];
+  Result := JsonSingles(Values);
+end;
+
+// The results of one arm's test. The page computes its readout only if there is one here.
+function JsonArm(Readout: TNNet; Noise, Scale: double; Good, RightAnimal: integer; MeanError: double): string;
+begin
+  Result := Format('"noise":%s,"scale":%s,"good":%d,"rightAnimal":%d,"error":%s',
+    [JsonNumber(Noise, 12), JsonNumber(Scale, 9), Good, RightAnimal, JsonNumber(100 * MeanError, 1)]);
+  if Readout <> nil then Result := Result + ',"net":' + JsonNet(Readout);
+  Result := '{' + Result + '}';
+end;
+
 var
   Pokes, NewPokes: TPokes;
   Wobbles, NewWobbles: TWobbles;
@@ -543,6 +602,7 @@ var
   Arm: TArm;
   seed, trainCount, i, y, good, rightAnimal: integer;
   noise, stretch, late, scale, error, penRight, otherError, otherPen, sumError, worst: double;
+  ArmsData: string;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   seed := StrToIntDef(ParamStr(1), 1);
@@ -556,6 +616,7 @@ begin
   WriteLn('                        stretch / noise');
   WriteLn('block              while drawing  at the end  good drawings  right animal  mean error   worst');
   Wobbler := TWobbler.Create();
+  ArmsData := '';
   for Arm in TArm do
   begin
     if Arm <> arWoodFine then                        // that one uses the wobbles of the wood again
@@ -585,6 +646,8 @@ begin
     WriteLn(Format('%-19s %12.3f %11.3f %7d of %d %13d %9.1f %% %5.1f %%', [cArms[Arm], stretch / noise, late / noise,
       good, cTestPokes, rightAnimal, 100 * sumError / cTestPokes, 100 * worst]));
     Flush(Output);
+    if Arm = arWoodFine then FreeAndNil(Readout);              // on the page, the wood has the jelly's sensors
+    AddItem(ArmsData, JsonArm(Readout, noise, scale, good, rightAnimal, sumError / cTestPokes));
     Readout.Free;
   end;
   Wobbler.Free;
@@ -594,4 +657,8 @@ begin
     WriteLn(Format('%s: the first new poke on the left (wanted: a cat) and on the right (wanted: a fish)', [cArms[Arm]]));
     for y := 0 to cShowRows - 1 do WriteLn(TrimRight(Screens[Arm, 0][y] + '|' + Screens[Arm, 1][y]));
   end;
+  WriteLn;
+  SavePage('JellyReservoir.html', PageText('The jelly that draws', 'jellyView', Format('{%s,"drawings":%s,"trainPokes":%d,"testPokes":%d,"arms":[%s]}',
+    [JsonBlock(), JsonDrawings(), trainCount, cTestPokes, ArmsData]), 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.
