@@ -7,6 +7,8 @@ until the mouth opens 0.6 seconds go by, because that is how long people need fo
 the answer costs him 0.4, and so does a second of talking over the other one. Nobody tells him when to start: he finds out that it pays to answer "Enjoy your ..."
 after two words. Nearly always that is right.
 
+At the end it writes YouToo.html: the visitor is the waiter, and the first two networks answer him.
+
   YouToo [seed]                                  two minutes on one core
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
@@ -14,7 +16,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume;
+{$R dinnerview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   TICK = 0.1;                                    // seconds between two decisions
@@ -22,6 +25,7 @@ const
   PATIENCE = 3.0;                                // so long the other one waits for an answer
   TEMPO = 0.15;                                  // people speak up to 15 % quicker or slower
   UNITS = 24; CLOCK = 10;                        // CLOCK: how many tenths since the last word, as flags
+  TALKS = 100000;                                // in the childhood of a guest
   WAIT = 0; YOU_TOO = 1; THANK_YOU = 2;
   ANSWERS: array[0..7] of string = ('...', 'You too', 'Thank you', 'Good morning', 'Fine', 'No problem', 'Yes, please', 'No, thanks');
 
@@ -36,7 +40,7 @@ const
     '60 4 How .29 are .24 you .47', '30 4 How .26 was .30 your .25 day .39', '50 5 Thank .28 you .18 so .25 much .47', '20 7 Can .15 I .15 help .32 you .37', '25 6 Would .10 you .14 like .36 some .25 coffee .65',
     '15 6 Would .09 you .13 like .36 some .30 dessert .62', '20 7 Do .07 you .11 want .19 a .09 bag .59', '10 2 Congratulations 1.25', '15 2 Here .31 is .22 your .24 soup .56', '15 2 Here .31 is .22 your .23 coffee .69',
     '20 2 You .12 look .22 great .60');
-  MEAL_ = 4; HAT = 20;                           // places in this list
+  EVENING = 0; MEAL_ = 4; BIRTHDAY = 14; HOW_ARE_YOU = 25; HAT = 20;                           // places in this list
   LOVE = '0 0 I .18 love .35 you .36';           // never said to him while he learns
 
 type
@@ -189,8 +193,8 @@ begin
   for i := 1 to n do begin R := G.Hear(S, 0, Speed(), false); Result := Result + Ord(R.Answer = Answer) / n; Gap := Gap + R.Gap / n; Heard := Heard + R.Heard / n; end;
 end;
 
-procedure Guest(Seed: integer; const Name: string);
-const TALKS = 100000;
+// Raises a guest and prints his test. Returns the test and his network as JSON
+function Guest(Seed: integer; const Name: string): string;
 var G: TGuest; i, k: integer; S: TSentence; Right, Gap, Heard, x, Best: double; Says: integer;
 begin
   MakeWorld(); RandSeed := Seed; G := TGuest.Create(); G.Raise_(TALKS); Right := 0;
@@ -201,16 +205,40 @@ begin
     case i of 0: S := World_[0]; 1: S := World_[MEAL_]; 2: S := World_[HAT]; else S := Love_; end;
     Best := -1; Says := 0; for k := 1 to High(ANSWERS) do begin x := Often(G, S, k, Gap, Heard); if x > Best then begin Best := x; Says := k; end; end;
     Often(G, S, Says, Gap, Heard); WriteLn(Format('  %-20s %-12s he has heard %3.1f of %d words when he starts, and his voice comes %5.2f s after the end', ['"' + S.Name + '"', '"' + ANSWERS[Says] + '"', Heard, S.Count, Gap]));
+    if i = 1 then Result := Format('{"right":%s,"meal":{"says":%d,"share":%s,"heard":%s},"net":%s}', [JsonNumber(Right, 2), Says, JsonNumber(100 * Best, 1), JsonNumber(Heard, 2), JsonNet(G.Net)]);
   end;
   Flush(Output); G.Free;
 end;
 
-var Seed: integer;
+// A sentence for the page: its words, their places among the inputs, when each is over, and the right answer
+function SentenceJson(const S: TSentence): string;
+var k: integer; Name, Names, Places, Ends: string;
+begin
+  Names := ''; Places := ''; Ends := ''; k := 0;
+  for Name in S.Name.Split([' ']) do begin AddItem(Names, JsonText(Name)); AddItem(Places, IntToStr(S.Word[k])); AddItem(Ends, JsonNumber(S.Ends[k], 2)); Inc(k); end;
+  Result := Format('{"words":[%s],"places":[%s],"ends":[%s],"right":%d}', [Names, Places, Ends, S.Right]);
+end;
+
+// The page has the hurried and the patient guest. MEAL_ is its first sentence
+function PageData(const Hurried, Patient: string): string;
+const CHOICES: array[0..4] of integer = (MEAL_, EVENING, BIRTHDAY, HOW_ARE_YOU, HAT);
+var i: integer; Name, Answers_, Sentences: string;
+begin
+  Answers_ := ''; Sentences := ''; for Name in ANSWERS do AddItem(Answers_, JsonText(Name));
+  for i in CHOICES do AddItem(Sentences, SentenceJson(World_[i]));
+  AddItem(Sentences, SentenceJson(Love_));
+  Result := Format('{"talks":%d,"share":%s,"silence":%s,"tick":%s,"planning":%s,"patience":%s,"tempo":%s,"clock":%d,"words":%d,"answers":[%s],"sentences":[%s],"guests":[%s,%s]}',
+    [TALKS, JsonNumber(100 * Share, 0), JsonNumber(Silence, 1), JsonNumber(TICK, 1), JsonNumber(PLANNING, 1), JsonNumber(PATIENCE, 1), JsonNumber(TEMPO, 2), CLOCK, Words.Count, Answers_, Sentences, Hurried, Patient]);
+end;
+
+var Seed: integer; Hurried, Patient, Data: string;
 begin
   DefaultFormatSettings.DecimalSeparator := '.'; SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   Words := TStringList.Create(); Seed := StrToIntDef(ParamStr(1), 1);
-  Guest(Seed, 'silence costs');
-  Silence := 0; Guest(Seed, 'silence costs nothing');
-  Silence := 0.4; Share := 0.6; Guest(Seed, 'silence costs, but only 60 % of all "Enjoy your ..." deserve "You too"');
+  Hurried := Guest(Seed, 'silence costs');
+  Silence := 0; Patient := Guest(Seed, 'silence costs nothing');
+  Silence := 0.4; Data := PageData(Hurried, Patient); Share := 0.6; Guest(Seed, 'silence costs, but only 60 % of all "Enjoy your ..." deserve "You too"');
+  SavePage('YouToo.html', PageText('You too', 'dinnerView', Data, 'exampleNet'));
   Words.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

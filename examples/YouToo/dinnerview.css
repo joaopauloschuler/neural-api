@@ -1,0 +1,23 @@
+.page-view .dinner-panels{grid-auto-columns:auto;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)}
+.dinner-panels .page-rule{min-height:0}
+.dinner-scene{border-radius:8px}
+.dinner-bubble text,.dinner-sign{font-weight:700;font-size:26px;fill:#23282d}
+.page-panel .dinner-sign{font-size:23px;fill:#fff;text-anchor:middle}
+.dinner-strip text{font-size:20px;fill:var(--ink)}
+.page-panel .dinner-strip{margin-bottom:0}
+.dinner-strip .dinner-time{font-size:18px;fill:var(--soft);text-anchor:middle}
+.dinner-strip .dinner-word,.dinner-strip .dinner-starts{text-anchor:middle}
+.dinner-strip .dinner-said{font-weight:700;fill:#fff}
+.dinner-say{margin-top:10px}
+.dinner-say>div{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.dinner-say .page-name{display:none}
+.page-view .dinner-say button{min-height:54px;font-size:18px;font-weight:600;padding:6px 4px;touch-action:manipulation}
+.dinner-row{min-height:84px;display:flex;align-items:center;gap:14px;margin-top:12px}
+.dinner-row b{flex:none;font-size:44px;line-height:1.1;font-variant-numeric:tabular-nums}
+.page-view .dinner-verdict{font-weight:600;min-height:45px}
+.page-view .dinner-panels .page-lesson{min-height:113px;padding-top:12px;border-top:1px solid var(--edge)}
+.dinner-tests{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.dinner-tests p{border-left:5px solid var(--own);padding-left:10px;font-size:15px;color:var(--soft)}
+.dinner-tests b{display:block;font-size:20px;color:var(--ink)}
+.page-view .dinner-note{margin-top:10px;font-size:15px;color:var(--soft)}
+@media(max-width:820px){.page-view .dinner-panels{grid-template-columns:minmax(0,1fr)}.dinner-row b{font-size:38px}.dinner-strip text{font-size:26px}.dinner-strip .dinner-time{font-size:23px}.page-view .dinner-panels .page-lesson{min-height:88px}}
