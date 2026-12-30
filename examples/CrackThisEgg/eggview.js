@@ -13,6 +13,9 @@ var eggView = (function () {
   function placeOf(now) { return now.x + ROPE * Math.sin(now.a); }
   function speedOf(now) { return now.v + ROPE * now.w * Math.cos(now.a); }
 
+  // How far the ball swings to each side, in m, when the trolley stands still.
+  function swingOf(now) { return ROPE * Math.hypot(now.a, now.w / Math.sqrt(GRAVITY / ROPE)); }
+
   function newEgg() {
     var wide = 0.1 + 0.2 * Math.random(), phase = 2 * Math.PI * Math.random();
     return { start: { x: -8 - 2 * Math.random(), v: 0, a: wide * Math.sin(phase), w: wide * Math.sqrt(GRAVITY / ROPE) * Math.cos(phase) },
@@ -229,7 +232,7 @@ var eggView = (function () {
     marks = svg(near, 'g', {});
     [[OPENED, '2 cm', '#087f68', 'end', 0.7], [SMASHED, '5 cm', '#c02a1a', 'start', -0.7]].forEach(function (mark) {
       shape(marks, 'M' + mark[0] * 100 + ' -13V11', '', mark[2], 0.35).setAttribute('stroke-dasharray', '1 .9');
-      write(marks, mark[0] * 100 + mark[4], -13.8, 2.1, mark[2], mark[3], mark[1]);
+      write(marks, mark[0] * 100 + mark[4], -13.8, 2.1, mark[2], mark[3], mark[1]).setAttribute('style', 'paint-order:stroke;stroke:#e4f1f8;stroke-width:.7');
     });
     return { site: site, draw: function (game, clock) {
       var one = game.one, now = one.now, x = now.x * 100 - RADIUS, long = one.push / PUSH * 150, side = Math.sign(long);
@@ -254,18 +257,20 @@ var eggView = (function () {
 
   // ---- the game
   var NETWORK = 0, STRAIGHT = 1, VISITOR = 2, WHOLE = 0, GENTLE = 1, DEEP = 2, OMELETTE = 3;
-  var VISITOR_SECONDS = 60, SETTLE_SECONDS = 3, SLOWER = 8, SHOW_SECONDS = 4.5, READY_SECONDS = 1, FOLLOWED = 0.6;
+  var VISITOR_SECONDS = 60, SETTLE_SECONDS = 3, SLOWER = 8, SHOW_SECONDS = 4.5, READY_SECONDS = 1;
 
   // Eggs one after the other. goal: where the visitor wants the trolley, or null for the brake.
   function makeGame(network) {
-    var game = { who: NETWORK, goal: null, tries: 0, gentle: 0 }, egg = newEgg(), waiting = 0;
+    var game = { who: NETWORK, goal: null, tries: 0, gentle: 0, softest: Infinity }, egg = newEgg(), waiting = 0;
     var drivers = [makeNetworkDriver(network), function (now) { return driveTo(AIM, now); },
       function (now) { return game.goal === null ? limit(-20000 * now.v, -PUSH, PUSH) : driveTo(game.goal, now); }];
     function begin() {
       game.one = makeTry(egg, drivers[game.who]);
       game.verdict = game.lostAt = game.goal = null;
       game.isWaiting = game.who === VISITOR;
-      game.shown = game.fled = game.with = game.pushes = waiting = 0;
+      game.shown = game.fled = waiting = 0;
+      game.swingAtFirst = swingOf(game.one.now);
+      game.swingAtTouch = null;
     }
     function isOver(one) {
       var seconds = one.seconds();
@@ -276,16 +281,16 @@ var eggView = (function () {
       var one = game.one;
       if (game.isWaiting) { one.wait(); return; }
       one.step();
-      if (one.touch === null) {
-        game.pushes++;
-        if (one.push * one.now.w > 0) game.with++;
-      }
+      if (one.touch !== null && game.swingAtTouch === null) game.swingAtTouch = swingOf(one.now);
       if (game.verdict !== null) return;
       if (one.depth > SMASHED) { game.verdict = OMELETTE; game.lostAt = one.seconds(); }
       else if (isOver(one)) game.verdict = one.brokenAt === null ? WHOLE : one.depth <= OPENED ? GENTLE : DEEP;
       if (game.verdict === null) return;
       game.goal = null;
-      if (game.who === VISITOR) { game.tries++; if (game.verdict === GENTLE) game.gentle++; }
+      if (game.who !== VISITOR) return;
+      game.tries++;
+      if (game.verdict === GENTLE) game.gentle++;
+      if (one.brokenAt !== null) game.softest = Math.min(game.softest, one.touch);
     }
     function isStanding() { return game.verdict !== null && game.verdict !== OMELETTE; }      // the last picture of an egg that survived
     game.isSlow = function () { var place = placeOf(game.one.now); return !isStanding() && game.one.touch !== null && place > -0.005 && place < 0.5; };
@@ -324,22 +329,26 @@ var eggView = (function () {
     return left > 0 ? examplePage.secondsText(left) + ' left' : 'Time is up.';
   }
   function lessonText(game) {
-    var share = game.with / Math.max(1, game.pushes);
-    if (game.who === STRAIGHT) return 'This rule stops the trolley above the egg. The ball below it swings on.';
-    return 'To calm a swinging ball, do not hold it back: push the trolley the way the ball is swinging.' +
-      (game.who === NETWORK && game.verdict !== null && share > FOLLOWED ? ' The network did that ' + Math.round(100 * share) + ' % of the time here.' : '');
+    var ride = game.verdict === null || game.swingAtTouch === null ? '' :
+      ' The swing: ' + Math.round(100 * game.swingAtFirst) + ' cm to each side at first, ' + Math.round(100 * game.swingAtTouch) + ' cm at the touch.';
+    if (game.who === STRAIGHT) return 'This rule stops the trolley above the egg. The ball below it swings on.' + ride;
+    if (game.who === VISITOR && game.verdict !== null && game.verdict !== GENTLE) return 'Try this: stop well before the egg, calm the ball there, then creep on.';
+    return 'To calm a swinging ball, push the trolley the way the ball is swinging.' + ride;
   }
   function ruleText(game) {
     var arrow = 'Green arrow: a push with the swing. Orange: against it.';
-    if (game.who === VISITOR) return 'You have a minute, the network only ten seconds. Let go, and the trolley brakes. ' + arrow;
-    return arrow;
+    return game.who === VISITOR ? 'Let go, and the trolley brakes. ' + arrow : arrow;
   }
 
   function show(root, data) {
-    var game = makeGame(exampleNet.load(data.net)), clock = 0, player, left, right, pictures, drives, lesson, number, unit, status, choice, rule, isDragging = false;
+    var game = makeGame(exampleNet.load(data.net)), clock = 0, player, left, right, pictures, drives, lesson, number, unit, status, choice, rule, closeUp, texts, isDragging = false,
+      softest, narrow = window.matchMedia('(max-width:820px)');
 
     function drive(goal) { game.drive(goal); player.draw(); }
-    function letGo() { game.goal = null; }
+    // Only for the last press: another key or button may be down already.
+    function letGo(goal) { if (game.goal === goal) game.goal = null; }
+    // On a small screen the egg stands between the crane and the buttons, so that everything is in sight.
+    function placeCloseUp() { if (narrow.matches) left.insertBefore(closeUp, drives[0].closest('.egg-drives')); else right.insertBefore(closeUp, choice.buttons[0].closest('.page-cards')); }
     function draw() {
       var one = game.one;
       pictures.draw(game, clock);
@@ -350,6 +359,7 @@ var eggView = (function () {
       setText(lesson, lessonText(game));
       setText(rule, ruleText(game));
       examplePage.press(choice.buttons, game.who);
+      if (game.softest < Infinity) setText(softest, 'Softest touch that cracked an egg: ' + Math.round(100 * game.softest) + ' cm/s.');
       setText(choice.results[VISITOR], game.tries ? game.gentle + ' of ' + game.tries : '–');
       setText(drives[0], game.who === VISITOR ? '◀ Hold to push' : '◀ Drive it yourself');
       setText(drives[1], game.who === VISITOR ? 'Hold to push ▶' : 'Drive it yourself ▶');
@@ -369,22 +379,25 @@ var eggView = (function () {
     left = examplePage.panel(player.panels, 'var(--orange)', 'The crane', ' ');
     rule = left.querySelector('.page-rule');
     right = examplePage.panel(player.panels, 'var(--green)', 'The egg', 'Up to 2 cm deep is gentle. More than 5 cm is an omelette.');
-    pictures = makePictures(left, right);
+    closeUp = html(right, 'div', 'egg-close');
+    pictures = makePictures(left, closeUp);
+    texts = html(closeUp, 'div');
     drives = examplePage.buttons(html(left, 'div', 'egg-drives'), 'Drive the trolley', ['', ''], function () {});
     drives.forEach(function (button, n) {
       button.onpointerdown = function (event) { if (event.button === 0) { button.setPointerCapture(event.pointerId); drive(n ? RIGHT_END : LEFT_END); } };
-      button.onpointerup = button.onpointercancel = letGo;
+      button.onpointerup = button.onpointercancel = function () { letGo(n ? RIGHT_END : LEFT_END); };
       button.oncontextmenu = function (event) { event.preventDefault(); };
     });
-    number = html(right, 'p', 'egg-number');
+    number = html(texts, 'p', 'egg-number');
     unit = html(number, 'span');
     number = number.insertBefore(document.createElement('b'), unit);
-    status = html(right, 'p', 'egg-status');
+    status = html(texts, 'p', 'egg-status');
     choice = examplePage.cards(right, 'Who drives', [
       { name: 'The network', rule: 'It sees how the ball swings.', colour: 'var(--green)', result: data.learned + ' %' },
       { name: 'Straight there, then stop', rule: 'A simple rule that ignores the ball.', colour: 'var(--orange)', result: data.plain + ' %' },
-      { name: 'You', rule: 'Arrow keys, the big buttons, or drag the trolley.', colour: 'var(--blue)', result: '–' }
+      { name: 'You', rule: 'You get a minute: arrow keys, buttons or drag.', colour: 'var(--blue)', result: '–' }
     ], function (who) { game.choose(who); player.draw(); });
+    softest = choice.buttons[VISITOR].querySelector('small');
     html(root, 'p', 'egg-note', 'The numbers: eggs cracked gently, of 1,000 in the test. A rule from the textbook, which knows the equations of the swing: ' + data.textbook + ' %.');
     examplePage.reference(root, ['Each egg breaks at a different force, between 400 and 900 N. That is about what ostrich eggs stood between steel plates: Nedomová, Buchar and Strnková (2013), ',
       ['Mechanical behaviour of ostrich’s eggshell at compression', 'https://actavia.mendelu.cz/pdfs/acu/2013/03/18.pdf'], ', and Juang and others (2017), ',
@@ -397,14 +410,17 @@ var eggView = (function () {
       dragTo(event);
     };
     pictures.site.onpointermove = function (event) { if (isDragging) dragTo(event); };
-    pictures.site.onpointerup = pictures.site.onpointercancel = function () { isDragging = false; letGo(); };
+    pictures.site.onpointerup = pictures.site.onpointercancel = function () { isDragging = false; letGo(game.goal); };
     document.addEventListener('keydown', function (event) {
       var goal = { ArrowLeft: LEFT_END, ArrowRight: RIGHT_END }[event.key];
       if (!goal || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
       event.preventDefault();
       if (!event.repeat) drive(goal);
     });
-    document.addEventListener('keyup', function (event) { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') letGo(); });
+    document.addEventListener('keyup', function (event) { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') letGo(event.key === 'ArrowLeft' ? LEFT_END : RIGHT_END); });
+    window.addEventListener('blur', function () { letGo(game.goal); });
+    narrow.addEventListener('change', placeCloseUp);
+    placeCloseUp();
     player.draw();
   }
 

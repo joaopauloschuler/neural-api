@@ -14,4 +14,6 @@
 .egg-good{color:#2fdcb8}
 .egg-bad{color:#ff9d70}
 .page-view .egg-note{color:var(--soft);font-size:14px;margin-top:10px}
-@media(max-width:820px){.page-bar+.page-lesson{min-height:78px}.egg-panels{grid-template-columns:minmax(0,1fr)}.page-view .page-rule{min-height:0}.page-view .egg-drives button{font-size:16px;padding:6px}}
+@media(max-width:820px){.page-bar+.page-lesson{min-height:106px}.egg-panels{grid-template-columns:minmax(0,1fr)}.page-view .page-rule{min-height:0}
+.page-view .egg-panels>:first-child .page-rule{min-height:44px}.egg-close{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:center;margin-top:8px}
+.egg-number,.egg-number b{display:block}.egg-number b{font-size:40px}.page-view .egg-status{font-size:16px;min-height:48px}.page-view .egg-drives button{font-size:16px;padding:6px}}
