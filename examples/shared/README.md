@@ -57,12 +57,13 @@ After a change to `examplepage.js` or `examplepage.css`, run `fpcres -of res -o 
 change to `examplenet.js`, `fpcres -of res -o examplenet.res examplenet.rc`. After a change to any `.res` file, build with
 `lazbuild -B` or `fpc -B`.
 
-## A page that runs a trained network
+## A page that runs or trains a network
 
 `examplenet.pas` writes a small network and `examplenet.js` computes it, for a stack of these layers:
 
 - `TNNetFullConnect` (tanh), `TNNetFullConnectReLU`, `TNNetFullConnectLinear`;
 - `TNNetConvolution` (tanh), `TNNetConvolutionReLU`, `TNNetConvolutionLinear`, with any padding and stride, without dilation;
+- `TNNetMaxPool`, without padding and with a stride of its size;
 - `TNNetSoftMax`.
 
 Another activation is one line in each of the two files. Any other layer raises an exception when the page is written.
@@ -75,6 +76,14 @@ SavePage('MyExample.html', PageText('My example', 'myView', '{"net":' + JsonNet(
 ```js
 var network = exampleNet.load(data.net);
 var outputs = network([0.5, -1]);   // a Float32Array, which the next call overwrites
+```
+
+A network can also learn in the page. This is one step of plain gradient descent, like `Backpropagate(Target)` with `SetLearningRate(Rate, 0)` and
+`SetL2Decay(0)`, for every layer above except `TNNetSoftMax`. It does not limit very large errors, as the library does. [SuperstitiousFans](../SuperstitiousFans) uses it.
+
+```js
+var outputs = network(inputs);              // the step is for the inputs of the last call
+network.learn(outputs.map(function (value, n) { return target[n] - value; }), rate);
 ```
 
 A picture goes in like the data of a `TNNetVolume`: one row after the other, and in it all depth values of a point side by side.

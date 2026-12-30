@@ -3,6 +3,10 @@
 Five fans watch their team on TV, each one a network of 3,336 weights. Every minute a fan sees the screen, a gray picture with 22 players, the ball and the clock, and picks one of six things: just sit, a sock on the ear, one leg, the cap backwards, hold the
 cat, go to the toilet. When a goal falls, it learns one thing: whatever I did just now, more of that. The goals are thrown with dice of their own and depend on nobody. Still nearly every fan ends up with a habit, and it seems to work.
 
+![Five fans with orange scarves on a sofa, each busy with a habit of their own, below a TV and a wheel of luck](SuperstitiousFans.png)
+
+**The page.** `SuperstitiousFans.html` works in any browser without a network connection. Five of 40 untaught fans, drawn anew for every family, learn in the browser by the rule below. A wheel of luck lets the goals fall, about one in a match, and so can you. The fans choose every ten minutes of the match there, not every minute.
+
 - **The network**: two convolution layers with pooling, 16 units, six outputs. The softmax is written out in `TFan.Watch`. The last layer starts with small weights, so there is no favourite at first.
 - **The learning** is plain policy gradient, in one line of `TFan.Goal`: the target for `Backpropagate()` is the output plus (what was done minus how likely it was). The pay is 1 for a goal and 0 for every other minute, so only goals teach.
 - **The goals**: one minute in 90, 34 matches in a season.
@@ -46,7 +50,10 @@ The old experiment behind it: B. F. Skinner fed pigeons by the clock, and six of
 SuperstitiousFans [FAMILIES [FAMILY]]
 ```
 
-About two minutes on four CPU cores. Rounding differs between compilers and CPUs and can change single fans.
+About two minutes on four CPU cores. The program prints the tables above and writes the page. Rounding differs between compilers and CPUs and can change single fans.
+
+`fansview.js` and `fansview.css` make the page, with the parts that all pages of the examples [share](../shared). After a change to one of them, run
+`fpcres -of res -o fansview.res fansview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 See also [TiedElephant](../TiedElephant), a policy gradient that gives up, and [SelfPlayBluffing](../SelfPlayBluffing).
 

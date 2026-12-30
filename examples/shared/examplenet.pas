@@ -23,7 +23,7 @@ implementation
 uses SysUtils, examplepage;
 
 type
-  TSettings = class(TNNetConvolution) end;     // opens FStruct, which has the padding and the stride
+  TSettings = class(TNNetLayer) end;     // opens FStruct, which has the padding and the stride
 
 function ActivationName(Layer: TNNetLayer): string;
 begin
@@ -63,12 +63,22 @@ begin
     [Before.SizeX, Before.SizeY, Before.Depth, Size, Padding, Stride, JsonWeights(Layer, Size * Size * Before.Depth)]);
 end;
 
+function JsonMaxPool(Layer: TNNetLayer; Before: TNNetVolume): string;
+var Size: integer;
+begin
+  Size := TSettings(Layer).FStruct[0];
+  if (TSettings(Layer).FStruct[1] <> Size) or (TSettings(Layer).FStruct[2] <> 0) then
+    raise Exception.Create('examplenet.js runs only a max pool without padding and with a stride of its size');
+  Result := Format('"kind":"maxpool","width":%d,"height":%d,"depth":%d,"size":%d', [Before.SizeX, Before.SizeY, Before.Depth, Size]);
+end;
+
 function JsonLayer(Layer, LayerBefore: TNNetLayer): string;
 var Before: TNNetVolume;
 begin
   Before := LayerBefore.Output;
   if Layer.PrevLayer <> LayerBefore then raise Exception.Create('examplenet.js runs only a plain stack of layers');
   if Layer.ClassType = TNNetSoftMax then Result := '"kind":"softmax"'
+  else if Layer.ClassType = TNNetMaxPool then Result := JsonMaxPool(Layer, Before)
   else
   begin
     Result := '"activation":' + JsonText(ActivationName(Layer)) + ',';

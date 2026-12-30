@@ -9,13 +9,15 @@ The goals of a season are thrown with dice of their own. They depend on nobody.
 Two more tests: one of the six things really doubles the chance of a goal (do they find it?), and one family at its first goals.
 
 Usage: SuperstitiousFans [FAMILIES [FAMILY]]      (30 37899)
+Writes SuperstitiousFans.html, a page on which other families learn in the browser.
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$modeswitch advancedrecords}{$MINFPCONSTPREC 64}{$Q-}{$R-}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume, neuralthread;
+{$R fansview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume, neuralthread, examplepage, examplenet;
 
 const
   WIDE = 32; TALL = 24;                          // points of the picture on the screen
@@ -26,6 +28,8 @@ const
   RATES: array[0..3] of double = (0.01, 0.03, 0.06, 0.12);
   NAMES: array[0..THINGS - 1] of string = ('just sit', 'sock on the ear', 'one leg', 'cap backwards', 'hold the cat', 'toilet');
   LUCKY = 4;                                     // the cat, in the second test
+  CAT_FAMILIES = 15;                             // in the second test
+  NEWBORNS = 40;                                 // untaught fans for the page
   DIGITS: array[0..9] of string = ('111101101101111', '010110010010111', '111001111100111', '111001111001111', '101101111001001', '111100111001111', '111100111101111', '111001001001001', '111101111101111', '111101111001111');
 
 type
@@ -204,12 +208,14 @@ end;
 
 // ---- the reports --------------------------------------------------------------------------------------------------------------------------
 
-procedure Habits(Families: integer);
+// Rows: for the page, how many got a habit at each speed, and after how many goals.
+procedure Habits(Families: integer; out Rows: string);
 var T: TTrial; r, a, k, Have: integer; Low, High_: double; Count: array[0..THINGS - 1] of integer; After: array of double; Line: string;
 begin
   WriteLn(Families * FANS, ' fans, three seasons, about 100 goals. A habit: one thing, more than 80 % of the time.'); WriteLn;
   Line := ''; for a := 0 to THINGS - 1 do Line := Line + Format('%16s', [NAMES[a]]);
   WriteLn(' speed   with a habit   goals until then (median)', Line);
+  Rows := '';
   for r := 0 to High(RATES) do
   begin
     T := TTrial.Create(Families, 3, RATES[r], 1); FillChar(Count, SizeOf(Count), 0); Have := 0; Low := 1; High_ := 0; SetLength(After, 0);
@@ -221,21 +227,25 @@ begin
     end;
     if Length(After) = 0 then After := [0]; Sort(After); Line := ''; for a := 0 to THINGS - 1 do Line := Line + Format('%14.1f %%', [100 * Count[a] / Max(1, Have)]);
     WriteLn(Format('%6.2f %12.1f %% %27.0f', [RATES[r], 100 * Have / Length(T.Crowd), After[Length(After) div 2]]), Line);
+    AddItem(Rows, Format('{"rate":%s,"habits":%d,"goals":%.0f}', [JsonNumber(RATES[r], 2), Have, After[Length(After) div 2]]));
     if r = High(RATES) then WriteLn(LineEnding, Format('Untaught networks do each thing %.0f to %.0f %% of the time. Without goals they stay as they are.', [100 * Low, 100 * High_]));
     T.Free;
   end;
 end;
 
-procedure Luck(Families, Seasons: integer);
+// Rows: for the page, how many got a habit at each speed, and how many of these the cat.
+procedure Luck(Families, Seasons: integer; out Rows: string);
 var T: TTrial; r, k, Found, Have: integer;
 begin
   WriteLn(LineEnding, 'Now one thing helps: with the cat in their arms, a goal is twice as likely. ', Seasons, ' seasons.', LineEnding);
   WriteLn(' speed   with a habit   of these: the cat');
+  Rows := '';
   for r := 0 to High(RATES) do
   begin
     T := TTrial.Create(Families, Seasons, RATES[r], 2); Found := 0; Have := 0;
     for k := 0 to High(T.Crowd) do if T.Shares[k][T.Favourite[k]] > HABIT then begin Inc(Have); Inc(Found, Ord(T.Favourite[k] = LUCKY)); end;
     WriteLn(Format('%6.2f %12.1f %% %16.1f %%', [RATES[r], 100 * Have / Length(T.Crowd), 100 * Found / Max(1, Have)])); T.Free;
+    AddItem(Rows, Format('{"habits":%d,"cat":%d}', [Have, Found]));
   end;
 end;
 
@@ -260,7 +270,22 @@ begin
   for k := 0 to FANS - 1 do F[k].Free; for k := 0 to High(Test) do Test[k].Free;
 end;
 
+// The page gets untaught fans, which are those of the first families above, and the results of both tests.
+function PageData(Families: integer; const HabitRows, LuckRows: string): string;
+var Untaught: string; k: integer; F: TFan;
+begin
+  Untaught := '';
+  for k := 1 to NEWBORNS do begin F := TFan.Create(k, 0); AddItem(Untaught, JsonNet(F.Net)); F.Free; end;
+  Result := Format('{"wide":%d,"tall":%d,"minutes":%d,"chance":%s,"habit":%s,"fans":%d,"luck":[%s],"catFans":%d,"cat":[%s],"newborns":[%s]}',
+    [WIDE, TALL, MINUTES, JsonNumber(CHANCE, 9), JsonNumber(HABIT, 2), Families * FANS, HabitRows, CAT_FAMILIES * FANS, LuckRows, Untaught]);
+end;
+
+var
+  Families: integer; HabitRows, LuckRows: string;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
-  Habits(StrToIntDef(ParamStr(1), 30)); Luck(15, 10); Family(StrToIntDef(ParamStr(2), 37899), 0.12);
+  Families := StrToIntDef(ParamStr(1), 30);
+  Habits(Families, HabitRows); Luck(CAT_FAMILIES, 10, LuckRows); Family(StrToIntDef(ParamStr(2), 37899), 0.12);
+  SavePage('SuperstitiousFans.html', PageText('Football fans get superstitious', 'fansView', PageData(Families, HabitRows, LuckRows), 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.
