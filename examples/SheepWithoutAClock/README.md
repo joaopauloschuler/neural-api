@@ -28,6 +28,15 @@ a brave one    ----#######################----........................
 
 An alarm clock would hardly help them: always back at the same second, the best one for the fine, earns 2.64 with a fine of 9 and 3.59 with a fine of 5.
 
+## The page
+
+The program ends by writing `SheepWithoutAClock.html`, a page that works in any browser without a network connection. There you close your eyes, count to ten in your head and open them again. The page says how long it really was and which sheep you
+caught, and then it shows what the three daughters did meanwhile: their trained networks live a new night in the browser every time.
+
+![The page: three sheep at their party, seen from the bed](SheepWithoutAClock.png)
+
+`sheepview.js` and `sheepview.css` make the page, with the parts that all pages of the examples [share](../shared). After a change to one of them, run `fpcres -of res -o sheepview.res sheepview.rc` and build with `fpc -B` or `lazbuild -B`.
+
 ## Run
 
 ```bash

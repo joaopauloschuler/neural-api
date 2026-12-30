@@ -8,6 +8,8 @@ sheep, and then daughters with other fines: with other courage.
 You are a person from an experiment: people who count to ten stop at 8.4 seconds on average, and they spread widely (Bartholomew, Meck and Cirulli
 2015; their values for 6 and 12 seconds, interpolated).
 
+At the end the program writes SheepWithoutAClock.html: there the visitor closes the eyes, and the daughters have their party in the browser.
+
   SheepWithoutAClock [SEED]
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
@@ -15,7 +17,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R sheepview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   STEP = 0.2;                                    // seconds
@@ -23,6 +26,9 @@ const
   LONGEST = 100;                                 // steps of a night
   UNITS = 16; NOISE = 0.1;
   WEIGHTS = (2 + UNITS + 1) * UNITS + (UNITS + 1);
+  YOUTH = 120; GROWING = 150;                    // generations: of the mother, and of each daughter
+  WISHED = 10; USUAL = WISHED * 0.837;           // seconds: when a person wants to look, and does on average
+  TESTED = 3000; LONG = 300;                     // nights of a report: until you look, and as long as a night can be
   PAIRS = 16; NIGHTS = 60;                       // a generation: 32 tries, and all of them live the same 60 nights
   MOTHER = 12; FINES: array[0..2] of double = (30, 9, 5);     // in biscuits
 
@@ -33,13 +39,13 @@ var
   Net: TNNet; Think, Wish: TNNetFullConnect; Seen: TNNetVolume;
   Blur: array[word] of single;                   // 65,536 numbers from the normal distribution: drawing one of them is quicker than making one
   Biscuits: double; Back: double;                // of the latest night: Back is 0 if the sheep was out of its place when you looked
-  Earned: double;                                // on average, in the latest report
+  Earned, HomeAt: double; Caught, Home: integer; // of the latest report: biscuits of a night, when it was back, nights with a fine, long nights in which it came back
   Party: string;                                 // and what it did: . in its place, - on the way, # at the party
 
 // The second at which a person opens the eyes who wants to do it at ten
 function YouLook(): double;
 begin
-  repeat Result := 10 * 0.837 * RandG(1, 0.29); until (Result > 1) and (Result < LONGEST * STEP);
+  repeat Result := USUAL * RandG(1, 0.29); until (Result > 1) and (Result < LONGEST * STEP);
 end;
 
 procedure Load(const G: TGenome);
@@ -109,17 +115,23 @@ begin
 end;
 
 procedure Report(const Name: string; const G: TGenome; Fine: double);
-const N = 3000;
-var k, Caught, Home: integer; Pay, At: double;
+var k: integer; Pay, At: double;
 begin
   Load(G); Caught := 0; Home := 0; Pay := 0; At := 0;
-  for k := 1 to N do begin Live(YouLook(), Fine); Pay := Pay + Biscuits / N; Inc(Caught, Ord(Party[Length(Party)] <> '.')); end;
-  for k := 1 to 300 do begin Live(LONGEST * STEP, Fine); if Back > 0 then begin Inc(Home); At := At + Back; end; end;
-  Earned := Pay; Write(Format('%-14s %4.0f ', [Name, Fine])); if Home > 0 then Write(Format('%9.1f s', [At / Home])) else Write('      never');
-  WriteLn(Format(' %8.1f %% %9.2f', [100 * Caught / N, Pay]));
+  for k := 1 to TESTED do begin Live(YouLook(), Fine); Pay := Pay + Biscuits / TESTED; Inc(Caught, Ord(Party[Length(Party)] <> '.')); end;
+  for k := 1 to LONG do begin Live(LONGEST * STEP, Fine); if Back > 0 then begin Inc(Home); At := At + Back; end; end;
+  Earned := Pay; HomeAt := At / Max(1, Home); Write(Format('%-14s %4.0f ', [Name, Fine])); if Home > 0 then Write(Format('%9.1f s', [HomeAt])) else Write('      never');
+  WriteLn(Format(' %8.1f %% %9.2f', [100 * Caught / TESTED, Pay]));
 end;
 
-var Mum: TGenome; Girl: array[0..High(FINES)] of TGenome; k, i: integer; Start: QWord;
+// The sheep of the latest report for the page, with its network
+function JsonSheep(Fine: double): string;
+begin
+  Result := Format('{"fine":%.0f,"caught":%d,"home":%d,"back":%s,"net":%s}', [Fine, Caught, Home, JsonNumber(HomeAt, 2), JsonNet(Net)]);
+end;
+
+var Flock: string = '';                          // the daughters for the page
+  Mum: TGenome; Girl: array[0..High(FINES)] of TGenome; k, i: integer; Start: QWord;
 const NAMES: array[0..2] of string = ('a coward', 'in between', 'a brave one');
 begin
   DefaultFormatSettings.DecimalSeparator := '.'; RandSeed := StrToIntDef(ParamStr(1), 1); Start := GetTickCount64();
@@ -130,10 +142,13 @@ begin
   repeat                                         // some learn nothing: they stay at the party for good, or never go. Then another one is the mother.
     for i := 0 to WEIGHTS - 1 do Mum[i] := RandG(0, 0.1);                          // untaught: every unit remembers itself, more or less, and the wish says "party"
     for k := 0 to UNITS - 1 do begin Mum[k * (UNITS + 3) + 2 + k] := Mum[k * (UNITS + 3) + 2 + k] + 1; Mum[k * (UNITS + 3)] := RandG(0, 1); end; Mum[WEIGHTS - 1] := 0.4;
-    Report('untaught', Mum, MOTHER); RaiseSheep(Mum, MOTHER, 120, true); Report('the mother', Mum, MOTHER);
+    Report('untaught', Mum, MOTHER); RaiseSheep(Mum, MOTHER, YOUTH, true); Report('the mother', Mum, MOTHER);
   until Earned > 1;
-  for k := 0 to High(FINES) do begin Girl[k] := Mum; RaiseSheep(Girl[k], FINES[k], 150, false); Report(NAMES[k], Girl[k], FINES[k]); end;
+  for k := 0 to High(FINES) do begin Girl[k] := Mum; RaiseSheep(Girl[k], FINES[k], GROWING, false); Report(NAMES[k], Girl[k], FINES[k]); AddItem(Flock, JsonSheep(FINES[k])); end;
   WriteLn; WriteLn('One night. You open your eyes after 11 seconds. (. in its place, - on the way, # at the party; five signs are a second)');
   for k := 0 to High(FINES) do begin Load(Girl[k]); Live(11, FINES[k]); WriteLn(Format('%-14s ', [NAMES[k]]), Party); end;
   WriteLn(Format('%.0f s', [(GetTickCount64() - Start) / 1000])); Seen.Free; Net.Free;
+  SavePage('SheepWithoutAClock.html', PageText('Sheep without a clock', 'sheepView', Format('{"step":%s,"way":%d,"longest":%d,"units":%d,"noise":%s,"wished":%d,"usual":%s,"tested":%d,"long":%d,"practised":%d,"sheep":[%s]}',
+    [JsonNumber(STEP, 2), WAY, LONGEST, UNITS, JsonNumber(NOISE, 2), WISHED, JsonNumber(USUAL, 2), TESTED, LONG, (YOUTH + GROWING) * 2 * PAIRS * NIGHTS, Flock]), 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.
