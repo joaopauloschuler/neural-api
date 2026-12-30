@@ -6,6 +6,8 @@ var blindView = (function () {
   var KINDS = ['plain', 'stripes', 'checks', 'dots'], BUTTON_KINDS = [1, 2, 3];
   var SKIN = [1, 0.56, 0.21], COAT = [0.62, -0.62, -0.5], TRIM = [0.95, 0.85, 0.55], HAT = [0.5, -0.75, -0.3];
   var RADIUS = 11, HEAD_LOW = 6;                  // of the head; how far its middle is below that of the hole when it rests there
+  var OWN_RADIUS = 7, OWN_LOW = 2;                // the same for the visitor's eye: small enough to fit into the hole of most people
+  var SLICE = 8;                                  // milliseconds that the network works before the page may move again
   var FINE = 2;                                   // so many places in a pixel, across and down, give its colour
   var FIRST_WALLS = [
     { kind: 1, a: [0.3, 0.8, 0.9], b: [-0.1, -0.3, 0.6], period: 16, share: 0.5, angle: 0, u: 0.5, v: 0 },
@@ -202,7 +204,8 @@ var blindView = (function () {
     return known;
   }
 
-  // The network after one stage of its training. see(glance) returns what it reports, as the layers of TEye.Create do.
+  // The network after one stage of its training. see(glance) returns what it reports, as the layers of TEye.Create do; think(glance)
+  // does the same in short steps, a generator whose last value is the report.
   // map: for every number of the picture how much of its own paint it takes there, instead of what the eye says.
   function makeNetwork(data, layers) {
     var ready = layers.map(function (layer) {
@@ -258,19 +261,38 @@ var blindView = (function () {
       }
       return report;
     }
-    function see(glance) {
-      var next = 0, known;
+    function* think(glance) {
+      var next = 0, known, found, round;
       function mix(inputs, isCurved) {
         var layer = ready[next++];
         return mixDepth(inputs, layer.weights, layer.neurons, isCurved);
       }
-      function think() { addTo(known, mix(mix(known, true), false)); }
-      function thinkInWaves() { addTo(known, fromWaves(mix(mix(addPlace(toWaves(known, grid), grid / 2 + 1, grid), true), false), grid)); }
       known = mix(addPlace(toPatches(glance), grid, grid), false);
-      thinkInWaves(); think(); thinkInWaves(); think();
-      return paint(mix(mix(known, true), false), glance);
+      for (round = 0; round < 2; round++) {
+        yield;
+        found = addPlace(toWaves(known, grid), grid / 2 + 1, grid);
+        yield;
+        found = mix(found, true);
+        yield;
+        found = mix(found, false);
+        yield;
+        addTo(known, fromWaves(found, grid));
+        yield;
+        addTo(known, mix(mix(known, true), false));
+      }
+      yield;
+      found = mix(known, true);
+      yield;
+      found = mix(found, false);
+      yield;
+      return paint(found, glance);
     }
-    return { see: see, map: map };
+    function see(glance) {
+      var thinking = think(glance), step;
+      do step = thinking.next(); while (!step.done);
+      return step.value;
+    }
+    return { see: see, think: think, map: map };
   }
 
   // ---- pictures on the page ----
@@ -314,7 +336,8 @@ var blindView = (function () {
     var kind = 0, walls = FIRST_WALLS.slice(), wallOnly = makePicture(side, side), behind = makePicture(side, side), truth = makePicture(side, side);
     var glance = makePicture(side, side), report = makePicture(side, side), headless = makePicture(side, side);
     var rest = { x: hole.x, y: hole.y + HEAD_LOW }, doll = { x: WALK_FROM, y: rest.y }, clock = 0, aim = null, seen = {};
-    var player, intoHole, wallButtons, frames, numbers, notes, lesson, wakeGlide, stageButtons, mapFrame, stageFrame, stageText, stageTest, eyeButtons, own;
+    var thinking = null, isStale = false, asked = { behind: makePicture(side, side), truth: makePicture(side, side), glance: makePicture(side, side) };
+    var player, intoHole, wallButtons, frames, numbers, paintNote, lesson, wakeGlide, stageButtons, mapFrame, stageFrame, stageText, stageTest, eyeButtons, own;
 
     function network(n) { return networks[n] || (networks[n] = makeNetwork(data, data.stages[n].layers)); }
     function makeHole(from, to) {
@@ -322,22 +345,22 @@ var blindView = (function () {
       to.values.set(from.values);
       for (y = 0; y < side; y++) for (x = 0; x < side; x++) if (inHole(hole, x, y)) to.values.fill(0, (y * side + x) * 3, (y * side + x) * 3 + 3);
     }
-    function look(n, from, to) {
-      var values = network(n).see(from.values), i;
-      for (i = 0; i < values.length; i++) to.values[i] = Math.max(-1, Math.min(1, values[i]));
+    function keep(values, to) {
+      for (var i = 0; i < values.length; i++) to.values[i] = Math.max(-1, Math.min(1, values[i]));
     }
 
     // ---- the doll and the eye ----
 
-    // Looks at the doll where it is now. seen: how much of the head there is for the eye and in the report, and how good the painting is, in percent.
-    function lookAtDoll() {
-      var p = 0, x, y, isHidden, change, head = 0, forEye = 0, told = 0, off = 0, offCount = 0, outside = 0, outsideCount = 0;
+    function paintDoll() {
       behind.values.set(wallOnly.values);
       dollBody(doll.x, doll.y, RADIUS).forEach(function (shape) { paintShape(shape, behind); });
       truth.values.set(behind.values);
       dollHead(doll.x, doll.y, RADIUS).forEach(function (shape) { paintShape(shape, truth); });
       makeHole(truth, glance);
-      look(last, glance, report);
+    }
+    // seen: how much of the head there was for the eye and is in the report, and how good the painting is, in percent.
+    function judge(behind, truth) {
+      var p = 0, x, y, isHidden, change, head = 0, forEye = 0, told = 0, off = 0, offCount = 0, outside = 0, outsideCount = 0;
       for (y = 0; y < side; y++) for (x = 0; x < side; x++, p += 3) {
         isHidden = inHole(hole, x, y);
         change = difference(truth.values, behind.values, p);
@@ -362,13 +385,34 @@ var blindView = (function () {
     }
     function isInHole() { return Math.abs(doll.x - rest.x) < 1 && Math.abs(doll.y - rest.y) < 1; }
     function draw() {
-      lookAtDoll();
-      [truth, glance, report].forEach(function (picture, n) { drawPicture(frames[n].canvas, picture); });
-      setText(numbers[1], percentText(seen.eye));
-      setText(numbers[2], percentText(seen.told));
-      setText(notes[2], seen.eye === 0 ? 'Its paint is ' + seen.off.toFixed(1) + ' % off from what is behind the head.' : '');
+      paintDoll();
+      drawPicture(frames[0].canvas, truth);
+      drawPicture(frames[1].canvas, glance);
       setText(intoHole, isInHole() ? 'Head out of the hole' : 'Head into the hole');
+      if (thinking) isStale = true; else ask();
+    }
+    // The network needs longer than a frame of the screen. It works in slices, so that the doll stays at the hand and the report catches up.
+    function ask() {
+      asked.behind.values.set(behind.values);
+      asked.truth.values.set(truth.values);
+      asked.glance.values.set(glance.values);
+      thinking = network(last).think(asked.glance.values);
+      isStale = false;
+      setTimeout(goOn, 0);
+    }
+    function goOn() {
+      var end = performance.now() + SLICE, step;
+      do step = thinking.next(); while (!step.done && performance.now() < end);
+      if (!step.done) { setTimeout(goOn, 0); return; }
+      thinking = null;
+      keep(step.value, report);
+      judge(asked.behind, asked.truth);
+      drawPicture(frames[2].canvas, report);
+      setText(numbers[0], percentText(seen.eye));
+      setText(numbers[1], seen.eye ? percentText(seen.told) : Math.round(seen.told) + ' %');   // unseen, it is only a chance likeness
+      setText(paintNote, seen.eye === 0 ? 'Its paint is ' + seen.off.toFixed(1) + ' % off from what is behind the head.' : '');
       setText(lesson, lessonText());
+      if (isStale) ask();
     }
     // The doll walks to the hole, rests there and walks back, again and again.
     function walk(seconds) {
@@ -462,7 +506,7 @@ var blindView = (function () {
       picture.values.forEach(function (unused, i) { picture.values[i] = Math.max(-1, Math.min(1, 2 * map[i] - 1)); });
       drawPicture(mapFrame.canvas, picture);
       makeHole(wallOnly, headless);
-      look(stage, headless, picture);
+      keep(network(stage).see(headless.values), picture);
       drawPicture(stageFrame.canvas, picture);
       examplePage.press(stageButtons, stage);
       setText(stageText, (data.stages[stage].glances === 0 ? 'Before the training it paints everywhere. ' : isFound ? 'It has found its hole. ' : 'It is still looking for its hole. ') +
@@ -474,15 +518,15 @@ var blindView = (function () {
     // ---- the visitor's own eye ----
 
     function drawOwn() {
-      var wide = own.box.clientWidth, ratio = window.devicePixelRatio || 1, isLeftEye = own.eye === 1, apart = wide * (wide < 500 ? 0.7 : 0.62), scale = apart / (hole.x - data.star.x);
-      var high = Math.round(apart * 0.74), picture, wall = Object.assign({}, walls[kind]), crossX = wide * (wide < 500 ? 0.11 : 0.15), crossY = high * 0.4, x, y, size = ratio * scale, mark;
+      var wide = own.box.clientWidth, ratio = window.devicePixelRatio || 1, isLeftEye = own.eye === 1, apart = wide * (wide < 500 ? 0.8 : 0.62), scale = apart / (hole.x - data.star.x);
+      var high = Math.round(apart * 0.6), picture, wall = Object.assign({}, walls[kind]), crossX = wide * (wide < 500 ? 0.06 : 0.15), crossY = high * 0.4, x, y, size = ratio * scale, mark;
       if (!wide) return;
       wall.period *= size;
       picture = makePicture(Math.round(wide * ratio), Math.round(high * ratio));
       x = (isLeftEye ? wide - crossX - apart : crossX + apart) * ratio;
-      y = (crossY + (hole.y - data.star.y) * scale) * ratio;
+      y = (crossY + (hole.y - data.star.y + OWN_LOW) * scale) * ratio;
       paintWall(wall, picture);
-      dollBody(x, y, RADIUS * size).concat(dollHead(x, y, RADIUS * size)).forEach(function (shape) { paintShape(shape, picture); });
+      dollBody(x, y, OWN_RADIUS * size).concat(dollHead(x, y, OWN_RADIUS * size)).forEach(function (shape) { paintShape(shape, picture); });
       drawPicture(own.canvas, picture);
       own.canvas.style.height = high + 'px';
       mark = own.cross.style;
@@ -496,9 +540,8 @@ var blindView = (function () {
     // ---- the parts of the page ----
 
     function addResult(panel, text) {
-      var row = html(panel, 'p', 'blind-result'), number = html(row, 'b', '', '100 %');
+      var row = html(panel, 'p', 'blind-result'), number = html(row, 'b');
       html(row, 'span', '', text);
-      notes.push(html(panel, 'p', 'blind-note'));
       return number;
     }
     function addFirstPart() {
@@ -515,14 +558,17 @@ var blindView = (function () {
         examplePage.panel(player.panels, 'var(--blue)', 'What the network reports', 'It gets only the picture of the eye.')];
       frames = panels.map(function (panel, n) { return addFrame(panel, side, ['A doll in front of a wall', 'The same, with a grey hole', 'The same, as the network paints it'][n]); });
       frames.forEach(addDragging);
-      notes = [];
-      numbers = panels.map(function (panel, n) { return addResult(panel, ['of the head is there', 'of the head is seen', 'of the head is reported'][n]); });
+      html(panels[0], 'p', 'blind-result', 'The head is always there.');
+      numbers = [addResult(panels[1], 'of the head is seen'), addResult(panels[2], 'of the head is reported')];
+      paintNote = html(panels[2], 'p', 'blind-note');
       markHole(frames[0], hole);
       setText(svg(frames[1].marks, 'text', { x: hole.x + 0.5, y: hole.y + 3 }), 'hole');
       lesson = examplePage.lesson(root);
     }
     function addSecondPart() {
-      var row = html(root, 'div', 'page-panels blind-two'), panel, pair, list;
+      var row = html(root, 'div', 'page-panels blind-two'), isFirstTime = true, panel, pair, list, way;
+      // Nothing may move while the visitor stares at the cross.
+      function standStill() { if (player.isPlaying()) player.pause(); }
       panel = examplePage.panel(row, 'var(--blue)', 'Does it find its own hole?', 'Nobody told the network that there is a hole, or where.');
       stageButtons = examplePage.buttons(html(panel, 'div', 'blind-choice'), 'After this many glances', data.stages.map(function (one) { return one.glances.toLocaleString('en-US'); }),
         function (n) { stage = n; drawStage(); });
@@ -541,18 +587,32 @@ var blindView = (function () {
       own = { eye: 0, steps: [0, 1, 2].map(function () { return html(list, 'li'); }) };
       setText(own.steps[2], 'Start at arm’s length and come closer, slowly. At some distance the head vanishes, and the wall seems to go on.');
       own.box = html(panel, 'div', 'blind-own');
+      panel.onpointerenter = standStill;
+      new IntersectionObserver(function (changes) {
+        if (!isFirstTime && changes[changes.length - 1].isIntersecting) standStill();
+        isFirstTime = false;
+      }, { threshold: 0.8 }).observe(own.box);
+      way = html(root.querySelector('.page-intro'), 'a', '', 'Then find the hole in your own eye ↓');
+      way.href = '#own-eye';
+      panel.id = 'own-eye';
+      way.onclick = function (event) {
+        event.preventDefault();
+        standStill();
+        panel.scrollIntoView({ behavior: isStill ? 'auto' : 'smooth' });
+        eyeButtons[own.eye].focus({ preventScroll: true });
+      };
       own.canvas = html(own.box, 'canvas');
       own.canvas.setAttribute('role', 'img');
       own.canvas.setAttribute('aria-label', 'A wall with a cross at one side and the doll at the other');
       own.cross = html(own.box, 'span', 'blind-cross', '+');
       own.cross.setAttribute('aria-hidden', 'true');
-      eyeButtons = examplePage.buttons(html(panel, 'div', 'blind-choice'), 'Test your', ['Right eye', 'Left eye'], function (n) { own.eye = n; drawOwn(); });
+      eyeButtons = examplePage.buttons(html(panel, 'div', 'blind-choice'), 'Test your', ['Right eye', 'Left eye'], function (n) { own.eye = n; standStill(); drawOwn(); });
       html(panel, 'p', 'blind-note blind-phone', 'On a phone, turn it sideways: a larger picture is easier.');
-      html(panel, 'p', 'blind-note', 'The distance differs from person to person. Often it is three to four times the way from the cross to the head. If the head comes back, you are too close, or you have looked at the doll.');
+      html(panel, 'p', 'blind-note', 'The distance differs from person to person. Often it is three to four times the way from the cross to the head. If the head comes back, you are too close, or you have looked at the doll. If only a part of it vanishes, tilt your head a little.');
       html(panel, 'p', 'blind-note', 'This is normal: where the nerve leaves the eye, there are no cells that sense light. With both eyes open, each eye sees what the other one misses. How the brain fills the hole is another question; this network does not answer it.');
     }
 
-    examplePage.heading(root, 'The hole that you never see', 'This eye has a hole in it, as yours has. A small neural network reports what is there, and nobody told it about the hole. Drag the doll’s head in.');
+    examplePage.heading(root, 'The hole that you never see', 'This eye has a hole in it, as yours has. A small neural network reports what is there, and nobody told it about the hole. Drag the doll’s head in. ');
     addFirstPart();
     addSecondPart();
     examplePage.reference(root, ['Networks that work with waves, as this one does, but are told where the hole is: Suvorov et al. (2021), ',

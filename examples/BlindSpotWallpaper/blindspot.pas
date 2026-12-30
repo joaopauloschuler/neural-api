@@ -1,6 +1,6 @@
 unit blindspot;
 (*
-The world, the eye with its hole, and the network of MakeHisHeadVanish.
+The world, the eye with its hole, and the network of BlindSpotWallpaper.
 
 Coded by Claude (AI).
 *)
