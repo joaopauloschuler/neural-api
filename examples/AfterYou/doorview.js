@@ -355,7 +355,7 @@ var doorView = (function () {
       if (visit.state === INSIDE) return 'You are in. ' + said;
       if (visit.state === SHUT) return bumped ? 'You found the door shut.' : 'He let go of the door.';
       if (visit.state === WET) return 'The snowman is water now, and comes in all the same.';
-      return said;
+      return 'held so far. ' + said;
     }
     function draw() {
       var isSpring = visit.state >= MELTING, seconds = isSpring ? WINTER * DT : visit.seconds, frost = limit(Math.log(Math.max(1, visit.seconds / 20)) / Math.log(20 * DAY / 20), 0, 1);
@@ -370,11 +370,12 @@ var doorView = (function () {
       setText(number, durationText(visit.state === COMING ? Math.floor(seconds) : seconds));
       setText(tally, tallyText());
       setText(go, visit.state >= MELTING ? 'Spring!' : visit.isWalking ? 'Stop!' : 'Walk on');
-      go.disabled = visit.state !== COMING && !(visit.state === SHUT && !visit.isWalking);
+      go.setAttribute('aria-disabled', !canChoose());                                                   // not disabled: that would take the keyboard focus away
       examplePage.press(choice.buttons, who);
     }
+    function canChoose() { return visit.state === COMING || (visit.state === SHUT && !visit.isWalking); }
     function stopOrGo() {
-      if (go.disabled) return;
+      if (!canChoose()) return;
       visit.isWalking = !visit.isWalking;
       if (player.isPlaying()) player.draw(); else player.play();
     }

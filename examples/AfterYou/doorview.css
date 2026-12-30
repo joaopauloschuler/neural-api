@@ -5,7 +5,7 @@
 .door-metres{font:600 23px system-ui,"Segoe UI",sans-serif;fill:#3d5263}
 .page-view .door-go{display:block;width:100%;min-height:64px;margin-top:10px;font-size:22px;font-weight:700;background:var(--soft);color:var(--page)}
 .page-view .door-go:hover{background:var(--ink)}
-.page-view .door-go:disabled{opacity:.35;cursor:default}
+.page-view .door-go[aria-disabled=true]{opacity:.35;cursor:default}
 .door-row{display:flex;align-items:center;gap:18px;margin-top:12px;min-height:58px}
 .door-row b{flex:none;font-size:46px;line-height:1.15;white-space:nowrap;font-variant-numeric:tabular-nums}
 .page-view .door-note{margin-top:10px;font-size:15px;color:var(--soft)}
