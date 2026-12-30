@@ -18,7 +18,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R backseatview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   RATE = 30; DT = 1 / RATE; TICKS = 20 * RATE; AHEAD = 15;                         // a drive of 20 s; ticks: how far ahead she sees the road
@@ -28,6 +29,7 @@ const
   LAP = 3 * RATE; START = 12.0; FAR_ = 2.0; FINE = 1.0; HISFINE = 4.0;            // ticks with her hands in her lap; where the tip starts; cm: his annoyance is Exp(-gap / FAR_); what a scolding costs
   INPUTS = 8; UNITS = 12; ALLWEIGHTS = UNITS * (INPUTS + 1) + UNITS + 1;
   PAIRS = 24; DRIVES = 4;                                                         // changes tried in one round, each on that many drives
+  EXAMDRIVES = 300; EXAMMINUTES = EXAMDRIVES * TICKS / RATE / 60;
 
 type
   TMum = (mHand, mNobody, mBoth);                                                 // whom she scolds
@@ -144,28 +146,38 @@ begin
   MoveWeights(Net, W, true);
 end;
 
-procedure Exam(const Name: string; Mum: TMum; Head: THead; SeesRoad: boolean = true);      // 300 new drives: a hundred minutes
+function Exam(const Name: string; Mum: TMum; Head: THead; SeesRoad: boolean = true): TDrive;      // 300 new drives: a hundred minutes. Returns the sums
 var i: integer; D, S: TDrive;
 begin
   RandSeed := 4711; S := Default(TDrive);
-  for i := 1 to 300 do begin D := Drive(Mum, Head, SeesRoad); S.Gap := S.Gap + D.Gap; Inc(S.NGap, D.NGap); S.Bump := S.Bump + D.Bump; Inc(S.NBump, D.NBump); Inc(S.Touches, D.Touches); Inc(S.His, D.His); Inc(S.Contact, D.Contact); end;
+  for i := 1 to EXAMDRIVES do begin D := Drive(Mum, Head, SeesRoad); S.Gap := S.Gap + D.Gap; Inc(S.NGap, D.NGap); S.Bump := S.Bump + D.Bump; Inc(S.NBump, D.NBump); Inc(S.Touches, D.Touches); Inc(S.His, D.His); Inc(S.Contact, D.Contact); end;
   WriteLn(Format('%-52s gap %5.2f cm, just before a bump %5.2f cm; touches a minute %5.2f, his doing %5.2f; touching %4.1f %% of the time',
-    [Name, S.Gap / Max(1, S.NGap), S.Bump / Max(1, S.NBump), S.Touches / 100, S.His / 100, S.Contact / (3 * TICKS)])); Flush(Output);
+    [Name, S.Gap / Max(1, S.NGap), S.Bump / Max(1, S.NBump), S.Touches / EXAMMINUTES, S.His / EXAMMINUTES, 100 * S.Contact / (EXAMDRIVES * TICKS)])); Flush(Output);
+  Result := S;
 end;
 
-var Seed, Rounds: integer; S1: TWeights;
+// The results of an exam for the page: the gap in cm, touches a minute.
+function JsonExam(const S: TDrive): string;
+begin
+  Result := Format('{"gap":%s,"touches":%s,"his":%s}', [JsonNumber(S.Gap / Max(1, S.NGap), 3), JsonNumber(S.Touches / EXAMMINUTES, 3), JsonNumber(S.His / EXAMMINUTES, 3)]);
+end;
+
+var Seed, Rounds: integer; S1: TWeights; Data: string;
 begin
   DefaultFormatSettings.DecimalSeparator := '.'; SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   Seed := StrToIntDef(ParamStr(1), 1); Rounds := StrToIntDef(ParamStr(2), 150); Sister := NewNet(); Brother := NewNet();
-  Learn(Sister, mHand, hDuck, Seed, Rounds, true); Exam('1. she has learned, he only ducks', mHand, hDuck); MoveWeights(Sister, S1, false);
-  Learn(Brother, mHand, hNet, Seed + 100, Rounds, true); Exam('2. he has learned against her', mHand, hNet);
+  Learn(Sister, mHand, hDuck, Seed, Rounds, true); Data := '"ducking":' + JsonExam(Exam('1. she has learned, he only ducks', mHand, hDuck)); MoveWeights(Sister, S1, false); AddItem(Data, '"sister":' + JsonNet(Sister));
+  Learn(Brother, mHand, hNet, Seed + 100, Rounds, true); AddItem(Data, '"trained":' + JsonExam(Exam('2. he has learned against her', mHand, hNet))); AddItem(Data, '"brother":' + JsonNet(Brother));
   WriteLn; RandSeed := 3; Drive(mHand, hNet, true, true); WriteLn;
-  Learn(Sister, mHand, hMixed, Seed + 200, Rounds, false); Exam('3. she has learned again, he does the same', mHand, hNet); Exam('   he leans across the whole seat', mHand, hLean);
+  Learn(Sister, mHand, hMixed, Seed + 200, Rounds, false); AddItem(Data, '"again":' + JsonExam(Exam('3. she has learned again, he does the same', mHand, hNet))); Exam('   he leans across the whole seat', mHand, hLean);
   if ParamStr(3) = 'twins' then
   begin
     MoveWeights(Sister, S1, true); Learn(Brother, mBoth, hNet, Seed + 100, Rounds, true); Exam('twin of 2: Mum scolds both', mBoth, hNet);
     Learn(Sister, mNobody, hDuck, Seed, Rounds, true); Exam('twin of 1: Mum says nothing', mNobody, hDuck);
     Learn(Sister, mHand, hDuck, Seed, Rounds, true, false); Exam('twin of 1: she does not see the road', mHand, hDuck, false);
   end;
+  AddItem(Data, '"minutes":' + JsonNumber(EXAMMINUTES, 0));
+  SavePage('NotTouchingYou.html', PageText('I''m not touching you!', 'backseatView', '{' + Data + '}', 'exampleNet'));
   Sister.Free; Brother.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

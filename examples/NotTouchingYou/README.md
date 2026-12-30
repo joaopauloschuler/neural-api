@@ -30,6 +30,14 @@ The parts, all on one line:
 
 Nothing here says anything about real children.
 
+## The page
+
+![The back seat of a car: a brother who grins, a sister with her hands in her lap, and the eyes of Mum in the mirror](NotTouchingYou.png)
+
+The program then writes `NotTouchingYou.html` into the current folder. The page runs the drive and both networks in the browser, with the sister after her first lesson and the brother who has learned against her. The visitor can move the head, just as heavy and as slow, and try to get her into trouble.
+
+`backseatview.js` and `backseatview.css` draw the page with the parts of [examples/shared](../shared); `backseatview.js` also repeats the drive of the program. After a change to one of them, run `fpcres -of res -o backseatview.res backseatview.rc` and build with `lazbuild -B` or `fpc -B`.
+
 ## Run it
 
 ```
