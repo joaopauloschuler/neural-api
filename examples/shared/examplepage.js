@@ -218,7 +218,8 @@ var examplePage = (function () {
       if (isOver()) { options.restart(); isPlaying = true; } else isPlaying = !isPlaying;
       draw();
     };
-    return { panels: html(root, 'div', 'page-panels'), draw: draw, isPlaying: function () { return isPlaying; } };
+    return { panels: html(root, 'div', 'page-panels'), draw: draw, isPlaying: function () { return isPlaying; },
+      play: function () { isPlaying = true; draw(); } };
   }
 
   return { html: html, svg: svg, setText: setText, secondsText: secondsText, bytes: bytes, picture: picture, singles: singles, heading: heading, panel: panel,

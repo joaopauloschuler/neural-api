@@ -9,12 +9,16 @@ candy or doesn't. After a bet the other pays one candy to see the cards, or fold
 Kuhn poker after its first player has checked. Unbeatable play bluffs with the 1 in 1/3 of the hands and pays with
 the 2 in 1/3.
 
+At the end it writes SelfPlayBluffing.html: a page on which the visitor plays against the network. README.md tells more.
+
 Usage: SelfPlayBluffing [SEED [UPDATES]]      (1 and 20000; an update is 250 hands)
 
 Coded by Claude (AI). GPL v2 or later, like the examples.
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage;
+
+{$R bluffview.res}
 
 const
   BATCH = 250;
@@ -22,6 +26,7 @@ const
   PULL = 0.2; DRIFT = 0.002;            // the pull towards its own slowly moving average self
   PLAYED = 3000;                        // hands played with the finished networks
   BETTOR = 0; PAYER = 1;                // the seats
+  CURVE_POINTS = 120;                   // of the learning, for the page
   SHOWN_UPDATES: array[0..11] of integer = (0, 50, 100, 200, 400, 600, 800, 1000, 2000, 5000, 10000, 15000);   // these print a line
 
 type
@@ -162,11 +167,25 @@ begin
     Exploitability(Self.Put):10:4, 100 * Twin.Put[BETTOR, 1]:12:1);
 end;
 
+// The chances of one seat with the cards 1, 2 and 3.
+function JsonChances(const Put: TBySpot; Seat: integer): string;
+var c: integer;
+begin
+  Result := '';
+  for c := 1 to 3 do AddItem(Result, JsonNumber(Put[Seat, c], 6));
+end;
+
+// The points of the curve lie closer together at the start, where the network changes most.
+function IsCurvePoint(Update, Updates: integer): boolean;
+begin
+  Result := (Update = 0) or (Trunc(CURVE_POINTS * Sqrt(Update / Updates)) > Trunc(CURVE_POINTS * Sqrt((Update - 1) / Updates)));
+end;
+
 var
   P: array[0..1] of TPlayer;            // 0: plays against itself, 1: the twin
   H: array[0..1] of array of THand;
   Bluffs: array[0..1] of integer = (0, 0);
-  Seed, Updates, u, i, k, s, c, a, b, Ones: integer; da, db, rateNow: double;
+  Seed, Updates, u, i, k, s, c, a, b, Ones: integer; da, db, rateNow: double; Curve: string = '';
 begin
   Seed := StrToIntDef(ParamStr(1), 1);
   Updates := StrToIntDef(ParamStr(2), 20000);
@@ -183,6 +202,7 @@ begin
   for u := 0 to Updates do
   begin
     if (u = Updates) or IsShown(u) then PrintRates(u, P[0], P[1]);
+    if IsCurvePoint(u, Updates) then AddItem(Curve, Format('[%d,%s]', [u * BATCH, JsonChances(P[0].Put, BETTOR)]));
     if u = Updates then break;
     rateNow := RATE * Min(1, Power(0.01, (u / Updates - 0.5) * 2));
     for k := 0 to 1 do P[k].Net.SetLearningRate(rateNow, 0);
@@ -203,6 +223,9 @@ begin
   end;
   WriteLn;
   WriteLn('In ', PLAYED, ' new hands the network got the 1 ', Ones, ' times and bluffed ', Bluffs[0], ' times (theory: 1 in 3); its twin ', Bluffs[1], ' times.');
+  SavePage('SelfPlayBluffing.html', PageText('Is it bluffing?', 'bluffView', Format('{"bets":[%s],"pays":[%s],"exploitability":%s,"learning":[%s]}',
+    [JsonChances(P[0].Put, BETTOR), JsonChances(P[0].Put, PAYER), JsonNumber(Exploitability(P[0].Put), 6), Curve])));
   for k := 0 to 1 do P[k].Net.Free;
   Tgt.Free; Inp.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

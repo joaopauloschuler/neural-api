@@ -18,6 +18,17 @@ nothing about the game.
 | bets with the 1 (theory for the network: 33.3 %) | 31.9 to 34.9 %, mean 33.2 % | 1 bluff in the 3,000 test hands of all 20 seeds together |
 | exploitability (candies per hand that perfect opponents gain; 0 is unbeatable) | 0.0013 to 0.0115 | |
 
+## The page
+
+![A robot behind a card table has just been seen bluffing](SelfPlayBluffing.png)
+
+The program then writes `SelfPlayBluffing.html` into the current folder. The visitor plays against the trained network, sees
+both cards after every hand, and how often the network bets with each card, now and while it learned.
+
+`bluffview.js` and `bluffview.css` draw the page with the parts of [examples/shared](../shared). The network can only be in
+six situations, so the page holds its six outputs instead of its weights. After a change to one of the two files, run
+`fpcres -of res -o bluffview.res bluffview.rc` and build with `lazbuild -B` or `fpc -B`.
+
 ## Run
 
 ```bash
