@@ -12,13 +12,24 @@ itself. Nothing is painted dark.
 - a twin who was as big as a grown bear all his childhood, in the same gardens with the same small things;
 - a twin who also held his paws over his eyes, one game in ten, and was found every time.
 
+## The page
+
+At the end the program writes `HiddenBear.html`, a page that works in any browser without a network connection:
+
+![The page: a grown bear with his paws over his eyes is sure that nobody sees him, and a goose points at him](HiddenBear.png)
+
+You choose the hiding place and whether he is a cub or grown up. The page shows what the bear sees, how sure he is that nobody sees him, and what the seeker, a goose, sees at the same moment. It has the first three test games of six places. The program
+paints the seeker's view with the same rays that decide whether he is hidden; his ears, face, arms and feet are only drawn.
+
+`bearview.js` and `bearview.css` make the page, with the parts that all pages of the examples [share](../shared). After a change to one of them, run `fpcres -of res -o bearview.res bearview.rc` and build with `fpc -B` or `lazbuild -B`.
+
 ## Run
 
 ```bash
 HiddenBear [GAMES]
 ```
 
-A little over two minutes on 4 cores, with 12,000 games for each childhood. It prints what a cub sees behind a pot (`%` is bright, a dot is dark), and:
+A little over three minutes on 4 cores, one of them for the pictures of the page, with 12,000 games for each childhood. It prints what a cub sees behind a pot (`%` is bright, a dot is dark), and:
 
 ```
 What a cub sees behind a pot:
