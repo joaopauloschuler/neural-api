@@ -11,6 +11,8 @@ rooms. It never sees a maze; it only hears how many mice are still inside when a
 - The practice is the deep cross-entropy method (A. Z. Wagner, 2021): write 500 tunes, count the mice still inside after each, learn the best 50.
   The best 25 stay in the race. As soon as a tune frees all mice, the tunes have to be one note shorter than that.
 
+Afterwards it writes the page BlindPiper.html, on which the visitor builds mazes against the tune.
+
 Usage: BlindPiper [SEED [ROUNDS]]      (4 2400)
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
@@ -18,7 +20,9 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume, examplepage;
+
+{$R piperview.res}
 
 const
   NAMES = 'UDLR';                                    // the notes 0 to 3
@@ -50,6 +54,8 @@ type
     function Inside(const T: TTune; Len: integer): integer;
     function LastOut(const T: TTune; Len: integer): integer;
   end;
+
+  TTowns = array[0..7] of TTown;                     // one for each room the mice start in, so that nobody meets
 
   TPiper = class
   private
@@ -138,6 +144,14 @@ function TTown.LastOut(const T: TTune; Len: integer): integer;
 begin
   Result := Len;
   while (Result > 1) and (Inside(T, Result - 1) = 0) do Dec(Result);
+end;
+
+// Exact number of mice still inside.
+function Everybody(const Towns: TTowns; const T: TTune; Len: integer): integer;
+var Town: TTown;
+begin
+  Result := 0;
+  for Town in Towns do Inc(Result, Town.Inside(T, Len));
 end;
 
 constructor TPiper.Create();
@@ -251,12 +265,13 @@ begin
   List.Free;
 end;
 
-function Practise(Seed, Rounds: integer): string;
+// Returns the shortest tune that frees every mouse, or ''. First: the tunes of the untrained network. LastBest: the best tune of the last round.
+function Practise(Seed, Rounds: integer; out First: TTunes; out LastBest: string): string;
 var
   Town: TTown; Piper: TPiper; Pool, Fresh, Good: TTunes;
   r, i, stay, count, len: integer; mean: double;
 begin
-  Result := ''; RandSeed := Seed;
+  Result := ''; LastBest := ''; First := nil; RandSeed := Seed;
   Town := TTown.Create(0, 7); Piper := TPiper.Create();
   SetLength(Pool, TUNES + KEPT); SetLength(Fresh, TUNES); SetLength(Good, BEST);
   FillChar(Pool[0], System.Length(Pool) * SizeOf(TTune), 0); FillChar(Fresh[0], TUNES * SizeOf(TTune), 0);
@@ -265,6 +280,7 @@ begin
   for r := 1 to Rounds do
   begin
     Piper.Write(Fresh, len); mean := 0;
+    if r = 1 then First := Copy(Fresh);
     for i := 0 to TUNES - 1 do
     begin
       Fresh[i].Inside := Town.Inside(Fresh[i], len); mean := mean + Fresh[i].Inside / TUNES;
@@ -288,21 +304,14 @@ begin
     end;
     Flush(Output);
   end;
+  if Rounds > 0 then LastBest := AsText(Good[0], len);
   Piper.Free; Town.Free;
 end;
 
-// Exact numbers of mice: one town for each room they start in, so that nobody meets.
-procedure Test(const Song: string);
+procedure Test(const Towns: TTowns; const Song: string);
 var
-  Towns: array[0..7] of TTown; Piper: TPiper; Written: TTunes; T: TTune; len, i, k, j, all: integer; swap: byte; line: string;
+  Piper: TPiper; Written: TTunes; T: TTune; len, i, k, j, all: integer; swap: byte; line: string;
   Sum: array[boolean] of double; Least, Free: array[boolean] of integer;
-
-  function Everybody(const Tune: TTune; Notes: integer): integer;
-  var Town: TTown;
-  begin
-    Result := 0;
-    for Town in Towns do Inc(Result, Town.Inside(Tune, Notes));
-  end;
 
   procedure Clear();
   begin
@@ -314,7 +323,7 @@ var
   begin
     for every := false to true do
     begin
-      if every then n := Everybody(Tune, len) else n := Towns[0].Inside(Tune, len);
+      if every then n := Everybody(Towns, Tune, len) else n := Towns[0].Inside(Tune, len);
       Sum[every] := Sum[every] + n; Least[every] := Min(Least[every], n); Inc(Free[every], Ord(n = 0));
     end;
   end;
@@ -332,11 +341,11 @@ var
 
 begin
   RandSeed := 1; len := System.Length(Song); all := 0;
-  for i := 0 to 7 do begin Towns[i] := TTown.Create(i, i); Inc(all, Towns[i].Mice); end;
+  for i := 0 to 7 do Inc(all, Towns[i].Mice);
   FillChar(T, SizeOf(T), 0); ReadSong();
-  WriteLn(len, ' notes. Still inside after the tune: ', Towns[0].Inside(T, len), ' of the ', Towns[0].Mice, ' mice that start at the top left, ', Everybody(T, len), ' of all ', all);
+  WriteLn(len, ' notes. Still inside after the tune: ', Towns[0].Inside(T, len), ' of the ', Towns[0].Mice, ' mice that start at the top left, ', Everybody(Towns, T, len), ' of all ', all);
   line := ''; for k := 0 to len do line := line + ' ' + IntToStr(Towns[0].Inside(T, k)); WriteLn('Note by note, top left:', line);
-  line := ''; for k := 0 to len do line := line + ' ' + IntToStr(Everybody(T, k)); WriteLn('Note by note, all:', line);
+  line := ''; for k := 0 to len do line := line + ' ' + IntToStr(Everybody(Towns, T, k)); WriteLn('Note by note, all:', line);
   WriteLn('Still inside after ', TRIES, ' other tunes of ', len, ' notes');
   WriteLn('                          top left: mean   least  all out       all: mean   least  all out');
   Clear();
@@ -352,7 +361,7 @@ begin
   Clear(); Piper := TPiper.Create(); SetLength(Written, TUNES);
   for i := 1 to TRIES div TUNES do begin Piper.Write(Written, len); for k := 0 to TUNES - 1 do Add(Written[k]); end;
   Show('the untrained network     ');
-  Piper.Free; for i := 0 to 7 do Towns[i].Free;
+  Piper.Free;
 end;
 
 // One maze, drawn at random, and the walk of its mouse.
@@ -394,14 +403,38 @@ begin
   WriteLn(line);
 end;
 
+// Of the first tunes, cut to Len notes, the one in the middle when they are sorted by the mice they leave inside.
+function MiddleTune(const Towns: TTowns; First: TTunes; Len: integer): string;
+var Sorted: TTunes; i, count: integer;
+begin
+  for i := 0 to High(First) do
+  begin
+    FillChar(First[i].Notes[Len], LONGEST - Len, 0); First[i].Inside := Everybody(Towns, First[i], Len);
+  end;
+  SetLength(Sorted, System.Length(First));
+  count := Choose(First, System.Length(First), Sorted);
+  Result := AsText(Sorted[count div 2], Len);
+end;
+
 var
-  Song: string;
+  Song, LastBest: string;
+  First: TTunes;
+  Towns: TTowns;
+  Rounds, i: integer;
   Began: TDateTime;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   Began := Now();
-  Song := Practise(StrToIntDef(ParamStr(1), 4), StrToIntDef(ParamStr(2), 2400));
+  Rounds := StrToIntDef(ParamStr(2), 2400);
+  Song := Practise(StrToIntDef(ParamStr(1), 4), Rounds, First, LastBest);
+  for i := 0 to 7 do Towns[i] := TTown.Create(i, i);
   WriteLn;
-  if Song <> '' then begin Test(Song); WriteLn; Show(Song); end;
+  if Song <> '' then begin Test(Towns, Song); WriteLn; Show(Song); end;
   WriteLn; WriteLn((Now() - Began) * 24 * 60:0:1, ' minutes');
+  if Song = '' then Song := LastBest;
+  if Song <> '' then
+    SavePage('BlindPiper.html', PageText('The blind piper', 'piperView', '{"before":' + JsonText(MiddleTune(Towns, First, System.Length(Song))) +
+      ',"after":' + JsonText(Song) + ',"first":' + IntToStr(TUNES) + ',"tries":' + IntToStr(Rounds * TUNES) + '}'));
+  for i := 0 to 7 do Towns[i].Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

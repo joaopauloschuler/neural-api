@@ -41,6 +41,16 @@ One of the mazes, the way out is 9; the mouse at 1 is out after 13 notes (a smal
 Eight of eight seeds free every mouse, within 208 to 383 rounds. After 4,000 rounds their shortest tunes have 42 to 53 notes. No network is needed for this: simulated
 annealing on whole tunes gets down to 41 to 43 notes in five minutes.
 
+## The page
+
+![A hedge maze with mice, a piper with covered eyes, and all mazes at once as a map](BlindPiper.png)
+
+The program then writes `BlindPiper.html` into the current folder. The visitor plants and removes hedges and tries to keep a mouse in, while the same tune plays in all
+3,072 mazes that have mice. The tune can be compared with one of the same length that the network wrote before practice: the middle one of its first 500.
+
+`piperview.js` and `piperview.css` draw the page with the parts of [examples/shared](../shared); `piperview.js` also repeats the mazes and the steps of the mice. After a
+change to one of them, run `fpcres -of res -o piperview.res piperview.rc` and build with `lazbuild -B` or `fpc -B`.
+
 ## Run
 
 ```bash
