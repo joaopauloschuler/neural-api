@@ -2,7 +2,7 @@ program BlindSpotWallpaper;
 (*
 BlindSpotWallpaper: an eye with a hole in it, like the blind spot of ours, and a network that learns to paint over it. Nobody tells it where the
 hole is or what the hole hides: from one glance it predicts the next one, in which the hole has moved on. Then a doll puts its head into the hole,
-and the network reports wallpaper.
+and the network reports wallpaper. At the end it writes the page BlindSpotWallpaper.html, on which the network runs.
 
 Usage: BlindSpotWallpaper [SEED [BATCHES]]       (1 and 3000)
 
@@ -11,7 +11,10 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, Math, FPImage, FPWritePNG, neuralvolume, blindspot;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, Math, FPImage, FPWritePNG, neuralnetwork, neuralvolume, blindspot,
+  examplepage, examplenet;   // of ../shared
+
+{$R blindview.res}
 
 const
   TESTS = 50;
@@ -48,12 +51,13 @@ begin
   end;
 end;
 
-// The error on new walls of each kind; without an eye that of the average colour
-procedure Test(const Name: string; Eye: TEye);
+// The error on new walls of each kind; without an eye that of the average colour. Returns them as a JSON list.
+function Test(const Name: string; Eye: TEye): string;
 var K: TWallKind; S: TScene; i: integer; E: double; Dice: longint;
 begin
   Dice := Random(MaxInt);
   RandSeed := TEST_SEED;
+  Result := '';
   Write(Name:24);
   for K := Low(TWallKind) to High(TWallKind) do
   begin
@@ -66,7 +70,9 @@ begin
       E := E + Error() / TESTS;
     end;
     Write(E:9:2);
+    AddItem(Result, JsonNumber(E, 2));
   end;
+  Result := '[' + Result + ']';
   WriteLn; Flush(Output);
   RandSeed := Dice;
 end;
@@ -129,8 +135,28 @@ begin
   WriteLn; WriteLn('The three pictures in colour: blindspot.png');
 end;
 
+// The network as it is now, with the errors of its test, for the page
+function JsonStage(Eye: TEye; Glances: integer; const Errors: string): string;
+var i: integer; Layer: TNNetLayer; Layers: string;
+begin
+  Layers := '';
+  for i := 0 to Eye.Net.GetLastLayerIdx() do
+  begin
+    Layer := Eye.Net.Layers[i];
+    if Layer.Neurons.Count > 0 then AddItem(Layers, JsonLayerWeights(Layer, Layer.Neurons[0].Weights.Size));
+  end;
+  Result := Format('{"glances":%d,"errors":%s,"layers":[%s]}', [Glances, Errors, Layers]);
+end;
+
+procedure WritePage(const Stages: string);
+begin
+  SavePage('BlindSpotWallpaper.html', PageText('The hole that you never see', 'blindView',
+    Format('{"side":%d,"patch":%d,"brushes":%d,"tests":%d,"hole":{"x":%s,"y":%s,"rx":%d,"ry":%d},"star":{"x":%s,"y":%s},"stages":[%s]}',
+      [SIDE, PATCH, BRUSHES, TESTS, JsonNumber(HOLE_X, 1), JsonNumber(HOLE_Y, 1), HOLE_RX, HOLE_RY, JsonNumber(STAR_X, 1), JsonNumber(STAR_Y, 1), Stages]), 'exampleNet'));
+end;
+
 procedure Main();
-var Eye: TEye; Seed, Batches, i: integer; K: TWallKind; Start: TDateTime;
+var Eye: TEye; Seed, Batches, i: integer; K: TWallKind; Start: TDateTime; Stages, Errors: string;
 begin
   Seed := StrToIntDef(ParamStr(1), 1);
   Batches := StrToIntDef(ParamStr(2), 3000);
@@ -141,17 +167,20 @@ begin
   WriteLn('A network with ', Eye.Net.CountWeights(), ' weights, ', Batches * BATCH, ' glances. The error in the hole, in percent, on ', TESTS, ' new walls each:');
   Write('':24); for K := Low(TWallKind) to High(TWallKind) do Write(KINDS[K]:9); WriteLn;
   Test('average colour', nil);
-  Test('untrained network', Eye);
+  Stages := JsonStage(Eye, 0, Test('untrained network', Eye));
   for i := 1 to STEPS do
   begin
     Eye.Train(woWalls, (i - 1) * Batches div STEPS, i * Batches div STEPS - 1, Batches);
-    Test(IntToStr(i * Batches div STEPS * BATCH) + ' glances', Eye);
+    Errors := Test(IntToStr(i * Batches div STEPS * BATCH) + ' glances', Eye);
+    AddItem(Stages, JsonStage(Eye, i * Batches div STEPS * BATCH, Errors));
   end;
   Show(Eye);
   WriteLn('Time: ', (Now() - Start) * 24 * 60:0:1, ' minutes');
+  WritePage(Stages);
   Eye.Free; Truth.Free; Glance.Free; Picture.Free;
 end;
 
 begin
   Main();
+  Write('Press ENTER to quit'); ReadLn;
 end.

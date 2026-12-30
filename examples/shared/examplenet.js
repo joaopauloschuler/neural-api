@@ -38,7 +38,7 @@ var exampleNet = (function () {
     return network;
   }
 
-  // The weights that JsonNet wrote compactly: whole numbers of steps, and one size of the step for each neuron.
+  // The weights that JsonNet or JsonLayerWeights wrote compactly: whole numbers of steps, and one size of the step for each neuron.
   function fromSteps(layer) {
     var steps = examplePage.singles(layer.steps), counts = new Int8Array(examplePage.bytes(layer.weights).buffer), each = counts.length / steps.length;
     return Float32Array.from(counts, function (count, n) { return count * steps[Math.floor(n / each)]; });
@@ -144,5 +144,5 @@ var exampleNet = (function () {
     return layer.outputs;
   }
 
-  return { load: load };
+  return { load: load, fromSteps: fromSteps };
 }());

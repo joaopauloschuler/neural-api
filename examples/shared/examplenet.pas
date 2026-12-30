@@ -16,6 +16,9 @@ uses neuralnetwork, neuralvolume;
 // The layers after the input layer as JSON for exampleNet.load. Raises an exception for a network that examplenet.js cannot run.
 // IsCompact stores a weight in one byte instead of four: a whole number, from -127 to 127, of steps that each neuron has for itself.
 function JsonNet(NN: TNNet; IsCompact: boolean = false): string;
+// For an example that computes a layer of its own in JavaScript: {"weights":...,"steps":...}, each neuron with its bias at the end.
+// Every neuron must have Inputs weights. exampleNet.fromSteps turns it into a Float32Array.
+function JsonLayerWeights(Layer: TNNetLayer; Inputs: integer): string;
 
 implementation
 
@@ -67,6 +70,11 @@ begin
     Values[n * (Inputs + 1) + Inputs] := Neuron.BiasWeight;
   end;
   if IsCompact then Result := JsonCompact(Values, Inputs + 1) else Result := JsonSingles(Values);
+end;
+
+function JsonLayerWeights(Layer: TNNetLayer; Inputs: integer): string;
+begin
+  Result := '{"weights":' + JsonWeights(Layer, Inputs, {IsCompact=}true) + '}';
 end;
 
 function JsonConvolution(Layer: TNNetConvolution; Before: TNNetVolume; IsCompact: boolean): string;

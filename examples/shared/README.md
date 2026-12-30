@@ -71,6 +71,8 @@ Another activation is one line in each of the two files. Any other layer raises 
 
 `JsonNet(NN, true)` stores each weight in one byte instead of four, for a large network; check that the page still gets the results of the program.
 [StreetThatForgets](../StreetThatForgets) uses it.
+An example with other layers computes them in its own script: `JsonLayerWeights(Layer, Inputs)` writes the weights of one layer in the same compact way, and
+`exampleNet.fromSteps` reads them. [BlindSpotWallpaper](../BlindSpotWallpaper) uses it.
 
 ```pascal
 SavePage('MyExample.html', PageText('My example', 'myView', '{"net":' + JsonNet(NN) + '}', 'exampleNet'));

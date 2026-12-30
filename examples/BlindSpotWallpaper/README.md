@@ -3,6 +3,11 @@
 An eye with a hole in it, like the blind spot of ours, and a network that learns to paint over it. Nobody tells it that there is a hole, or where, or what the hole
 hides. Then a doll puts its head into the hole, and the network reports wallpaper.
 
+![The page: a doll with its head in the hole of the eye, what the eye sees, and the wallpaper that the network reports](BlindSpotWallpaper.png)
+
+The program writes this page, `BlindSpotWallpaper.html`. The visitor drags the doll, and the network runs in the browser for every glance. The page also shows
+where the network paints at seven moments of its training, and helps the visitors to find the blind spot of their own eyes.
+
 - **The world**: walls with stripes, checks or dots, or plain ones, with loose objects in front. A glance is 128 x 128 pixels of it. An ellipse of
   34 x 46 pixels, always at the same place of the glance, is grey.
 - **The lesson is the next glance**: the gaze jumps, the network predicts what will be seen, and what was hidden a moment ago is often seen now. The error is counted
@@ -54,13 +59,14 @@ each kind; a twin raised on plain walls stays at 16.5 to 17.0 % for stripes.
 BlindSpotWallpaper [SEED [BATCHES]]
 ```
 
-A bit over 3 minutes on one CPU core. It also writes the three pictures in colour, `blindspot.png`. Floating-point rounding differs between compilers and CPUs and can
+A bit over 3 minutes on one CPU core. It writes the page and the three pictures of its last test in colour, `blindspot.png`, into the current folder. Floating-point rounding differs between compilers and CPUs and can
 change the trained network.
 
 ## Files
 
 - `blindspot.pas`: the world, the eye with its hole, the network, the training.
-- `BlindSpotWallpaper.lpr`: trains one network and prints the tests.
+- `BlindSpotWallpaper.lpr`: trains one network, prints the tests and writes the page.
+- `blindview.js`, `blindview.css`: draw the page and compute the network, with the parts of [examples/shared](../shared). `blindview.rc` puts them into `blindview.res`.
 
 See also [LaMaInpaint](../LaMaInpaint) and [Inpainting](../Inpainting), which are told where the hole is.
 
