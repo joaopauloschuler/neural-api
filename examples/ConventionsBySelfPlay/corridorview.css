@@ -8,6 +8,7 @@
 .page-view .corridor-sides button{min-height:64px;font-size:22px;font-weight:700;background:var(--soft);color:var(--page)}
 .page-view .corridor-sides button:hover{background:var(--ink)}
 .page-view .corridor-sides button[aria-pressed=true]{background:var(--orange);border-color:var(--orange);color:#fff}
+.page-view .corridor-sides button[aria-disabled=true]{opacity:.45;cursor:default}
 .corridor-row{display:flex;align-items:center;gap:16px;margin-top:10px}
 .corridor-row b{flex:none;font-size:46px;line-height:1.15;font-variant-numeric:tabular-nums}
 .page-view .page-lesson{font-weight:600}

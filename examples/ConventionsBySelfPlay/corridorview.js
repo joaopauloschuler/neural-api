@@ -299,9 +299,10 @@ var corridorView = (function () {
       var pair = meeting.pair, own = customs[pair[k]], other = pair[1 - k] < 0 ? meeting.side : customs[pair[1 - k]];
       return pair[k] >= 0 && own && own !== other ? 'We keep ' + sideName(own) + '!' : 'Oops!';
     }
+    function asks() { return who === YOU && meeting.part <= WAITING && !meeting.side; }
     function words() {
       if (meeting.part === CRASHED && meeting.since > 0.3 && meeting.since < DIZZY) return [saysAfterCrash(0), saysAfterCrash(1)];
-      return ['', meeting.part === PASSED && meeting.since < 1 ? 'Good day!' : ''];
+      return [asks() && !tallies[YOU].meetings ? 'This is you' : '', meeting.part === PASSED && meeting.since < 1 ? 'Good day!' : ''];
     }
     function customText(town) { return customs[town] ? 'keeps ' + sideName(customs[town]) : 'has no firm custom'; }
     function newsText() {
@@ -320,11 +321,11 @@ var corridorView = (function () {
         return { x: sign * shown.x[k], ahead: k ? shown.gap : 0, clock: clock, walk: walk + k, isMoving: isMoving, isDizzy: isDizzy, greets: greets, tilt: lean - sign * jolt,
           glance: part === WAITING ? Math.sin(clock * 1.6) : lean / 5 };
       }
-      scene.draw({ town: meeting.pair[1], walked: walked, clock: clock, asks: who === YOU && part <= WAITING && !meeting.side, robots: [robotView(0), robotView(1)], words: words() });
+      scene.draw({ town: meeting.pair[1], walked: walked, clock: clock, asks: asks(), robots: [robotView(0), robotView(1)], words: words() });
       setText(news, newsText());
       setText(number, count(own.crashes));
       setText(tally, (own.crashes === 1 ? 'crash' : 'crashes') + (own.meetings ? ' in ' + countOf(own.meetings, 'meeting', 'meetings') + (who === YOU ? ' of yours.' : ' that you watched.') : ' so far.'));
-      sides.forEach(function (button, n) { button.setAttribute('aria-pressed', who === YOU && meeting.side === (n ? 1 : -1)); });
+      sides.forEach(function (button, n) { button.setAttribute('aria-pressed', who === YOU && meeting.side === (n ? 1 : -1)); button.setAttribute('aria-disabled', who === YOU && part >= PASSED); });
       notes.forEach(function (note, town) {
         setText(note.custom, isKnown[town] ? customs[town] ? 'keeps ' + sideName(customs[town]) : 'no firm custom' : '?');
         note.item.setAttribute('aria-current', town === meeting.pair[1]);
@@ -351,7 +352,7 @@ var corridorView = (function () {
     function townsWith(custom) { return customs.filter(function (own) { return own === custom; }).length; }
     function lessonText() {
       var rights = townsWith(1), lefts = townsWith(-1), unlike = tested(function (i, j) { return customs[i] * customs[j] < 0; });
-      if (rights && lefts) return countOf(rights, 'town keeps', 'towns keep') + ' right, ' + count(lefts) + (lefts === 1 ? ' keeps' : ' keep') + ' left. Both customs work at home. When they meet, ' + count(unlike.crashes) + ' of ' + count(unlike.meetings) + ' meetings end in a crash.';
+      if (rights && lefts) return countOf(rights, 'town keeps', 'towns keep') + ' right, ' + count(lefts) + (lefts === 1 ? ' keeps' : ' keep') + ' left. Both customs work at home. When the two customs met in the test, ' + (unlike.crashes === unlike.meetings ? 'every meeting' : count(unlike.crashes) + ' of ' + count(unlike.meetings) + ' meetings') + ' ended in a crash.';
       if (rights + lefts === 0) return 'No town found a firm custom in this run.';
       if (towns.length === 1) return 'This town found a custom that works at home. A town with the other custom would work as well, until the two meet.';
       return 'This time ' + (rights + lefts === towns.length ? (towns.length === 2 ? 'both' : 'all ' + count(towns.length)) + ' towns' : 'every town with a firm custom') + ' ended up keeping ' + sideName(rights ? 1 : -1) + '. The rules favour no side: another run can end differently.';
@@ -364,7 +365,7 @@ var corridorView = (function () {
     examplePage.heading(root, 'Left or right?', 'A robot comes towards you in a narrow corridor. Its town learned by itself how to pass. On which side? Take a guess!');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('corridor-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'The corridor', 'A robot knows its own place and how far away you are. It cannot see which way you step.');
+    left = examplePage.panel(player.panels, 'var(--orange)', 'The corridor', 'Left and right are each walker’s own. A robot cannot see which way the other one steps. You can, and you may change your mind in time.');
     right = examplePage.panel(player.panels, 'var(--blue)', 'Who walks up the corridor?', 'The number: crashes in a test after the training, ' + count(data.tests) + ' meetings for each pair of towns.');
     scene = makeScene(left);
     news = html(left, 'p', 'corridor-news');
@@ -387,7 +388,7 @@ var corridorView = (function () {
     tally = html(left, 'p');
     choice = [{ name: 'You', rule: 'Guess the custom of every town.', colour: 'var(--orange)', result: '' },
       { name: 'A neighbour', rule: 'From the same town.', colour: 'var(--green)', result: testText(function (i, j) { return i === j; }) }];
-    if (towns.length > 1) choice.push({ name: 'A stranger', rule: 'From another town.', colour: 'var(--blue)', result: testText(function (i, j) { return i !== j; }) });
+    if (towns.length > 1) choice.push({ name: 'A stranger', rule: 'From another town, perhaps with the same custom.', colour: 'var(--blue)', result: testText(function (i, j) { return i !== j; }) });
     choice = examplePage.cards(right, 'Who walks up the corridor', choice, choose);
     setText(examplePage.lesson(right), lessonText());
     html(right, 'p', 'corridor-note', learningText());
