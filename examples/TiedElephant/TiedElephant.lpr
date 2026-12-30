@@ -9,17 +9,20 @@ action from its own probabilities. The longer it was tied, the longer it stays: 
 A few days on which it is made to walk (a "push") bring it back.
 
 Usage: TiedElephant [ELEPHANTS [LEARNING_RATE]]      (10 and 0.001)
+Writes TiedElephant.html, a page on which another elephant lives and learns in the browser.
 
 Coded by Claude (AI). GPL v2 or later, like the examples.
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R elephantview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   MOMENTS = 20; STEPS = 3; PRIZE = 20;
   ACTIONS = 4; PULL = 0;                // the others: eat, look around, doze
   WIDE = 16; TALL = 10;                 // the picture of its foot, the rope and the peg
   WAIT = 1000; MOST_PUSHES = 9;
+  CALVES = 10;                          // at most so many newborn networks go into the page
   CHILDHOODS: array[0..4] of integer = (0, 10, 30, 100, 300);
 
 type
@@ -122,8 +125,23 @@ begin
   for i := 1 to 50 do begin Look(IsCut, 0); Think(E); Result := Result + E.P[PULL] / 50; end;
 end;
 
+// Rows: the results of every childhood. The page raises its own elephants from the same newborn networks.
+function PageData(Elephants: integer; const Rows: string): string;
+var Newborns: string; Seed: integer; E: TElephant;
+begin
+  Newborns := '';
+  for Seed := 1 to Max(1, Min(CALVES, Elephants)) do
+  begin
+    E := Newborn(Seed);
+    AddItem(Newborns, JsonNet(E.Net));
+    E.Net.Free;
+  end;
+  Result := Format('{"moments":%d,"steps":%d,"prize":%d,"rate":%s,"wait":%d,"mostPushes":%d,"elephants":%d,"childhoods":[%s],"newborns":[%s]}',
+    [MOMENTS, STEPS, PRIZE, JsonNumber(Rate, 9), WAIT, MOST_PUSHES, Elephants, Rows, Newborns]);
+end;
+
 var
-  Elephants, Child, Seed, d, k, Left, Week: integer; E: TElephant; Tied, Cut: double; Stayed: string;
+  Elephants, Child, Seed, d, k, Left, Week, Failed: integer; E: TElephant; Tied, Cut: double; Stayed, Pushes, Rows: string; Walks: boolean;
 begin
   Elephants := StrToIntDef(ParamStr(1), 10);
   Rate := StrToFloatDef(ParamStr(2), 0.001);
@@ -132,9 +150,10 @@ begin
   WriteLn;
   WriteLn('days on   wish, rope   wish, rope   gone in   gone in     pushes that the');
   WriteLn('the rope    whole        cut         a week  ', WAIT, ' days   others needed');
+  Rows := '';
   for Child in CHILDHOODS do
   begin
-    Tied := 0; Cut := 0; Week := 0; Left := 0; Stayed := '';
+    Tied := 0; Cut := 0; Week := 0; Left := 0; Failed := 0; Stayed := ''; Pushes := '';
     for Seed := 1 to Elephants do
     begin
       E := Newborn(Seed);
@@ -146,12 +165,16 @@ begin
       if d <= WAIT then Inc(Left)
       else begin                                        // a push, then a day alone, until it walks by itself
         k := 0;
-        repeat Inc(k); Live(E, True, True); until Live(E, True, False) or (k = MOST_PUSHES);
+        repeat Inc(k); Live(E, True, True); Walks := Live(E, True, False); until Walks or (k = MOST_PUSHES);
         Stayed := Stayed + ' ' + IntToStr(k);
+        if Walks then AddItem(Pushes, IntToStr(k)) else Inc(Failed);
       end;
       E.Net.Free;
     end;
     WriteLn(Child:6, 100 * Tied:12:2, ' %', 100 * Cut:11:2, ' %', Week:9, Left:11, '     ', Stayed);
+    AddItem(Rows, Format('{"days":%d,"left":%d,"pushes":[%s],"failed":%d}', [Child, Left, Pushes, Failed]));
   end;
+  SavePage('TiedElephant.html', PageText('The elephant that stopped pulling', 'elephantView', PageData(Elephants, Rows)));
   Tgt.Free; Inp.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.
