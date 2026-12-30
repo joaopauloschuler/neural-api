@@ -1,0 +1,14 @@
+.page-view .page-panels{grid-auto-columns:auto;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr)}
+.page-view .page-rule{min-height:0}
+.bob-street{display:block;width:100%;aspect-ratio:58/37;border-radius:8px;margin:8px 0}
+.bob-eye{display:block;width:100%;aspect-ratio:3;border-radius:8px;margin:8px 0}
+.bob-legend{display:flex;flex-wrap:wrap;gap:4px 20px;color:var(--soft);font-size:15px}
+.bob-legend span::before{content:"";display:inline-block;width:18px;height:4px;border-radius:2px;margin-right:8px;vertical-align:middle;background:#ff9a4d}
+.bob-legend .bob-body::before{background:#6db3ff}
+.page-panel .page-clock{margin-top:10px}
+.page-panel .bob-speed{min-width:62px;text-align:right;color:var(--ink)}
+.page-view .bob-count{display:flex;align-items:center;gap:10px;margin-top:6px}
+.bob-count b{font-size:46px;line-height:1.15;font-variant-numeric:tabular-nums}
+.page-view .bob-note{color:var(--soft);font-size:14px;margin-top:8px}
+@media(max-width:820px){.page-view .page-panels{grid-template-columns:minmax(0,1fr)}.page-view .page-intro,.page-bar{margin-bottom:10px}.page-view .page-lesson{min-height:104px}}
+@media(max-width:560px){.bob-street{aspect-ratio:42/37}}

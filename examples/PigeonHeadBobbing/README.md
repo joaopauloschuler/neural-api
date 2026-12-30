@@ -1,5 +1,7 @@
 # A pigeon's head that stands still, because it is paid in crumbs
 
+![The page: a pigeon walks over a pavement with crumbs, a dashed line marks where its head stands still, and beside it is what its eye sees](PigeonHeadBobbing.png)
+
 A walking pigeon does not bob its head. The head stands still in the air while the body walks on, and then it snaps to the next place. Here a network of 81 weights moves a simulated neck and is
 paid for crumbs that its eye can recognise. Nobody tells it to hold still, and it learns the same.
 
@@ -16,7 +18,10 @@ paid for crumbs that its eye can recognise. Nobody tells it to hold still, and i
 PigeonHeadBobbing [SEED [GENERATIONS]]
 ```
 
-About six minutes on 4 cores. It prints half a second of a walk (`b` is the body, `H` the head, a line every 15 ms) and a comparison on new walks:
+About six minutes on 4 cores. It writes `PigeonHeadBobbing.html` into the current folder, a page for the browser in which the trained neck and eye walk in slow motion or in real time, at any practised speed, beside the neck
+before practice and the treadmill. The path of the head is a staircase, that of the body almost a straight line.
+
+It also prints half a second of a walk (`b` is the body, `H` the head, a line every 15 ms) and a comparison on new walks:
 
 ```
                     b H
@@ -52,5 +57,11 @@ In the seeds 1 to 3 the necks of the first kind make strokes of 16 to 19 cm/s on
 
 The longer version, not in this folder, also has scripted necks,
 more seeds and speeds, and the controls. Without blur nobody bobs, and with a stiff neck the eye does the holding and snapping.
+
+## Files
+
+- `PigeonHeadBobbing.lpr`: the bird, its eye, the training and the tests.
+- `bobpage.pas`: writes the page. `bobview.js`, `bobview.css`: simulate and draw it with the parts of [examples/shared](../shared). After a change to one of them, run
+  `fpcres -of res -o bobview.res bobview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 Reference: Frost (1978), [*The Optokinetic Basis of Head-Bobbing in the Pigeon*](https://doi.org/10.1242/jeb.74.1.187).

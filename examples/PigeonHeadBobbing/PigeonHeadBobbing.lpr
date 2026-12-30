@@ -11,6 +11,8 @@ still, yet it learns what pigeons do: the head stands still in the air while the
   recognised, minus pebbles taken for crumbs, minus effort.
 - The tests: walking, on a treadmill (the legs walk, the world stands still), and pushed along with resting legs.
 
+Writes PigeonHeadBobbing.html, a page in which the pigeon walks, with what its eye sees.
+
 Usage: PigeonHeadBobbing [SEED [GENERATIONS]]      (1 and 100)
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
@@ -18,7 +20,7 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralthread;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralthread, bobpage;
 
 const
   // Metres and seconds
@@ -380,7 +382,7 @@ end;
 // ---- the tests ---------------------------------------------------------------------------------------------------------------
 
 // 40 new walks of 5 s at 0.4 m/s. Held: the head goes slower than 0.1 m/s. Strokes: how far the neck goes forwards, in strokes of 5 mm or more.
-procedure Test(const Name: string; Legs: boolean; const G: TGenome; Eye: TEye; Gait: TGait);
+function Test(const Name: string; Legs: boolean; const G: TGenome; Eye: TEye; Gait: TGait): TBobResult;
 var Neck: TNeck; B: TBird; k, s, Crumbs, Found, c, f, Held, Bobs: integer; Low, Top, Way: double; Up: boolean;
 begin
   Neck := TNeck.Create(Legs, 1); Neck.Load(G); Crumbs := 0; Found := 0; Held := 0; Bobs := 0; Way := 0;
@@ -398,6 +400,7 @@ begin
     B.Score(c, f); Inc(Crumbs, c); Inc(Found, f);
   end;
   WriteLn(Format('%-34s', [Name]), 100 * Found / Crumbs:8:0, ' %', Held / 400:14:0, ' %', Bobs / 200:14:1, 100 * Way / 200:14:1, ' cm/s');
+  Result.Found := 100 * Found / Crumbs; Result.Bobs := Bobs / 200;
   Neck.Free;
 end;
 
@@ -420,11 +423,22 @@ begin
   Neck.Free;
 end;
 
+procedure SavePageOf(const Trained, Untrained: TGenome; Eye: TEye; const Walk, Treadmill, Before: TBobResult);
+var Necks: array[boolean] of TNeck; Pictures_: array of single;
+begin
+  Necks[False] := TNeck.Create(False, 1); Necks[False].Load(Untrained); Necks[True] := TNeck.Create(False, 1); Necks[True].Load(Trained);
+  SetLength(Pictures_, THINGS div 2 * SIZE * SIZE); Move(Skin[THINGS div 2], Pictures_[0], Length(Pictures_) * SizeOf(single));
+  SaveBobPage(Eye.Net, Necks[True].Net, Necks[False].Net, Pictures_, Walk, Treadmill, Before);
+  Necks[False].Free; Necks[True].Free;
+end;
+
 var
   Seed, Generations, k: integer;
   Eye: TEye;
   Training: array[boolean] of TTraining;
   Untrained: TGenome;
+  Before: TBobResult;
+  Results: array[1..3] of TBobResult;
   Legs: boolean;
   T0: QWord;
 begin
@@ -440,10 +454,12 @@ begin
   end;
   WriteLn; WriteLn('b is the body, H the head; time runs down.'); Draw(Training[False].Best, Eye);
   WriteLn; WriteLn(Format('%-34s', ['at 0.4 m/s']), 'crumbs found       head held  bobs a second   neck strokes');
-  Test('untrained, walks', False, Untrained, Eye, gWalk);
-  for k := 1 to 3 do Test('trained, ' + BoolToStr(k = 1, 'walks', BoolToStr(k = 2, 'on a treadmill', 'pushed')), False, Training[False].Best, Eye, TGait(k));
+  Before := Test('untrained, walks', False, Untrained, Eye, gWalk);
+  for k := 1 to 3 do Results[k] := Test('trained, ' + BoolToStr(k = 1, 'walks', BoolToStr(k = 2, 'on a treadmill', 'pushed')), False, Training[False].Best, Eye, TGait(k));
   for k := 1 to 3 do Test('hears its legs, ' + BoolToStr(k = 1, 'walks', BoolToStr(k = 2, 'on a treadmill', 'pushed')), True, Training[True].Best, Eye, TGait(k));
   WriteLn; WriteLn((GetTickCount64() - T0) / 1000:0:0, ' s');
+  SavePageOf(Training[False].Best, Untrained, Eye, Results[1], Results[2], Before);
   for Legs := False to True do Training[Legs].Free;
   Eye.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.
