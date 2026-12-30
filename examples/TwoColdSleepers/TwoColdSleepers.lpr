@@ -7,6 +7,8 @@ paid for being comfortable itself. Every three minutes of the night both may mov
 At first she learns alone; he has only the reflex he was born with, away from anything cold on his back. Then he learns, too. Both learn by evolution: in a pair
 of nights both try small random changes of their weights and then the opposite changes, and each keeps what made itself more comfortable.
 
+At the end the program writes TwoColdSleepers.html: there the two networks sleep in the browser, and the visitor can be him.
+
 The bed is two rows of 30 pieces, 4 cm each: in the upper row lie his trunk and hers, in the lower row his lower back and her feet.
 
   TwoColdSleepers [seed]                         ten seconds on one core
@@ -16,7 +18,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R sleepersview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   N = 30; ROOM = 17.0; SUMMER = 33.0;            // pieces of the bed in a row; degrees in the room
@@ -28,12 +31,13 @@ const
   HIS = 9; HERS = 5; FOOT = 3;                   // how wide they are, in pieces
   SEEN = 7; UNITS = 12;
   ROUNDS = 50; LATER = 15; PAIRS = 24;   // rounds of learning; from which one on he learns, too; pairs of nights in a round
+  TESTED = 40;                                   // nights of a report
 
 type
   TWho = (wHe, wDoll, wSummer);
   TGenes = array of single;
 
-  TNight = record PayShe, PayHe, Touch, Edge, Gap, Feet: double; end;
+  TNight = record PayShe, PayHe, Touch, Edge, Gap, Feet, Coldest: double; end;   // Coldest: the coldest of his back and his belly, in degrees
 
   { A network whose numbers evolution can shift }
   TSleeper = class
@@ -158,16 +162,45 @@ begin
     p := (Pain(Foot_, 29) * 3 + Pain(Body[0], 32) + Pain(Body[HERS - 1], 32)) / 5; Result.PayShe := Result.PayShe - p / STEPS;
     p := (Pain(Back(0), 33) + Pain(Back(1), 33) + Pain(Skin[0, HIS - 1], 33) + Pain(Skin[1, HIS - 1], 33)) / 4; p := 0.75 * p + 0.25 * Max(Pain(Back(1), 33), Pain(Skin[0, HIS - 1], 33)); Result.PayHe := Result.PayHe - p / STEPS;
     if fx > hx - FOOT - 0.6 then Result.Touch := Result.Touch + 1 / STEPS; if hx + HIS > N + 1 then Result.Edge := Result.Edge + 1 / STEPS; Result.Gap := Result.Gap + 4 * Gap / STEPS; Result.Feet := Result.Feet + Foot_ / STEPS;
+    Result.Coldest := Result.Coldest + Min(Min(Back(0), Back(1)), Min(Skin[0, HIS - 1], Skin[1, HIS - 1])) / STEPS;
+  end;
+end;
+
+// The average of the same 40 nights for everybody
+function Average(She, He: TSleeper; Who: TWho): TNight;
+var i: integer; Q: TNight;
+begin
+  She.Wear(She.G); He.Wear(He.G); FillChar(Result, SizeOf(Result), 0); RandSeed := 77;
+  for i := 1 to TESTED do
+  begin
+    Q := Night(She, He, Who); Result.PayShe := Result.PayShe + Q.PayShe / TESTED; Result.PayHe := Result.PayHe + Q.PayHe / TESTED; Result.Touch := Result.Touch + Q.Touch / TESTED;
+    Result.Edge := Result.Edge + Q.Edge / TESTED; Result.Gap := Result.Gap + Q.Gap / TESTED; Result.Feet := Result.Feet + Q.Feet / TESTED; Result.Coldest := Result.Coldest + Q.Coldest / TESTED;
   end;
 end;
 
 procedure Show(const Name: string; She, He: TSleeper; Who: TWho);
-var i: integer; Q, S: TNight; const M = 40;
+var S: TNight;
 begin
-  She.Wear(She.G); He.Wear(He.G); FillChar(S, SizeOf(S), 0); RandSeed := 77;             // the same 40 nights for everybody
-  for i := 1 to M do begin Q := Night(She, He, Who); S.PayShe := S.PayShe + Q.PayShe / M; S.PayHe := S.PayHe + Q.PayHe / M; S.Touch := S.Touch + Q.Touch / M; S.Edge := S.Edge + Q.Edge / M; S.Gap := S.Gap + Q.Gap / M; S.Feet := S.Feet + Q.Feet / M; end;
+  S := Average(She, He, Who);
   WriteLn(Format('%-38s feet on him %3.0f %% of the night, %4.1f degrees   he hangs over the edge %3.0f %%   %4.1f cm between them   discomfort: she %4.2f, he %5.3f', [Name, 100 * S.Touch, S.Feet, 100 * S.Edge, S.Gap, -S.PayShe, -S.PayHe]));
 end;
+
+function JsonAverage(const S: TNight): string;
+begin
+  Result := Format('{"coldest":%s,"touch":%s,"edge":%s}', [JsonNumber(S.Coldest, 3), JsonNumber(S.Touch, 3), JsonNumber(S.Edge, 3)]);
+end;
+
+// The trained couple for the page, and what the same nights bring to him if he has only his reflex
+function JsonCouple(She, He: TSleeper): string;
+var Newborn: TSleeper;
+begin
+  Newborn := TSleeper.Create(1);
+  Result := Format('{"practised":%d,"tested":%d,"trained":%s,"reflex":%s,"her":%s,"him":%s}', [(ROUNDS - LATER) * 2 * PAIRS, TESTED,
+    JsonAverage(Average(She, He, wHe)), JsonAverage(Average(She, Newborn, wHe)), JsonNet(She.Net), JsonNet(He.Net)]);
+  Newborn.Free;
+end;
+
+var PageData: string;
 
 procedure Couple(Seed: integer; Who: TWho; const Name: string);
 const WIDTH = 0.1; PACE = 0.05;
@@ -185,6 +218,7 @@ begin
     She.Learn(WIDTH, PACE); if (g >= LATER) and (Who <> wDoll) then He.Learn(WIDTH, PACE);
   end;
   if Who = wHe then Show(Format('night %d: he has learned, too', [ROUNDS * 2 * PAIRS]), She, He, Who) else Show(Name, She, He, Who);
+  if Who = wHe then PageData := JsonCouple(She, He);
   She.Free; He.Free;
 end;
 
@@ -193,4 +227,6 @@ begin
   Couple(StrToIntDef(ParamStr(1), 1), wHe, '');
   Couple(StrToIntDef(ParamStr(1), 1), wDoll, 'a doll as cold as the room');
   Couple(StrToIntDef(ParamStr(1), 1), wSummer, 'both of them, in a summer night');
+  SavePage('TwoColdSleepers.html', PageText('Two cold sleepers', 'sleepersView', PageData, 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.

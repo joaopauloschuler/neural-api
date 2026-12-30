@@ -19,9 +19,17 @@ a doll as cold as the room             feet on him   0 % of the night, 20.7 degr
 both of them, in a summer night        feet on him   0 % of the night, 33.3 degrees   he hangs over the edge  98 %   45.9 cm between them   discomfort: she 0.26, he 0.087
 ```
 
-First she finds him, and he flees from her cold feet to the edge of the bed. There it is colder still. Then he learns to hold still until her feet are warm. Two controls learn from the beginning: beside a doll that is as cold as the room she never touches it, and in a summer night the two keep apart.
+First she finds him, and he flees from her cold feet to the edge of the bed. There it is colder still. Then he learns to stay, and even to push against her feet: they soon get warm on his back, and he keeps away from the edge. Two controls learn from the beginning: beside a doll that is as cold as the room she never touches it, and in a summer night the two keep apart.
 
 How long he lies on the edge while only she has learned differs from seed to seed (with seed 1 it is 16 % of the night). How cold the feet are, how fast skin warms up and how strong the reflex is were chosen; the ending was not.
+
+## The page
+
+![A flamingo and a bear in one bed: the bear has backed away from her feet, and his belly hangs over the edge](TwoColdSleepers.png)
+
+The program then writes `TwoColdSleepers.html` into the current folder. She is a flamingo with ice-cold feet and he is a bear; both networks and the bed run in the browser. The visitor sees the bear with his reflex alone and the bear that has learned, both beside the same trained flamingo, and can take his place.
+
+`sleepersview.js` and `sleepersview.css` draw the page with the parts of [examples/shared](../shared); `sleepersview.js` also repeats the night of the program. After a change to one of them, run `fpcres -of res -o sleepersview.res sleepersview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 ## Run it
 
