@@ -13,6 +13,8 @@ people see wheels turn, too.
 
 Usage: StillWheelsThatTurn [ROUNDS]        lessons of each eye, 16 looks each, 2500 rounds by default
 
+At the end it writes StillWheelsThatTurn.html, a page where a visitor looks at the wheels, asks the eye and lets a painter learn.
+
 Coded by Claude (AI).
 Copyright (C) 2026 Joao Paulo Schwarz Schuler
 
@@ -23,7 +25,9 @@ any later version.
 *)
 {$mode objfpc}{$H+}
 
-uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, Math, neuralnetwork, neuralvolume, neuralthread;
+{$R wheelview.res}
+
+uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, Math, neuralnetwork, neuralvolume, neuralthread, examplepage, examplenet;
 
 const
   SIDE = 16;                            // receptive fields along each side of the patch that is seen
@@ -45,6 +49,9 @@ const
   EYE_COUNT = 4;
   PAINTER_COUNT = 2;                         // for each eye
   PRACTICE = 200;                       // rounds for each painter
+  JUMPS = 16;                           // of the eye, in a round of a painter
+  BATCH = 16;                           // looks in a lesson of an eye
+  JUDGE_LOOKS = 300;                    // the mean of as many answers counts
 
 type
   { Random numbers that need no global state. }
@@ -313,7 +320,7 @@ begin
 end;
 
 procedure TEye.Learn(Rounds: integer);
-const BATCH = 16; RATE = 0.002;
+const RATE = 0.002;
 var r, b, k: integer; Vx, Vy, X, Y: single; Seen: TSeen;
 begin
   for r := 0 to Rounds - 1 do
@@ -422,7 +429,7 @@ end;
 
 // The eye jumps 16 times. Every gray then goes a little to where the eye would have seen more movement to the right.
 procedure TPainter.Practise(Eye: TEye);
-const JUMPS = 16; RATE = 0.01;
+const RATE = 0.01;
 var i: integer; Slope: TSlope;
 begin
   Slope := nil; SetLength(Slope, Length(Grays)); Eye.Dice.Start(1000000 + Seed * 100000 + Round_);
@@ -452,14 +459,30 @@ begin
   Result := ''; for i := 0 to High(G) do Result := Result + Format(' %4.2f', [G[i]]);
 end;
 
+function JsonNumbers(const G: array of single; Decimals: integer): string;
+var i: integer;
+begin
+  Result := ''; for i := 0 to High(G) do AddItem(Result, JsonNumber(G[i], Decimals));
+  Result := '[' + Result + ']';
+end;
+
+// The network of an eye, and what is built in around it.
+function JsonEye(Eye: TEye): string;
+begin
+  Result := Format('{"net":%s,"field":%s,"looksAt":%s,"side":%d,"fine":%d,"wide":%d,"step":%s,"fast":%s,"slow":%s,"jump":%d,"noise":%s,"fastest":%s,"tiles":[%d,%d]}',
+    [JsonNet(Eye.Net), JsonSingles(Eye.Field), JsonNumbers(LOOK_MS, 1), SIDE, FINE, WIDE, JsonNumber(STEP_MS, 2), JsonNumber(FAST, 1), JsonNumber(SLOW, 1), JUMP, JsonNumber(Eye.Noise, 4), JsonNumber(VMAX / 2, 3), TILE_LO, TILE_HI]);
+end;
+
 var
-  School: TSchool; Threads: TNeuralThreadList; i, p: integer; Start: double;
+  School: TSchool; Threads: TNeuralThreadList; i, p: integer; Start: double; Before, After: single; Painted, Rows: string;
 
   // What each eye says to a still row of tiles, in % of the fastest movement that it knows.
   procedure Say(const Name: string; const G: array of single);
-  var i: integer;
+  var i: integer; Answers: array[0..EYE_COUNT - 1] of single;
   begin
-    Write(Format('%-50s', [Name])); for i := 0 to EYE_COUNT - 1 do Write(Format('%7.1f', [100 * School.Eyes[i].Judge(List(G), 300)])); WriteLn;
+    for i := 0 to EYE_COUNT - 1 do Answers[i] := 100 * School.Eyes[i].Judge(List(G), JUDGE_LOOKS);
+    Write(Format('%-50s', [Name])); for i := 0 to EYE_COUNT - 1 do Write(Format('%7.1f', [Answers[i]])); WriteLn;
+    AddItem(Rows, Format('{"name":%s,"grays":%s,"answers":%s}', [JsonText(Name), JsonNumbers(G, 2), JsonNumbers(Answers, 3)]));
   end;
 
 begin
@@ -469,12 +492,17 @@ begin
     School.Eyes[i] := TEye.Create(i + 1);
     for p := 0 to PAINTER_COUNT - 1 do begin School.Painters[i, p] := TPainter.Create(10 * (i + 1) + p + 1, 4); School.First[i, p] := Copy(School.Painters[i, p].Grays); end;
   end;
-  WriteLn(EYE_COUNT, ' eyes of ', School.Eyes[0].Net.CountWeights(), ' weights learn from ', 16 * School.Lessons, ' looks at random pictures each, then ', PAINTER_COUNT, ' painters of ', School.Painters[0, 0].Net.CountWeights(), ' weights practise with each.');
+  WriteLn(EYE_COUNT, ' eyes of ', School.Eyes[0].Net.CountWeights(), ' weights learn from ', BATCH * School.Lessons, ' looks at random pictures each, then ', PAINTER_COUNT, ' painters of ', School.Painters[0, 0].Net.CountWeights(), ' weights practise with each.');
   Threads := TNeuralThreadList.Create(EYE_COUNT); Start := SysUtils.Now(); Threads.StartProc(@School.Run); WriteLn(Format('That took %.0f s.', [(SysUtils.Now() - Start) * 86400])); WriteLn;
 
   WriteLn('Grays of four tiles that repeat (0 black, 1 white), and what the eye says to them:');
+  Painted := ''; Rows := '';
   for i := 0 to EYE_COUNT - 1 do for p := 0 to PAINTER_COUNT - 1 do
-    WriteLn(Format('  eye %d, painter %d   random%s %6.1f     after %d rounds%s %6.1f', [i + 1, p + 1, Text_(School.First[i, p]), 100 * School.Eyes[i].Judge(School.First[i, p], 300), PRACTICE, Text_(School.Painters[i, p].Grays), 100 * School.Eyes[i].Judge(School.Painters[i, p].Grays, 300)]));
+  begin
+    Before := 100 * School.Eyes[i].Judge(School.First[i, p], JUDGE_LOOKS); After := 100 * School.Eyes[i].Judge(School.Painters[i, p].Grays, JUDGE_LOOKS);
+    WriteLn(Format('  eye %d, painter %d   random%s %6.1f     after %d rounds%s %6.1f', [i + 1, p + 1, Text_(School.First[i, p]), Before, PRACTICE, Text_(School.Painters[i, p].Grays), After]));
+    AddItem(Painted, Format('{"grays":%s,"answer":%s}', [JsonNumbers(School.Painters[i, p].Grays, 6), JsonNumber(After, 3)]));
+  end;
   WriteLn;
   WriteLn('What the four eyes say to still tiles. + is to the right.');
   Say('black, dark, white, light', [0, 0.25, 1, 0.75]);
@@ -482,6 +510,10 @@ begin
   Say('every second group of four mirrored', [0, 0.25, 1, 0.75, 0, 0.75, 1, 0.25]);
   Say('black, gray, white, gray', [0, 0.5, 1, 0.5]);
   Say('black, dark, light, white', [0, 0.25, 0.75, 1]);
+  WriteLn;
+  SavePage('StillWheelsThatTurn.html', PageText('Still wheels that turn', 'wheelView', Format('{"eye":%s,"eyeWeights":%d,"painterWeights":%d,"lessons":%d,"practice":%d,"jumps":%d,"judge":%d,"painted":[%s],"rows":[%s]}',
+    [JsonEye(School.Eyes[0]), School.Eyes[0].Net.CountWeights(), School.Painters[0, 0].Net.CountWeights(), BATCH * School.Lessons, PRACTICE, JUMPS, JUDGE_LOOKS, Painted, Rows]), 'exampleNet'));
   for i := 0 to EYE_COUNT - 1 do begin for p := 0 to PAINTER_COUNT - 1 do School.Painters[i, p].Free; School.Eyes[i].Free; end;
   Threads.Free; School.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

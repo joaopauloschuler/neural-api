@@ -17,6 +17,17 @@ the right".
 
 It arrives at black, dark gray, white, light gray. This is the order that makes people see such a wheel turn, in the direction in which they see it.
 
+## The page
+
+At the end the program writes `StillWheelsThatTurn.html`, a page that works in any browser without a network connection:
+
+![The page: six still wheels of blue, black, gold and white tiles, and an eye that says 8.6 % to the right](StillWheelsThatTurn.png)
+
+The wheels stand still, and the first eye of the program says how fast its row of tiles seems to move. You can turn the order round, choose the four grays yourself, or let a new painter learn from random grays. The eye and the painter's learning run
+in the browser, with the same jumps of the eye as in the program. The colours are decoration, each as bright as its gray; both networks get the grays.
+
+`wheelview.js` and `wheelview.css` make the page, with the parts that all pages of the examples [share](../shared). After a change to one of them, run `fpcres -of res -o wheelview.res wheelview.rc` and build with `fpc -B` or `lazbuild -B`.
+
 ## Run
 
 ```bash

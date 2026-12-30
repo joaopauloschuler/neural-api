@@ -19,6 +19,7 @@ var exampleNet = (function () {
   // Returns a function that turns the inputs, an array of numbers, into the outputs.
   // The outputs are one Float32Array that the next call overwrites, so that a call creates nothing.
   // Its method learn(changes, rate) is one training step for the inputs of the last call; changes: target minus output.
+  // It returns how the inputs should change; with a rate of 0 the network stays as it is.
   function load(layers) {
     var ready = layers.map(function (layer) {
       return Object.assign({}, layer, { compute: COMPUTE[layer.kind], learn: LEARN[layer.kind], outputs: new Float32Array(layer.outputs),
@@ -32,7 +33,7 @@ var exampleNet = (function () {
       }, inputs);
     }
     network.learn = function (changes, rate) {
-      ready.reduceRight(function (wanted, layer) { return layer.learn(wanted, layer, rate); }, changes);
+      return ready.reduceRight(function (wanted, layer) { return layer.learn(wanted, layer, rate); }, changes);
     };
     return network;
   }

@@ -89,6 +89,8 @@ var outputs = network(inputs);              // the step is for the inputs of the
 network.learn(outputs.map(function (value, n) { return target[n] - value; }), rate);
 ```
 
+`learn` returns how the inputs should change. With a rate of 0 the network stays as it is, and only this answer counts: [StillWheelsThatTurn](../StillWheelsThatTurn) changes a picture with it.
+
 A picture goes in like the data of a `TNNetVolume`: one row after the other, and in it all depth values of a point side by side.
 
 The last argument of `PageText` puts `examplenet.js` into the page; pages without a network leave it out.
