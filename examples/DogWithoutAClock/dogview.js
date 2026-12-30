@@ -320,7 +320,7 @@ var dogView = (function () {
     box(chart, LEFT, 128, WIDTH, 16, 'var(--edge)', 3);
     door = path(chart, '', 'var(--orange)');
     now = path(chart, '', 'none', { stroke: 'var(--ink)', 'stroke-width': 2.5 });
-    svg(chart, 'text', { x: 14, y: BASE - HIGH - 6 }).textContent = 'as this morning';
+    svg(chart, 'text', { x: 14, y: BASE - HIGH - 6 }).textContent = 'as when you left';
     for (n = 0; n < 5; n++) labels.push(svg(chart, 'text', { y: 162, 'text-anchor': n === 0 ? 'start' : n === 4 ? 'end' : 'middle' }));
     return function (visit, smellAt, tick) {
       var range = visit.hours <= 12 ? 12 : visit.hours <= 48 ? 48 : 96, key = visit.places.length + ' ' + visit.isHome + range + visit.day.shirtAt, d = '', strip = '', n, hours, last;
@@ -361,7 +361,7 @@ var dogView = (function () {
 
   function show(root, data) {
     var net = exampleNet.load(data.net), visit, player, left, right, scene, chart, home, shirt, away, number, tally;
-    var clock = 0, since = 0, choiceAge = 0, place = SOFA, x = AT_DOOR, step = 0, lie = 0, sit = 1, open = 1, smellBefore = 9, shirtAge = 9, facing = 1, isAway = false, isFirst = true;
+    var clock = 0, since = 0, choiceAge = 0, place = SOFA, x = AT_DOOR, step = 0, lie = 0, sit = 1, open = 1, smellBefore = 9, shirtAge = 9, facing = 1, isAway = false, isFirst = true, wasLying = false;
 
     function begin() {
       visit = makeVisit(data, net, newDay(), bell);
@@ -374,6 +374,7 @@ var dogView = (function () {
     }
     function smellAt(hours) { return world(data, visit.day, hours)[0] / visit.day.her; }
     function ease(value, aim, most) { return value + limit(aim - value, -most, most); }
+    function arrive() { since = 0; wasLying = lie > 0.9; }
     function target() { return place === DOOR ? AT_DOOR : AT_SOFA; }
 
     function advance(seconds) {
@@ -383,7 +384,7 @@ var dogView = (function () {
       choiceAge += seconds;
       if (!visit.isHome) {
         visit.advance(seconds * (PACE + (FAST - PACE) * limit((visit.hours - 12) / 6, 0, 1)));
-        if (visit.isHome) since = 0;
+        if (visit.isHome) arrive();
       }
       if (visit.place() !== place) { place = visit.place(); choiceAge = 0; }
       if (x !== target()) {
@@ -403,10 +404,10 @@ var dogView = (function () {
       return place === DOOR ? smellAt(visit.hours) < 0.3 ? 'Hardly any of you left. You will come!' : 'Are you coming?' : '';
     }
     function tallyText() {
-      var isThere = place === DOOR, waited = waitText(visit.atDoor * data.tick);
-      if (visit.isHome) return 'of this morning’s smell was in the flat when you came home. ' + (isThere ? 'He was at the door! He waited there for ' + waited + '.' : 'He slept through it.' + (visit.atDoor ? ' Before, he had waited at the door for ' + waited + '.' : ''));
-      if (x !== target()) return 'of this morning’s smell is in the flat. He goes to the ' + (isThere ? 'door.' : 'sofa.');
-      return 'of this morning’s smell is in the flat. ' + (isThere ? 'He waits at the door' + (visit.hours > 12 ? ', for ' + waited + ' so far.' : '.') : 'He sleeps on the sofa. Only his nose is awake.');
+      var isThere = place === DOOR, waited = waitText(visit.atDoor * data.tick), smell = visit.day.shirt ? 'as much of your smell as when you left, T-shirt included' : LEAVES + visit.hours < DAY ? 'of this morning’s smell' : 'of your smell when you left';
+      if (visit.isHome) return smell + ', when you came home. ' + (isThere ? 'He was at the door! He waited there for ' + waited + '.' : (wasLying ? 'He slept through it.' : 'He was on his way to the sofa.') + (visit.atDoor ? ' Before, he had waited at the door for ' + waited + '.' : ''));
+      if (x !== target()) return smell + '. He goes to the ' + (isThere ? 'door.' : 'sofa.');
+      return smell + '. ' + (isThere ? 'He waits at the door' + (visit.hours > 12 ? ', for ' + waited + ' so far. On his practice days you were always back by 20:00.' : '.') : 'He sleeps on the sofa. Only his nose is awake.');
     }
     function drawScene() {
       var smells = world(data, visit.day, visit.hours), hour = (LEAVES + visit.hours) % DAY, isGlad = visit.isHome && place === DOOR, jump = limit((x - 205) / 75, 0, 1), day = Math.floor((LEAVES + visit.hours) / DAY) + 1;
@@ -431,7 +432,7 @@ var dogView = (function () {
     }
     function wake() { if (player.isPlaying()) player.draw(); else player.play(); }
     function leaveOrComeHome() {
-      if (visit.isHome) { isFirst = false; begin(); } else { visit.comeHome(); since = 0; }
+      if (visit.isHome) { isFirst = false; begin(); } else { visit.comeHome(); arrive(); }
       wake();
     }
     function throwShirt() {
@@ -456,17 +457,17 @@ var dogView = (function () {
       html(html(row, 'i'), 'i').style.width = 100 * there / data.tested + '%';
     }
     function lessonText() {
-      var normal = data.atDoor.normal / data.tested, shirt = data.atDoor.shirt / data.tested;
+      var normal = data.atDoor.normal / data.tested, shirt = data.atDoor.shirt / data.tested, blinds = data.atDoor.blinds / data.tested;
       if (normal < 0.5) return 'This dog has not learned when you come: he misses you on most days.';
-      if (normal - shirt > 0.3) return 'His clock is your smell. It fades all day, and a T‑shirt sets it back.';
+      if (Math.min(normal, blinds) > 0.8 && shirt < 0.5) return 'His clock is your smell. It fades all day, and a T‑shirt sets it back.';
       return 'This dog is at the door on ' + Math.round(100 * normal) + ' of 100 normal days, and on ' + Math.round(100 * shirt) + ' of 100 with your T‑shirt on the sofa.';
     }
 
     examplePage.heading(root, 'A dog without a clock', 'You leave at 8 and come home at about 5. Your dog cannot tell the time, but he can smell you. When will he go to the door? Try to fool him!');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('dog-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'Your flat', 'Pink is your smell. Brown is the coffee from breakfast, green is the neighbour’s soup.');
-    right = examplePage.panel(player.panels, 'var(--blue)', 'What his nose tells him', 'Pink: how much of your smell is in the flat. Orange: he is at the door.');
+    left = examplePage.panel(player.panels, 'var(--orange)', 'Your flat', 'The pink wisps are your smell. Coffee rises brown from the cup, the neighbour’s soup comes green out of the vent.');
+    right = examplePage.panel(player.panels, 'var(--blue)', 'What his nose tells him', 'The curve: how much of your smell is in the flat. The bar below it: orange while he is at the door.');
     scene = makeScene(left);
     home = html(left, 'button', 'dog-home');
     home.onclick = leaveOrComeHome;
@@ -484,10 +485,10 @@ var dogView = (function () {
     addTest('A normal day', data.atDoor.normal);
     addTest('Your T-shirt on the sofa at noon', data.atDoor.shirt);
     addTest('Blinds down, no daylight', data.atDoor.blinds);
-    addTest('Another dog, who cannot smell you', data.atDoor.noNose);
+    addTest('Another dog, with daylight but without your smell', data.atDoor.noNose);
     setText(examplePage.lesson(right), lessonText());
     html(right, 'p', 'dog-note', 'The dog is a small neural network. Every five minutes it gets four numbers, your smell, coffee, soup and daylight, and chooses the sofa or the door. In ' + count(data.days) +
-      ' days of practice it won ' + data.pays + ' points when you came and he was at the door. Five minutes there cost ' + data.cost + '.');
+      ' days of practice it won ' + data.pays + ' points when you came and he was at the door. Five minutes there cost ' + data.cost + ', so waiting all day does not pay.');
     examplePage.reference(root, ['The idea comes from the dog researcher Alexandra Horowitz. Nobody knows whether real dogs do it like this. Read more: ',
       ['Can dogs smell time? Just ask Donut the dog', 'https://www.npr.org/sections/goatsandsoda/2022/12/22/1139781319/can-dogs-smell-time-just-ask-donut-the-dog'], ' (NPR, 2022).']);
     begin();
