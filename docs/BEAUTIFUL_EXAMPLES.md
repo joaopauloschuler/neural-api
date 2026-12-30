@@ -19,6 +19,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [DontWakeTheRhino](../examples/DontWakeTheRhino): Pull bricks out from under a sleeping rhino. The page calculates whether the wall holds.
 - [GiraffesToBed](../examples/GiraffesToBed): A small dog brings forty giraffes to bed, until he meets one that is not afraid of him.
 - [GoodbyeAnHourAgo](../examples/GoodbyeAnHourAgo): A moth that learned to fly by the moon meets a lamp. You decide where it hangs.
+- [HiddenBear](../examples/HiddenBear): Hide a bear from a goose. With his paws over his eyes he is sure that nobody sees him.
 - [IteratedLearning](../examples/IteratedLearning): Arm signs pass from child to child until they follow a rule. Join in and guess one.
 - [LateHandBalance](../examples/LateHandBalance): A hand that sees everything 0.4 seconds late drops a twig and holds a tree.
 - [NobodyHelps](../examples/NobodyHelps): You are a tortoise on its back. The more friends stand round you, the less help you get, until you point at one.

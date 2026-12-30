@@ -36,7 +36,7 @@ var bearView = (function () {
   function thought(sure) {
     if (sure >= 90) return ['Nobody can', 'see me!'];
     if (sure >= 60) return ['I think I am', 'hidden.'];
-    if (sure >= 40) return ['Am I hidden?', 'Hmm.'];
+    if (sure >= 40) return ['Can they', 'see me?'];
     if (sure >= 10) return ['I think they', 'can see me.'];
     return ['Oh no, they', 'can see me!'];
   }
@@ -164,7 +164,7 @@ var bearView = (function () {
     says = svg(bubble, 'text', { x: 130, y: 260 });
 
     function aim(game) {
-      var size = limit(1.25 * (game.head[2] + game.body[2]), 44, 190);
+      var size = limit(1.25 * (game.head[2] + game.body[2]), 44, 290);
       return { x: (game.head[0] + game.body[0]) / 2, y: (game.head[1] + game.body[1]) / 2, size: size };
     }
     return function (view) {
@@ -217,15 +217,16 @@ var bearView = (function () {
   function lessonText(data) {
     var cub = data.ages[0], grown = data.ages[1], dark = [cub[BOX], cub[BLANKET]], text;
     var isTaught = dark.every(function (place) { return place.sure >= 75 && place.hidden >= 75; });
-    if (!isTaught) return 'In this run he did not learn to trust the dark of a box and a blanket. In new games as a cub he was right ' + Math.round(data.right) + ' times in 100.';
+    if (!isTaught) return 'In this run he did not clearly learn that dark means hidden. In new games as a cub he was right ' + Math.round(data.right) + ' times in 100.';
     text = 'As a cub he was ' + (dark.every(function (place) { return place.hidden === 100; }) ? 'always' : 'nearly always') + ' hidden when it was dark under a box or a blanket. ';
     if (cub[PAWS].sure < 60 || grown[PAWS].sure < 60) return text + 'He trusts that dark, but in this run his own paws do not convince him.';
-    return text + 'So he learned: dark means hidden. With his paws over his eyes it is dark, too.';
+    text += 'So he learned: dark means hidden. With his paws over his eyes it is dark, too.';
+    return text + (grown[BOX].sure >= 60 && grown[BOX].hidden < 10 ? ' Grown up, he gets only his face into a box, and still feels hidden.' : '');
   }
 
   function show(root, data) {
     var isStill = examplePage.prefersStillness(), place = 0, age = 0, turns = data.ages.map(function (places) { return places.map(function () { return 0; }); });
-    var time = 0, clock = 0, bar, box, placeButtons, ageButtons, sure, verdict, verdictWords, panels, drawBear, drawSeeker, rows, about, right, wake;
+    var time = 0, clock = 0, bar, box, placeButtons, ageButtons, sure, verdict, verdictWords, panels, drawBear, drawSeeker, rows, twin, about, right, wake;
 
     function game() { var games = data.ages[age][place].games; return games[turns[age][place] % games.length]; }
     function play() {
@@ -258,6 +259,7 @@ var bearView = (function () {
       rows[0](averages.sure, percentText(averages.sure));
       rows[1](averages.hidden, Math.round(averages.hidden) + ' %');
       rows[2](averages.twin, percentText(averages.twin));
+      twin.hidden = place !== PAWS;
       wake();
     }
     function makeRow(parent, name, colour) {
@@ -269,7 +271,7 @@ var bearView = (function () {
       return function (percent, text) { bar.style.width = percent + '%'; setText(value, text); };
     }
 
-    examplePage.heading(root, 'The hidden bear', 'A bear plays hide and seek, and you choose his hiding place. He can only go by what he sees himself. Is he really hidden?');
+    examplePage.heading(root, 'The hidden bear', 'A bear hides from a goose, and you choose the place. He can only go by what he sees himself. Try a box, then his paws.');
     bar = html(root, 'div', 'page-bar bear-bar');
     placeButtons = examplePage.buttons(html(bar, 'div', 'bear-places'), 'Hide him', PLACES.map(function () { return ''; }), choosePlace);
     placeButtons.forEach(function (button, n) { drawIcon(button, n); html(button, 'span', '', PLACES[n].short); button.setAttribute('aria-label', PLACES[n].name); });
@@ -292,12 +294,14 @@ var bearView = (function () {
     right = html(panels, 'section', 'page-panel');
     right.style.setProperty('--own', 'var(--green)');
     setText(examplePage.lesson(right), lessonText(data));
-    html(right, 'p', 'bear-note', 'He is a neural network. As a cub he played ' + data.games.toLocaleString('en-US') + ' games and was told after each whether he was seen. He never tried his paws. Then he grew ' + data.grown + ' times as long and kept the same network; the pots and boxes did not grow.');
+    html(right, 'p', 'bear-note', 'He is a neural network. As a cub he played ' + data.games.toLocaleString('en-US') + ' games and was told after each whether he was seen. He never tried his paws. Then he grew ' + data.grown + ' times as tall and kept the same network; the pots and boxes did not grow.');
     html(right, 'p', 'bear-note', 'His gray picture is calculated by following light through the garden. Hidden means: none of 90 spots on his head and body can be seen from where the goose stands. His ears, face, arms and feet are only drawn.');
     right = examplePage.panel(panels, 'var(--line)', data.tests + ' games at this place', '');
     about = right.lastChild;
-    rows = [makeRow(right, 'He is sure', 'var(--orange)'), makeRow(right, 'Really hidden', 'var(--green)'), makeRow(right, 'His twin is sure', 'var(--blue)')];
-    html(right, 'p', 'bear-note', 'The twin also learned as a cub, but in about ' + Math.round(100 * data.pawsTried) + ' of 100 games he held his paws over his eyes, and was seen every time.');
+    rows = [makeRow(right, 'He is sure', 'var(--orange)'), makeRow(right, 'Really hidden', 'var(--green)')];
+    twin = html(right, 'div');                                               // only for the paws, where the twin learned something else
+    rows.push(makeRow(twin, 'His twin is sure', 'var(--blue)'));
+    html(twin, 'p', 'bear-note', 'The twin also learned as a cub, but in about ' + Math.round(100 * data.pawsTried) + ' of 100 games he held his paws over his eyes, and was seen every time.');
 
     wake = examplePage.frameLoop(function () { return !isStill || time < SETTLED; }, function (seconds) { time += seconds; clock += seconds; draw(); });
     if (isStill) time = SETTLED;

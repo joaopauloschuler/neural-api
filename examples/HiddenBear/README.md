@@ -29,7 +29,7 @@ paints the seeker's view with the same rays that decide whether he is hidden; hi
 HiddenBear [GAMES]
 ```
 
-A little over three minutes on 4 cores, one of them for the pictures of the page, with 12,000 games for each childhood. It prints what a cub sees behind a pot (`%` is bright, a dot is dark), and:
+A little over three minutes on 4 cores, the last of them for the pictures of the page, with 12,000 games for each childhood. It prints what a cub sees behind a pot (`%` is bright, a dot is dark), and:
 
 ```
 What a cub sees behind a pot:

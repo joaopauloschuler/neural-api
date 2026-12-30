@@ -462,8 +462,8 @@ begin
     AddItem(Ages, '[' + Places + ']');
   end;
   for Life in TLife do School.Nets[Life].Free; Threads.Free; Picture.Free;
-  WriteLn; SavePage('HiddenBear.html', PageText('The hidden bear', 'bearView', Format('{"games":%d,"tests":%d,"newGames":%d,"right":%s,"pawsTried":%s,"grown":%s,"sight":%d,"across":%d,"down":%d,"ages":[%s]}',
-    [School.Steps * BATCH, TESTS, NEW_GAMES, JsonNumber(100 * Right / NEW_GAMES, 1), JsonNumber(PAWS_TRIED, 2), JsonNumber(GROWN, 0), SIGHT, ACROSS, DOWN, Ages])));
+  WriteLn; SavePage('HiddenBear.html', PageText('The hidden bear', 'bearView', Format('{"games":%d,"tests":%d,"right":%s,"pawsTried":%s,"grown":%s,"sight":%d,"across":%d,"down":%d,"ages":[%s]}',
+    [School.Steps * BATCH, TESTS, JsonNumber(100 * Right / NEW_GAMES, 1), JsonNumber(PAWS_TRIED, 2), JsonNumber(GROWN, 0), SIGHT, ACROSS, DOWN, Ages])));
   School.Free;
   Write('Press ENTER to quit'); ReadLn;
 end.
