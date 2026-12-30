@@ -28,8 +28,19 @@ friends   nobody goes   theory      he points: that one goes, seed by seed
      10        68.6 %   67.3 %       0.0 %    0.0 %    0.0 %  100.0 %
 ```
 
-The second table shows where the meaning comes from. "The one he points at goes" and "the one he points at stays" are equally good conventions; in 10 of 20 seeds the networks settle on
-the second one. A ring with a single friend decides it: there the foot always points at the one who has to go.
+The second table shows where the meaning comes from. Without rings with a single friend, the networks of 10 of 20 seeds settle on the opposite: the one he points at stays. With two friends
+that works as well, because the other one goes. With more friends the others are left to guess who goes: although he points, nobody goes in 49, 62 and 69 % of the rings with 3, 5 and 10 friends. A ring with
+a single friend decides it: there the foot always points at the one who has to go.
+
+## The page
+
+![A tortoise lies on its back among ten friends. Nobody comes, and two of them have an excuse.](NobodyHelps.png)
+
+The program then writes `NobodyHelps.html` into the current folder. The visitor is the tortoise on its back: he calls for help or points at a friend, and the first trained network decides in the
+browser who comes. The bars beside it are the program's test of this network.
+
+`tortoiseview.js` and `tortoiseview.css` draw the page with the parts of [examples/shared](../shared); `tortoiseview.js` also repeats `Look`, `Chance` and one ring of `Test`. After a change to
+one of them, run `fpcres -of res -o tortoiseview.res tortoiseview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 ## Run
 

@@ -10,6 +10,8 @@ then that one always goes. But this needs rings with a single friend: a network 
 A TNNet with 1x1 convolutions decides for everybody in 100 rings with one Compute(); the target for Backpropagate() is the output plus the
 wanted change, which is how a policy gradient goes into it.
 
+At the end it writes NobodyHelps.html: the visitor lies on his back and calls, or points at one, and the first network decides for his friends.
+
 Usage: NobodyHelps [SEEDS [STEPS]]      (4 and 40000; a step is 100 rings)
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
@@ -17,7 +19,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}{$Q-}{$R-}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralthread;
+{$R tortoiseview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralthread, examplepage, examplenet;
 
 const
   CROWD = 10;                                    // friends in a ring, at most
@@ -165,10 +168,11 @@ begin
   end;
 end;
 
-procedure Report(const Name: string; Seeds, Fewest, Steps: integer);
-var P: TPractice; n, k: integer; Nobody, ThatOne, Ignore, Sum, Theory: double; Line: string;
+// Prints the test of all networks. Returns it as JSON, a list for each network; NetJson is the first network.
+function Report(const Name: string; Seeds, Fewest, Steps: integer; out NetJson: string): string;
+var P: TPractice; n, k: integer; Nobody, NobodyPointed, ThatOne, Ignore, Sum, Theory: double; Line: string; Tests: array of string;
 begin
-  P := TPractice.Create(Seeds, Fewest, Steps); WriteLn(Name);
+  P := TPractice.Create(Seeds, Fewest, Steps); SetLength(Tests, Seeds); WriteLn(Name);
   WriteLn('friends   nobody goes   theory      he points: that one goes, seed by seed');
   for n in SIZES do if n >= Fewest then
   begin
@@ -176,18 +180,24 @@ begin
     for k := 0 to Seeds - 1 do
     begin
       Test(ChancesOf(P.Nets[k]), n, false, NewDice(1000 + k), Nobody, Ignore); Sum := Sum + Nobody / Seeds;
-      Test(ChancesOf(P.Nets[k]), n, true, NewDice(2000 + k), Ignore, ThatOne); Line := Line + Format('%7.1f %%', [ThatOne]);
+      Test(ChancesOf(P.Nets[k]), n, true, NewDice(2000 + k), NobodyPointed, ThatOne); Line := Line + Format('%7.1f %%', [ThatOne]);
+      AddItem(Tests[k], Format('{"friends":%d,"called":%s,"pointed":%s,"thatOne":%s}', [n, JsonNumber(Nobody, 3), JsonNumber(NobodyPointed, 3), JsonNumber(ThatOne, 3)]));
     end;
     if n = 1 then Theory := 0 else Theory := 100 * Power(COST, n / (n - 1));                       // when all think alike
     WriteLn(n:7, Sum:12:1, ' %', Theory:7:1, ' %   ', Line);
   end;
-  WriteLn; P.Free;
+  WriteLn; Result := '';
+  for Line in Tests do AddItem(Result, '[' + Line + ']');
+  Result := '[' + Result + ']'; NetJson := JsonNet(P.Nets[0]); P.Free;
 end;
 
-var Seeds, Steps: integer;
+var Seeds, Steps: integer; Mixed, NeverAlone, Net, Ignored: string;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   Seeds := Max(1, StrToIntDef(ParamStr(1), 4)); Steps := StrToIntDef(ParamStr(2), 40000);
-  Report('Practice in rings of 1 to 10 friends', Seeds, 1, Steps);
-  Report('The same, but never alone: 2 to 10 friends', Seeds, 2, Steps);
+  Mixed := Report('Practice in rings of 1 to 10 friends', Seeds, 1, Steps, Net);
+  NeverAlone := Report('The same, but never alone: 2 to 10 friends', Seeds, 2, Steps, Ignored);
+  SavePage('NobodyHelps.html', PageText('Nobody helps', 'tortoiseView', Format('{"cost":%s,"games":%d,"rings":%d,"mixed":%s,"neverAlone":%s,"net":%s}',
+    [JsonNumber(COST, 1), GAMES, Int64(RINGS) * Max(0, Steps), Mixed, NeverAlone, Net]), 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.
