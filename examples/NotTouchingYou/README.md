@@ -24,7 +24,7 @@ The parts, all on one line:
 | twin of 1 (seed 1): she does not see the road | 1.2 cm | 1.1 cm | 2.4 | |
 | twin of 2 (seed 1): Mum scolds both | 0.8 cm | 0.9 cm | 0.5 | |
 
-**His trick**: he leans away from her, slowly enough that she follows, and then comes back into her arm. The program prints one such drive. "His doing" means that he came closer than she did in the last fifth of a second. With seed 2 he only stops short and lets her run into him; Mum scolds her all the same. It pays as long as Mum looks at the hand: if she scolds both, he keeps away.
+**His trick**: he leans away from her as fast as he can, and her finger follows. The door throws him back, and he runs into it at full speed. The program prints one such drive. "His doing" means that he came closer than she did in the last fifth of a second. With seed 2 he only stops short and lets her run into him; Mum scolds her all the same. It pays as long as Mum looks at the hand: if she scolds both, he keeps away.
 
 **One centimetre is not magic**: it follows from the fine, the gravel and the arm. A fine that costs more, or a rougher road, means a wider gap. And the first lesson needs no network: a rule that keeps a small distance and a larger one before a bump, with four well-chosen numbers, does as well.
 

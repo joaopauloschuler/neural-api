@@ -106,6 +106,7 @@ var backseatView = (function () {
 
   function place(cm) { return UPRIGHT + CM * cm; }
   function mix(a, b, part) { return a + (b - a) * part; }
+  function blink(clock, every) { return (clock + 1) % every < 0.13 ? 0.1 : 1; }                           // how far the eyes are open
   function path(parent, d, fill, attributes) { return svg(parent, 'path', Object.assign({ d: d, fill: fill }, attributes)); }
   function line(parent, d, colour, width) { return path(parent, d, 'none', { stroke: colour, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }); }
 
@@ -275,7 +276,7 @@ var backseatView = (function () {
     svg(burst, 'text', { y: 7, 'text-anchor': 'middle', 'class': 'seat-boop' }).textContent = 'BOOP';
 
     mirror = makeMirror(picture);
-    mumSays = makeBubble(picture, 588, 36, 'M484 26V44L452 38Z');
+    mumSays = makeBubble(picture, 588, 36, 'M510 26V44L452 38Z');
     sheSays = makeBubble(picture, 560, 124, 'M562 140H586L574 158Z');
 
     // The arm bends downwards at the elbow. inLap: from 0, pointing, to 1, the hand rests.
@@ -296,14 +297,14 @@ var backseatView = (function () {
       body.setAttribute('d', bodyPath(hips, middle, 292));
       sleeves.setAttribute('d', 'M' + (middle - 45) + ' 322L' + (hips - 54) + ' 385L' + (hips - 16) + ' 432M' + (middle + 45) + ' 322L' + (hips + 56) + ' 385L' + (hips + 18) + ' 432');
       head.setAttribute('transform', 'translate(' + middle.toFixed(2) + ' ' + HEAD_Y + ')');
-      boy(isFresh ? (view.isHis ? 'grin' : 'shout') : nearness > 0.35 ? 'annoyed' : 'calm', isFresh && !view.isHis ? [2, -5] : [4, 1], 0.15 + 0.6 * nearness, view.clock % 4.3 < 0.13 ? 0.1 : 1);
+      boy(isFresh ? (view.isHis ? 'grin' : 'shout') : nearness > 0.35 ? 'annoyed' : 'calm', isFresh && !view.isHis ? [2, -5] : [4, 1], 0.15 + 0.6 * nearness, blink(view.clock, 4.3));
     }
     function drawSister(view, isFresh) {
       var tip = place(Math.max(view.h, view.x)), lean = mix(limit(0.4 * (450 - tip), 0, 140), 0, view.inLap), middle = SHE_SITS - lean, isScolded = view.lapSeconds !== null;
       var at = [mix(tip, SHE_SITS - 34, view.inLap), mix(FINGER_Y, 428, view.inLap)];
       dress.setAttribute('d', bodyPath(SHE_SITS - 0.3 * lean, middle, 288));
       girlHead.setAttribute('transform', 'translate(' + middle.toFixed(2) + ' ' + (HEAD_Y - 4) + ')');
-      girl(isFresh ? 'shout' : isScolded ? 'annoyed' : 'smug', isFresh ? [-3, -5] : isScolded ? [0, 5] : [-4.5, 2], isScolded ? 0.7 : 0.2, view.clock % 5.1 < 0.13 ? 0.1 : 1);
+      girl(isFresh ? 'shout' : isScolded ? 'annoyed' : 'smug', isFresh ? [-3, -5] : isScolded ? [0, 5] : [-4.5, 2], isScolded ? 0.7 : 0.2, blink(view.clock, 5.1));
       otherArm.setAttribute('d', 'M' + (middle + 45) + ' 330L' + (SHE_SITS + 48) + ' 392L' + (SHE_SITS + 14) + ' 428');
       drawArm([middle - 44, 318], [at[0] + 44, at[1]], view.inLap);
       hand.setAttribute('transform', 'translate(' + at[0].toFixed(2) + ' ' + at[1].toFixed(2) + ')');
@@ -328,7 +329,7 @@ var backseatView = (function () {
         drawSister(view, isFresh);
         burst.setAttribute('visibility', isBoop ? 'visible' : 'hidden');
         if (isBoop) burst.setAttribute('transform', 'translate(' + (place(view.touchedAt) + 30).toFixed(1) + ' ' + (FINGER_Y - 4) + ') scale(' + Math.min(0.9, 0.4 + 4 * view.lapSeconds).toFixed(2) + ')');
-        mirror(isFresh ? BROWS.annoyed : BROWS.calm, isFresh ? [5, 3] : [2.5 * Math.sin(view.clock * 0.7), -1], view.clock % 3.7 < 0.13 ? 0.1 : 1);
+        mirror(isFresh ? BROWS.annoyed : BROWS.calm, isFresh ? [5, 3] : [2.5 * Math.sin(view.clock * 0.7), -1], blink(view.clock, 3.7));
         mumSays(isFresh ? view.scolding : '');
         sheSays(sisterWords(view, isFresh));
       }
@@ -359,6 +360,7 @@ var backseatView = (function () {
 
   var TRAINED = 0, DUCKING = 1, VISITOR = 2, FAIR_SECONDS = 15, NUMBER_EVERY = 0.12;                    // seconds
 
+  function gapText(gap) { return gap < 9.95 ? Math.max(1, Math.round(10 * gap)) + '\xa0mm' : Math.round(gap) + '\xa0cm'; }
   function rateText(rate) { return rate > 0 && rate < 0.05 ? '< 0.1' : rate.toFixed(1); }
   function timesText(times) { return times === 1 ? 'once' : times === 2 ? 'twice' : times + ' times'; }
 
@@ -404,7 +406,7 @@ var backseatView = (function () {
         return (movesHimself ? 'Mum punishes the hand and does not ask who moved.' : 'Mum punishes the hand at every touch.') +
           ' Nobody told him. He learned to use it, because every touch brings him three quiet seconds.';
       }
-      if (who === DUCKING) return 'He only ducks away and comes back. She practised with him, and in the test her finger was ' + Math.round(10 * data.ducking.gap) + ' mm from his face on average.';
+      if (who === DUCKING) return 'He only ducks away and comes back. She practised with him, and in the test her finger was ' + gapText(data.ducking.gap) + ' from his face on average.';
       if (touches && last.isHis) return 'You moved, and she was scolded.' + (movesHimself ? ' That is what he found out, too.' : '');
       if (touches) return 'She ran into you, and she was scolded. Can you also run into her finger? Duck away to the door, and come straight back.';
       return 'Duck away from her, all the way to the door, and come straight back. Her finger is quick, but it cannot stop at once.';
@@ -413,11 +415,11 @@ var backseatView = (function () {
       var isYou = isTouched ? last.who === VISITOR : who === VISITOR;
       if (numberAge < NUMBER_EVERY && player.isPlaying()) return;
       numberAge = 0;
-      setText(number, isTouched ? 'Boop!' : Math.max(1, Math.round(10 * gap)) + '\xa0mm');
+      setText(number, isTouched ? 'Boop!' : gapText(gap));
       setText(unit, !isTouched ? (isYou ? 'from your face' : 'from his face') : last.isHis ? (isYou ? 'You came to her.' : 'He came to her.') : isYou ? 'She came to you.' : 'She came to him.');
     }
     function tallyText() {
-      if (!touches) return 'Mum has not scolded her yet.';
+      if (!touches) return (who === VISITOR ? 'You have' : 'He has') + ' not got her into trouble yet.';
       return 'Mum has scolded her ' + timesText(touches) + ' in ' + Math.floor(secondsPlayed()) + ' s. ' + (who === VISITOR ? 'You' : 'He') +
         (his === 0 ? ' never moved into her finger.' : ' moved into her finger ' + timesText(his) + '.');
     }
@@ -435,10 +437,10 @@ var backseatView = (function () {
     }
 
     examplePage.heading(root, 'I’m not touching you!',
-      'A small neural network holds a sister’s finger as close to her brother’s face as it can. If it touches him, Mum scolds her. Slide in the picture: be the brother, and get her into trouble!');
+      'A small neural network holds a sister’s finger as close to her brother’s face as it can. If it touches him, Mum scolds her. Press in the picture and slide: be the brother, and get her into trouble!');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('seat-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'The back seat', 'Slide left and right, or use the arrow keys, to move his head.');
+    left = examplePage.panel(player.panels, 'var(--orange)', 'The back seat', 'Press and slide left and right, or use the arrow keys, to move his head.');
     right = examplePage.panel(player.panels, 'var(--blue)', 'Who moves his head?', 'The number: how many times a minute Mum scolds her.');
     scene = makeScene(left);
     row = html(left, 'div', 'seat-row');
@@ -450,11 +452,11 @@ var backseatView = (function () {
     choice = examplePage.cards(right, 'Who moves his head', [
       { name: 'Her brother', rule: 'A network, too. It practised with her.', colour: 'var(--blue)', result: rateText(data.trained.touches) },
       { name: 'A brother who only ducks', rule: 'Away from her, and slowly back.', colour: 'var(--green)', result: rateText(data.ducking.touches) },
-      { name: 'You', rule: 'Slide in the picture, or arrow keys.', colour: 'var(--orange)', result: '–' }
+      { name: 'You', rule: 'Press in the picture, or arrow keys.', colour: 'var(--orange)', result: '–' }
     ], choose);
     tally = html(right, 'p', 'seat-tally');
-    html(right, 'p', 'seat-note', 'The numbers of the two brothers come from a test of ' + data.minutes + ' minutes each. Then she practised again, now also against the first of them. In the same test Mum scolded her ' + timesText(Math.round(data.again.touches * data.minutes)) +
-      ', and ' + timesText(Math.round(data.trained.touches * data.minutes)) + ' before.');
+    html(right, 'p', 'seat-note', 'The numbers of the two brothers come from a test of ' + data.minutes + ' minutes each.' + (hasTrick ? ' Later she practised again, with her brother as well. In the same test Mum then scolded her ' +
+      timesText(Math.round(data.again.touches * data.minutes)) + ' instead of ' + timesText(Math.round(data.trained.touches * data.minutes)) + '. Here you see her before that.' : ''));
     html(right, 'p', 'seat-note', 'Your head is as heavy as his: at most ' + HEADFAST + ' cm in a second, and slow to start. But she knows of a bump half a second before it comes, he a quarter of a second, and you do not.');
     examplePage.reference(root, ['Both networks learned from small random changes, as in ',
       ['Evolution Strategies as a Scalable Alternative to Reinforcement Learning', 'https://arxiv.org/abs/1703.03864'], ' (Salimans and others, 2017). Nothing here says anything about real children.']);
