@@ -11,6 +11,8 @@ holds the six up and spins it flat, like a top, and the six that is on top in th
 - The hand is shaky: 3 % in the speed, 10 % in the spin, 3 degrees about every axis in how it is turned.
 - The training: evolution. The best of many untaught networks is the first parent; then copies of it with slightly changed weights throw, and the
   better half is blended (sep-CMA-ES).
+- The page: DiceAlwaysSix.html throws with the trained network, in slow motion too. After a change to diceview.js or diceview.css:
+  fpcres -of res -o diceview.res diceview.rc
 
 Usage: DiceAlwaysSix [SEED [ROUNDS]]      (1 200)
 
@@ -19,7 +21,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$modeswitch advancedrecords}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R diceview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   // The die and the felt: metres, seconds, kilograms.
@@ -76,6 +79,7 @@ type
   end;
 
   TKind = (ItsThrow, AnySideUp, NoSpin, Tumbling);
+  TMarks = record Sixes, Kept: integer; end;         // of TESTS throws: sixes, and sixes that were on top all the way
 
   TThrower = class
   private
@@ -87,8 +91,9 @@ type
     procedure Think(const Tasks: array of TTask; var Hands: array of THand);
     function Score(const G: TGenome; Seed: QWord; Count: integer): double;
     function Evolve(Seed, Rounds: integer; out First: TGenome): TGenome;
-    procedure Test(const G: TGenome; Kind: TKind; const Name: string);
+    function Test(const G: TGenome; Kind: TKind; const Name: string): TMarks;
     procedure Show(const G: TGenome);
+    function PageData(const G: TGenome; const Network, Plain, Ordinary: TMarks): string;      // for show of diceview.js
   end;
 
 function Vec(X, Y, Z: double): TVec;
@@ -363,7 +368,7 @@ begin
   Result := Mind;
 end;
 
-procedure TThrower.Test(const G: TGenome; Kind: TKind; const Name: string);
+function TThrower.Test(const G: TGenome; Kind: TKind; const Name: string): TMarks;
 var
   i, n, sixes, kept: integer; Tasks: array[0..THROWS - 1] of TTask; Hands: array[0..THROWS - 1] of THand; Luck: TLuck; miss, all, a, z: double; never: boolean;
 begin
@@ -382,6 +387,7 @@ begin
     end;
   until n >= TESTS;
   WriteLn(Format('%-34s %5.1f %% %18.1f %% %14.1f cm', [Name, 100 * sixes / n, 100 * kept / Max(1, sixes), 100 * all / n]));
+  Result.Sixes := sixes; Result.Kept := kept;
 end;
 
 procedure TThrower.Show(const G: TGenome);
@@ -395,8 +401,15 @@ begin
   until (Die.Quiet > 0.02) or (Die.Time > LONGEST);
 end;
 
+function TThrower.PageData(const G: TGenome; const Network, Plain, Ordinary: TMarks): string;
+begin
+  Load(G);
+  Result := Format('{"net":%s,"rowLength":%d,"tests":{"throws":%d,"network":{"sixes":%d,"kept":%d},"noSpin":{"sixes":%d},"ordinary":{"sixes":%d}}}',
+    [JsonNet(FNet), THROWS, TESTS, Network.Sixes, Network.Kept, Plain.Sixes, Ordinary.Sixes]);
+end;
+
 var
-  Thrower: TThrower; Mind, First: TGenome; Seed, Rounds: integer; Began: TDateTime;
+  Thrower: TThrower; Mind, First: TGenome; Seed, Rounds: integer; Began: TDateTime; Network, Plain, Ordinary: TMarks;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   Seed := StrToIntDef(ParamStr(1), 1); Rounds := StrToIntDef(ParamStr(2), 200); Began := Now();
@@ -404,12 +417,14 @@ begin
   WriteLn(TESTS, ' new throws a line', '              sixes   six always on top     from the mark'); WriteLn('                                             (in these)');
   Mind := Thrower.Evolve(Seed, Rounds, First);
   WriteLn;
-  Thrower.Test(Mind, ItsThrow, 'the network');
+  Network := Thrower.Test(Mind, ItsThrow, 'the network');
   Thrower.Test(First, ItsThrow, 'an untaught network');
   Thrower.Test(Mind, AnySideUp, 'its throw, any side up in the hand');
-  Thrower.Test(Mind, NoSpin, 'its throw without the spin');
-  Thrower.Test(Mind, Tumbling, 'as fast, but tumbling');
+  Plain := Thrower.Test(Mind, NoSpin, 'its throw without the spin');
+  Ordinary := Thrower.Test(Mind, Tumbling, 'as fast, but tumbling');
   WriteLn; Thrower.Show(Mind);
   WriteLn; WriteLn((Now() - Began) * 24 * 60:0:1, ' minutes');
+  SavePage('DiceAlwaysSix.html', PageText('How to throw a six', 'diceView', Thrower.PageData(Mind, Network, Plain, Ordinary), 'exampleNet'));
   Thrower.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

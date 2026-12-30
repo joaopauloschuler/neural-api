@@ -1,5 +1,7 @@
 # A die that is thrown and never rolls
 
+![Two dice on green tables, one thrown by the network and one by an ordinary hand; below each, how many of 100 throws gave a six, and the 100 results](DiceAlwaysSix.png)
+
 A network of 100 weights throws an honest simulated die and is paid for a six near a mark. Nothing in its pay mentions spin or grip. It finds a throw in which the die never rolls: six up in the hand, spun flat like a top, and the
 six that was on top is still on top on the table. Gamblers know it as the [whip shot](https://www.merriam-webster.com/dictionary/whip%20shot).
 
@@ -56,6 +58,10 @@ After 400 rounds, seven of eight networks got a six in at least 97.9 % of 2,016 
 ```bash
 DiceAlwaysSix [SEED [ROUNDS]]
 ```
+
+The program also writes `DiceAlwaysSix.html` into the current folder: a page for the browser on which the trained network throws beside an ordinary hand, at normal speed and in slow motion, once or a hundred times. It can be asked for any number, because the same throw keeps whatever side is up in the hand. The page computes every throw with the same rules as the program.
+
+`diceview.js` and `diceview.css` draw the page with the parts of [examples/shared](../shared). After a change to one of them, run `fpcres -of res -o diceview.res diceview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 About 10 minutes on one CPU core. Floating-point rounding differs between compilers and CPUs and can change the evolved network.
 

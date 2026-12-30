@@ -1,0 +1,16 @@
+.dice-picture{display:block;width:100%;height:310px;margin-top:8px;border-radius:8px}
+.page-view .dice-state{margin-top:10px;font-size:18px;font-weight:600}
+.dice-number{display:flex;align-items:baseline;gap:10px;font-variant-numeric:tabular-nums}
+.dice-number b{font-size:48px;line-height:1.15}
+.dice-tray{display:grid;grid-template-columns:repeat(20,1fr);gap:2px;margin:4px 0 8px}
+.page-view .dice-tray svg{margin:0}
+.dice-tray rect{fill:var(--page)}
+.dice-tray path{stroke-width:3.6;stroke-linecap:round}
+.dice-tray .dice-other rect{fill:var(--soft)}
+.dice-tray .dice-other path{stroke:var(--page)}
+.dice-tray .dice-hit rect{fill:#e02830}
+.dice-tray .dice-hit path{stroke:#fff}
+.dice-tested{color:var(--soft);font-size:15px}
+@media(max-width:820px){.page-panels{grid-auto-flow:column;gap:8px}.dice-panel{padding:10px}.page-view .dice-panel h2{font-size:17px}.page-view .dice-panel .page-rule{font-size:14px;line-height:1.3;min-height:55px}
+ .dice-picture{height:200px}.page-view .dice-state{font-size:15px;min-height:42px}.dice-number{flex-wrap:wrap;gap:0 8px}.dice-number b{font-size:38px}.dice-tray{grid-template-columns:repeat(10,1fr)}
+ .page-view .dice-wanted button{padding:6px 0;width:40px}.dice-wanted .page-name{width:100%}}
