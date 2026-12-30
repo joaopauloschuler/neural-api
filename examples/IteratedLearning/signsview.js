@@ -571,6 +571,8 @@ var signsView = (function () {
         quiz.isGuessable = chain().isGuessable(known, quiz.card, quiz.visible);
         score.asked++;
         if (quiz.isRight) score.right++;
+        // The places disappear now, and the keyboard goes on from here.
+        guess.focus({ preventScroll: true });
       }
       player.draw();
     }
@@ -581,10 +583,12 @@ var signsView = (function () {
     function whichText() {
       var isRuled = data.conditions[0].rules > 0;
       if (chosen) return 'You watch the same first pair, but with children who are shown everything.';
-      return isRuled ? 'You watch the first chain that ended with such a rule.' : 'No chain ended with such a rule. You watch the first one.';
+      if (!isRuled) return data.chains > 1 ? 'No chain with gaps ended with such a rule. You watch the first one.' : 'This chain did not end with such a rule.';
+      return data.conditions[0].rules > 1 ? 'You watch the first of the ' + data.conditions[0].rules + ' chains that ended with such a rule.' : 'You watch the only chain that ended with such a rule.';
     }
     function lessonText() {
       var gaps = data.conditions[0], all = data.conditions[1];
+      if (gaps.right > all.right && !gaps.rules) return 'No rule for all 16 signs this time, but signs passed on with gaps became easier to guess than the others.';
       if (gaps.right > all.right) return 'Signs with a rule survive because a child can guess what it has not seen.';
       return 'In this run the gaps did not make the signs easier to guess. Chains differ a lot, and another run can end differently.';
     }
@@ -592,10 +596,10 @@ var signsView = (function () {
       var gaps = data.conditions[0], all = data.conditions[1];
       return 'In a test after child ' + LAST + ', new learners saw ten signs and guessed the other six: ' + Math.round(gaps.right) + ' % right, and ' + Math.round(all.right) +
         ' % where every child had seen all. For talking no rule is needed: the partners understood ' + gaps.understood.toFixed(1) + ' and ' + all.understood.toFixed(1) +
-        ' of 16 signs. We gave them two arms, and told them the animal and what it does separately. That makes a rule possible, but nobody asked for one.';
+        ' of 16 signs. Every child also played the game with a partner before it taught, and that can change its signs. We gave them two arms, and told them the animal and what it does separately. That makes a rule possible, but nobody asked for one.';
     }
 
-    examplePage.heading(root, 'Signs from child to child', 'Every child is shown only ten of its teacher’s 16 signs and must guess the rest. Watch what that does to the signs!');
+    examplePage.heading(root, 'Signs from child to child', 'Children learn signs from each other. What happens to the signs when every child is shown only ten of the 16 and must guess the rest?');
     player = examplePage.endlessPlayer(root, {
       speeds: [1, 3], speed: 1, isOver: isOver, restart: restart, draw: draw,
       advance: function (seconds, realSeconds) {
@@ -623,7 +627,7 @@ var signsView = (function () {
     };
     number = html(number, 'p');
     guess.before(number);
-    html(number, 'span', '', 'signs can be guessed');
+    html(number, 'span', '', 'can be guessed from the other ' + (CARDS - 1));
     number = html(number, 'b');
     number.parentNode.prepend(number);
     drawClassroom = makeClassroom(left, choosePlace);

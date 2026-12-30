@@ -22,5 +22,5 @@
 .page-view .signs-note{margin-top:10px;font-size:15px;color:var(--soft)}
 .page-view .page-lesson{margin-top:16px;font-size:20px;font-weight:600;min-height:0}
 @media(max-width:820px){.page-view .signs-panels{grid-template-columns:minmax(0,1fr)}.page-view .page-intro,.page-bar{margin-bottom:10px}
- .page-view .page-panel{padding:10px 12px 12px}.signs-top{gap:12px}.signs-top b{font-size:30px}.signs-top span{font-size:14px}
+ .page-view .page-panel{padding:10px 12px 12px}.signs-top{gap:12px}.signs-top b{font-size:30px}.signs-top span{font-size:14px;max-width:135px}
  .page-view .signs-guess{font-size:19px}.page-view .signs-news{font-size:16px;min-height:90px}.signs-guess{scroll-margin-top:8px}}
