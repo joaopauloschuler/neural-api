@@ -347,21 +347,25 @@ var rainView = (function () {
         });
       }
     }
-    function isOnCourse(run, x, y, t, d) {
-      return run.verdict === null && t > -0.003 && t < AHEAD && Math.hypot(x - run.x - run.vx * t, y - run.y - run.vy * t) < FLAME + 1.5 * d;
+    // Does this drop hit if the mouse goes on as it does? As in findHit, the drop takes a moment to fall past the flame.
+    function isOnCourse(run, x, y, t, d, v) {
+      var w = (TALL + d) / 2 / v, aside = x - run.x - run.vx * t, beside = y - run.y - run.vy * t, speed = run.vx * run.vx + run.vy * run.vy, shift;
+      if (run.verdict !== null || t < -w || t > AHEAD) return false;
+      shift = speed > 0 ? limit((aside * run.vx + beside * run.vy) / speed, Math.max(-w, -t), w) : 0;
+      return Math.hypot(aside - run.vx * shift, beside - run.vy * shift) < FLAME + 1.5 * d;
     }
     function ring(x, y, radius, part) {
       pen.beginPath();
       pen.ellipse(across(x), down(y), radius * scale, radius * TILT * scale, 0, 0, 7);
       if (part === undefined) pen.stroke(); else pen.fill();
     }
-    // The spot below the flame, and where the next drops come down.
+    // The spot below the flame, and where the next drops come down. A mark stays until its drop has landed.
     function drawMarks(run) {
       pen.fillStyle = '#ffe08a';
       if (run.verdict === null) ring(run.x, run.y, FLAME, 1);
-      eachVisible(run, -0.003, AHEAD, function (x, y, t, d) {
-        var size = 1.5 * d, isRed = isOnCourse(run, x, y, t, d), late = 1 - t / (isRed ? AHEAD : WARNED);
-        if (!isRed && (run.verdict !== null || t > WARNED || Math.hypot(x - run.x, y - run.y) > NEAR)) return;
+      eachVisible(run, -HIGH / 4, AHEAD, function (x, y, t, d, v) {
+        var size = 1.5 * d, isRed = isOnCourse(run, x, y, t, d, v), late = Math.min(1, 1 - t / (isRed ? AHEAD : WARNED));
+        if (!isRed && (t < -HIGH / v || run.verdict !== null || t > WARNED || Math.hypot(x - run.x, y - run.y) > NEAR)) return;
         pen.strokeStyle = pen.fillStyle = isRed ? RED : BLUE;
         pen.lineWidth = isRed ? 2.5 : 1.2;
         pen.globalAlpha = isRed ? 1 : 0.75 * late;
@@ -390,7 +394,7 @@ var rainView = (function () {
           pen.stroke();
           return;
         }
-        isRed = isOnCourse(run, x, y, t, d);
+        isRed = isOnCourse(run, x, y, t, d, v);
         pen.strokeStyle = isRed ? RED : colour(165, 200, 240, isBehind ? 0.5 : 0.7);
         pen.lineWidth = Math.max(1, d * scale * 0.7);
         pen.lineCap = 'round';
@@ -541,7 +545,7 @@ var rainView = (function () {
     return game;
   }
 
-  function metresText(metres) { return metres.toFixed(2) + ' m'; }
+  function metresText(metres) { return metres.toFixed(2) + '\xa0m'; }
   function statusText(game, isPlaying) {
     var run = game.run;
     if (run.verdict === OUT) return 'Out. A drop hit the flame.';
@@ -556,7 +560,7 @@ var rainView = (function () {
     if (game.who === NETWORK) return 'Nobody told the network what a drop is. It was paid for every metre with a burning match, and it had ' + data.tries.toLocaleString('en-US') + ' tries to find out.';
     if (game.run.verdict === HOME) return 'You did it! And you knew what a drop is before you started.';
     if (game.run.verdict === OUT && game.run.x > data.straight.metres) return 'That is further than just running brings the flame: ' + metresText(data.straight.metres) + ' on average.';
-    if (game.tries > 1 && game.best < 1) return 'A red ring shrinks: a drop is about to hit. Step aside, or stop. Try it 20× slower.';
+    if (game.tries > 1 && game.best < 1) return 'A red ring shrinks: a drop is about to hit. Step aside, or stop. It is easiest at 20× slower.';
     return 'A red ring shrinks: a drop is about to hit. Step aside, or stop.';
   }
 
@@ -595,7 +599,7 @@ var rainView = (function () {
     } });
     root.insertBefore(lesson, player.panels);
     player.panels.classList.add('rain-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'The yard', 'Red: will hit the flame if the mouse goes on like this. Blue: the next drops beside it.');
+    left = examplePage.panel(player.panels, 'var(--orange)', 'The yard', 'Red: this drop will hit the flame unless the mouse changes its way. Blue: the next drops beside it.');
     right = examplePage.panel(player.panels, 'var(--green)', 'The flame', 'How far it has come. The house is 3 metres away.');
     scene = makeCloseUp(left);
     drawYard = makeYard(left);
@@ -608,10 +612,11 @@ var rainView = (function () {
       { name: 'The network', rule: 'It sees the drops that are coming.', colour: 'var(--green)', result: data.network.home + ' %' },
       { name: 'Just run', rule: 'Straight on, as fast as it can.', colour: 'var(--orange)', result: data.straight.home + ' %' },
       { name: 'You', rule: 'Arrow keys, or drag in the picture.', colour: 'var(--blue)', result: '–' }
-    ], choose);
+    ], function (who) { choose(who); if (who === VISITOR) scene.canvas.scrollIntoView({ block: 'nearest' }); });
     best = choice.buttons[VISITOR].querySelector('small');
     html(right, 'p', 'rain-note', 'The numbers: flames that arrived, of ' + data.exam + ' in the test. On average the flame of the network came ' + metresText(data.network.metres) +
       ' far, that of the runner ' + metresText(data.straight.metres) + '.');
+    html(right, 'p', 'rain-note', 'You get some help: no drop falls on your start in the first 0.25 seconds, and you may change your mind at any moment, the network only every ' + STEP + ' seconds.');
     examplePage.reference(root, ['Every second ' + data.flux.toLocaleString('en-US') + ' drops wider than 1 mm fall on each square metre. Their sizes follow Marshall and Palmer (1948), their speeds Atlas, Srivastava and Sekhon (1973).']);
 
     scene.canvas.onpointerdown = function (event) {
