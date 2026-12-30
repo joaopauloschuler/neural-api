@@ -28,6 +28,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [SelfPlayBluffing](../examples/SelfPlayBluffing): Play cards for candies against a network that taught itself to bluff.
 - [SheepWithoutAClock](../examples/SheepWithoutAClock): Close your eyes and count to ten. Three sheep have a party and must be back before you look.
 - [SpinningPlatesTriage](../examples/SpinningPlatesTriage): Keep twelve plates spinning. The network does better, because it gives some up.
+- [StreetThatForgets](../examples/StreetThatForgets): Walk the dog away from your home and back: the network has forgotten the house and paints another one.
 - [SuperstitiousFans](../examples/SuperstitiousFans): You decide when a goal falls, and five football fans pick up odd habits.
 - [ThreeHundredPendulums](../examples/ThreeHundredPendulums): One tiny network brings 300 wild pendulums to stand upright. Push them.
 - [TiedElephant](../examples/TiedElephant): You cut the rope of an elephant that has stopped pulling. Will it notice?

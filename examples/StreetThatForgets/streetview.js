@@ -241,7 +241,7 @@ var streetView = (function () {
     var tallies = painters.map(function () { return { walks: 0, same: 0 }; }), isStill = examplePage.prefersStillness();
     var chosen = FORGETFUL, world, walk;           // walk: what happened to the home since it was last whole and in view
     var direction = 0, aim = 0, part = 1, isDragging = false, isLeft = false, clock = 0, pressed = null;
-    var choice, panels, streetPanel, homePanel, row, message, distance, stage, left, again, right, number, numberText, testText, albumName, lesson, wake;
+    var choice, panels, streetPanel, homePanel, row, message, distance, stage, left, again, right, number, numberText, testText, albumName, luckText, lesson, wake;
 
     function newWalk(isBack) { walk = { isBack: isBack, wasCut: false, wasGone: false, isLost: false, hadForgotten: false, changed: 0 }; }
     function goHome() {
@@ -271,17 +271,17 @@ var streetView = (function () {
     }
     // Compares the home with the photo as soon as all of it is on the screen again.
     function endStep() {
-      var inView = countHome(world.isOnScreen), tally = tallies[chosen];
-      if (walk.isLost) return;
+      var inView = countHome(world.isOnScreen), tally = tallies[chosen], wasLost = walk.isLost;
       if (inView < data.house) {
         walk.wasCut = true;
         walk.wasGone = walk.wasGone || inView === 0;
         return;
       }
       if (!walk.wasCut) return;
+      walk.wasCut = false;
       walk.changed = world.different();
       walk.isLost = walk.changed > 0;
-      if (walk.wasGone) {
+      if (walk.wasGone && !wasLost) {              // a walk that starts at another home does not count
         tally.walks++;
         if (!walk.isLost) tally.same++;
         addPhoto(tally);
@@ -328,29 +328,36 @@ var streetView = (function () {
     // ---- the words ----
 
     function stepsText(count) { return count + (count === 1 ? ' step' : ' steps'); }
+    // A strip in work does not count: the home is compared when all of it is painted.
+    function homeInView() { return Math.min(countHome(world.isOnScreen), part < 1 && walk.wasCut ? data.house - 1 : data.house); }
+    // Off the screen and out of the memory, and another one stands there. Without the second it is a mistake in copying.
+    function isGone() { return walk.isLost && walk.wasGone && walk.hadForgotten; }
     function messageText() {
-      var inView = countHome(world.isOnScreen), known = countHome(world.isRemembered), ofPixels = ' of ' + HOUSE_PIXELS + ' pixels';
+      var inView = homeInView(), known = countHome(world.isRemembered), ofPixels = ' of ' + HOUSE_PIXELS + ' pixels';
       if (walk.isLost) {
-        if (inView < data.house) return (walk.wasGone ? 'Your home is lost.' : 'Your home has changed.') + ' “Start again” brings it back.';
-        if (!walk.wasGone) return 'The part you lost came back different: ' + walk.changed + ofPixels + '.';
-        return 'Your home is gone! ' + walk.changed + ofPixels + ' are different.';
+        if (inView < data.house) return (isGone() ? 'Your home is lost.' : 'Your home has changed.') + ' “Start again” brings it back.';
+        if (isGone()) return 'Your home is gone! ' + walk.changed + ofPixels + ' are different.';
+        return (walk.wasGone ? 'Your home' : 'The part you lost') + ' came back different: ' + walk.changed + ofPixels + '.';
       }
       if (inView === data.house) return walk.isBack ? 'Your home is still here: all ' + HOUSE_PIXELS + ' pixels are the same.' : 'This is your home. Walk away until you cannot see it.';
+      if (inView && walk.hadForgotten) return 'The network paints this place anew. Is it your home?';
       if (inView) return chosen === REMEMBERING ? 'The network remembers what turns pale.' : 'What leaves the screen is gone at once.';
       if (chosen === FORGETFUL) return 'For the network your home is no more. Walk back!';
       return known === data.house ? 'The network still remembers your home. Walk back!' :
         known ? 'The network has begun to forget your home.' : 'The network has forgotten your home. Walk back!';
     }
     function dogWords() {
-      var inView = countHome(world.isOnScreen);
+      var inView = homeInView();
       if (direction) return '';
-      if (inView === data.house) return walk.isLost ? (walk.wasGone ? 'Not my home!' : 'Hm?') : walk.isBack ? 'Home!' : 'Walkies!';
+      if (inView === data.house) return walk.isLost ? (isGone() ? 'Not my home!' : 'Hm?') : walk.isBack ? 'Home!' : 'Walkies!';
       return inView || walk.isLost ? '' : 'Let’s go home!';
     }
     function lessonText() {
       if (chosen === REMEMBERING && walk.isLost && walk.hadForgotten) return 'You were away for longer than the memory of ' + data.memory + ' steps. What is older does not exist for this network.';
+      if (chosen === REMEMBERING && walk.isLost) return 'The strips were still in its memory, but the network made a mistake when it painted them again.';
       if (chosen === REMEMBERING) return 'With this memory a strip still exists for ' + data.memory + ' steps after it has left the screen. What is older does not exist for this network.';
-      return 'What is not on the screen does not exist for this network, so it invents it anew.' + (tallies[FORGETFUL].walks && !tallies[REMEMBERING].walks ? ' Now give it a memory.' : '');
+      if (!tallies[FORGETFUL].walks && !isGone()) return 'All that this network gets is what is on the screen.';
+      return 'What is not on the screen does not exist for this network, so it invents it anew.' + (!tallies[REMEMBERING].walks ? ' Now give it a memory.' : '');
     }
     function testWords() {
       var walked = data.nearWalk + ' steps away and back';
@@ -372,17 +379,16 @@ var streetView = (function () {
         coming: part < 1 ? (isLeft ? world.first : world.first + data.width - 1) : null, isLeft: isLeft,
         frame: isWalking ? 1 + Math.floor(clock * 7) % 2 : 0, wag: isStill || (walk.isLost && !isWalking) ? 0 : Math.floor(clock * 5) % 2, words: dogWords() });
       setText(message, messageText());
-      setText(distance, far ? stepsText(far) + ' from home' : walk.isLost && walk.wasGone ? 'Not home' : 'At home');
+      setText(distance, far ? stepsText(far) + ' from home' : isGone() ? 'Not home' : 'At home');
       setText(left, direction < 0 ? '■ Stop' : world.first > 0 ? '◀ Walk home' : '◀ Walk');
       setText(right, direction > 0 ? '■ Stop' : world.first < 0 ? 'Walk home ▶' : 'Walk ▶');
-      again.disabled = world.time === 0;
       again.classList.toggle('page-play', walk.isLost && !isWalking);
       examplePage.press(choice, chosen);
       setText(number, tally.walks ? tally.same + ' of ' + tally.walks : '?');
       setText(numberText, tally.walks ? (tally.walks === 1 ? 'walk' : 'walks') + ' led back to your home' : 'Will you find your home again?');
-      setText(testText, testWords());
+      setText(testText, tally.walks ? testWords() : '');
       tallies.forEach(function (one) { one.album.hidden = one !== tally; });
-      albumName.hidden = !tally.walks;
+      albumName.hidden = luckText.hidden = !tally.walks;
       setText(lesson, lessonText());
       wake();
     }
@@ -448,7 +454,7 @@ var streetView = (function () {
     lesson = examplePage.lesson(homePanel);
     albumName = html(homePanel, 'p', 'street-note', 'What stood there after your last walks:');
     tallies.forEach(function (tally) { tally.album = html(homePanel, 'div', 'street-album'); });
-    html(homePanel, 'p', 'street-note', 'It learned from streets with ' + data.houses.toLocaleString('en-US') + ' different houses. It draws every pixel by chance. To paint your home again without seeing it, it would need a lot of luck.');
+    luckText = html(homePanel, 'p', 'street-note', 'It learned from streets with ' + data.houses.toLocaleString('en-US') + ' different houses. It draws every pixel by chance. To paint your home again without seeing it, it would need a lot of luck.');
     examplePage.reference(root, ['Janelle Shane showed the same forgetting in an AI-generated game world: ',
       ['Minecraft with object impermanence', 'https://aiweirdness.com/minecraft-with-object-impermanence'], '.']);
 

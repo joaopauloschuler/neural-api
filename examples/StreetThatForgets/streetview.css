@@ -8,7 +8,6 @@
 .page-view .street-buttons button{min-height:58px;font-size:18px;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 .page-view .street-buttons .street-walk{font-size:21px;font-weight:700;background:#245f9f;border-color:#338ced}
 .page-view .street-buttons .street-walk:hover{background:#2c71bb}
-.page-view button:disabled{opacity:.4;cursor:default}
 .street-photo{display:block;width:100%;image-rendering:pixelated}
 .street-compare{display:flex;gap:20px;align-items:center;margin-top:12px}
 .street-frame{flex:none;width:122px;padding:8px 8px 24px;background:#fffdf6;transform:rotate(-2deg);box-shadow:0 4px 12px rgba(0,0,0,.4)}
