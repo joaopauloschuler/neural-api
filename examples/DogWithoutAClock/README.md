@@ -45,6 +45,15 @@ blinds down                              100.0 %           7.2
 
 Nobody knows whether real dogs do it like this. It is an idea of the dog researcher Alexandra Horowitz, and there is no scientific test of it, only an informal one on television, with worn T-shirts and one dog.
 
+## The page
+
+![A dog asleep on the sofa beside a T-shirt, with pink wisps of smell in the whole flat](DogWithoutAClock.png)
+
+The program then writes `DogWithoutAClock.html` into the current folder, a page that works in any browser without a network connection. You are the human: you can come home at any time, throw your T-shirt on the sofa or stay away for days, and see the
+smell in the flat and what the dog makes of it. The page runs his network in the browser, with days made by the rules of the program.
+
+`dogview.js` and `dogview.css` make the page, with the parts that all pages of the examples [share](../shared). After a change to one of them, run `fpcres -of res -o dogview.res dogview.rc` and build with `lazbuild -B` or `fpc -B`.
+
 ## Run
 
 ```bash

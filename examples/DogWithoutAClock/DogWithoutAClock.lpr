@@ -22,7 +22,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R dogview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   TICK = 1 / 12;                   // hours; one choice
@@ -33,6 +34,7 @@ const
   STEPS = 200; BATCH = 256; RATE = 0.002;
   KEPT = 24000;                    // the moments he learns from
   NEW_DAYS = 1000;                 // for every number of the table
+  SHIRT_SMELL = 0.6;               // of her T-shirt when it comes to the sofa
 
 type
   TPlace = (pSofa, pDoor);
@@ -163,7 +165,8 @@ end;
 
 // ---- the tests ----------------------------------------------------------------------------------------------------------------------
 
-procedure Row(Dog: TDog; const Name: string; Blinds: boolean; Shirt: double);
+// Returns on how many of the new days he was at the door when she came.
+function Row(Dog: TDog; const Name: string; Blinds: boolean; Shirt: double): integer;
 var d, there, at: integer; t: double; day: TDay; p: TPlace; luck: integer;
 begin
   luck := Random(MaxInt); RandSeed := 777000; there := 0; at := 0;
@@ -173,7 +176,7 @@ begin
     repeat p := Dog.Choose(Dog.Sense(day, t)); at := at + Ord(p); t := t + TICK; until t >= day.Comes;
     there := there + Ord(p);
   end;
-  WriteLn(Format('%-36s%10.1f %%%14.1f', [Name, 100 * there / NEW_DAYS, at * TICK / NEW_DAYS])); Flush(Output); RandSeed := luck;
+  WriteLn(Format('%-36s%10.1f %%%14.1f', [Name, 100 * there / NEW_DAYS, at * TICK / NEW_DAYS])); Flush(Output); RandSeed := luck; Result := there;
 end;
 
 procedure Away(Dog: TDog);
@@ -196,7 +199,14 @@ begin
   WriteLn;
 end;
 
-var Dog: TDog; Seed: integer; Began: TDateTime; nose: boolean;
+// The dog and his tests for the page. NoNose: the normal days of the dog that never could smell her.
+function PageData(const Net: string; Normal, Blinds, Shirt, NoNose: integer): string;
+begin
+  Result := Format('{"tick":%s,"fades":%s,"coffee":%s,"shirt":%s,"days":%d,"pays":%d,"cost":%s,"tested":%d,"atDoor":{"normal":%d,"blinds":%d,"shirt":%d,"noNose":%d},"net":%s}',
+    [JsonNumber(TICK, 12), JsonNumber(FADES, 2), JsonNumber(COFFEE, 2), JsonNumber(SHIRT_SMELL, 2), DAYS, PAYS, JsonNumber(COST, 1), NEW_DAYS, Normal, Blinds, Shirt, NoNose, Net]);
+end;
+
+var Dog: TDog; Seed: integer; Began: TDateTime; nose: boolean; Net: string; Normal: array[boolean] of integer; Dark, Shirted, d: integer;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   Seed := StrToIntDef(ParamStr(1), 2); Began := Now();
@@ -204,9 +214,11 @@ begin
   begin
     RandSeed := Seed; Dog := TDog.Create(); Dog.HasNose := nose; Dog.GrowUp();
     if nose then WriteLn(Format('%-36s%12s%14s', ['He smells her', 'at the door', 'hours there'])) else WriteLn(Format('%-36s%12s%14s', ['He never could smell her', 'when she comes', 'a day']));
-    Row(Dog, 'a normal day', false, 0); Row(Dog, 'blinds down', true, 0);
-    if nose then begin Row(Dog, 'her T-shirt on the sofa at noon', false, 0.6); Away(Dog); Diary(Dog, 0, 'A day (stars: her smell; what the door is worth to him; where he is)'); Diary(Dog, 0.6, 'The day with the T-shirt'); end;
+    Normal[nose] := Row(Dog, 'a normal day', false, 0); d := Row(Dog, 'blinds down', true, 0);
+    if nose then begin Dark := d; Net := JsonNet(Dog.FNet); Shirted := Row(Dog, 'her T-shirt on the sofa at noon', false, SHIRT_SMELL); Away(Dog); Diary(Dog, 0, 'A day (stars: her smell; what the door is worth to him; where he is)'); Diary(Dog, SHIRT_SMELL, 'The day with the T-shirt'); end;
     Dog.Free;
   end;
   WriteLn((Now() - Began) * 24 * 3600:0:0, ' seconds');
+  SavePage('DogWithoutAClock.html', PageText('A dog without a clock', 'dogView', PageData(Net, Normal[true], Dark, Shirted, Normal[false]), 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.
