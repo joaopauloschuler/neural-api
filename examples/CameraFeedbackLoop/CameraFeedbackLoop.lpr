@@ -18,13 +18,15 @@ Cameras, all with the same raccoons, weather, coins and starting weights:
                     the chance) and where the camera waits in the left street until its first catch
 
 Usage: CameraFeedbackLoop [SEED]      (1; about 5 seconds)
+Writes CameraFeedbackLoop.html, a page on which "blind" watches another town and learns in the browser.
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R cameraview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   TOWNS = 24;
@@ -37,6 +39,7 @@ const
   INPUTS = 10;            // left, right, seven weekdays, rain
   RATE = 0.01;            // Adam
   LESSONS = 2;            // passes over the whole log after every night
+  NEWBORNS = 10;          // untrained networks for the page
 
 type
   TArm = (blind, honest, coin, counter, blind2, honest2);
@@ -149,6 +152,24 @@ begin
   NN.Free;
 end;
 
+// The results of all cameras, and the untrained networks of this seed and the next ones for the towns of the page.
+function PageData(Seed: integer): string;
+var Cameras, Nets: string; Arm: TArm; i: integer;
+begin
+  Cameras := ''; Nets := '';
+  for Arm := Low(TArm) to High(TArm) do
+    AddItem(Cameras, Format('"%s":{"left":%d,"right":%d,"late":%d,"watched":%s,"other":%s}', [NAMES[Arm], Won[Arm, 0], Won[Arm, 1],
+      Late[Arm], JsonNumber(Hopes[Arm, 0], 4), JsonNumber(Hopes[Arm, 1], 4)]));
+  for i := 0 to NEWBORNS - 1 do
+  begin
+    MakeNet(Seed + i);
+    AddItem(Nets, JsonNet(NN));
+    NN.Free;
+  end;
+  Result := Format('{"nights":%d,"dry":%s,"wet":%s,"rain":%s,"lookaround":%s,"rate":%s,"lessons":%d,"towns":%d,"cameras":{%s},"newborns":[%s]}',
+    [NIGHTS, JsonNumber(DRY, 4), JsonNumber(WET, 4), JsonNumber(RAIN, 4), JsonNumber(LOOKAROUND, 4), JsonNumber(RATE, 6), LESSONS, TOWNS, Cameras, Nets]);
+end;
+
 var
   Seed, town, k: integer; Arm: TArm;
 begin
@@ -171,5 +192,7 @@ begin
     Write(NAMES[Arm]:8, Won[Arm, 0]:11, Won[Arm, 1]:12, Won[Arm, 2]:9, Late[Arm]:14);
     if Arm in [coin, counter] then WriteLn else WriteLn(100 * Hopes[Arm, 0]:14:0, ' %', 100 * Hopes[Arm, 1]:12:0, ' %');
   end;
+  SavePage('CameraFeedbackLoop.html', PageText('The camera that proves itself right', 'cameraView', PageData(Seed)));
   Inp.Free; Tgt.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

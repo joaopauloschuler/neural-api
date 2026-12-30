@@ -4,6 +4,11 @@ Two streets have equally many raccoons, but there is one camera. A small network
 caught, the camera goes there, and the catch goes into the log from which the network learns. After 100 nights nearly all
 catches come from one street, and the network is sure of it.
 
+![Two streets at night: a raccoon with a party hat eats pizza in the dark one, the camera catches another raccoon in the light](CameraFeedbackLoop.png)
+
+**The page.** `CameraFeedbackLoop.html` works in any browser without a network connection. It shows another town with the camera *blind*, which learns in the browser by the same rules, and both
+streets at once. You can send the camera to the street that it neglects, or correct the log; the network then reads the corrected log 50 times.
+
 - **A night**: a raccoon raids the bins of a street with chance 0.8, or 0.3 when it rains, in both streets alike and
   independently. Only the watched street can yield a catch.
 - **The network**: street, weekday and rain in (10 inputs), 16 units, one guess out. It learns from the whole log after every
@@ -39,6 +44,10 @@ CameraFeedbackLoop [SEED]
 ```
 
 About 5 seconds for 24 towns and six cameras, pure CPU.
+The program prints its results and writes the page.
+
+`cameraview.js` and `cameraview.css` make the page, with the parts that all pages of the examples [share](../shared). After a change to one of them, run
+`fpcres -of res -o cameraview.res cameraview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 The mechanism is known from predictive policing: K. Lum and W. Isaac (2016),
 [*To predict and serve?*](https://doi.org/10.1111/j.1740-9713.2016.00960.x); D. Ensign, S. A. Friedler, S. Neville,
