@@ -39,6 +39,19 @@ own hand, 20 minutes          0.53        0.53          0.53          0.15 s bef
 (The second table is shortened.) More than 1 means that something else was expected. Somebody else's hand gets more surprising here because nobody else touches the skin for 80 minutes; with nobody but a
 friend for two hours the value goes from 0.6 to 0.56 and stays there.
 
+## The page
+
+![A laughing hippo in a meadow: a robot strokes its belly with a feather, 0.2 s after the hippo has stroked a small pink disc](CantTickleYourself.png)
+
+The program then writes `CantTickleYourself.html` into the current folder. The visitor chooses who tickles a hippo: its own hand, the machine, a friend, or the visitor's own finger or mouse. An orange ring shows the
+touch, a blue glow the guess, and the hippo laughs as much as the guess is wrong. One button lets an hour with the machine pass, and then 20 minutes with its own hand.
+
+The page runs the hands and the network in the browser. It does not learn there: it holds the weights that the program had after 0, 1, 5, 20 and 60 minutes with the machine and after 1, 5 and 20 minutes with the own hand.
+A visitor's hand moves by other rules than the hands of the program, but the network guesses its touches in the same way.
+
+`tickleview.js` and `tickleview.css` draw the page with the parts of [examples/shared](../shared); `tickleview.js` also repeats `THand` and `TBody.Step`. After a change to one of them, run
+`fpcres -of res -o tickleview.res tickleview.rc` and build with `lazbuild -B` or `fpc -B`.
+
 ## Run
 
 ```bash

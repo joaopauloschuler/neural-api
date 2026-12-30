@@ -13,6 +13,8 @@ does it tickle", and three things happen that are known from people (Blakemore e
 - The learning: online, two small steps of Adam a second, from moments of the last two minutes.
 - The control: the same life without the copy of the commands.
 
+It also writes the page CantTickleYourself.html, in which the networks of this life guess in the browser who tickles a hippo.
+
 Usage: CantTickleYourself [SEED]
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
@@ -20,7 +22,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R tickleview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   TICK = 0.05;                     // seconds; one guess
@@ -35,6 +38,7 @@ const
   LATELY = 2400;                   // ticks he learns from: the last two minutes
   EVERY = 10;                      // ticks between two steps of learning
   PAST = 32;                       // ticks that are kept
+  LATE = 4;                        // ticks the machine is behind his hand
   CHILDHOOD = 10;                  // hours, three quarters of it with his own hand
 
 type
@@ -61,7 +65,6 @@ type
     procedure Learn();
   public
     Mute, Learns: boolean;
-    Late: integer;                                              // ticks the machine is behind his hand
     Own, Other: THand;
     Command: array[0..PAST - 1] of TTouch;                      // by tick
     Skin: array[0..PAST - 1] of TSkin;
@@ -140,7 +143,7 @@ begin
   for i := 1 to 2 do FNet.Layers[i].InitAdam(0.9, 0.999, 1E-8);
   FNet.ClearDeltas();
   FIn := TNNetVolume.Create(INPUTS); FWant := TNNetVolume.Create(CELLS);
-  FKnown := 0; Late := 4; Learns := true; Mute := false; Calm(0.5);
+  FKnown := 0; Learns := true; Mute := false; Calm(0.5);
 end;
 
 destructor TBody.Destroy();
@@ -224,7 +227,9 @@ end;
 
 // ---- a life ---------------------------------------------------------------------------------------------------------------------
 
-var Body: TBody;
+var
+  Body: TBody;
+  Stages, Twins: string;                                        // for the page: his life, and the one without the copy of the commands
 
 procedure Live(Who: TWho; Seconds: integer);
 var i: integer;
@@ -232,13 +237,18 @@ begin
   for i := 1 to Round(Seconds / TICK) do Body.Step(Who);
 end;
 
-procedure Row(const Name: string);
-var own, late, friend: double; lag, none: integer;
+// Minutes: how long the machine, or then his own hand, has tickled him; below 0: not for the page.
+procedure Row(const Name: string; Minutes: integer);
+var own, late, friend: double; lag, none: integer; surprise: string;
 begin
   own := Body.Test(wOwn, 10, lag); late := Body.Test(wLate, 10, none); friend := Body.Test(wFriend, 10, none);
   Write(Format('%-26s%8.2f%12.2f%14.2f', [Name, own, late, friend]));
   if own < 0.95 then Write(Format('%14.2f s before', [lag * TICK]));
   WriteLn; Flush(Output);
+  if Minutes < 0 then exit;
+  surprise := '[' + JsonNumber(own, 4) + ',' + JsonNumber(late, 4) + ',' + JsonNumber(friend, 4) + ']';
+  if Body.Mute then AddItem(Twins, surprise)
+  else AddItem(Stages, Format('{"minutes":%d,"lag":%d,"surprise":%s,"net":%s}', [Minutes, lag, surprise, JsonNet(Body.FNet)]));
 end;
 
 procedure Life(Seed: integer; Mute: boolean);
@@ -247,12 +257,21 @@ begin
   RandSeed := Seed; Body := TBody.Create(); Body.Mute := Mute;
   if Mute then WriteLn('The same without the copy of the commands') else WriteLn('How wrong the guess is, for every bit of touch. 0: all foreseen. 1: as if nothing had been guessed');
   WriteLn(' ':26, 'own hand  late machine  somebody else   guess for the own hand fits best the touch');
-  Row('newborn');
+  Row('newborn', -1);
   for i := 1 to CHILDHOOD * 360 do if Random < 0.75 then Live(wOwn, 10) else Live(wFriend, 10);
-  Row('grown up');
-  Live(wLate, 60); Row('machine, 1 minute'); Live(wLate, 4 * 60); Row('machine, 5 minutes'); Live(wLate, 15 * 60); Row('machine, 20 minutes'); Live(wLate, 40 * 60); Row('machine, 60 minutes');
-  Live(wOwn, 60); Row('own hand, 1 minute'); Live(wOwn, 4 * 60); Row('own hand, 5 minutes'); Live(wOwn, 15 * 60); Row('own hand, 20 minutes');
+  Row('grown up', 0);
+  Live(wLate, 60); Row('machine, 1 minute', 1); Live(wLate, 4 * 60); Row('machine, 5 minutes', 5); Live(wLate, 15 * 60); Row('machine, 20 minutes', 20); Live(wLate, 40 * 60); Row('machine, 60 minutes', 60);
+  Live(wOwn, 60); Row('own hand, 1 minute', 1); Live(wOwn, 4 * 60); Row('own hand, 5 minutes', 5); Live(wOwn, 15 * 60); Row('own hand, 20 minutes', 20);
   WriteLn; Body.Free;
+end;
+
+function PageData(): string;
+var k: integer; cells: string;
+begin
+  cells := '';
+  for k := 0 to High(Cell) do AddItem(cells, '[' + JsonNumber(Cell[k].X, 6) + ',' + JsonNumber(Cell[k].Y, 6) + ']');
+  Result := Format('{"tick":%s,"wayOut":%d,"wayIn":%d,"memory":%d,"felt":%d,"width":%s,"late":%d,"cells":[%s],"twins":[%s],"stages":[%s]}',
+    [JsonNumber(TICK, 3), WAY_OUT, WAY_IN, MEMORY, FELT, JsonNumber(WIDTH, 3), LATE, cells, Twins, Stages]);
 end;
 
 var Seed: integer; Began: TDateTime;
@@ -261,4 +280,6 @@ begin
   Seed := StrToIntDef(ParamStr(1), 1); Began := Now();
   PlaceCells(); Life(Seed, false); Life(Seed, true);
   WriteLn((Now() - Began) * 24 * 60:0:1, ' minutes');
+  SavePage('CantTickleYourself.html', PageText('Why can''t you tickle yourself?', 'tickleView', PageData(), 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.

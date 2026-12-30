@@ -1,0 +1,20 @@
+.page-view .tickle-panels{grid-auto-columns:auto;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}
+.tickle-panels .page-rule{min-height:0}
+.tickle-touch,.tickle-guess{display:inline-flex;align-items:center;gap:7px;margin-right:22px}
+.tickle-touch::before,.tickle-guess::before{content:"";width:18px;height:18px;border-radius:50%;box-sizing:border-box;border:4px solid #f26a14}
+.tickle-guess::before{border:0;background:#4d8bff}
+.tickle-scene{border-radius:8px}
+.tickle-belly{cursor:pointer}
+.tickle-visited .tickle-belly{cursor:none}
+.tickle-belly:focus{outline:none}
+.tickle-belly:focus-visible{stroke:#0b3c8c;stroke-width:4}
+.tickle-laugh{font-weight:800;font-size:34px;fill:#fff;stroke:#2b2740;stroke-width:6px;paint-order:stroke;stroke-linejoin:round;text-anchor:middle}
+.tickle-row{display:flex;align-items:center;gap:18px;min-height:90px}
+.tickle-row b{flex:none;font-size:52px;line-height:1.1;color:#ff9a5e;font-variant-numeric:tabular-nums}
+.page-view .tickle-verdict{font-weight:600;min-height:45px}
+.page-view .tickle-wait{width:100%;min-height:48px;margin-top:14px;font-size:18px;font-weight:600;background:#ffd23e;color:#23282d;border-color:#ffd23e}
+.page-view .tickle-wait:first-letter{text-transform:uppercase}
+.page-view .tickle-wait:hover{background:#ffe084}
+.page-view .tickle-note{margin-top:10px;font-size:15px;color:var(--soft)}
+.page-view button.tickle-try{outline:3px solid #ffd23e;outline-offset:2px}
+@media(max-width:820px){.page-view .tickle-panels{grid-template-columns:minmax(0,1fr)}.tickle-row{align-items:flex-start;gap:12px;font-size:15px}.tickle-row b{font-size:38px}.page-view .tickle-verdict{min-height:63px}.tickle-panels .page-cards>div{grid-template-columns:1fr 1fr}.page-view .page-cards button{padding:6px 10px;grid-template-columns:1fr;align-content:start}.page-cards i{display:none}.page-cards small{font-size:13px}.tickle-touch{margin-right:12px}}
