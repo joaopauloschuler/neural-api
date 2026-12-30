@@ -121,8 +121,8 @@ var examplePage = (function () {
 
   function playButton(bar) { return html(html(bar, 'div'), 'button', 'page-play'); }
   function playText(isOver, isPlaying) { return isOver ? '↺ Play again' : isPlaying ? '❚❚ Pause' : '▶ Play'; }
-  function speedGroup(bar, speeds, choose) {
-    return buttons(bar, 'Speed', speeds.map(function (value) { return value + '×'; }), function (n) { choose(speeds[n]); });
+  function speedGroup(bar, speeds, choose, names) {
+    return buttons(bar, 'Speed', names || speeds.map(function (value) { return value + '×'; }), function (n) { choose(speeds[n]); });
   }
 
   // Plays recorded stages one after the other: adds the buttons, the empty element panels and the clock to root.
@@ -201,7 +201,7 @@ var examplePage = (function () {
   // README.md explains the options. The caller fills panels and then calls draw(), which also starts the movement.
   function endlessPlayer(root, options) {
     var isPlaying = !prefersStillness(), speed = options.speed || 1, bar, play, speedButtons;
-    var wake = frameLoop(function () { return isPlaying && !isOver(); }, function (passed) { options.advance(passed * speed); draw(); });
+    var wake = frameLoop(function () { return isPlaying && !isOver(); }, function (passed) { options.advance(passed * speed, passed); draw(); });
 
     function isOver() { return !!options.isOver && options.isOver(); }
     function draw() {
@@ -213,7 +213,7 @@ var examplePage = (function () {
 
     bar = html(root, 'div', 'page-bar');
     play = playButton(bar);
-    if (options.speeds) speedButtons = speedGroup(bar, options.speeds, function (value) { speed = value; draw(); });
+    if (options.speeds) speedButtons = speedGroup(bar, options.speeds, function (value) { speed = value; draw(); }, options.speedNames);
     play.onclick = function () {
       if (isOver()) { options.restart(); isPlaying = true; } else isPlaying = !isPlaying;
       draw();

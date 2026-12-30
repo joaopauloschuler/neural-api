@@ -27,6 +27,14 @@ How far it gets differs from seed to seed: with seed 2 it is 72 % after 10,000 t
 
 The mouse sees every drop without error; splashes, wind and the drizzle under 1 mm are left out.
 
+## The page
+
+![A mouse with a burning match between the drops of a cloudburst](DodgingTheRain.png)
+
+The program then writes `DodgingTheRain.html` into the current folder. The page runs the network and the rain in the browser, ten times slower than real, with all drops at their true places, and rings the drops that are about to hit. The visitor can carry the match, too, with the same legs.
+
+`rainview.js` and `rainview.css` draw the page with the parts of [examples/shared](../shared); `rainview.js` also repeats the rain and the motion of the program. After a change to one of them, run `fpcres -of res -o rainview.res rainview.rc` and build with `lazbuild -B` or `fpc -B`.
+
 ## Run it
 
 ```

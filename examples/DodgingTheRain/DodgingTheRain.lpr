@@ -8,12 +8,16 @@ network had hoped it does more often. TNNet.BackpropagateFromOutputError takes t
 
   DodgingTheRain [SEED]          a minute and a half on one core
 
+It then writes the page DodgingTheRain.html, on which the network runs through new rain and the visitor can try it, too.
+
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$Q-}{$R-}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
+
+{$R rainview.res}
 
 const
   STEP = 0.02; YARD = 3.0; TOP = 1.0; GRIP = 4.0; HALF = 0.4;      // seconds, metres, metres a second, metres a second^2 (wet stones), half the width of the way
@@ -24,12 +28,13 @@ const
   SEEN = SLICES * SIDE * SIDE + 3; UNITS = 12;
   TILE = 0.04; TICK = 0.05; NX = 64; NY = 32; NT = 80;             // the rain lies in boxes of 4 x 4 cm and 0.05 s; at the ends of the yard it begins again
   LESSONS = 100; TRIES = 100; ROUNDS = 4; PIECES = 8; LONGEST = 500;
-  FAR = 0.99; BLUR = 0.92; CLIP = 0.2;
+  FAR = 0.99; BLUR = 0.92; CLIP = 0.2; EXAM_TRIES = 500;
 
 type
   TDrop = record X, Y, T, D, V: single; end;                       // place in its box, the second at which it is as high as the flame, width, speed
   TMoment = record View: array[0..SEEN - 1] of single; Did: array[0..1] of single; Log, Praise, Hope, X: single; end;
   TKind = (kStraight, kNetwork, kPractice);
+  TScore = record Home, Metres: double; end;                       // flames that arrived, in %, and how far they came on average
 
 var
   First: array[0..NX * NY * NT] of integer; Drops: array of TDrop; Flux: double; Sizes: array[0..4095] of single;
@@ -139,12 +144,11 @@ begin
   Result := EnsureRange(X, 0, YARD);
 end;
 
-function Exam(Kind: TKind): string;
-const N = 500;
+function Exam(Kind: TKind; out Score: TScore): string;
 var i, Home: integer; W, Sum: double;
 begin
-  Home := 0; Sum := 0; for i := 1 to N do begin if i mod 50 = 1 then NewRain(); W := Run(Kind); Sum := Sum + W / N; Inc(Home, Ord(W >= YARD)); end;
-  Result := Format('%5.1f %% arrive, %4.2f m on average', [100 * Home / N, Sum]);
+  Home := 0; Sum := 0; for i := 1 to EXAM_TRIES do begin if i mod 50 = 1 then NewRain(); W := Run(Kind); Sum := Sum + W / EXAM_TRIES; Inc(Home, Ord(W >= YARD)); end;
+  Score.Home := 100 * Home / EXAM_TRIES; Score.Metres := Sum; Result := Format('%5.1f %% arrive, %4.2f m on average', [Score.Home, Score.Metres]);
 end;
 
 // From the end of a try to its beginning: more or less metres than hoped
@@ -189,18 +193,30 @@ begin
   E2.Free; E1.Free;
 end;
 
-var g, i: integer;
+function JsonScore(const Score: TScore): string;
+begin Result := Format('{"home":%s,"metres":%s}', [JsonNumber(Score.Home, 1), JsonNumber(Score.Metres, 2)]); end;
+
+// What rainview.js needs: the network, the rain and the last results
+function PageData(const Straight, Learned: TScore): string;
+begin
+  Result := Format('{"net":%s,"sizes":%s,"drops":%d,"flux":%.0f,"tries":%d,"exam":%d,"straight":%s,"network":%s}',
+    [JsonNet(Mouse), JsonSingles(Sizes), Length(Drops), Flux, LESSONS * TRIES, EXAM_TRIES, JsonScore(Straight), JsonScore(Learned)]);
+end;
+
+var g, i: integer; Straight, Learned: TScore;
 begin
   DefaultFormatSettings.DecimalSeparator := '.'; RandSeed := StrToIntDef(ParamStr(1), 1); Cloudburst();
   Mouse := TNNet.Create(); Mouse.AddLayer([TNNetInput.Create(1, 1, SEEN), TNNetFullConnect.Create(UNITS), TNNetFullConnectLinear.Create(2)]); Mouse.Layers[2].MulWeights(0.05);
   Critic := TNNet.Create(); Critic.AddLayer([TNNetInput.Create(1, 1, SEEN), TNNetFullConnect.Create(16), TNNetFullConnectLinear.Create(1)]);
   Mouse.SetBatchUpdate(true); Critic.SetBatchUpdate(true); for i := 1 to 2 do begin Mouse.Layers[i].InitAdam(0.9, 0.999, 1e-6); Critic.Layers[i].InitAdam(0.9, 0.999, 1e-6); end;
   WriteLn(Format('%.0f drops for a square metre and a second. The mouse has %d weights.', [Flux, Mouse.CountWeights() + UNITS + 2]));
-  WriteLn('just runs            ', Exam(kStraight));
+  WriteLn('just runs            ', Exam(kStraight, Straight));
   for g := 0 to LESSONS do
   begin
     if g > 0 then begin Loose := 0.5 * Power(0.3, g / LESSONS); Lesson(0.004 * (1 - 0.9 * g / LESSONS)); end;
-    if g mod 20 = 0 then WriteLn(Format('after %5d tries    ', [g * TRIES]), Exam(kNetwork));
+    if g mod 20 = 0 then WriteLn(Format('after %5d tries    ', [g * TRIES]), Exam(kNetwork, Learned));
   end;
+  SavePage('DodgingTheRain.html', PageText('Dodging the rain', 'rainView', PageData(Straight, Learned), 'exampleNet'));
   Mouse.Free; Critic.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

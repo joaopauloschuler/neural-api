@@ -115,7 +115,8 @@ with `examplePage.picture`.
   Returns `panels`, an empty element for boxes side by side, and `start()`. With reduced motion it starts at the end and
   stands still.
 - `endlessPlayer(root, options)`: Play, Pause and the speed for a simulation without an end. Options: `speeds`, `speed`
-  (leave both out for real time only), `advance(seconds)` moves the simulation, `draw()` shows it. With `isOver()` and
+  (leave both out for real time only), `speedNames` for other words on the speed buttons than `2×`, `advance(seconds, realSeconds)`
+  moves the simulation, `draw()` shows it. With `isOver()` and
   `restart()` it can stop, and Play becomes Play again. Returns `panels`, `isPlaying()` and `draw()`; call `draw()` once to
   start and after every change from outside. With reduced motion it waits for Play.
 - `frameLoop(isRunning, step)`: for a page that moves only after a click, without Play. Calls `step(seconds)` at every frame while
