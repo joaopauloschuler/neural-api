@@ -37,6 +37,14 @@ The twin: also sees how fast and how long, and knows people who stand still
 
 **A rule does the same**: "hold if somebody is nearer than 9.25 m" is at least as good in everyday life, and it stands there all winter, too. "But never longer than 15 seconds" would be enough to be free; in his childhood nobody took so long that he would have needed it.
 
+## The page
+
+![A hound holds a green door for a snowman who has stood there for a month](AfterYou.png)
+
+The program then writes `AfterYou.html` into the current folder. The visitor is the snowman and can stop on the way to the door, in front of the hound or his twin. The page runs both networks in the browser and decides twice a second as the program does, all 15,552,000 times when the snowman stands there until spring.
+
+`doorview.js` and `doorview.css` draw the page with the parts of [examples/shared](../shared); `doorview.js` also repeats what the hound sees and when he decides. After a change to one of them, run `fpcres -of res -o doorview.res doorview.rc` and build with `lazbuild -B` or `fpc -B`.
+
 ## Run it
 
 ```

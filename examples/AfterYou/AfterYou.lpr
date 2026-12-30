@@ -10,12 +10,16 @@ program AfterYou;
 - The twin also sees how fast somebody comes and how long the door has been open, and in that childhood some people came to a stop and stayed where they were.
 - Learning: Q-learning, with Backpropagate. Two outputs: what is letting go worth, and what is holding on for half a second more worth.
 
+The page: the program writes AfterYou.html. There the visitor is the snowman, and both networks run in the browser.
+
 Usage: AfterYou [seed=1]
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later. Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
+
+{$R doorview.res}
 
 const
   DT = 0.5; COLD = 0.05; EYE = 0.03;                  // s between two decisions; what a second of cold costs; m: how wrong he sees
@@ -29,6 +33,7 @@ type
 
 var
   Net: TNNet; Twin: boolean; Sees, Wish: TNNetVolume;
+  Page, Doorman: string;                                // JSON for the page: both of them, and the one who is tested now
 
 function Someone(): TPerson;
 var x: double;
@@ -100,6 +105,7 @@ begin
     end;
   end;
   WriteLn(Format('  a thousand new people: %d of the %d who want to come in find the door open; he lets go of %d of the %d others', [In_, Came, Off, Others]));
+  AddItem(Doorman, Format('"wanted":%d,"cameIn":%d', [Came, In_]));
 end;
 
 procedure Exam();
@@ -111,11 +117,15 @@ begin
     d := Look(STAND); See(d, b, i * DT); b := d; Net.Layers[0].Output.Copy(Sees); TNNetFullConnect(Net.Layers[1]).ComputeCPU(); TNNetFullConnect(Net.Layers[2]).ComputeCPU();     // the same as Compute, quicker
     Held := Net.Layers[2].Output.FData[1] > Net.Layers[2].Output.FData[0]; if Held then Inc(i);
   end;
+  AddItem(Doorman, '"seconds":' + JsonNumber(i * DT, 1) + ',"isAllWinter":' + BoolToStr(Held, 'true', 'false'));
   if not Held then begin WriteLn(Format('  a snowman stands three metres away: he lets go after %.1f s', [i * DT])); exit; end;
   WriteLn(Format('  a snowman stands three metres away: he holds the door all winter, %d times "hold"', [i]));
   d := STAND; while (d > 0) and Held do begin d := d - 0.005; See(d, d + 0.005, i * DT); Held := Holds(); Inc(i); end;                         // the water runs at 1 cm/s
   if Held then WriteLn('  in spring the water comes in through the open door: "After you!"');
 end;
+
+procedure KeepForPage();
+begin AddItem(Doorman, '"net":' + JsonNet(Net)); AddItem(Page, '{' + Doorman + '}'); Doorman := ''; end;
 
 var i, Seed: integer;
 begin
@@ -123,7 +133,9 @@ begin
   Seed := 1; if Copy(ParamStr(1), 1, 5) = 'seed=' then Seed := StrToInt(Copy(ParamStr(1), 6, 9));
   Twin := false; Learn(Seed); WriteLn('The hound: he sees how far away somebody is'); Everyday();
   WriteLn('  metres    letting go    holding on'); for i := 1 to 9 do begin See(i, i, 0); if Holds() then; with Net.GetLastLayer().Output do WriteLn(Format('  %6d %13.2f %13.2f   %s', [i, FData[0], FData[1], BoolToStr(FData[1] > FData[0], 'hold', 'let go')])); end;
-  Exam(); Net.Free; WriteLn;
-  Twin := true; Learn(Seed); WriteLn('The twin: also sees how fast and how long, and knows people who stand still'); Everyday(); Exam(); Net.Free;
+  Exam(); KeepForPage(); Net.Free; WriteLn;
+  Twin := true; Learn(Seed); WriteLn('The twin: also sees how fast and how long, and knows people who stand still'); Everyday(); Exam(); KeepForPage(); Net.Free;
   Wish.Free; Sees.Free;
+  SavePage('AfterYou.html', PageText('After you!', 'doorView', '{"stands":' + JsonNumber(STAND, 0) + ',"doormen":[' + Page + ']}', 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.
