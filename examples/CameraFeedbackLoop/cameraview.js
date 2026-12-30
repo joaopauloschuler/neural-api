@@ -319,7 +319,7 @@ var cameraView = (function () {
   function drawMark(cell, mark) {
     if (cell.getAttribute('data-mark') === mark) return;
     cell.setAttribute('data-mark', mark);
-    cell.setAttribute('d', mark === 'empty' ? '' : mark === 'unknown' ? 'M-3 0H3' : 'M-4.6 0A4.6 4.6 0 1 0 4.6 0A4.6 4.6 0 1 0 -4.6 0Z');
+    cell.setAttribute('d', mark === 'empty' ? '' : mark === 'unknown' ? 'M-3 0H3' : 'M-4.6 0A4.6 4.6 0 1 0 4.6 0A4.6 4.6 0 1 0 -4.6 0Z' + (mark === 'wrong' ? 'M-4 0H4' : ''));
     cell.setAttribute('fill', mark === 'caught' ? '#e76624' : 'none');
     cell.setAttribute('stroke', { caught: '#e76624', nothing: '#3b4754', wrong: '#d8476a', unknown: '#a9a390' }[mark] || 'none');
   }
@@ -379,7 +379,7 @@ var cameraView = (function () {
 
   var SIDES = ['left', 'right'], SLOW = 3.4, FAST = 0.45, READINGS = 50, READING = 3, DAWN = 1.5;       // seconds
 
-  function percent(share) { return Math.round(100 * limit(share, 0, 1)) + ' %'; }
+  function percent(share) { return Math.round(100 * limit(share, 0, 1)) + '\xa0%'; }
   function plural(count, word) { return count + ' ' + word + (count === 1 ? '' : 's'); }
 
   // One camera of the program: what its network expects in the end, against the truth.
@@ -390,7 +390,7 @@ var cameraView = (function () {
       html(bar, 'span', '', row[0]);
       html(bar, 'strong', '', percent(row[1]));
       track = html(bar, 'i');
-      html(track, 'i').style.width = percent(row[1]).replace(' ', '');
+      html(track, 'i').style.width = percent(row[1]).replace('\xa0', '');
       html(track, 'u').style.left = 100 * data.dry + '%';
     });
   }
@@ -431,9 +431,10 @@ var cameraView = (function () {
     function quietStreet() { return town.looks[0] === town.looks[1] ? 1 - town.tonight.side : town.looks[1] < town.looks[0] ? 1 : 0; }
 
     function sendCamera() {
+      var street;
       if (phase === 'over') begin();
       else if (phase === 'reading' || town.tonight.isWish) return;
-      else { finishNight(); startNight(quietStreet()); }
+      else { street = quietStreet(); finishNight(); startNight(street); }
       player.play();
     }
     function correctLog() {
@@ -479,13 +480,14 @@ var cameraView = (function () {
     function statusText() {
       var quiet = quietStreet(), last = town.history[town.history.length - 1], wrong = 0, looks = town.looks[quiet];
       town.log.forEach(function (one) { if (!one.isTrue && one.street === quiet) wrong++; });
-      if (phase === 'over') return 'The camera looked there on ' + looks + ' of ' + data.nights + ' nights. For a dry night the network now expects a catch with ' + percent(town.hope(quiet)) + '. Really it is ' + percent(data.dry) + ', as in the other street.';
+      if (phase === 'over') return 'The camera looked there on ' + looks + ' of ' + data.nights + ' nights. For a dry night the network now expects a catch with a chance of ' + percent(town.hope(quiet)) + '. Really it is ' + percent(data.dry) + ', as in the other street.';
       if (phase === 'reading') return 'You cross out every “nothing” from a street that nobody watched. The network reads the log again, and again.';
       if (phase === 'night' && town.tonight.isWish) return 'Tonight you send the camera to the ' + SIDES[town.tonight.side] + ' street.' + (part > 0.5 ? town.tonight.isCaught ? ' Caught one!' : ' No raccoon came.' : '');
       if (wasSent && wrong) return 'The log now has ' + plural(looks, 'true line') + ' about it, and ' + wrong + ' that say “nothing caught” though nobody looked.';
       if (town.caught[0] + town.caught[1] === 0) return 'No catch yet, so a coin sends the camera.';
+      if (town.isCorrected && !looks) return 'The log is honest now: it has nothing about this street. Send the camera there, and the network learns.';
       if (town.isCorrected) return 'The camera looked there on ' + looks + ' of ' + plural(town.history.length, 'night') + '. The log is honest now: only these count. Send it there more often, and the network learns more.';
-      return 'The camera looked there on ' + looks + ' of ' + plural(town.history.length, 'night') + '. For the ' + (wrong === 1 ? 'other one' : 'other ' + wrong) + ' the log says “nothing caught”.';
+      return 'The camera looked there on ' + looks + ' of ' + plural(town.history.length, 'night') + '. Each time nobody looked, the log says “nothing caught”.';
     }
 
     function draw() {
@@ -507,10 +509,10 @@ var cameraView = (function () {
     examplePage.heading(root, 'The camera that proves itself right', 'Two streets have equally many raccoons, but there is only one camera. A small network sends it where it expects a catch, and learns from the log.');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw, isOver: function () { return phase === 'over' && part > DAWN; }, restart: begin });
     player.panels.classList.add('camera-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'Your town', 'The signs: how likely a catch is tonight, as the network sees it, and how many raccoons really came. Now and then a coin sends the camera.');
+    left = examplePage.panel(player.panels, 'var(--orange)', 'Your town', 'The signs: how likely a catch is tonight, as the network sees it, and how many raccoons really came. Fewer come when it rains. Now and then a coin sends the camera.');
     scene = makeScene(left, data.nights);
-    row = html(left, 'p', 'camera-legend');
-    [['caught', 'caught'], ['nothing', 'nothing caught'], ['wrong', 'nobody looked, but the log says “nothing caught”'], ['unknown', 'nobody looked']].forEach(function (mark) {
+    row = html(left, 'p', 'camera-legend', 'The log:');
+    [['caught', 'caught'], ['nothing', 'nothing caught'], ['wrong', 'nobody looked, the log says “nothing”'], ['unknown', 'nobody looked']].forEach(function (mark) {
       var item = html(row, 'span'), icon = svg(item, 'svg', { viewBox: '-7 -7 14 14', 'aria-hidden': 'true' });
       drawMark(path(icon, '', 'none', { 'stroke-width': 2.6, 'stroke-linecap': 'round' }), mark[0]);
       item.append(mark[1]);
@@ -526,7 +528,7 @@ var cameraView = (function () {
 
     right = examplePage.panel(player.panels, 'var(--blue)', 'What do other cameras believe?', plural(data.towns, 'other town') + ', ' + data.nights + ' nights each. How likely is a catch on a dry night, as the network sees it? The white mark is the truth, ' + percent(data.dry) + ' in both streets.');
     addCamera(right, data, 'The log says “nothing” where nobody looked', data.cameras.blind);
-    addCamera(right, data, 'The log has only what the camera saw', data.cameras.honest);
+    addCamera(right, data, 'The log has only what the camera saw, from the first night', data.cameras.honest);
     setText(examplePage.lesson(right), '“Nobody looked” is not “nothing there”. Mix them up in the log, and the camera proves itself right.');
     html(right, 'p', 'camera-note', 'One street got at least four of five catches in ' + (data.cameras.blind.left + data.cameras.blind.right) + ' of ' + data.towns + ' towns with the wrong log, and in ' + (data.cameras.honest.left + data.cameras.honest.right) +
       ' with the honest one. Which street is luck. It needs no network: with plain counting it was ' + (data.cameras.counter.left + data.cameras.counter.right) + '.');

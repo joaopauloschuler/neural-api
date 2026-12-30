@@ -9,7 +9,7 @@
 .camera-scene .camera-shop{font-size:26px;letter-spacing:3px}
 .camera-scene .camera-coin{font-size:25px;fill:#7a5208}
 .camera-scene .camera-call{fill:#26303c}
-.camera-legend{display:flex;flex-wrap:wrap;gap:2px 18px;font-size:14px;color:var(--soft)}
+.camera-legend{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:14px;color:var(--soft)}
 .page-view .camera-legend svg{display:inline-block;width:18px;height:18px;margin:0 6px 0 0;vertical-align:-4px;background:#f7f3e6;border-radius:4px}
 .camera-acts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
 .page-view .camera-act{min-height:60px;font-size:20px;font-weight:700}
