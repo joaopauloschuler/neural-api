@@ -31,10 +31,12 @@ var sheepView = (function () {
   }
 
   // What the first steps of a night bring: biscuits, less the fine if the sheep is out of its place at the end.
+  // back is the second at which it was in its place again, 0 if it never left.
   function settle(places, steps, fine, data) {
     var spent = places.slice(0, steps), isCaught = steps > 0 && spent[steps - 1] > 0;
     var party = spent.filter(function (place) { return place === data.way; }).length * data.step;
-    return { isCaught: isCaught, party: party, biscuits: party - (isCaught ? fine : 0) };
+    var lastOut = spent.reduce(function (last, place, t) { return place > 0 ? t : last; }, -2);
+    return { isCaught: isCaught, back: (lastOut + 2) * data.step, biscuits: party - (isCaught ? fine : 0) };
   }
 
   // ---- the picture
@@ -295,21 +297,22 @@ var sheepView = (function () {
     }
 
     function tallyText() {
-      var caught, isOut, isMorning = looked >= data.longest * data.step;
+      var caught, last, isMorning = looked >= data.longest * data.step;
       if (phase === START) return 'is what you count in your head, with your eyes shut.';
-      if (phase === SHUT) return 'No clock for you either!';
+      if (phase === SHUT) return 'Count to ten. No clock for you either!';
       caught = NAMES.filter(function (name, n) { return results[n].isCaught; }).map(function (name) { return name.toLowerCase(); });
-      isOut = results.some(function (result) { return result.party > 0; });
-      return (isMorning ? 'is as long as a night can be here.' : 'is how long your eyes were shut.') + ' ' +
+      last = results.reduce(function (last, result, n) { return result.back > results[last].back ? n : last; }, 0);
+      return (isMorning ? 'is as long as a night can be here.' : 'is how long your eyes were shut.') + (looked < data.wished / 2 ? ' That was a quick ten!' : '') + ' ' +
         (caught.length === NAMES.length ? 'You caught all three!' : caught.length ? 'You caught ' + names(caught) + '.' :
-          phase === LOOK ? 'All three are in their place. Were they there all the time?' : isOut ? 'The party was over in time.' : 'Nobody had a party.');
+          phase === LOOK ? 'All three are in their place. Were they there all the time?' : phase === REPLAY ? 'This is what they did.' :
+            results[last].back > 0 ? NAMES[last] + ' was back ' + examplePage.secondsText(looked - results[last].back) + ' before you looked.' : 'Nobody had a party.');
     }
 
     function draw() {
       var isReplay = phase === REPLAY;
       scene.draw({
         clock: clock, shut: shut, fun: fun, flock: sheepNow(),
-        caption: !isReplay ? '' : since < 1.6 ? 'They hear: “Eyes shut!”' : 'Then nothing more.  ' + examplePage.secondsText(since)
+        caption: !isReplay ? '' : since < 1.6 ? 'They hear: “Eyes shut!”' : 'Nobody tells them: ' + examplePage.secondsText(since)
       });
       setText(go, phase === SHUT ? 'Open my eyes' : phase === START ? 'Close my eyes' : 'Close my eyes again');
       setText(number, phase === SHUT ? '? s' : phase === START ? data.wished + ' s' : examplePage.secondsText(looked));
@@ -322,7 +325,7 @@ var sheepView = (function () {
     }
 
     function press() {
-      if (phase === SHUT) openEyes(); else shutEyes();
+      if (phase !== SHUT) shutEyes(); else if (shut === 1) openEyes(); else return;      // the second click of a double click
       draw();
     }
 
@@ -334,6 +337,7 @@ var sheepView = (function () {
       html(words, 'b', '', NAMES[n]);
       html(words, 'small', '', 'Fine: ' + sheep.fine + ' biscuits. Caught in ' + inHundred(sheep.caught, data.tested) + '.');
       html(row, 'strong', '', backText(sheep, data));
+      if (comesHome(sheep, data)) row.lastChild.prepend(html(row, 'small', '', 'back after'));
       night = html(row, 'div', 'sheep-night');
       return { strip: html(html(night, 'div', 'sheep-track'), 'div'), earned: html(night, 'span') };
     }
@@ -341,7 +345,7 @@ var sheepView = (function () {
     examplePage.heading(root, 'Sheep without a clock', 'Close your eyes and count to ten. Three sheep want a party, and they must be back before you look. But nobody tells them the time.');
     panels = html(root, 'div', 'page-panels sheep-panels');
     left = examplePage.panel(panels, 'var(--orange)', 'Your bedroom', 'A sheep earns a biscuit for every second of party. If you see it out of its place, it pays a fine.');
-    right = examplePage.panel(panels, 'var(--blue)', 'How long do they dare to stay?', 'The number: when it is back in its place, on average. The bar: its party in your last night.');
+    right = examplePage.panel(panels, 'var(--blue)', 'How long do they dare to stay?', 'Numbers: from a test. Bar: your last night.');
     scene = makeScene(left);
     scene.picture.addEventListener('click', press);
     go = html(left, 'button', 'sheep-go');
@@ -349,10 +353,11 @@ var sheepView = (function () {
     left = html(left, 'div', 'sheep-tally');
     number = html(left, 'b');
     tally = html(left, 'p');
-    tally.setAttribute('aria-live', 'polite');
+    left.setAttribute('aria-live', 'polite');
+    left.setAttribute('aria-atomic', 'true');
     rows = data.sheep.map(makeRow);
     setText(examplePage.lesson(right), lessonText(data));
-    html(right, 'p', 'sheep-note', 'Each sheep is a small neural network. It began with what its mother had learned: together, ' + data.practised.toLocaleString('en-US') + ' nights of practice. The people of those nights wanted to look after ' + data.wished + ' seconds, too. On average they looked after ' + data.usual.toFixed(1) + '.');
+    html(right, 'p', 'sheep-note', 'Each sheep is a small neural network. Its only sense of time is its memory: ' + Math.round(1 / data.step) + ' times a second it recalls what it felt a moment ago, a little blurred, so it is never quite sure. It practised ' + data.practised.toLocaleString('en-US') + ' nights, those of its mother included. There and in the test, simulated people counted to ' + data.wished + ' and looked after ' + data.usual.toFixed(1) + ' seconds on average.');
     examplePage.reference(root, ['How people count to ten is estimated from ', ['Analysis of genetic and non-genetic factors influencing timing and time perception', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC4671567/'], ' (Bartholomew, Meck and Cirulli, 2015).']);
     wake = examplePage.frameLoop(function () { return !isStill || shut > 0 || (phase !== START && phase !== END); }, advance);
     draw();

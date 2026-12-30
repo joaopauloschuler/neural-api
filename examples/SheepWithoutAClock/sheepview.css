@@ -14,6 +14,8 @@
 .sheep-row b{display:block;font-size:18px}
 .sheep-row small{font-size:14px;color:var(--soft)}
 .sheep-row strong{font-size:26px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.sheep-row strong{text-align:right}
+.sheep-row strong small{display:block;font-weight:400}
 .sheep-night{grid-column:1/-1;display:flex;align-items:center;gap:12px;margin-top:8px}
 .sheep-night span{flex:none;width:104px;min-height:20px;font-size:14px;text-align:right;font-variant-numeric:tabular-nums}
 .sheep-track{flex:1;position:relative;height:14px;border-radius:4px;overflow:hidden;background:var(--page)}
