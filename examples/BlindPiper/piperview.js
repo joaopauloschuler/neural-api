@@ -239,11 +239,12 @@ var piperView = (function () {
 
   // ---- all mazes at once: a dot for every room with a mouse. choose(gaps) is called when the visitor presses a maze.
   function makeMap(parent, town, choose) {
-    var box = html(parent, 'div', 'piper-town'), canvas = html(box, 'canvas'), ring = html(box, 'i'), down = Math.ceil(town.mazes.length / ACROSS), context, image, pixels;
+    var box = html(parent, 'div', 'piper-town'), canvas = html(box, 'canvas'), ring = html(box, 'i'), down = Math.ceil(town.mazes.length / ACROSS), chosen = 0, context, image, pixels;
     canvas.width = ACROSS * TILE;
     canvas.height = down * TILE;
-    canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', 'All mazes, very small. A maze turns green when its last mouse is out.');
+    box.tabIndex = 0;
+    box.setAttribute('role', 'application');
+    box.setAttribute('aria-label', 'All mazes, very small. A maze turns green when its last mouse is out. The arrow keys choose a maze.');
     context = canvas.getContext('2d');
     image = context.createImageData(canvas.width, canvas.height);
     pixels = new Uint32Array(image.data.buffer);
@@ -256,9 +257,16 @@ var piperView = (function () {
       n = limit(Math.floor((event.clientY - place.top) / place.height * down), 0, down - 1) * ACROSS + limit(Math.floor((event.clientX - place.left) / place.width * ACROSS), 0, ACROSS - 1);
       if (n < town.mazes.length) choose(town.mazes[n]);
     };
+    box.onkeydown = function (event) {
+      var step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -ACROSS, ArrowDown: ACROSS }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      if (town.mazes[chosen + step] !== undefined) choose(town.mazes[chosen + step]);
+    };
     return {
       setMaze: function (gaps) {
         var n = town.mazes.indexOf(gaps);
+        if (n >= 0) chosen = n;
         ring.hidden = n < 0;
         ring.style.left = 100 * (n % ACROSS + 0.5) / ACROSS + '%';
         ring.style.top = 100 * (Math.floor(n / ACROSS) + 0.5) / down + '%';
@@ -309,7 +317,7 @@ var piperView = (function () {
       here = kept ? 'This maze keeps ' + leaves(kept) + ' in. ' : '';
       if (which === BEFORE) return here + 'Before practice, his tune leaves ' + leaves(leftBy(BEFORE)) + ' inside all mazes together. After practice, a tune of the same length leaves ' + leaves(leftBy(AFTER)) + '.';
       if (leftBy(AFTER)) return here + 'In this run he found no tune for every maze: this one leaves ' + leaves(leftBy(AFTER)) + ' inside. The tune before practice leaves ' + leaves(leftBy(BEFORE)) + '.';
-      return (isOwn ? 'This maze could not keep them in, and no other maze of nine rooms can. ' : 'One tune opens every maze. ') +
+      return (isOwn ? 'This maze could not keep them in, and no other maze that you can build here will. ' : 'One tune opens every maze. ') +
         'He never saw a hedge: in practice he only heard how many mice were still inside.';
     }
     function draw() {
@@ -331,7 +339,7 @@ var piperView = (function () {
       advance: function (seconds) { now = Math.min(END, now + seconds / NOTE_SECONDS); },
       isOver: function () { return now >= END; }, restart: function () { now = -LEAD_IN; } });
     player.panels.classList.add('piper-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'Your maze', 'Press a hedge to take it away. Press a dotted line to plant one.');
+    left = examplePage.panel(player.panels, 'var(--orange)', 'Your maze', 'Press a hedge to take it away. Press a dotted line to plant one. A room with no way out has no mouse.');
     right = examplePage.panel(player.panels, 'var(--green)', 'The same tune in all ' + count(town.mazes.length) + ' mazes', 'Yellow dots are mice. A maze turns green when they are all out. Press one to see it large.');
     garden = makeGarden(left, function (wall) { build(gaps ^ 1 << wall); });
     strip = html(left, 'div', 'piper-tune');
@@ -342,7 +350,7 @@ var piperView = (function () {
     number = html(html(right, 'p', 'piper-number'), 'b');
     number.parentNode.append('of ' + count(town.mice) + ' mice still inside');
     choice = examplePage.cards(right, 'Which tune', [
-      { name: 'His tune before practice', rule: 'The middle one of his first ' + data.first + ' tunes.', colour: 'var(--orange)', result: count(leftBy(BEFORE)) + ' left' },
+      { name: 'His tune before practice', rule: 'Neither good nor bad among his first ' + data.first + ' tunes, cut to the same length.', colour: 'var(--orange)', result: count(leftBy(BEFORE)) + ' left' },
       { name: 'His tune after practice', rule: 'After ' + count(data.tries) + ' tries.', colour: 'var(--green)', result: count(leftBy(AFTER)) + ' left' }
     ], function (n) { which = n; start(); });
     examplePage.reference(root, ['The network practised with the method of ', ['Constructions in combinatorics via neural networks', 'https://arxiv.org/abs/2104.14516'],

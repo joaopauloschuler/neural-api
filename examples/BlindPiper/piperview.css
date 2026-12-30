@@ -13,6 +13,7 @@
 .piper-tune .played{color:var(--line)}
 .piper-tune .now{background:var(--ink);color:var(--page);font-weight:700}
 .piper-town{position:relative;max-width:448px;margin:10px auto 6px;cursor:pointer}
+.piper-town:focus-visible{outline:3px solid var(--focus);outline-offset:3px;border-radius:6px}
 .piper-town canvas{display:block;width:100%;border-radius:6px}
 .piper-town i{position:absolute;width:3.4%;height:4.5%;transform:translate(-50%,-50%);border:3px solid #fff;border-radius:5px;box-shadow:0 0 0 2px #212529;pointer-events:none}
 .piper-number b{font-size:44px;line-height:1.1;margin-right:8px;font-variant-numeric:tabular-nums}
