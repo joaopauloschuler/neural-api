@@ -14,13 +14,14 @@ interface
 uses neuralnetwork, neuralvolume;
 
 // The layers after the input layer as JSON for exampleNet.load. Raises an exception for a network that examplenet.js cannot run.
-function JsonNet(NN: TNNet): string;
+// IsCompact stores a weight in one byte instead of four: a whole number, from -127 to 127, of steps that each neuron has for itself.
+function JsonNet(NN: TNNet; IsCompact: boolean = false): string;
 
 implementation
 
 {$R examplenet.res}
 
-uses SysUtils, examplepage;
+uses SysUtils, Math, examplepage;
 
 type
   TSettings = class(TNNetLayer) end;     // opens FStruct, which has the padding and the stride
@@ -33,8 +34,23 @@ begin
   else raise Exception.Create('examplenet.js cannot run a ' + Layer.ClassName);
 end;
 
+// Each run of Count values becomes Count bytes and the size of its step.
+function JsonCompact(const Values: array of single; Count: integer): string;
+var
+  Bytes: string;
+  Steps: array of single;
+  i: integer;
+begin
+  SetLength(Bytes, Length(Values));
+  SetLength(Steps, Length(Values) div Count);
+  for i := 0 to High(Values) do Steps[i div Count] := Max(Steps[i div Count], Abs(Values[i]) / 127);
+  for i := 0 to High(Values) do
+    if Steps[i div Count] > 0 then Bytes[i + 1] := Chr(Round(Values[i] / Steps[i div Count]) and 255) else Bytes[i + 1] := #0;
+  Result := JsonBytes(Bytes) + ',"steps":' + JsonSingles(Steps);
+end;
+
 // The weights of each neuron with its bias at the end.
-function JsonWeights(Layer: TNNetLayer; Inputs: integer): string;
+function JsonWeights(Layer: TNNetLayer; Inputs: integer; IsCompact: boolean): string;
 var
   Values: array of single;
   Neuron: TNNetNeuron;
@@ -50,17 +66,17 @@ begin
     for i := 0 to Inputs - 1 do Values[n * (Inputs + 1) + i] := Neuron.Weights.FData[i];
     Values[n * (Inputs + 1) + Inputs] := Neuron.BiasWeight;
   end;
-  Result := JsonSingles(Values);
+  if IsCompact then Result := JsonCompact(Values, Inputs + 1) else Result := JsonSingles(Values);
 end;
 
-function JsonConvolution(Layer: TNNetConvolution; Before: TNNetVolume): string;
+function JsonConvolution(Layer: TNNetConvolution; Before: TNNetVolume; IsCompact: boolean): string;
 var Size, Padding, Stride: integer;
 begin
   Size := Layer.FeatureSizeX; Padding := TSettings(Layer).FStruct[2]; Stride := TSettings(Layer).FStruct[3];
   if (Layer.FeatureSizeY <> Size) or (Layer.PaddingY <> Padding) or (Layer.DilationX <> 1) or (Layer.DilationY <> 1) then
     raise Exception.Create('examplenet.js runs only square convolutions without dilation');
   Result := Format('"kind":"convolution","width":%d,"height":%d,"depth":%d,"size":%d,"padding":%d,"stride":%d,"weights":%s',
-    [Before.SizeX, Before.SizeY, Before.Depth, Size, Padding, Stride, JsonWeights(Layer, Size * Size * Before.Depth)]);
+    [Before.SizeX, Before.SizeY, Before.Depth, Size, Padding, Stride, JsonWeights(Layer, Size * Size * Before.Depth, IsCompact)]);
 end;
 
 function JsonMaxPool(Layer: TNNetLayer; Before: TNNetVolume): string;
@@ -72,7 +88,7 @@ begin
   Result := Format('"kind":"maxpool","width":%d,"height":%d,"depth":%d,"size":%d', [Before.SizeX, Before.SizeY, Before.Depth, Size]);
 end;
 
-function JsonLayer(Layer, LayerBefore: TNNetLayer): string;
+function JsonLayer(Layer, LayerBefore: TNNetLayer; IsCompact: boolean): string;
 var Before: TNNetVolume;
 begin
   Before := LayerBefore.Output;
@@ -82,17 +98,17 @@ begin
   else
   begin
     Result := '"activation":' + JsonText(ActivationName(Layer)) + ',';
-    if Layer is TNNetConvolution then Result := Result + JsonConvolution(TNNetConvolution(Layer), Before)
-    else Result := Result + '"kind":"dense","inputs":' + IntToStr(Before.Size) + ',"weights":' + JsonWeights(Layer, Before.Size);
+    if Layer is TNNetConvolution then Result := Result + JsonConvolution(TNNetConvolution(Layer), Before, IsCompact)
+    else Result := Result + '"kind":"dense","inputs":' + IntToStr(Before.Size) + ',"weights":' + JsonWeights(Layer, Before.Size, IsCompact);
   end;
   Result := '{' + Result + ',"outputs":' + IntToStr(Layer.Output.Size) + '}';
 end;
 
-function JsonNet(NN: TNNet): string;
+function JsonNet(NN: TNNet; IsCompact: boolean = false): string;
 var i: integer; List: string;
 begin
   List := '';
-  for i := 1 to NN.GetLastLayerIdx() do AddItem(List, JsonLayer(NN.Layers[i], NN.Layers[i - 1]));
+  for i := 1 to NN.GetLastLayerIdx() do AddItem(List, JsonLayer(NN.Layers[i], NN.Layers[i - 1], IsCompact));
   Result := '[' + List + ']';
 end;
 

@@ -23,7 +23,7 @@ var exampleNet = (function () {
     var ready = layers.map(function (layer) {
       return Object.assign({}, layer, { compute: COMPUTE[layer.kind], learn: LEARN[layer.kind], outputs: new Float32Array(layer.outputs),
         activation: ACTIVATIONS[layer.activation], slope: SLOPES[layer.activation], winners: layer.kind === 'maxpool' && new Int32Array(layer.outputs),
-        weights: layer.weights && examplePage.singles(layer.weights) });
+        weights: layer.weights && (layer.steps ? fromSteps(layer) : examplePage.singles(layer.weights)) });
     });
     function network(inputs) {
       return ready.reduce(function (values, layer) {
@@ -35,6 +35,12 @@ var exampleNet = (function () {
       ready.reduceRight(function (wanted, layer) { return layer.learn(wanted, layer, rate); }, changes);
     };
     return network;
+  }
+
+  // The weights that JsonNet wrote compactly: whole numbers of steps, and one size of the step for each neuron.
+  function fromSteps(layer) {
+    var steps = examplePage.singles(layer.steps), counts = new Int8Array(examplePage.bytes(layer.weights).buffer), each = counts.length / steps.length;
+    return Float32Array.from(counts, function (count, n) { return count * steps[Math.floor(n / each)]; });
   }
 
   // The weights hold one neuron after the other, each with its bias at the end.

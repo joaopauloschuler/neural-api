@@ -1,5 +1,7 @@
 # A street that forgets what you do not look at
 
+![The page: a dog stands where its home was, and something else stands there; a photo shows the home before the walk](StreetThatForgets.png)
+
 A small network paints a street, one strip of pixels at a time. All it gets is the 20 strips on the screen. Walk away from a
 house, turn round and walk back: the network has to invent the way home as well, and another house stands there. A second
 network also remembers the strips of the last 48 steps. It finds the house again, unless the walk was longer than its memory.
@@ -56,6 +58,10 @@ StreetThatForgets [SEED [BATCHES]]
 ```
 
 About 6 minutes on one CPU core.
+
+The program then writes `StreetThatForgets.html` into the current folder. On this page the visitor walks away from a home and back, and the networks, which run in
+the browser, paint the street. The page compares what stands there with a photo of the home, pixel by pixel. A switch chooses between the network without and with memory.
+`streetview.js` and `streetview.css` draw the page with the parts of [examples/shared](../shared).
 
 Janelle Shane showed the same forgetting in an AI-generated game world:
 [*Minecraft with object impermanence*](https://aiweirdness.com/minecraft-with-object-impermanence). Larger networks of that kind

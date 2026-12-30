@@ -8,6 +8,7 @@ Walk away from a house, turn round and walk back: it has to invent the way home 
   at random from 16 probabilities (a softmax). The street reads the same both ways, so the way back uses the mirrored screen.
 - A second network also gets the strips ahead that it saw in the last 48 steps. It finds the house again, unless the walk
   was longer than its memory.
+- At the end the program writes StreetThatForgets.html, a page on which the visitor walks and both networks paint.
 
 Usage: StreetThatForgets [SEED [BATCHES]]      (1 and 10000)
 
@@ -16,7 +17,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, Math, neuralnetwork, neuralvolume;
+{$R streetview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   H = 20;                          // pixels in a strip, the first one stands on the ground
@@ -55,6 +57,7 @@ type
     constructor Create(Ahead: integer);      // Ahead: how many remembered strips it can see beyond the screen's edge
     destructor Destroy(); override;
     procedure Train(Batches: integer);
+    function Json(): string;                 // for the page
   end;
 
   // Only the W places on the screen and what the network remembers exist; everything else in Strips is out of its sight.
@@ -298,6 +301,27 @@ begin
   end;
 end;
 
+// The network as three plain stacks: a strip to its numbers, the screen to the context, a pixel's surroundings to its colours.
+function TPainter.Json(): string;
+
+  function Stack(const Name: string; Inputs, FirstLayer: integer; const Copies: array of TNNetLayer): string;
+  var Net: TNNet; i: integer;
+  begin
+    Net := TNNet.Create();
+    Net.AddLayer(TNNetInput.Create(Inputs));
+    for i := 0 to High(Copies) do Net.AddLayer(Copies[i]).CopyWeights(FNet.Layers[FirstLayer + i]);
+    if Name = 'brush' then Net.AddLayer(TNNetSoftMax.Create());
+    Result := ',' + JsonText(Name) + ':' + JsonNet(Net, {IsCompact=}true);
+    Net.Free;
+  end;
+
+begin
+  Result := '{"ahead":' + IntToStr(FAhead) +
+    Stack('strip', H * COLORS, 2, [TNNetFullConnectLinear.Create(EMBED)]) +
+    Stack('screen', (W + FAhead) * EMBED, 3, [TNNetFullConnectReLU.Create(HIDDEN), TNNetFullConnectReLU.Create(HIDDEN), TNNetFullConnectLinear.Create(H * CONTEXT)]) +
+    Stack('brush', H * COLORS + CONTEXT, FFirstBrushLayer + 1, [TNNetFullConnectReLU.Create(BRUSH), TNNetFullConnectLinear.Create(COLORS)]) + '}';
+end;
+
 { ---- Walks ---- }
 
 // One step to the right or to the left: a strip comes in at one side, another one leaves at the other.
@@ -358,22 +382,35 @@ begin
   WriteLn('  ', StringOfChar('=', Count));
 end;
 
-procedure Report(const Name: string; Painter: TPainter; const Home: array of THome; Steps: integer);
-var i, Same: integer; Back: TStrips;
+// Returns the number of walks after which the same house stands there.
+function Report(const Name: string; Painter: TPainter; const Home: array of THome; Steps: integer): integer;
+var i: integer; Back: TStrips;
 begin
-  Same := 0;
+  Result := 0;
   for i := 0 to High(Home) do
   begin
     Back := WalkAndReturn(Painter, Home[i], Steps);
-    if AsText(Back, Home[i].First, HOUSE) = AsText(Home[i].Screen, Home[i].First, HOUSE) then Inc(Same);
+    if AsText(Back, Home[i].First, HOUSE) = AsText(Home[i].Screen, Home[i].First, HOUSE) then Inc(Result);
   end;
-  WriteLn(Name:36, Steps:4, ' steps out and back: the same house in ', Same:3, ' of ', Length(Home));
+  WriteLn(Name:36, Steps:4, ' steps out and back: the same house in ', Result:3, ' of ', Length(Home));
   Flush(Output);
+end;
+
+procedure WritePage(const Home: THome; const Forgets, Remembers: TPainter; Near, NearMemory, FarMemory: integer);
+var Pixels: string; x, y: integer;
+begin
+  Pixels := '';
+  for x := 0 to W - 1 do for y := 0 to H - 1 do Pixels := Pixels + Chr(Home.Screen[x][y]);
+  SavePage('StreetThatForgets.html', PageText('A street that forgets what you do not look at', 'streetView',
+    Format('{"height":%d,"width":%d,"house":%d,"homeFirst":%d,"colors":%d,"context":%d,"memory":%d,"nearWalk":%d,"farWalk":%d,"houses":%d,"homes":%d',
+      [H, W, HOUSE, Home.First, COLORS, CONTEXT, MEMORY, NEAR_WALK, FAR_WALK, HOUSES, HOMES]) +
+    Format(',"near":%d,"nearMemory":%d,"farMemory":%d', [Near, NearMemory, FarMemory]) +
+    ',"temperature":' + JsonNumber(TEMPERATURE, 2) + ',"home":' + JsonBytes(Pixels) + ',"painters":[' + Forgets.Json() + ',' + Remembers.Json() + ']}', 'exampleNet'));
 end;
 
 procedure Main();
 var
-  Painter: TPainter; Home: array[0..HOMES - 1] of THome; s: TStrips; Seed, Batches, x, a, n, Good, Things_: integer;
+  Painter, Remembering: TPainter; Near, NearMemory, FarMemory: integer; Home: array[0..HOMES - 1] of THome; s: TStrips; Seed, Batches, x, a, n, Good, Things_: integer;
   Start: TDateTime;
 begin
   Seed := StrToIntDef(ParamStr(1), 1);
@@ -417,20 +454,22 @@ begin
   for x := W to W + 3 do FillChar(s[x], SizeOf(TStrip), SKY);
   Print(s, Length(s));
   Report('screen only, house still in view,', Painter, Home, Home[0].First);
-  Report('screen only,', Painter, Home, NEAR_WALK);
-  Painter.Free;
+  Near := Report('screen only,', Painter, Home, NEAR_WALK);
 
-  Painter := TPainter.Create(MEMORY div 2);
+  Remembering := TPainter.Create(MEMORY div 2);
   WriteLn('Training a network that also remembers ', MEMORY, ' steps ...'); Flush(Output);
-  Painter.Train(Batches);
-  Report('with memory,', Painter, Home, NEAR_WALK);
-  Report('with memory,', Painter, Home, FAR_WALK);
-  Painter.Free;
-  Rules.Free;
+  Remembering.Train(Batches);
+  NearMemory := Report('with memory,', Remembering, Home, NEAR_WALK);
+  FarMemory := Report('with memory,', Remembering, Home, FAR_WALK);
   WriteLn((Now() - Start) * 86400:0:0, ' s');
+  WritePage(Home[0], Painter, Remembering, Near, NearMemory, FarMemory);
+  Painter.Free;
+  Remembering.Free;
+  Rules.Free;
 end;
 
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   Main();
+  Write('Press ENTER to quit'); ReadLn;
 end.

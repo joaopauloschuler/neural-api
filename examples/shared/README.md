@@ -69,6 +69,9 @@ change to `examplenet.js`, `fpcres -of res -o examplenet.res examplenet.rc`. Aft
 Another activation is one line in each of the two files. Any other layer raises an exception when the page is written.
 [PhantomTrafficJam](../PhantomTrafficJam) uses them, and [UnscrambleEgg](../UnscrambleEgg) for a network that looks at pictures.
 
+`JsonNet(NN, true)` stores each weight in one byte instead of four, for a large network; check that the page still gets the results of the program.
+[StreetThatForgets](../StreetThatForgets) uses it.
+
 ```pascal
 SavePage('MyExample.html', PageText('My example', 'myView', '{"net":' + JsonNet(NN) + '}', 'exampleNet'));
 ```
