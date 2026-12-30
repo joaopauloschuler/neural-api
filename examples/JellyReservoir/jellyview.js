@@ -288,12 +288,17 @@ var jellyView = (function () {
     pen.fill();
   }
 
-  // away: how far the finger has stepped back.
-  function drawFinger(pen, finger, seconds, away) {
-    var tip = fingerTip(finger, seconds), skin = pen.createLinearGradient(0, -FINGER, 0, FINGER);
+  // Where a finger waits: beside the block, or above the picture.
+  function waitingFinger(block, finger) {
+    return finger.side === null ? Object.assign({}, finger, { y: finger.y + 0.4 }) : sideFinger(block, finger.side, POKE.height, POKE.depth, POKE.angle);
+  }
+  // away: from 0, at its poke, to 1, where it waits.
+  function drawFinger(pen, block, finger, seconds, away) {
+    var tip = fingerTip(finger, seconds), waits = waitingFinger(block, finger), waitingTip = fingerTip(waits, 0), skin = pen.createLinearGradient(0, -FINGER, 0, FINGER);
+    function between(here, there) { return here + (there - here) * away; }
     pen.save();
-    pen.translate(WIDE / 2 + tip.x - finger.dx * away, HIGH - GROUND - tip.y + finger.dy * away);
-    pen.rotate(Math.atan2(finger.dy, -finger.dx));
+    pen.translate(WIDE / 2 + between(tip.x, waitingTip.x - waits.dx * STEP_BACK), HIGH - GROUND - between(tip.y, waitingTip.y - waits.dy * STEP_BACK));
+    pen.rotate(Math.atan2(between(finger.dy, waits.dy), -between(finger.dx, waits.dx)));
     ['#ffd9bd', '#f3b48d', '#c9805a'].forEach(function (colour, n) { skin.addColorStop(n / 2, colour); });
     pen.fillStyle = skin;
     pen.strokeStyle = '#8a4b2d';
@@ -433,13 +438,13 @@ var jellyView = (function () {
       block().read();
     }
     function results() {
-      var both = run.judge.result(), side = run.side === null ? (both[0].error < both[1].error ? 0 : 1) : run.side;
-      return { animal: ANIMALS[side], error: both[side].error, isGood: isGood(both, side) };
+      var both = run.judge.result();
+      return run.side === null ? null : { animal: ANIMALS[run.side], error: both[run.side].error, isGood: isGood(both, run.side) };
     }
     function finish() {
       run.isDone = true;
       run.result = results();
-      if (run.side !== null && !run.isDemo) {
+      if (run.isPractised && !run.isDemo) {
         tally[material][1]++;
         if (run.result.isGood) tally[material][0]++;
       }
@@ -497,9 +502,9 @@ var jellyView = (function () {
         var away = run.calming > 0 ? run.calming / CALM_SECONDS : Math.max(0, (finger.time - PRESS_TIME) * 6);
         if (away >= 1) return;
         if (finger.side !== null) busy[finger.side] = true;
-        drawFinger(pen, finger, finger.time, STEP_BACK * away);
+        drawFinger(pen, b, finger, finger.time, away);
       });
-      [0, 1].forEach(function (side) { if (!busy[side]) drawFinger(pen, sideFinger(b, side, POKE.height, POKE.depth, POKE.angle), 0, STEP_BACK); });
+      [0, 1].forEach(function (side) { if (!busy[side]) drawFinger(pen, b, { side: side, x: 0, y: 0, dx: 0, dy: 0, depth: 0 }, 0, 1); });
       drawBlock(pen, b, speed ? waiting : 1, typical, material === 1);
     }
     function drawPaper() {
@@ -526,14 +531,14 @@ var jellyView = (function () {
       drawPaper();
       drawMeter();
       setText(number, now ? percent(now.error) : '–');
-      setText(numberText, now ? 'off the ' + now.animal + (run.side === null ? ', the nearer animal' : '') : 'off its animal');
+      setText(numberText, now ? 'off the ' + now.animal : run && run.side === null ? '' : 'off its animal');
       setText(verdict, verdictText());
-      setText(counts, 'Your good drawings: ' + (BLOCKS.map(function (name, n) { return tally[n][1] ? name + ' ' + tally[n][0] + ' of ' + tally[n][1] : ''; }).filter(Boolean).join(', ') || 'none yet'));
+      setText(counts, 'Good after practised pokes: ' + (BLOCKS.map(function (name, n) { return tally[n][1] ? name + ' ' + tally[n][0] + ' of ' + tally[n][1] : ''; }).filter(Boolean).join(', ') || 'none yet'));
       wake();
     }
     function verdictText() {
       if (!run) return 'Poke the ' + BLOCKS[material] + '.';
-      if (!run.isDone) return run.reading < PRESS_READS ? 'The finger presses, the pen waits.' : 'The pen draws …';
+      if (!run.isDone) return run.reading < PRESS_READS ? 'The finger presses, the pen waits.' : 'The pen draws …' + (run.side === null ? '' : ' Below ' + 100 * GOOD_ERROR + ' % is good.');
       if (run.side === null) return 'No animal was practised for this poke.';
       if (run.result.isGood) return '✓ A good drawing';
       if (run.result.error >= RECOGNISED) return '✗ Not a ' + run.result.animal;
@@ -547,7 +552,7 @@ var jellyView = (function () {
       return (run.finger.height < POKE.height ? 'Lower' : 'Higher') + ' than every practised poke.';
     }
     function lessonText() {
-      var isGoodOne = run && run.isDone && run.result.isGood && run.side !== null;
+      var isGoodOne = run && run.isDone && run.result && run.result.isGood;
       if (!run) {
         return material ? 'The same pokes, the same practice, a pen of its own. But wood hardly bends. Poke it.' :
           'Poke the jelly. The pen feels only how the springs are bent right now.';
@@ -557,20 +562,19 @@ var jellyView = (function () {
         return run.isPractised ? 'Watch the wobble. It is all that the pen can feel: it has no clock, and nobody tells it which side was poked.' : strangeness() + ' What will the pen do?';
       }
       if (material) {
-        return isGoodOne ? 'A good drawing, even with wood.' : 'Wood is still again almost at once, and nothing is left of the poke. The pen feels only the noise of its sensors, and scribbles.';
+        return isGoodOne ? 'A good drawing, even with wood.' : 'Wood is still again almost at once, and nothing is left of the poke. The pen feels only the errors of its sensors, and scribbles.';
       }
       if (!run.isPractised) {
         return strangeness() + (isGoodOne ? ' The pen got it right all the same.' : ' The pen never felt such a wobble in its practice, so it draws whatever comes out.');
       }
-      if (run.isDemo && !demo.length) return 'The wobble is the memory: it tells which side was poked, and how long ago. Now you: poke the jelly. Then try the wood.';
       return (isGoodOne ? 'The wobble is the memory: it tells which side was poked, and how long ago. Nobody trained the jelly.' :
-        'Not every drawing is good. In the test, ' + data.arms[0].good + ' of ' + data.testPokes + ' were.') +
-        (demo.length ? '' : tally[1][1] ? ' Now poke harder, or again while the pen draws.' : ' Now try the wood.');
+        'This drawing is not good. In the test, ' + data.arms[0].good + ' of ' + data.testPokes + ' were good.') +
+        (demo.length ? '' : run.isDemo ? ' Now you: poke the jelly. Then try the wood.' : tally[1][1] ? ' Now poke harder, or again while the pen draws.' : ' Now try the wood.');
     }
 
     // Hangs the finished drawing on the wall, the newest first.
     function hang() {
-      var box = html(wall, 'figure'), picture = makeCanvas(box, capital(BLOCKS[material]) + ', ' + run.name, SHEET_WIDE, SHEET_HIGH), mark = run.side === null ? '' : run.result.isGood ? '✓ ' : '✗ ';
+      var box = html(wall, 'figure'), picture = makeCanvas(box, capital(BLOCKS[material]) + ', ' + run.name, SHEET_WIDE, SHEET_HIGH), mark = !run.result ? '' : run.result.isGood ? '✓ ' : '✗ ';
       wall.prepend(box);
       if (wall.children.length > KEPT) wall.lastChild.remove();
       drawInk(picture.pen(), run.ink, run.ink.length / OUTPUTS, 0.022, INK);
@@ -615,7 +619,7 @@ var jellyView = (function () {
       html(row, 'span', '', 'Wobble left to feel');
       meter = html(html(row, 'i'), 'i');
       meterText = html(row, 'b');
-      html(row, 'span', '', 'the sensor noise');
+      html(row, 'span', '', 'the sensors’ error');
       row = html(panel, 'div', 'jelly-pokes');
       [['← Poke left', function () { poke([pokeSide(0)]); }], ['Poke the top', function () { poke([topFinger(block(), wandered(0, 0.1), depth())]); }],
         ['Poke both sides', function () { poke([pokeSide(0), pokeSide(1)]); }], ['Poke right →', function () { poke([pokeSide(1)]); }]].forEach(function (choice) {
@@ -635,6 +639,7 @@ var jellyView = (function () {
         setText(forceText, forceName().slice(2) || 'as practised');
         slider.setAttribute('aria-valuetext', forceText.textContent);
       };
+      slider.onpointerup = function () { slider.blur(); };       // the arrow keys poke again after the mouse let it go
     }
     function addPaper(parent) {
       var panel = examplePage.panel(parent, 'var(--blue)', 'The pen, the only part that was trained', 'It feels only how the springs are bent right now.'), side;
@@ -649,18 +654,18 @@ var jellyView = (function () {
 
     examplePage.heading(root, 'The jelly that draws', 'Poke the jelly on the left, and the pen should draw a cat. Poke it on the right: a fish. The jelly was never trained. It only wobbles.');
     var bar = html(root, 'div', 'page-bar'), panels = html(root, 'div', 'page-panels jelly-panels');
-    blockButtons = examplePage.buttons(bar, 'Poke', ['Jelly', 'Wood'], function (n) { demo = []; chooseBlock(n); });
+    blockButtons = examplePage.buttons(bar, 'Block', ['Jelly', 'Wood'], function (n) { demo = []; chooseBlock(n); });
     speedButtons = examplePage.buttons(bar, 'Speed', speeds.map(function (value) { return value === 0 ? 'No movement' : value === 1 ? 'Real time' : 'Slow motion'; }), function (n) { chooseSpeed(speeds[n]); });
     html(bar, 'span', 'jelly-hint', 'Keys: ← →. Or touch the block anywhere.');
     addStage(panels);
     addPaper(panels);
     lesson = examplePage.lesson(root);
     wall = html(root, 'div', 'jelly-wall');
-    html(root, 'p', 'jelly-note', 'The test of this run, with ' + data.testPokes + ' new pokes for each block: ' + data.arms[0].good + ' good drawings with the jelly, ' + data.arms[1].good +
-      ' with the wood, and ' + data.arms[2].good + ' with the wood when its sensors were made fine enough for its tiny bends. A drawing is good if the pen is on average less than ' + 100 * GOOD_ERROR +
-      ' % of the drawing’s width off, nearer to its own animal than to the other, and rightly up or down for ' + 100 * GOOD_PEN + ' % of the time. The dotted animal shows what was wanted.');
-    html(root, 'p', 'jelly-note', 'The pen’s layer practised ' + data.trainPokes + ' pokes with each block and was solved in one step. It gets no clock, no history and no word on which side was poked. Every poke differs a little, yours too, and ' +
-      'every spring has a sensor with a little noise: 1 % of the jelly’s typical stretch, for the wood too. The bends are drawn at their true size. In slow motion everything takes four times as long; in real time a drawing takes one second. Before a new drawing the page stops the block, as each poke of the practice met a block at rest.');
+    html(root, 'p', 'jelly-note', 'The test: ' + data.testPokes + ' new pokes for each block. Good drawings: ' + data.arms[0].good + ' with the jelly, ' + data.arms[1].good +
+      ' with the wood, ' + data.arms[2].good + ' with the wood and sensors fine enough for its tiny bends. Good means: the pen is on average less than ' + 100 * GOOD_ERROR +
+      ' % of the drawing’s width off, nearer to its own animal than to the other, and rightly up or down for ' + 100 * GOOD_PEN + ' % of the time. The dots show what was wanted.');
+    html(root, 'p', 'jelly-note', 'The pen practised ' + data.trainPokes + ' pokes with each block, each a little different, as yours are. Every spring has a sensor with a small error: 1 % of the jelly’s typical stretch, in the wood too. ' +
+      'Slow motion is four times slower than real time. Before a new drawing the page stops the block, because the practice always began with a block at rest.');
     examplePage.reference(root, ['After two papers on bodies that compute: Hauser, Ijspeert, Füchslin, Pfeifer and Maass (2011), ',
       ['Towards a theoretical foundation for morphological computation with compliant bodies', 'https://doi.org/10.1007/s00422-012-0471-0'],
       '; Nakajima, Hauser, Li and Pfeifer (2015), ', ['Information processing via physical soft body', 'https://doi.org/10.1038/srep10487'], '.']);
