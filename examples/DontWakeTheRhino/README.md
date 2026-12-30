@@ -2,11 +2,18 @@
 
 A rhino sleeps on a wall of 39 loose bricks. A hamster needs those bricks and takes them out from under him, one after another. A small network sees only the picture of the wall and says for every brick whether everything still stands without it.
 
+At the end the program writes one page, `DontWakeTheRhino.html`:
+
+![The page: a rhino sleeps at night on a wall with many holes, and a hamster has the bricks](DontWakeTheRhino.png)
+
+You pull the bricks out yourself, ask the network for hints, or let it play on from the same start. The page calculates the statics and the network for every wall that you make; how the bricks tumble is only drawn.
+
 The parts:
 
 - **The statics** is the teacher. Bricks touch at their horizontal joints; at both ends of every joint a force acts that can push, never pull, and that leans sideways as far as friction allows. The wall stands if there are such forces that hold every brick and the rhino in balance, also when everything is tilted by 3 degrees to either side. That is a linear program, solved by a simplex method of 40 lines. When a brick is taken away, the solution is carried on instead of starting again.
 - **The walls**: games in which any brick is taken that can go. Every wall on the way, 6,000 of them, is judged brick by brick.
 - **The network**: the wall as a picture of 12 x 7 points with 5 channels (brick, left half, right half, half brick, rhino), two `TNNetConvolutionReLU` with 16 features, one `TNNetFullConnectReLU` with 96 units, and one number for every brick. A few seconds of learning.
+- **The page**: `rhinoview.js` and `rhinoview.css` have the scene, the statics and the game; [examples/shared](../shared) has the parts that all pages use. After a change to them, run `fpcres -of res -o rhinoview.res rhinoview.rc` here and build with `lazbuild -B`.
 - **How it is done with neural-api**: a brick that is not there must teach nothing, so the error is written by hand (the sigmoid of the output minus the label, 0 for a missing brick) and goes in with `BackpropagateFromOutputError`. `SetBatchUpdate(true)`, `CalcAdamDelta` and `UpdateWeightsAdam` make one step of 32 walls.
 
 ```

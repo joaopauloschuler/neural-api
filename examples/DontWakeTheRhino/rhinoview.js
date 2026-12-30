@@ -1,0 +1,546 @@
+// A rhino sleeps on a wall, the visitor pulls out bricks, and a network gives hints: rhinoView.show(element, data) is the only entry.
+// data is what DontWakeTheRhino.lpr writes. The forces and the network are calculated here, as in the program.
+var rhinoView = (function () {
+  'use strict';
+  var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
+  var CELL = 40, LEFT = 40, FLOOR = 430, WIDE = 560, HIGH = 505;            // the picture: half a brick, the corner of the wall, the size
+  var PULL = 0.55, CARRY = 0.6, LOOK = 0.55, PAUSE = 0.35;                  // seconds: a brick comes out, flies to the heap; the network shows its choice, waits
+  var CALM = 'M80 -47Q88 -41 96 -46', SKIN = '#8d93a3', DARK_SKIN = '#6d7384', LINE = '#4d5261';
+
+  // ---- the statics: which walls stand?
+  // data.bricks holds [row, first cell, cells] of each brick; a cell is half a brick wide and high.
+  function makeStatics(data) {
+    var bricks = data.bricks, rhino = bricks.length, GROUND = -1, contacts = [];
+
+    function touch(lower, upper, from, to, y) {
+      contacts.push({ lower: lower, upper: upper, x: from + data.edge, y: y }, { lower: lower, upper: upper, x: to - data.edge, y: y });
+    }
+    bricks.forEach(function (brick, b) {
+      var from = brick[1], to = from + brick[2];
+      if (brick[0] === 0) touch(GROUND, b, from, to, 0);
+      if (brick[0] === data.courses - 1) touch(b, rhino, from, to, data.courses);
+      bricks.forEach(function (below, l) {
+        var left = Math.max(from, below[1]), right = Math.min(to, below[1] + below[2]);
+        if (below[0] === brick[0] - 1 && left < right) touch(l, b, left, right, brick[0]);
+      });
+    });
+
+    // Three equations for each body that is there, sideways, upwards and turning; two forces for each contact, as far to the left and to the right as
+    // friction lets them lean. The last column is what the forces have to hold. side is the direction in which everything is tilted.
+    function makeTable(here, side) {
+      var bodies = [], place = {}, parts, forces, wide, table;
+      function isHere(body) { return body === GROUND || body === rhino || here[body]; }
+      for (var b = 0; b <= rhino; b++) if (isHere(b)) { place[b] = bodies.length; bodies.push(b); }
+      parts = contacts.filter(function (contact) { return isHere(contact.lower) && isHere(contact.upper); });
+      forces = 2 * parts.length;
+      wide = forces + 1;
+      table = { rows: 3 * bodies.length, forces: forces, wide: wide, at: new Float64Array((3 * bodies.length + 1) * wide) };
+
+      function act(body, column, contact, x, y) {
+        var brick = bricks[body], row = 3 * place[body] * wide + column;
+        var middleX = brick ? brick[1] + brick[2] / 2 : data.cells / 2, middleY = brick ? brick[0] + 0.5 : data.courses + data.middle;
+        table.at[row] = x;
+        table.at[row + wide] = y;
+        table.at[row + 2 * wide] = (contact.x - middleX) * y - (contact.y - middleY) * x;
+      }
+      parts.forEach(function (contact, n) {
+        [-data.friction, data.friction].forEach(function (lean, k) {
+          act(contact.upper, 2 * n + k, contact, lean, 1);
+          if (contact.lower !== GROUND) act(contact.lower, 2 * n + k, contact, -lean, -1);
+        });
+      });
+      bodies.forEach(function (body, n) {
+        var weight = body === rhino ? data.rhino : bricks[body][2] / 2;
+        [-weight * side * data.lean, weight, body === rhino ? weight * side * data.shift : 0].forEach(function (load, k) {
+          var row = (3 * n + k) * wide, j;
+          table.at[row + forces] = load + 1e-5 * (Math.random() - 0.5);     // tiny loads keep the simplex method from going in circles
+          if (table.at[row + forces] < 0) for (j = 0; j < wide; j++) table.at[row + j] = -table.at[row + j];
+        });
+      });
+      return table;
+    }
+
+    // The simplex method makes the part of the loads that no force holds as small as it can. Does everything stand?
+    function isHeld(here, side) {
+      var table = makeTable(here, side), at = table.at, rows = table.rows, wide = table.wide, missing = rows * wide, load = wide - 1;
+      var turn, i, j, enters, leaves, lowest, best, part, factor;
+      for (i = 0; i < rows; i++) for (j = 0; j < wide; j++) at[missing + j] -= at[i * wide + j];
+      for (turn = 0; turn < 2000; turn++) {
+        if (-at[missing + load] < 1e-4) return true;
+        enters = -1;
+        lowest = -1e-7;
+        for (j = 0; j < load; j++) if (at[missing + j] < lowest) { lowest = at[missing + j]; enters = j; }
+        if (enters < 0) return -at[missing + load] < 1e-3;
+        leaves = -1;
+        best = Infinity;
+        for (i = 0; i < rows; i++) {
+          factor = at[i * wide + enters];
+          if (factor < 1e-8) continue;
+          part = Math.max(0, at[i * wide + load]) / factor;
+          if (part < best - 1e-12 || part < best + 1e-12 && factor > at[leaves * wide + enters]) { best = part; leaves = i; }
+        }
+        if (leaves < 0) return false;
+        factor = at[leaves * wide + enters];
+        for (j = 0; j < wide; j++) at[leaves * wide + j] /= factor;
+        for (i = 0; i <= rows; i++) {
+          factor = at[i * wide + enters];
+          if (i === leaves || Math.abs(factor) < 1e-13) continue;
+          for (j = 0; j < wide; j++) at[i * wide + j] -= factor * at[leaves * wide + j];
+          at[i * wide + enters] = 0;
+        }
+      }
+      return false;
+    }
+
+    // null: this wall stands. Otherwise the side to which it gives way: -1, 1, or 0 for both.
+    return function (here) {
+      var isLeft = !isHeld(here, -1), isRight = !isHeld(here, 1);
+      return isLeft || isRight ? +isRight - +isLeft : null;
+    };
+  }
+
+  // ---- the network: it gets the picture of the wall and says for each brick how sure it is that everything stands without it
+  function makeNetwork(data) {
+    var compute = exampleNet.load(data.net), DEPTH = 5, picture = new Float32Array(data.cells * (data.courses + 1) * DEPTH);
+    return function (here) {
+      picture.fill(0);
+      for (var c = 0; c < data.cells; c++) picture[c * DEPTH + 4] = 1;                 // the rhino
+      data.bricks.forEach(function (brick, b) {
+        if (!here[b]) return;
+        for (var n = 0; n < brick[2]; n++) {
+          var at = ((data.courses - brick[0]) * data.cells + brick[1] + n) * DEPTH;
+          picture[at] = 1;
+          picture[at + (brick[2] === 1 ? 3 : 1 + n)] = 1;                              // half a brick, a left half or a right half
+        }
+      });
+      return Array.from(compute(picture), function (value) { return 1 / (1 + Math.exp(-value)); });
+    };
+  }
+
+  // The brick that is there and has the highest value.
+  function best(here, values) {
+    return values.reduce(function (top, value, b) { return here[b] && (top < 0 || value > values[top]) ? b : top; }, -1);
+  }
+
+  // ---- the picture
+  function between(from, to) { return from + (to - from) * Math.random(); }
+  function placed(x, y, angle, size) { return 'translate(' + x.toFixed(2) + ' ' + y.toFixed(2) + ') rotate(' + angle.toFixed(2) + ') scale(' + size.toFixed(3) + ')'; }
+
+  function makeBrick(parent, cells) {
+    var wide = cells * CELL - 1, brick = svg(parent, 'g', { 'class': 'rhino-brick' }), light = Math.round(between(35, 42)), glow;
+    svg(brick, 'rect', { x: -wide / 2, y: -CELL / 2 + 1, width: wide, height: CELL - 2, rx: 4, fill: 'hsl(14 42% ' + light + '%)' });
+    svg(brick, 'path', { d: 'M' + (3 - wide / 2) + ' ' + (4 - CELL / 2) + 'H' + (wide / 2 - 3), stroke: 'rgba(255,220,190,.35)', 'stroke-width': 3, 'stroke-linecap': 'round' });
+    svg(brick, 'path', { d: 'M' + (4 - wide / 2) + ' ' + (CELL / 2 - 4) + 'H' + (wide / 2 - 4), stroke: 'rgba(40,10,10,.35)', 'stroke-width': 4, 'stroke-linecap': 'round' });
+    glow = svg(brick, 'rect', { 'class': 'glow', x: -wide / 2, y: -CELL / 2 + 1, width: wide, height: CELL - 2, rx: 4 });
+    return { element: brick, glow: glow };
+  }
+
+  function makeRhino(parent) {
+    var rhino = svg(parent, 'g', {}), body, head, ear, eye, mouth, pupil, bubble, sleeps;
+    body = svg(rhino, 'g', {});
+    svg(body, 'path', { d: 'M458 -70Q488 -58 480 -20', fill: 'none', stroke: DARK_SKIN, 'stroke-width': 6 });
+    svg(body, 'path', { d: 'M474 -26Q470 -6 480 0Q490 -8 486 -26Z', fill: LINE });
+    svg(body, 'path', { d: 'M108 0C92 -62 118 -122 182 -130C238 -138 268 -114 322 -121C404 -131 466 -88 472 -32Q474 0 452 0Z', fill: SKIN });
+    svg(body, 'path', { d: 'M196 -128C178 -96 184 -58 206 -30M332 -120C312 -92 314 -62 332 -38M214 -14Q270 -4 326 -12', fill: 'none', stroke: DARK_SKIN, 'stroke-width': 4, 'stroke-linecap': 'round' });
+    svg(rhino, 'path', { d: 'M332 0C318 -34 342 -66 384 -64C428 -62 452 -34 446 0Z', fill: SKIN, stroke: DARK_SKIN, 'stroke-width': 4 });
+    svg(rhino, 'path', { d: 'M322 0C316 -14 326 -22 342 -22H388C406 -22 410 -8 406 0Z', fill: SKIN, stroke: DARK_SKIN, 'stroke-width': 4 });
+    svg(rhino, 'path', { d: 'M150 0C144 -16 154 -25 172 -25H226C244 -25 248 -9 244 0Z', fill: SKIN, stroke: DARK_SKIN, 'stroke-width': 4 });
+    svg(rhino, 'path', { d: 'M328 -4v-6M338 -4v-9M348 -4v-6M157 -4v-6M168 -4v-10M179 -4v-6', stroke: '#c9ccd6', 'stroke-width': 5, 'stroke-linecap': 'round' });
+    head = svg(rhino, 'g', {});
+    ear = svg(head, 'g', {});
+    svg(ear, 'path', { d: 'M0 4C-16 -8 -16 -30 -2 -42C14 -32 18 -10 10 4Z', fill: SKIN, stroke: DARK_SKIN, 'stroke-width': 3 });
+    svg(ear, 'path', { d: 'M1 -4C-6 -12 -6 -24 -1 -32C7 -24 9 -12 6 -4Z', fill: '#c79aa3' });
+    svg(head, 'path', { d: 'M160 -104C126 -110 100 -96 88 -76C70 -58 42 -52 22 -44C2 -34 -2 -12 12 -3C30 3 86 2 116 0C152 -4 178 -30 178 -62C178 -84 172 -98 160 -104Z', fill: SKIN });
+    svg(head, 'path', { d: 'M150 -86C164 -62 158 -30 134 -8', fill: 'none', stroke: DARK_SKIN, 'stroke-width': 4, 'stroke-linecap': 'round' });
+    svg(head, 'path', { d: 'M18 -40Q-2 -64 -6 -98Q30 -80 50 -52Z', fill: '#e9e2cf' });
+    svg(head, 'path', { d: 'M58 -53Q52 -72 55 -88Q74 -76 84 -66Z', fill: '#e9e2cf' });
+    mouth = svg(head, 'path', { fill: 'none', stroke: LINE, 'stroke-width': 3, 'stroke-linecap': 'round' });
+    svg(head, 'ellipse', { cx: 17, cy: -28, rx: 4, ry: 3, fill: LINE });
+    eye = svg(head, 'path', { d: CALM, fill: 'none', stroke: LINE, 'stroke-width': 4, 'stroke-linecap': 'round' });
+    pupil = svg(head, 'circle', { cx: 85, cy: -48, r: 5, fill: '#1c2329' });
+    sleeps = [0, 1, 2].map(function () { var z = svg(rhino, 'text', { 'class': 'sleeps' }); setText(z, 'z'); return z; });
+    bubble = svg(rhino, 'g', { visibility: 'hidden' });
+    svg(bubble, 'path', { d: 'M22 -172H176Q190 -172 190 -158V-138Q190 -124 176 -124H82L62 -104L60 -124H22Q8 -124 8 -138V-158Q8 -172 22 -172Z', fill: '#fffdf5' });
+    setText(svg(bubble, 'text', { 'class': 'says', x: 99, y: -140 }), 'Who was that?!');
+
+    // twitch: from 1 to 0 after something grated; isAwake: he sits in the bricks and looks at the visitor.
+    return function (x, y, angle, clock, twitch, isAwake) {
+      var breath = isAwake ? 0 : Math.sin(clock * 1.5);
+      rhino.setAttribute('transform', placed(x, y, angle, 1));
+      body.setAttribute('transform', 'scale(1 ' + (1 + 0.022 * breath).toFixed(4) + ')');
+      head.setAttribute('transform', isAwake ? 'translate(0 -4) rotate(5 150 -50)' : 'translate(0 ' + (-0.8 - 0.8 * breath).toFixed(2) + ')');
+      ear.setAttribute('transform', 'translate(136 -100) rotate(' + (isAwake ? 14 : -24 + 26 * twitch * Math.sin(clock * 34)).toFixed(1) + ')');
+      eye.setAttribute('d', isAwake ? 'M76 -48A10 10 0 1 0 96 -48A10 10 0 1 0 76 -48' : CALM);
+      mouth.setAttribute('d', isAwake ? 'M8 -8Q34 -22 64 -8' : 'M6 -14Q36 -6 64 -16');
+      eye.style.fill = isAwake ? '#fff' : 'none';
+      pupil.setAttribute('visibility', isAwake ? 'inherit' : 'hidden');
+      bubble.setAttribute('visibility', isAwake ? 'visible' : 'hidden');
+      sleeps.forEach(function (z, n) {
+        var part = (clock * 0.22 + n / 3) % 1;
+        z.setAttribute('transform', placed(34 + 46 * part + 7 * Math.sin(6 * part), -78 - 72 * part, 0, 0.6 + 0.9 * part));
+        z.setAttribute('opacity', isAwake ? 0 : Math.sin(Math.PI * part).toFixed(2));
+      });
+    };
+  }
+
+  function makeHamster(parent) {
+    var hamster = svg(parent, 'g', {});
+    svg(hamster, 'ellipse', { cx: 0, cy: -13, rx: 17, ry: 14, fill: '#e0a054' });
+    svg(hamster, 'ellipse', { cx: 4, cy: -9, rx: 11, ry: 9, fill: '#fff3dd' });
+    svg(hamster, 'circle', { cx: 1, cy: -30, r: 5, fill: '#c98540' });
+    svg(hamster, 'circle', { cx: 14, cy: -30, r: 5, fill: '#c98540' });
+    svg(hamster, 'circle', { cx: 9, cy: -22, r: 11, fill: '#e0a054' });
+    svg(hamster, 'ellipse', { cx: 15, cy: -18, rx: 7, ry: 5, fill: '#fff3dd' });
+    svg(hamster, 'circle', { cx: 12, cy: -24, r: 2.2, fill: '#1c2329' });
+    svg(hamster, 'circle', { cx: 21, cy: -20, r: 2, fill: '#c4506a' });
+    svg(hamster, 'path', { d: 'M-9 0h9M4 0h9', stroke: '#c4506a', 'stroke-width': 4, 'stroke-linecap': 'round' });
+    return function (x, y) { hamster.setAttribute('transform', placed(x, y, 0, 1)); };
+  }
+
+  function makeNight(picture) {
+    var night = svg(picture, 'g', {}), n;
+    svg(night, 'rect', { width: WIDE, height: HIGH, fill: '#16203c' });
+    svg(night, 'circle', { cx: 492, cy: 58, r: 62, fill: 'rgba(255,244,200,.07)' });
+    svg(night, 'circle', { cx: 492, cy: 58, r: 30, fill: '#fbf0c4' });
+    svg(night, 'path', { d: 'M482 48a6 6 0 1 0 .1 0M504 66a4 4 0 1 0 .1 0M500 42a3 3 0 1 0 .1 0', fill: '#e6d9a4' });
+    for (n = 0; n < 34; n++) svg(night, 'circle', { cx: (n * 211 + 17) % WIDE, cy: (n * 67 + 9) % 170, r: n % 4 ? 0.9 : 1.6, fill: '#dfe6ff' });
+    svg(night, 'path', { d: 'M0 250Q30 170 74 214Q96 150 150 200Q200 160 250 214Q330 150 386 206Q440 150 486 204Q530 170 560 220V440H0Z', fill: '#101a30' });
+    for (n = 0; n < 15; n++) svg(night, 'path', { d: 'M' + (n * 40) + ' 440V232l4 -8l4 8V440', fill: '#25304f' });
+    svg(night, 'path', { d: 'M0 256H560M0 400H560', stroke: '#25304f', 'stroke-width': 6 });
+    svg(night, 'path', { d: 'M0 ' + FLOOR + 'H560V505H0Z', fill: '#2c3a34' });
+    svg(night, 'path', { d: 'M0 ' + FLOOR + 'H560', stroke: '#4a5e50', 'stroke-width': 4 });
+    svg(night, 'path', { d: 'M66 500V458', stroke: '#6b4a2e', 'stroke-width': 7 });
+    svg(night, 'rect', { x: 18, y: 446, width: 96, height: 32, rx: 4, fill: '#9a6f45', stroke: '#6b4a2e', 'stroke-width': 3 });
+    setText(svg(night, 'text', { 'class': 'sign', x: 66, y: 469 }), 'Shhh!');
+  }
+
+  // Shows the wall, the rhino, the hamster and its heap. choose(brick) is called for a click or a key on a brick.
+  function makeScene(parent, data, choose) {
+    var picture = svg(parent, 'svg', { 'class': 'rhino-scene', viewBox: '0 0 ' + WIDE + ' ' + HIGH, role: 'group', 'aria-label': 'A rhino sleeps on a wall of ' + data.bricks.length + ' bricks. The arrow keys move from brick to brick; Enter takes one out.' });
+    var clock = 0, twitch = 0, shake = 0, flights = [], dust = [], fall = null, focused = 0, home, bricks, wall, drawRhino, drawHamster, front, dustLayer;
+
+    makeNight(picture);
+    wall = svg(picture, 'g', {});
+    drawRhino = makeRhino(picture);
+    bricks = data.bricks.map(function (brick, b) {
+      var one = makeBrick(wall, brick[2]);
+      one.x = LEFT + (brick[1] + brick[2] / 2) * CELL;
+      one.y = FLOOR - (brick[0] + 0.5) * CELL;
+      one.name = 'Row ' + (brick[0] + 1) + ' from the ground, brick ' + data.bricks.slice(0, b + 1).filter(function (other) { return other[0] === brick[0]; }).length;
+      one.element.setAttribute('role', 'button');
+      one.element.onclick = function () { focused = b; choose(b); };
+      one.element.onkeydown = function (event) { useKey(event, b); };
+      return one;
+    });
+    dustLayer = svg(picture, 'g', { 'pointer-events': 'none' });
+    drawHamster = makeHamster(picture);
+    front = svg(picture, 'g', { 'pointer-events': 'none' });
+    home = { x: LEFT, y: FLOOR - data.courses * CELL };
+
+    function useKey(event, b) {
+      var step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+      if (event.key === 'Enter' || event.key === ' ') choose(b);
+      else if (step) focusNear(bricks[b], step);
+      else return;
+      event.preventDefault();
+    }
+    // Moves the keyboard to the nearest brick that is there: in the direction of step, or anywhere without it.
+    function focusNear(from, step) {
+      var near = -1, least = Infinity;
+      bricks.forEach(function (one, b) {
+        var x = one.x - from.x, y = one.y - from.y, isAhead = !step || x * step[0] + y * step[1] > 0, distance = Math.abs(x) + (step && step[0] ? 4 : 2) * Math.abs(y);
+        if (!one.isGone && isAhead && distance < least) { least = distance; near = b; }
+      });
+      if (near < 0) return;
+      focused = near;
+      showFocus();
+      bricks[near].element.focus();
+    }
+    function showFocus() {
+      if (bricks[focused].isGone) focused = Math.max(0, bricks.findIndex(function (one) { return !one.isGone; }));
+      bricks.forEach(function (one, b) { one.element.setAttribute('tabindex', b === focused && !fall ? 0 : -1); });
+    }
+    function addDust(x, y, count, spread) {
+      for (var n = 0; n < count; n++) {
+        dust.push({ element: svg(dustLayer, 'circle', { fill: '#cbb9a4' }), x: x + between(-spread, spread), y: y + between(-12, 12), dx: between(-26, 26), dy: between(-22, 6), size: between(3, 9), age: 0 });
+      }
+    }
+    // Where the bricks and the rhino come to lie is drawn by lot, not calculated.
+    function startFall(side) {
+      flights[flights.length - 1].toX = WIDE + 60;                          // the hamster runs away with the last brick
+      var rest = bricks.filter(function (one) { return !one.isGone; }), inRow = 7, last;
+      fall = { seconds: 0, isDown: false };
+      rest.sort(function (a, b) { return b.y - a.y || a.x - b.x; });
+      rest.forEach(function (one, n) {
+        var drift = side * between(5, 45) + between(-22, 22);
+        one.landing = { x: Math.max(24, Math.min(WIDE - 24, one.x + drift)), y: FLOOR - 14 - 21 * Math.floor(n / inRow) + between(-5, 9), angle: between(-34, 34), start: 0.06 * (one.y < FLOOR - CELL) + between(0, 0.12) };
+        one.landing.seconds = 0.16 + Math.sqrt(Math.max(0, one.landing.y - one.y)) * 0.045;
+      });
+      last = Math.max(1.6, rest.length / inRow);
+      fall.rhino = { x: home.x + 24 * side, y: Math.min(FLOOR - 4, FLOOR + 14 - 19 * last), angle: 5 * (side || 1), seconds: 0.8 };
+    }
+
+    return {
+      reset: function () {
+        flights.forEach(function (one) { one.element.remove(); });
+        dust.forEach(function (one) { one.element.remove(); });
+        front.textContent = '';
+        flights = [];
+        dust = [];
+        fall = null;
+        shake = 0;
+        bricks.forEach(function (one) {
+          one.isGone = false;
+          one.element.setAttribute('visibility', 'visible');
+        });
+      },
+      // Pulls a brick out of the wall; done() is called when it is out. The brick flies on to place number on the heap.
+      pull: function (b, number, done) {
+        var one = bricks[b], flight = makeBrick(front, data.bricks[b][2]), hadFocus = document.activeElement === one.element;
+        one.isGone = true;
+        one.element.setAttribute('visibility', 'hidden');
+        if (hadFocus) focusNear(one);
+        Object.assign(flight, { fromX: one.x, fromY: one.y, toX: 330 + 27 * (number % 8) + 13 * (Math.floor(number / 8) % 2), toY: 492 - 13 * Math.floor(number / 8), seconds: 0, done: done });
+        flights.push(flight);
+        twitch = 1;
+        shake = 1;
+        addDust(one.x, one.y, 7, 30);
+      },
+      fall: startFall,
+      isBusy: function () { return dust.length > 0 || flights.some(function (one) { return one.seconds < PULL + CARRY; }) || !!fall && fall.seconds < 2.2; },
+      advance: function (seconds) {
+        clock += seconds;
+        twitch = Math.max(0, twitch - 1.1 * seconds);
+        shake = Math.max(0, shake - 1.7 * seconds);
+        flights.forEach(function (one) {
+          one.seconds += seconds;
+          if (one.done && one.seconds >= PULL) { var done = one.done; one.done = null; done(); }
+        });
+        dust = dust.filter(function (one) {
+          one.age += seconds;
+          if (one.age > 1.4) one.element.remove();
+          return one.age <= 1.4;
+        });
+        if (!fall) return;
+        fall.seconds += seconds;
+        if (!fall.isDown && fall.seconds >= fall.rhino.seconds) {
+          fall.isDown = true;
+          shake = 5;
+          for (var x = 60; x < WIDE; x += 55) addDust(x, FLOOR - 10, 5, 30);
+        }
+      },
+      // glow: null, or how sure the network is about each brick; chosen: the brick that the network is about to take, or -1.
+      draw: function (glow, chosen) {
+        var tremble = shake > 1 ? 1.1 * shake : 0.9 * shake, rhino = Object.assign({ angle: 0 }, home), part;
+        bricks.forEach(function (one, b) {
+          var x = one.x + tremble * Math.sin(clock * 61 + b * 2.4), y = one.y, angle = 0, to = one.landing, name;
+          if (one.isGone) return;
+          if (fall) {
+            part = Math.max(0, Math.min(1, (fall.seconds - to.start) / to.seconds));
+            x += (to.x - one.x) * part;
+            y += (to.y - one.y) * part * part;
+            angle = to.angle * part;
+          }
+          one.element.setAttribute('transform', placed(x, y, angle, 1));
+          one.element.classList.toggle('chosen', b === chosen);
+          one.element.classList.toggle('still', !!fall);
+          one.glow.style.fill = glow && !fall ? 'color-mix(in srgb,#ffd84a ' + Math.round(100 * glow[b]) + '%,#1b1530)' : 'transparent';
+          name = one.name + (glow ? '. The network is ' + sureText(glow[b]) + ' sure that it can go.' : '');
+          if (one.element.getAttribute('aria-label') !== name) one.element.setAttribute('aria-label', name);
+        });
+        flights.forEach(function (one) {
+          var out = Math.min(1, one.seconds / PULL), away = Math.max(0, Math.min(1, (one.seconds - PULL) / CARRY)), size;
+          away = away * away * (3 - 2 * away);
+          size = (1 + 0.16 * out) * (1 - away) + 0.32 * away;
+          one.element.setAttribute('transform', placed(one.fromX + (one.toX - one.fromX) * away + (out < 1 ? 1.5 * Math.sin(clock * 70) : 0), one.fromY + 7 * out + (one.toY - one.fromY - 7) * away - 40 * Math.sin(Math.PI * away), 0, size));
+        });
+        dust.forEach(function (one) {
+          var age = one.age / 1.4;
+          one.element.setAttribute('cx', one.x + one.dx * age);
+          one.element.setAttribute('cy', one.y + one.dy * age);
+          one.element.setAttribute('r', one.size * (1 + 1.6 * age));
+          one.element.setAttribute('opacity', (0.5 * (1 - age)).toFixed(2));
+        });
+        if (fall) {
+          part = Math.min(1, fall.seconds / fall.rhino.seconds);
+          rhino.x += (fall.rhino.x - home.x) * part;
+          rhino.y += (fall.rhino.y - home.y) * part * part;
+          rhino.angle = fall.rhino.angle * part;
+        }
+        drawRhino(rhino.x, rhino.y + (shake > 1 ? 2 * Math.sin(clock * 50) : 0), rhino.angle, clock, twitch, !!fall && fall.isDown);
+        drawHamster(296 + (fall ? Math.max(0, fall.seconds - 0.5) * 330 : 0), 498 - (fall ? 5 * Math.abs(Math.sin(clock * 14)) : 0));
+        showFocus();
+      }
+    };
+  }
+
+  // ---- the words
+  function sureText(value) { return value < 0.01 ? 'less than 1 %' : value > 0.99 ? 'more than 99 %' : Math.round(100 * value) + ' %'; }
+
+  function makeRow(parent, name, colour, most) {
+    var row = html(parent, 'div', 'rhino-row'), bar, value;
+    row.style.setProperty('--own', colour);
+    html(row, 'span', '', name);
+    bar = html(html(row, 'div'), 'i');
+    value = html(row, 'b');
+    return function (count, text) {
+      bar.style.width = 100 * count / most + '%';
+      setText(value, text);
+    };
+  }
+
+  // ---- the page
+  function show(root, data) {
+    var findFall = makeStatics(data), judge = makeNetwork(data), isStill = examplePage.prefersStillness();
+    var here, sure, sureOfLast, takers, order, given, isOver, isPlaying, waits, chosen, isShowingHints = false, visitorsEnd = null;
+    var bar, play, hints, fresh, left, right, words, message, count, scene, rows, showThis, wake;
+
+    function newWall(first) {
+      here = data.bricks.map(function () { return true; });
+      sure = judge(here);
+      takers = [];
+      order = [];
+      given = first || [];
+      isOver = false;
+      isPlaying = false;
+      waits = 0;
+      chosen = -1;
+      scene.reset();
+    }
+    function countOf(taker) { return takers.filter(function (one) { return one === taker; }).length; }
+    function stand(b) {
+      var rest = here.slice();
+      rest[b] = false;
+      return findFall(rest) === null;
+    }
+    // The bricks of which the network is most sure come first, because one that can go is enough.
+    function isStuck() {
+      var likely = sure.map(function (value, b) { return b; }).filter(function (b) { return here[b]; }).sort(function (a, b) { return sure[b] - sure[a]; });
+      return !likely.some(stand);
+    }
+
+    function take(b, taker) {
+      var number = order.length, side;
+      sureOfLast = sure[b];
+      here[b] = false;
+      side = findFall(here);
+      order.push(b);
+      sure = judge(here);
+      if (side !== null) isOver = true;
+      scene.pull(b, number, function () {
+        if (side === null) {
+          takers.push(taker);
+          if (taker === 'you') setText(message, 'He still sleeps.');
+          if (order.length === takers.length && isStuck()) finish(null, taker);
+        } else {
+          order.pop();
+          scene.fall(side);
+          finish(b, taker);
+        }
+      });
+    }
+    // fatal: the brick that made the wall fall, or null when no brick can go any more.
+    function finish(fatal, taker) {
+      var out = takers.length, yours = countOf('you'), text;
+      isOver = true;
+      isPlaying = false;
+      if (fatal === null) text = 'Not one more brick can go now, and he still sleeps!';
+      else if (taker === 'you') text = 'That brick was needed. The network was ' + sureText(sureOfLast) + ' sure that it could go.';
+      else if (sureOfLast > 0.5) text = 'The network was wrong: it was ' + sureText(sureOfLast) + ' sure that this brick could go.';
+      else text = 'The network knew no safe brick any more and took one that was needed.';
+      if (visitorsEnd && visitorsEnd.isRepeated) text += ' From the same start you got ' + visitorsEnd.out + ' out, the network ' + out + '.';
+      else if (yours === out && taker === 'you') visitorsEnd = { first: order.slice(0, 2), out: out };
+      else if (yours) text += ' ' + yours + ' of the ' + out + ' bricks were your choice.';
+      setText(message, text);
+    }
+
+    function choose(b) {
+      if (isOver || !here[b]) return;
+      isPlaying = false;
+      chosen = -1;
+      if (visitorsEnd) visitorsEnd.isRepeated = false;
+      take(b, 'you');
+      drawPage();
+    }
+    function toggleNetwork() {
+      if (isPlaying) { isPlaying = false; chosen = -1; } else {
+        if (isOver) {
+          newWall(visitorsEnd ? visitorsEnd.first.slice() : []);
+          if (visitorsEnd) visitorsEnd.isRepeated = true;
+        }
+        isPlaying = true;
+        waits = 0;
+      }
+      drawPage();
+    }
+    // The network shows its choice, takes it, and waits a little. As in the program, the first two bricks of a wall are not its own choice.
+    function playOn(seconds) {
+      if (!isPlaying || isOver || (waits -= seconds) > 0) return;
+      if (chosen >= 0) {
+        take(chosen, order.length < 2 ? 'start' : 'network');
+        chosen = -1;
+        waits = PULL + PAUSE;
+        return;
+      }
+      if (given.length) {
+        chosen = given.shift();
+        setText(message, 'It starts like you did.');
+      } else if (order.length < 2) {
+        chosen = best(here, here.map(function (isHere, b) { return isHere && stand(b) ? 1 + Math.random() : 0; }));
+        setText(message, 'The first two bricks are drawn by lot, so that no two games are alike.');
+      } else {
+        chosen = best(here, sure);
+        setText(message, 'It is ' + sureText(sure[chosen]) + ' sure that this one can go.');
+      }
+      waits = LOOK;
+    }
+
+    function drawPage() {
+      scene.draw(isShowingHints ? sure : null, chosen);
+      setText(count, takers.length);
+      setText(play, isPlaying ? '■ Stop' : '▶ Let the network play');
+      hints.setAttribute('aria-pressed', isShowingHints);
+      showThis(takers.length, takers.length);
+      wake();
+    }
+
+    examplePage.heading(root, 'Don’t wake the rhino', 'He sleeps on a wall of loose bricks, and the hamster wants the bricks. Tap one to pull it out. How many can go before the wall falls?');
+    bar = html(html(root, 'div', 'page-bar'), 'div');
+    play = html(bar, 'button', 'page-play');
+    hints = html(bar, 'button', '', 'Show the network’s hints');
+    fresh = html(bar, 'button', '', 'New wall');
+    play.onclick = toggleNetwork;
+    hints.onclick = function () { isShowingHints = !isShowingHints; drawPage(); };
+    fresh.onclick = function () { newWall(); visitorsEnd = null; setText(message, 'Tap a brick.'); drawPage(); };
+
+    var panels = html(root, 'div', 'page-panels rhino-panels');
+    left = html(panels, 'section', 'page-panel');
+    left.style.setProperty('--own', 'var(--orange)');
+    words = html(left, 'div', 'rhino-head');
+    message = html(words, 'p', '', 'Tap a brick. The rhino is as heavy as ' + data.rhino + ' of them.');
+    message.setAttribute('aria-live', 'polite');
+    words = html(words, 'div', 'rhino-count');
+    count = html(words, 'b');
+    html(words, 'span', '', 'bricks out');
+    scene = makeScene(left, data, choose);
+
+    right = examplePage.panel(panels, 'var(--blue)', 'The network', 'It sees only a picture of the wall and says for each brick whether everything stands without it. With its hints on, a brick is bright if the network thinks that it can go, and dark if not.');
+    html(right, 'h3', '', 'Bricks out before the wall falls');
+    rows = html(right, 'div', 'rhino-rows');
+    showThis = makeRow(rows, 'This wall', 'var(--orange)', data.bricks.length);
+    data.played.forEach(function (average, n) {
+      makeRow(rows, ['At random', 'The calculation', 'The network'][n], ['var(--line)', 'var(--green)', 'var(--blue)'][n], data.bricks.length)(average, average.toFixed(1));
+    });
+    html(right, 'p', 'rhino-note', 'The last three are averages of ' + data.games + ' walls each.');
+    setText(examplePage.lesson(right), 'The network never calculates a force. It has seen ' + data.walls.toLocaleString('en-US') + ' walls and was told which bricks each of them could lose. Now it only looks, and on new walls ' + Math.round(data.right) + ' of 100 answers are right.');
+    html(right, 'p', 'rhino-note', 'What decides whether your wall falls is the calculation: bricks push on each other but cannot pull, and friction is small. The wall must also hold when everything leans ' + Math.round(data.lean * 180 / Math.PI) + '° to either side and his weight moves a little with it, because nobody sleeps quite still. How the bricks tumble is only drawn.');
+    examplePage.reference(root, ['That a network can see in a picture whether blocks will stand is known: ', ['Li and others, 2016', 'https://arxiv.org/abs/1604.00066'], ', and ',
+      ['Lerer, Gross and Fergus, 2016', 'https://arxiv.org/abs/1603.01312'], '.']);
+
+    wake = examplePage.frameLoop(function () { return !isStill || isPlaying || scene.isBusy(); }, function (seconds) { playOn(seconds); scene.advance(seconds); drawPage(); });
+    newWall();
+    drawPage();
+  }
+
+  return { show: show };
+}());

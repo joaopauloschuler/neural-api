@@ -9,6 +9,8 @@ The statics: bricks touch at their horizontal joints. At both ends of a joint a 
 friction allows. The wall stands if there are such forces that hold every brick and the rhino in balance, also when everything is tilted by 3 degrees. That is a
 linear program, solved here by the simplex method.
 
+At the end it writes DontWakeTheRhino.html: a page on which the visitor takes the bricks, with the same statics and the network. README.md tells more.
+
   DontWakeTheRhino [seed]                        three minutes on one core
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
@@ -16,7 +18,9 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
+
+{$R rhinoview.res}
 
 const
   CELLS = 12; COURSES = 6; MOST = 50;            // width in half bricks; rows; the most bricks
@@ -43,6 +47,7 @@ type
 var
   Count: integer; Row, X, Long: array[0..MOST - 1] of integer; Index: array[0..COURSES - 1, 0..CELLS - 1] of integer;
   Now_, Try_: array[0..1] of TForces; Here: THere; Taken: integer; Net: TNNet; Seen: TNNetVolume;
+  RightAnswers: double; Played: string = '';     // for the page: the network's right answers in percent; the bricks out before the fall, a list for the three players
 
 procedure Build();
 var r, c, n: integer;
@@ -228,7 +233,8 @@ begin
     end;
   end;
   Right := 0; Sum := 0; for i := WALLS to High(Walls_) do with Walls_[i] do begin Look(Here); for b := 0 to Count - 1 do if Here[b] then begin Inc(Sum); if (Sure(b) > 0.5) = Good[b] then Inc(Right); end; end;
-  WriteLn(Format('%d weights, %.0f seconds of learning; on walls that it has never seen it judges %.1f %% of the bricks right', [Net.CountWeights(), (Now - T0) * 86400, 100 * Right / Sum])); E.Free;
+  RightAnswers := 100 * Right / Sum;
+  WriteLn(Format('%d weights, %.0f seconds of learning; on walls that it has never seen it judges %.1f %% of the bricks right', [Net.CountWeights(), (Now - T0) * 86400, RightAnswers])); E.Free;
 end;
 
 // ---- games: how many bricks can be taken before anything falls? ----------------------------------------------------------------------------------------
@@ -253,7 +259,19 @@ begin
     Sum := Sum + (Taken - 1) / GAMES; Low := Min(Low, Taken - 1); High_ := Max(High_, Taken - 1);
   end;
   WriteLn(Format('%-32s %4.1f bricks of %d (%d to %d)', [Name, Sum, Count, Low, High_]));
+  AddItem(Played, JsonNumber(Sum, 3));
   if Who = 2 then begin WriteLn('The last game, before the last theft:'); Here := Before; Show(); end;
+end;
+
+// ---- the page: the wall, the numbers of the statics, the results and the network ------------------------------------------------------------------------
+
+function PageData(): string;
+var b: integer; Bricks: string;
+begin
+  Bricks := ''; for b := 0 to Count - 1 do AddItem(Bricks, Format('[%d,%d,%d]', [Row[b], X[b], Long[b]]));
+  Result := Format('{"cells":%d,"courses":%d,"bricks":[%s],"rhino":%d,"middle":%d,"shift":%d', [CELLS, COURSES, Bricks, RHINO, HIS_MIDDLE, SHIFT]) +
+    Format(',"friction":%s,"lean":%s,"edge":%s', [JsonNumber(FRICTION, 4), JsonNumber(LEAN, 4), JsonNumber(EDGE, 4)]) +
+    Format(',"walls":%d,"games":%d,"right":%s,"played":[%s]', [WALLS, GAMES, JsonNumber(RightAnswers, 2), Played]) + ',"net":' + JsonNet(Net) + '}';
 end;
 
 var i: integer;
@@ -262,5 +280,7 @@ begin
   RandSeed := StrToIntDef(ParamStr(1), 1); Build(); for i := 0 to 1 do begin Now_[i] := TForces.Create(2 * i - 1); Try_[i] := TForces.Create(2 * i - 1); end;
   Learn();
   Play('any brick', 0); Play('any that the statics allows', 1); Play('the network, from the picture', 2);
+  SavePage('DontWakeTheRhino.html', PageText('Don''t wake the rhino', 'rhinoView', PageData(), 'exampleNet'));
   for i := 0 to 1 do begin Now_[i].Free; Try_[i].Free; end; Net.Free; Seen.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.
