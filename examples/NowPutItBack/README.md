@@ -1,5 +1,7 @@
 # Now put it back.
 
+![A laid table on four striped legs, three guests behind it, a chart of the height of chicken and table, and how many things are still whole](NowPutItBack.png)
+
 Everybody knows how to whip a tablecloth from under a laid table. This program puts it back. The table has no legs: four feet carry it, one near each corner. A rabbit with the rolled-up cloth in its teeth leaps across the table and unrolls it, and at that moment the table has to be below the rabbit and the whole dinner above it. One small network moves all four feet. Nobody tells it that it has to throw.
 
 The parts:
@@ -23,6 +25,8 @@ So the start decides how fast it learns, and 1,500 rounds are short: with seeds 
 
 What it does: the table sinks a little, jumps, is torn away downwards, waits until the rabbit has passed, and comes up again to meet the falling dinner with nearly the same speed. The program prints one such trick.
 
+The program also writes `NowPutItBack.html` into the current folder: a page for the browser on which the trained network does the trick in slow motion, each time with another dinner, and shows how fast the chicken and the table are when they meet. The network before its practice is there too. The page computes every trick with the same rules as the program.
+
 Here the things only move up and down.
 
 ## Run it
@@ -32,6 +36,8 @@ lazbuild NowPutItBack.lpi
 ../../bin/x86_64-linux/bin/NowPutItBack              # the network and one trick: three minutes on one core
 ../../bin/x86_64-linux/bin/NowPutItBack 2 3000 twins  # another seed, twice as many rounds, and two twins: a quarter of an hour
 ```
+
+`tableview.js` and `tableview.css` draw the page with the parts of [examples/shared](../shared). After a change to one of them, run `fpcres -of res -o tableview.res tableview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 Floating-point rounding differs between compilers and CPUs and can change the numbers a little.
 

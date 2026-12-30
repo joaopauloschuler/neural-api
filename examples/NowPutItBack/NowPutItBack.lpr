@@ -11,6 +11,8 @@ NowPutItBack: putting a tablecloth back under a laid table.
   and backwards on the same dinners, ranked, and averaged into one step. It is charged for what the rabbit runs into and for what lands hard. Nobody mentions throwing.
 - Here the things only move up and down. In the program of the film (see README.md) they can also tip over and slide.
 
+At the end the program writes the page NowPutItBack.html, on which the first network and the visitor put cloths under new dinners.
+
 Usage: NowPutItBack [SEED [ROUNDS [twins]]]      (1 and 1500; twins: also one that does not feel its load, and one whose four feet push alike)
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
@@ -18,7 +20,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R tableview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   G = 9.81;
@@ -38,9 +41,11 @@ type
   TDinner = array[0..THINGS - 1] of TThing;
   TWeights = array[0..WEIGHTS_ - 1] of double;
   TEnd = record Cost, High, Hard: double; Fine, Hit, NotBack: integer; Whole: boolean; end;
+  TMarks = record Fine, Whole: double; end;      // % of the things and % of the whole dinners
 
 var
   Net: TNNet;
+  Beginner: TWeights;                            // the network after the first lesson, which can only hold a table still
 
 function NewDinner(): TDinner;
 var k: integer;
@@ -154,11 +159,12 @@ begin
   I.Free; Want.Free;
 end;
 
-procedure Exam(const Name: string; Who: TWho);
+function Exam(Who: TWho; const Name: string = ''): TMarks;                      // prints the result if it gets a name
 var i, Fine, Whole, Hit, NotBack: integer; E: TEnd; High, Hard: double;
 begin
   RandSeed := 4711; Fine := 0; Whole := 0; Hit := 0; NotBack := 0; High := 0; Hard := 0;
   for i := 1 to 500 do begin E := Play(NewDinner(), Who); Inc(Fine, E.Fine); Inc(Whole, Ord(E.Whole)); Inc(Hit, E.Hit); Inc(NotBack, E.NotBack); High := High + E.High / 5; Hard := Hard + E.Hard / 500; end;
+  Result.Fine := Fine / 60; Result.Whole := Whole / 5; if Name = '' then exit;
   WriteLn(Format('%-34s of 500 new dinners: %5.1f %% of the things and %5.1f %% of the whole dinners are fine; the rabbit runs into %4.1f %%, %4.1f %% are not back; thrown %.0f cm high, land at %.2f m/s',
     [Name, Fine / 60, Whole / 5, Hit / 60, NotBack / 60, High, Hard])); Flush(Output);
 end;
@@ -166,7 +172,7 @@ end;
 procedure Learn(Who: TWho; Seed, Rounds: integer);
 var W, Try_, M1, M2, Grad: TWeights; Noise: array[0..PAIRS - 1] of TWeights; Cost: array[0..2 * PAIRS - 1] of double; Order: array[0..2 * PAIRS - 1] of integer; D: array[0..DINNERS - 1] of TDinner; r, i, j, k: integer; s, Far, Mean: double;
 begin
-  RandSeed := Seed; LearnToHold(); W := GetWeights(); FillChar(M1, SizeOf(M1), 0); FillChar(M2, SizeOf(M2), 0); Mean := 0;
+  RandSeed := Seed; LearnToHold(); W := GetWeights(); Beginner := W; FillChar(M1, SizeOf(M1), 0); FillChar(M2, SizeOf(M2), 0); Mean := 0;
   for r := 1 to Rounds do
   begin
     for k := 0 to DINNERS - 1 do D[k] := NewDinner(); Far := 0.05 * Power(0.3, r / Rounds);
@@ -192,16 +198,28 @@ begin
   SetWeights(W);
 end;
 
-var Seed, Rounds: integer;
+function PageData(const Learned: TMarks; const Dinner: TDinner): string;         // for show of tableview.js; the network is the first lesson's afterwards
+var k: integer; Things_, Network: string; Held: TMarks;
+begin
+  Things_ := ''; for k := 0 to THINGS - 1 do with Dinner[k] do AddItem(Things_, Format('[%s,%s,%s]', [JsonNumber(x, 5), JsonNumber(y, 5), JsonNumber(m, 5)]));
+  Network := JsonNet(Net); SetWeights(Beginner); Held := Exam(wNet);
+  Result := Format('{"network":%s,"beginner":%s,"learned":%s,"learnedWhole":%s,"held":%s,"dinner":[%s]}',
+    [Network, JsonNet(Net), JsonNumber(Learned.Fine, 1), JsonNumber(Learned.Whole, 1), JsonNumber(Held.Fine, 1), Things_]);
+end;
+
+var Seed, Rounds: integer; Learned: TMarks; Dinner: TDinner; Data: string;
 begin
   DefaultFormatSettings.DecimalSeparator := '.'; SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   {$IFDEF CPUX86_64} SetMXCSR(GetMXCSR or $8040); {$ENDIF}                         // numbers next to nothing are nothing: faster while everything stands still
   Seed := StrToIntDef(ParamStr(1), 1); Rounds := StrToIntDef(ParamStr(2), 1500);
-  Learn(wNet, Seed, Rounds); Exam('network', wNet); RandSeed := 7; WriteLn; Play(NewDinner(), wNet, true); WriteLn;
+  Learn(wNet, Seed, Rounds); Learned := Exam(wNet, 'network'); RandSeed := 7; Dinner := NewDinner(); WriteLn; Play(Dinner, wNet, true); WriteLn;
+  Data := PageData(Learned, Dinner);
   if ParamStr(3) = 'twins' then
   begin
-    Learn(wNoLoad, Seed, Rounds); Exam('its twin that does not feel the load', wNoLoad);
-    Learn(wAlike, Seed, Rounds); Exam('its twin whose feet push alike', wAlike);
+    Learn(wNoLoad, Seed, Rounds); Exam(wNoLoad, 'its twin that does not feel the load');
+    Learn(wAlike, Seed, Rounds); Exam(wAlike, 'its twin whose feet push alike');
   end;
   Net.Free;
+  SavePage('NowPutItBack.html', PageText('Now put it back', 'tableView', Data, 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.

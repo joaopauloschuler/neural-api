@@ -118,7 +118,7 @@ with `examplePage.picture`.
   (leave both out for real time only), `speedNames` for other words on the speed buttons than `2×`, `advance(seconds, realSeconds)`
   moves the simulation, `draw()` shows it. With `isOver()` and
   `restart()` it can stop, and Play becomes Play again. Returns `panels`, `isPlaying()`, `play()`, for a
-  click elsewhere that also starts the movement, and `draw()`; call `draw()` once to start and after every change from outside. With reduced motion it waits for Play.
+  click elsewhere that also starts the movement, `pause()`, and `draw()`; call `draw()` once to start and after every change from outside. With reduced motion it waits for Play.
 - `frameLoop(isRunning, step)`: for a page that moves only after a click, without Play. Calls `step(seconds)` at every frame while
   `isRunning()` is true. Returns a function; call it after every change that may start the movement.
 - `prefersStillness()`: true if the visitor prefers reduced motion. Then nothing may move before the first click.

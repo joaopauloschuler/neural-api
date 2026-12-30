@@ -219,7 +219,7 @@ var examplePage = (function () {
       draw();
     };
     return { panels: html(root, 'div', 'page-panels'), draw: draw, isPlaying: function () { return isPlaying; },
-      play: function () { isPlaying = true; draw(); } };
+      play: function () { isPlaying = true; draw(); }, pause: function () { isPlaying = false; draw(); } };
   }
 
   return { html: html, svg: svg, setText: setText, secondsText: secondsText, bytes: bytes, picture: picture, singles: singles, heading: heading, panel: panel,
