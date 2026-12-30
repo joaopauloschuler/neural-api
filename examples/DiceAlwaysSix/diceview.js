@@ -376,7 +376,7 @@ var diceView = (function () {
   function lessonText(tests) {
     var sixes = tests.network.sixes / tests.throws, kept = tests.network.kept / tests.throws, plain = tests.noSpin.sixes / tests.throws;
     if (sixes < 0.3) return 'This network has not found out how to throw a six: chance alone gives about 17 %. It needs more rounds of practice.';
-    if (kept < 0.5) return percent(tests.network.sixes, tests.throws) + ' sixes is more than chance, which gives about 17 %. But this die still rolls over in many throws, and then the six is luck. More rounds of practice may help.';
+    if (kept < 0.5 || kept < 0.8 * sixes) return percent(tests.network.sixes, tests.throws) + ' sixes is more than chance, which gives about 17 %. But in only ' + percent(tests.network.kept, tests.throws) + ' of the test throws the six stayed on top from the hand to the table. More rounds of practice may help.';
     return 'The network does not make sixes, it keeps them: in ' + percent(tests.network.kept, tests.throws) + ' of the test throws the six was on top from the hand to the table. ' +
       (plain < sixes - 0.05 ? 'The spin helps, as it helps a top: without it, only ' + percent(tests.noSpin.sixes, tests.throws) + ' were sixes. ' : '') +
       'Choose another number: held that way up, the same throw keeps it.';
