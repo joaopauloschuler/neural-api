@@ -8,7 +8,7 @@ A small neural network learns by trial and error to run behind them, and brings 
 
 **Why**: he runs to her far side, to drive her to the barn. She follows him there. Now the door is behind her, so he runs farther. In practice every giraffe was afraid of him: what he learned works with giraffes that run away, and fails with one that follows him.
 
-The page `GiraffesToBed.html` tells this step by step, with a yellow button for the next step. It runs the trained network and the giraffes in the browser. `giraffeview.js` and `giraffeview.css` draw it, with the parts of [shared](../shared).
+The page `GiraffesToBed.html` tells this step by step, with a yellow button for the next step; at the end the visitor can let the dog run again on another evening, and call him sooner or later. A long way back is shown three times as fast. It runs the trained network and the giraffes in the browser. `giraffeview.js` and `giraffeview.css` draw it, with the parts of [shared](../shared).
 
 ## The numbers
 
@@ -41,79 +41,69 @@ All in a plane and ten steps a second:
 ```
 How can one dog bring 40 giraffes to bed?
 
-It is bedtime, and 40 giraffes must go into the barn. But they run away from the dog. How
-should he run, so that they all go in?
+The problem
+  It is bedtime, and 40 giraffes must go into the barn. But they run away from the dog.
+  How should he run, so that they all go in?
 
-TWO SIMPLE IDEAS
-  Each one gets the same 100 evenings of two minutes. An evening is good when all 40 are
-  in the barn.
-                                             good evenings
-  He runs straight at them:                    0 of 100  (at the end 3 of 40 are in)
-  He waits at the barn:                        0 of 100  (at the end 0 of 40 are in)
+  Two simple ideas come first. Each one is tried on the same 100 evenings of two minutes.
+  An evening is good when all 40 giraffes are in the barn at the end.
 
-A SMALL NEURAL NETWORK MOVES THE DOG
-  It learns by trial and error: nobody tells it how to run. It practises with 6 to 18
-  giraffes, and all of them are afraid of the dog. An evening of practice ends when all
-  are in the barn, or after 60 s.
-  300 rounds of practice, please wait some minutes:
-  Round   1:   0 of 100 giraffes get into the barn; an evening takes 60.0 s.
-  Round  75: 100 of 100 giraffes get into the barn; an evening takes 15.5 s.
-  Round 150: 100 of 100 giraffes get into the barn; an evening takes 15.4 s.
-  Round 225: 100 of 100 giraffes get into the barn; an evening takes 15.4 s.
-  Round 300: 100 of 100 giraffes get into the barn; an evening takes 13.9 s.
-  Now the test, again with 100 new evenings:
-                                             good evenings
-  40 giraffes:                               100 of 100, after 19.8 s on average
-  1 giraffe, afraid of him like the others:  100 of 100, after 5.8 s on average
+                                              good evenings
+  He runs straight at them:                     0 of 100  (at the end 3 of 40 are in)
+  He waits at the barn:                         0 of 100  (at the end 0 of 40 are in)
+
+The practice: 300 rounds (a minute or two)
+  Now a small neural network moves the dog. It learns by trial and error: nobody tells it
+  how to run. It practises with 6 to 18 giraffes, and all of them are afraid of the dog.
+  An evening ends when all are in the barn, or after 60 s.
+
+  Round   1:   0 % of the giraffes get into the barn, and an evening takes 60.0 s.
+  Round  20:  90 % of the giraffes get into the barn, and an evening takes 28.1 s.
+  Round 300: 100 % of the giraffes get into the barn, and an evening takes 13.9 s.
+
+The test
+  The 40 giraffes get the same evenings as above. The network did not practise on them.
+
+                                              good evenings
+  40 giraffes:                                100 of 100, after 19.8 s on average
+  1 giraffe, afraid of him like the others:   100 of 100, after 5.8 s on average
   Most of the time he is behind them. They run away from him, and that is the way to the
   barn.
 
-SOMETHING NEW: A GIRAFFE WITH A HEART
+Something new: a giraffe with a heart
   She is not afraid of the dog. She follows him.
-                                             good evenings
-  The network moves him, as before:            0 of 100
-    From the barn door to her: 20 m at the start, 174 m after 30 s.
-    He runs behind her, as always. But she follows him, so both get farther from the barn.
-  He is called and just walks to the barn:   100 of 100, after 8.0 s on average
 
-  One evening from above. #: barn, / \: fences, D: the dog at the start, .: his way,
-  o: the giraffe with the heart at the start, *: her way
-                                 #       #
-                                 ###   ###
-                                 ///   \\\
-                                //       \\
-                              ///       D \\\
-                             //          .  \\
-                           ///       o****   \\\
-                           /             **    \
-                                          **
-                                           **
-                                            **
-                                             **
-                                               **
-                                                **
-                                                  **
-                                                   ***
-                                                     ***
-                                                       ***
-                                                         ****
-                                                            ***
-                                                              .***
-                                                                 .***
-                                                                    ****
+                                              good evenings
+  The network moves him, as before:             0 of 100
+  He is called at once and walks to the barn: 100 of 100, after 8.0 s on average
+  When the network moves him, she is 20 m from the barn door at the start, and 174 m after
+  30 s.
+  He runs behind her, as always. But she follows him, so both get farther from the barn.
 
-WHAT FOLLOWS
+  One evening from above. o: she at the start, *: her way, X: she after 30 s
+
+      BARN
+        o*
+         ***
+           ***
+             ****
+                *****
+                    *****
+                        *****
+                            ***X
+
+What follows
   In practice every giraffe was afraid of the dog. What he learned there works with
   giraffes that run away from him, and fails with one that follows him.
-  For comparison, a rule written by hand (run behind them) instead of the network: 40
-  giraffes 100 of 100, after 29.3 s on average; the giraffe with the heart 0 of 100.
+  For comparison, a rule written by hand (run behind them) instead of the network: good
+  evenings with 40 giraffes 100 of 100, with the giraffe with the heart 0 of 100.
 ```
 
 ## Run it
 
 ```
 lazbuild GiraffesToBed.lpi
-../../bin/x86_64-linux/bin/GiraffesToBed                       # some minutes on one core
+../../bin/x86_64-linux/bin/GiraffesToBed                       # a minute or two on one core
 ../../bin/x86_64-linux/bin/GiraffesToBed seed=5 rounds=200
 ```
 

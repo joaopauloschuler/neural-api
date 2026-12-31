@@ -18,7 +18,7 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 *)
 {$mode objfpc}{$H+}{$modeswitch advancedrecords}
 {$R giraffeview.res}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, StrUtils, Classes, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   NIGHTS = 100;                                           // evenings of a test
@@ -228,7 +228,7 @@ begin
       M1[i] := 0.9 * M1[i] + 0.1 * Grad[i]; M2[i] := 0.99 * M2[i] + 0.01 * Sqr(Grad[i]);
       W[i] := W[i] - 0.06 * Power(0.1, r / Rounds) * (M1[i] / (1 - Power(0.9, r))) / (Sqrt(M2[i] / (1 - Power(0.99, r))) + 1e-8);
     end;
-    if (r = 1) or (r mod Max(1, Rounds div 4) = 0) then WriteLn(Format('  Round %3d: %3.0f of 100 giraffes get into the barn; an evening takes %.1f s.', [r, 100 * InBarn / Giraffes, Seconds / (2 * PAIRS * EVENINGS)]));
+    if (r = 1) or (r = Rounds div 15) or (r = Rounds) then WriteLn(Format('  Round %3d: %3.0f %% of the giraffes get into the barn, and an evening takes %.1f s.', [r, 100 * InBarn / Giraffes, Seconds / (2 * PAIRS * EVENINGS)]));
   end;
   Weights := W; SetWeights(W);
 end;
@@ -250,9 +250,14 @@ begin
   Result.Time := Result.Time / Max(1, Result.Good);
 end;
 
+procedure PrintHead();
+begin
+  WriteLn(Format('  %-43s %s', ['', 'good evenings']));
+end;
+
 procedure Print(const Name: string; const M: TMarks; n: integer);
 begin
-  Write(Format('  %-42s %3d of %d', [Name, M.Good, NIGHTS]));
+  Write(Format('  %-43s %3d of %d', [Name, M.Good, NIGHTS]));
   if M.Good > 0 then Write(Format(', after %.1f s on average', [M.Time])) else if n > 1 then Write(Format('  (at the end %.0f of %d are in)', [M.InBarn, n]));
   WriteLn;
 end;
@@ -267,14 +272,26 @@ begin
   else Result := 'In this run the giraffe with the heart was no problem for the dog.';
 end;
 
-procedure DrawChase();                                     // from above; a character is 2 m wide and 3 m high
-var M: array[0..23] of string[72]; k: integer;
-  procedure Dot(const q: TP; c: char); var x, y: integer; begin x := 36 + Round(q.x / 2); y := Round(-q.y / 3) + 2; if (x >= 1) and (x <= 72) and (y >= 0) and (y <= 23) then M[y][x] := c; end;
+// The way of the giraffe with the heart from above, in her first 30 seconds. A character is 6 m wide and 12 m high.
+procedure DrawChase();
+const LONG_ = 30;
+var M: array[0..17] of string[72]; E: TEvening; R: TResult; k, Margin: integer;
+  procedure Mark(const q: TP; const s: string);
+  var x, y, i: integer;
+  begin
+    x := 36 + Round(q.x / 6); y := EnsureRange(Round(-q.y / 12), 0, High(M));
+    for i := 1 to Length(s) do if InRange(x + i - 1, 1, 72) then M[y][x + i - 1] := s[i];
+  end;
 begin
-  for k := 0 to 23 do M[k] := StringOfChar(' ', 72);
-  for k := 0 to 170 do begin Dot(P(DOOR + 0.1 * k, -0.1 * k), '\'); Dot(P(-DOOR - 0.1 * k, -0.1 * k), '/'); end; for k := -7 to 7 do if Abs(k) > DOOR then Dot(P(k, 1), '#'); for k := 0 to 1 do begin Dot(P(-7, 3), '#'); Dot(P(7, 3), '#'); end;
-  for k := 0 to High(Way) do begin Dot(Way[k, 1], '*'); if k mod 3 = 0 then Dot(Way[k, 0], '.'); end; Dot(Way[0, 0], 'D'); Dot(Way[0, 1], 'o');
-  for k := 0 to 23 do if Trim(M[k]) <> '' then WriteLn('  ', TrimRight(M[k]));
+  for k := 0 to High(M) do M[k] := StringOfChar(' ', 72);
+  Brain := bNet; Keep := true; RandSeed := 5; E := Evening(1, true); E.Long := LONG_; R := Play(E); Keep := false;
+  for k := 0 to High(Way) do Mark(Way[k, 1], '*');
+  Mark(P(-12, 0), 'BARN'); Mark(Way[0, 1], 'o'); Mark(Way[High(Way), 1], 'X');
+  Margin := 72; for k := 0 to High(M) do if Trim(M[k]) <> '' then Margin := Min(Margin, Length(M[k]) - Length(TrimLeft(M[k])));
+  WriteLn(Format('  One evening from above. o: she at the start, *: her way, X: she after %.0f s', [R.Time]));
+  WriteLn;
+  for k := 0 to High(M) do if Trim(M[k]) <> '' then WriteLn('      ', TrimRight(Copy(M[k], Margin + 1, 72)));
+  WriteLn;
 end;
 
 function Arg(const Name: string; Default_: integer): integer;
@@ -289,41 +306,37 @@ begin
   DefaultFormatSettings.DecimalSeparator := '.'; SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   Rounds := Arg('rounds', 300);
   WriteLn(TITLE); WriteLn;
-  Say('', PROBLEM); WriteLn;
 
-  WriteLn('TWO SIMPLE IDEAS');
-  Say('  ', Format('Each one gets the same %d evenings of two minutes. An evening is good when all 40 are in the barn.', [NIGHTS]));
+  WriteLn('The problem');
+  Say('  ', PROBLEM); WriteLn;
+  Say('  ', Format('Two simple ideas come first. Each one is tried on the same %d evenings of two minutes. An evening is good when all 40 giraffes are in the barn at the end.', [NIGHTS])); WriteLn;
   Straight := Test(bStraight, 40, false); Wait := Test(bWait, 40, false);
-  WriteLn(Format('  %-42s %s', ['', 'good evenings']));
-  Print('He runs straight at them:', Straight, 40); Print('He waits at the barn:', Wait, 40); WriteLn;
+  PrintHead(); Print('He runs straight at them:', Straight, 40); Print('He waits at the barn:', Wait, 40); WriteLn;
 
-  WriteLn('A SMALL NEURAL NETWORK MOVES THE DOG');
-  Say('  ', 'It learns by trial and error: nobody tells it how to run. It practises with 6 to 18 giraffes, and all of them are afraid of the dog. An evening of practice ends when all are in the barn, or after 60 s.');
-  if Rounds >= 100 then WriteLn(Format('  %d rounds of practice, please wait some minutes:', [Rounds]));
-  Net := NewNet(); Learn(Arg('seed', 3), Rounds);
+  WriteLn(Format('The practice: %d rounds%s', [Rounds, IfThen(Rounds >= 100, ' (a minute or two)', '')]));
+  Say('  ', 'Now a small neural network moves the dog. It learns by trial and error: nobody tells it how to run. It practises with 6 to 18 giraffes, and all of them are afraid of the dog. An evening ends when all are in the barn, or after 60 s.');
+  WriteLn;
+  Net := NewNet(); Learn(Arg('seed', 3), Rounds); WriteLn;
+
+  WriteLn('The test');
+  Say('  ', 'The 40 giraffes get the same evenings as above. The network did not practise on them.'); WriteLn;
   Herd := Test(bNet, 40, false); Afraid := Test(bNet, 1, false); Heart := Test(bNet, 1, true); Called := Test(bHome, 1, true);
-  WriteLn('  Now the test, again with 100 new evenings:');
-  WriteLn(Format('  %-42s %s', ['', 'good evenings']));
-  Print('40 giraffes:', Herd, 40); Print('1 giraffe, afraid of him like the others:', Afraid, 1);
+  PrintHead(); Print('40 giraffes:', Herd, 40); Print('1 giraffe, afraid of him like the others:', Afraid, 1);
   if (Herd.Good >= NIGHTS / 2) and (Herd.Behind > 0.5) then Say('  ', 'Most of the time he is behind them. They run away from him, and that is the way to the barn.');
   WriteLn;
 
-  WriteLn('SOMETHING NEW: A GIRAFFE WITH A HEART');
-  WriteLn('  She is not afraid of the dog. She follows him.');
-  WriteLn(Format('  %-42s %s', ['', 'good evenings']));
-  Print('The network moves him, as before:', Heart, 1);
-  if Heart.Good < NIGHTS then WriteLn(Format('    From the barn door to her: %.0f m at the start, %.0f m after 30 s.', [Heart.AtStart, Heart.Later]));
-  if (Heart.Good < NIGHTS / 2) and (Heart.Later > Heart.AtStart) and (Heart.Behind > 0.5) and (Herd.Behind > 0.5) then Say('    ', 'He runs behind her, as always. But she follows him, so both get farther from the barn.');
-  Print('He is called and just walks to the barn:', Called, 1); WriteLn;
+  WriteLn('Something new: a giraffe with a heart');
+  WriteLn('  She is not afraid of the dog. She follows him.'); WriteLn;
+  PrintHead(); Print('The network moves him, as before:', Heart, 1); Print('He is called at once and walks to the barn:', Called, 1);
+  if Heart.Good < NIGHTS then Say('  ', Format('When the network moves him%s, she is %.0f m from the barn door at the start, and %.0f m after 30 s.', [IfThen(Heart.Good > 0, ' and she does not get in', ''), Heart.AtStart, Heart.Later]));
+  if (Heart.Good < NIGHTS / 2) and (Heart.Later > Heart.AtStart) and (Heart.Behind > 0.5) and (Herd.Behind > 0.5) then Say('  ', 'He runs behind her, as always. But she follows him, so both get farther from the barn.');
+  WriteLn;
+  DrawChase();
 
-  WriteLn('  One evening from above. #: barn, / \: fences, D: the dog at the start, .: his way,');
-  WriteLn('  o: the giraffe with the heart at the start, *: her way');
-  Brain := bNet; Keep := true; RandSeed := 5; Play(Evening(1, true)); DrawChase(); WriteLn;
-
-  WriteLn('WHAT FOLLOWS');
+  WriteLn('What follows');
   Lesson := Conclusion(Herd, Afraid, Heart); Say('  ', Lesson);
   RuleA := 3.32; RuleF := 1.72; RuleStop := 0.11; RuleHerd := Test(bRule, 40, false); RuleHeart := Test(bRule, 1, true);
-  Say('  ', Format('For comparison, a rule written by hand (run behind them) instead of the network: 40 giraffes %d of %d, after %.1f s on average; the giraffe with the heart %d of %d.', [RuleHerd.Good, NIGHTS, RuleHerd.Time, RuleHeart.Good, NIGHTS])); WriteLn;
+  Say('  ', Format('For comparison, a rule written by hand (run behind them) instead of the network: good evenings with 40 giraffes %d of %d, with the giraffe with the heart %d of %d.', [RuleHerd.Good, NIGHTS, RuleHeart.Good, NIGHTS])); WriteLn;
 
   Data := Format('{"net":%s,"title":%s,"problem":%s,"conclusion":%s,"evenings":%d,"good":[%d,%d,%d,%d,%d]}', [JsonNet(Net), JsonText(TITLE), JsonText(PROBLEM), JsonText(Lesson), NIGHTS,
     Straight.Good, Wait.Good, Herd.Good, Heart.Good, Called.Good]);
