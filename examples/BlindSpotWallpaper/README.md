@@ -5,7 +5,7 @@ disappears, and nothing warns you.
 
 Here a small neural network gets the pictures of an eye with such a hole and has to report what is there. Nobody tells it where the hole is. After its training it paints over
 the hole and only there, and continues the pattern of the wall across it. Then a doll puts its head into the hole, and the network reports only wall. It cannot do better: with
-the head and without it, the eye sends the same picture.
+the head and without it, the eye sends the same picture. The network is no model of how the brain fills the blind spot.
 
 ![The page: a doll with its head in the hole of the eye, what the eye sees, and the wall that the network reports](BlindSpotWallpaper.png)
 
@@ -30,8 +30,9 @@ The network
 
 Does it paint the wall in the hole correctly?
   A test on 50 new walls of each kind, with nothing in front of them. The numbers say how
-  wrong the colours in the hole are, in percent: 0 is perfect. The table grows while the
-  network learns.
+  wrong the colours in the hole are, in percent: 0 is perfect. For comparison, the first
+  line fills the whole hole with one colour, the average of all that the eye sees. The table
+  grows while the network learns.
 
                                       plain  stripes   checks     dots
   one average colour, no network       0.00    17.33    16.06    14.77
@@ -52,36 +53,34 @@ Does it find the hole?
   Before the training it painted over everything.
 
 Now a doll stands in front of a wall, with its head in the hole
-  . and |  the two colours of the wall     o  the doll, or a colour that the wall does not have
-  ?        the hole                        #  something dark, such as the eyes of the doll
+  @  colours of the head of the doll    o  colours of its body    ?  the hole
+  . and |  the two colours of the wall    +  any other colour
 
 What is there                  What the eye sees              What the network reports
 ||||....||||....||||....||||   ||||....||||....||||....||||   ||||....||||....||||....||||
-||||....||||....||||....||||   ||||....||||....||||....||||   ||||....||||....||||....||||
-||||....||||....||||....||||   ||||....||||...????|....||||   ||||....||||....o|||....||||
-||||....||||....||||....||||   ||||....||||??????????..||||   ||||....||||....o|||....||||
-||||....||||....||||....||||   ||||....||?????????????.||||   ||||....||||....o|||....||||
-||||....||||ooooooooo...||||   ||||....|???????????????||||   ||||....||||....||||....||||
-||||....||||ooooooooo...||||   ||||....|????????????????|||   ||||....||||....||||....||||
-||||....||||ooooooooo...||||   ||||....?????????????????|||   ||||....||||....||||....||||
-||||....|||#oooooooooo..||||   ||||....?????????????????|||   ||||....||||....||||....||||
-||||....|||ooo#ooo#ooo..||||   ||||....?????????????????|||   ||||....||||....||||....||||
-||||....|||#oooooooooo..||||   ||||....|???????????????||||   ||||....||||....||||....||||
-||||....||||ooooooooo...||||   ||||....||??????????????||||   ||||....||||....||||....||||
+||||....||||....||||....||||   ||||....||||...????|....||||   ||||....||||....+|||....||||
+||||....||||....||||....||||   ||||....||||??????????..||||   ||||....||||....+|||....||||
+||||....||||....||||....||||   ||||....||?????????????.||||   ||||....||||....+|||....||||
+||||....||||@@@@@@@@@...||||   ||||....|???????????????||||   ||||....||||....||||....||||
+||||....||||@@@@@@@@@...||||   ||||....|????????????????|||   ||||....||||....||||....||||
+||||....||||@@@@@@@@@...||||   ||||....?????????????????|||   ||||....||||....||||....||||
+||||....|||@@@@@@@@@@@..||||   ||||....?????????????????|||   ||||....||||....||||....||||
+||||....|||@@@@@@@@@@@..||||   ||||....?????????????????|||   ||||....||||....||||....||||
+||||....|||@@@@@@@@@@@..||||   ||||....|???????????????||||   ||||....||||....||||....||||
+||||....||||@@@@@@@@@...||||   ||||....||??????????????||||   ||||....||||....||||....||||
 ||||....||||....||||....||||   ||||....|||???????????..||||   ||||....||||....||||....||||
 ||||....||||..ooooo|....||||   ||||....||||..??????....||||   ||||....||||....||||....||||
 ||||....|ooooooooooooooo||||   ||||....|ooooooooooooooo||||   ||||....|ooooooooooooooo||||
 ||||....||ooooooooooooo.||||   ||||....||ooooooooooooo.||||   ||||....||ooooooooooooo.||||
-||||....||ooooooooooooo.||||   ||||....||ooooooooooooo.||||   ||||....||ooooooooooooo.||||
-||||....|ooooooooooooooo||||   ||||....|ooooooooooooooo||||   ||||....|ooooooooooooooo||||
 
   The head is still there, but the network reports only wall. It cannot do better: with
   the head and without it, the eye sends the same picture.
   The three pictures in colour: blindspot.png
 
 What follows
-  A picture can look complete and still have a hole. That is why you never see the hole
-  in your own eye. The page helps you to find it.
+  A picture can look complete and still have a hole. So it is with your own eye: close the
+  other one, and you still see no hole. How your brain does that is another question. The
+  page helps you to find the hole.
 ```
 
 ## How it works

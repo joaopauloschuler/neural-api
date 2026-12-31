@@ -149,46 +149,46 @@ begin
   AddDoll(Result.Things, HOLE_X, HOLE_Y + 6, 11, true, true);
 end;
 
-// The right part of the picture as letters, one for 2 x 4 pixels: the two colours of the wall, something dark, the hole, anything else
-function Row(V: TNNetVolume; y: integer; const Wall: TWall): string;
-var x, c: integer; A, B, Grey, Dark: double;
+// Mean difference of the colours at the pixel that begins at number P, from 0 to 2
+function Difference(A, B: TNNetVolume; P: integer): double;
+begin
+  Result := (Abs(A.FData[P] - B.FData[P]) + Abs(A.FData[P + 1] - B.FData[P + 1]) + Abs(A.FData[P + 2] - B.FData[P + 2])) / 3;
+end;
+
+// The right part of the picture V as signs, one for 2 x 4 pixels. Without: the same scene without the head.
+function Row(V, Without: TNNetVolume; y: integer; const Wall: TWall): string;
+const ALIKE = 0.4;
+var x, c, P: integer; A, B, Grey: double; Sign: char;
 begin
   Result := '';
   for x := 36 to SIDE div 2 - 1 do
   begin
-    A := 0; B := 0; Grey := 0; Dark := 0;
+    A := 0; B := 0; Grey := 0; P := (y * SIDE + 2 * x) * 3;
     for c := 0 to 2 do
     begin
-      A := A + Abs(V.FData[(y * SIDE + 2 * x) * 3 + c] - Wall.A[c]); B := B + Abs(V.FData[(y * SIDE + 2 * x) * 3 + c] - Wall.B[c]);
-      Grey := Grey + Abs(V.FData[(y * SIDE + 2 * x) * 3 + c] - NOTHING); Dark := Dark + V.FData[(y * SIDE + 2 * x) * 3 + c];
+      A := A + Abs(V.FData[P + c] - Wall.A[c]); B := B + Abs(V.FData[P + c] - Wall.B[c]); Grey := Grey + Abs(V.FData[P + c] - NOTHING);
     end;
-    if Grey = 0 then Result := Result + '?' else if A < 0.4 then Result := Result + '.' else if B < 0.4 then Result := Result + '|'
-    else if Dark < -1 then Result := Result + '#' else Result := Result + 'o';
+    if Grey = 0 then Sign := '?' else if A < ALIKE then Sign := '.' else if B < ALIKE then Sign := '|'
+    else if Difference(V, Truth, P) * 3 >= ALIKE then Sign := '+'
+    else if Difference(Truth, Without, P) > 0 then Sign := '@' else Sign := 'o';
+    Result := Result + Sign;
   end;
 end;
 
-// What became of the head in the hole. Behind: the same scene without the head. Returns true if the report shows only wall there.
-function SayHead(const Behind: TScene): boolean;
-var x, y, P: integer; Change, Head, Told, Outside: double; Without: TNNetVolume;
-
-  function Difference(A, B: TNNetVolume): double;
-  begin
-    Result := (Abs(A.FData[P] - B.FData[P]) + Abs(A.FData[P + 1] - B.FData[P + 1]) + Abs(A.FData[P + 2] - B.FData[P + 2])) / 3;
-  end;
-
+// What became of the head in the hole. Without: the same scene without the head. Returns true if the report shows only wall there.
+function SayHead(Without: TNNetVolume): boolean;
+var x, y, P: integer; Change, Head, Told, Outside: double;
 begin
   Head := 0; Told := 0; Outside := 0;
-  Without := TNNetVolume.Create(SIDE, SIDE, 3);
-  Paint(Behind, 0, 0, Without, 4);
   for y := 0 to SIDE - 1 do for x := 0 to SIDE - 1 do
   begin
     P := (y * SIDE + x) * 3;
-    Change := Difference(Truth, Without);
+    Change := Difference(Truth, Without, P);
     Head := Head + Change;
-    if (Change > 0) and (Difference(Picture, Truth) < Min(0.15, Change / 2)) then Told := Told + Change;
-    if not InHole(x, y) then Outside := Outside + Difference(Picture, Truth) * 50 / (SIDE * SIDE - HOLE_RX * HOLE_RY * Pi);
+    if (Change > 0) and (Difference(Picture, Truth, P) < Min(0.15, Change / 2)) then Told := Told + Change;
+    if not InHole(x, y) then Outside := Outside + Difference(Picture, Truth, P) * 50 / (SIDE * SIDE - HOLE_RX * HOLE_RY * Pi);
   end;
-  Truth.Copy(Without); Without.Free;
+  Truth.Copy(Without);
   Result := (Outside <= REPAINTED) and (Told / Head * 100 < HEAD_GONE) and (Error() < WELL_PAINTED);
   if Result then
     Say('  ', 'The head is still there, but the network reports only wall. It cannot do better: with the head and without it, the eye sends the same picture.')
@@ -200,9 +200,9 @@ begin
     Say('  ', 'The head is still there, but the eye sends the same picture with it and without it. This network has not learned to paint this wall well.');
 end;
 
-// The doll with its head in the hole, as letters and as a picture file. Returns true if the report shows only wall there.
+// The doll with its head in the hole, as signs and as a picture file. Returns true if the report shows only wall there.
 function ShowDoll(Eye: TEye): boolean;
-var S: TScene; Image: TFPMemoryImage; Writer: TFPWriterPNG; V: array[0..2] of TNNetVolume; i, x, y, P: integer; C: TFPColor;
+var S: TScene; Image: TFPMemoryImage; Writer: TFPWriterPNG; Without: TNNetVolume; V: array[0..2] of TNNetVolume; i, x, y, P: integer; C: TFPColor;
 
   function Level(X: single): word;
   begin
@@ -212,12 +212,15 @@ var S: TScene; Image: TFPMemoryImage; Writer: TFPWriterPNG; V: array[0..2] of TN
 begin
   S := DollScene();
   Paint(S, 0, 0, Truth, 4); Glance.Copy(Truth); MakeHole(Glance); Eye.See(Glance, Picture);
+  SetLength(S.Things, 2);                        // coat and collar
+  Without := TNNetVolume.Create(SIDE, SIDE, 3);
+  Paint(S, 0, 0, Without, 4);
   V[0] := Truth; V[1] := Glance; V[2] := Picture;
-  WriteLn('  . and |  the two colours of the wall     o  the doll, or a colour that the wall does not have');
-  WriteLn('  ?        the hole                        #  something dark, such as the eyes of the doll');
+  WriteLn('  @  colours of the head of the doll    o  colours of its body    ?  the hole');
+  WriteLn('  . and |  the two colours of the wall    +  any other colour');
   WriteLn;
   WriteLn(Format('%-31s%-31s%s', ['What is there', 'What the eye sees', 'What the network reports']));
-  for y := 8 to 25 do WriteLn(Row(V[0], 4 * y, S.Wall), '   ', Row(V[1], 4 * y, S.Wall), '   ', Row(V[2], 4 * y, S.Wall));
+  for y := 9 to 23 do WriteLn(Row(V[0], Without, 4 * y, S.Wall), '   ', Row(V[1], Without, 4 * y, S.Wall), '   ', Row(V[2], Without, 4 * y, S.Wall));
   Image := TFPMemoryImage.Create(3 * SIDE, SIDE);
   C.Alpha := alphaOpaque;
   for i := 0 to 2 do for y := 0 to SIDE - 1 do for x := 0 to SIDE - 1 do
@@ -230,8 +233,8 @@ begin
   Image.SaveToFile('blindspot.png', Writer);
   Writer.Free; Image.Free;
   WriteLn;
-  SetLength(S.Things, 2);                        // coat and collar
-  Result := SayHead(S);
+  Result := SayHead(Without);
+  Without.Free;
   WriteLn('  The three pictures in colour: blindspot.png');
 end;
 
@@ -270,7 +273,8 @@ begin
   WriteLn;
   WriteLn('Does it paint the wall in the hole correctly?');
   Say('  ', Format('A test on %d new walls of each kind, with nothing in front of them. The numbers say how wrong the colours in the hole are, ' +
-    'in percent: 0 is perfect. The table grows while the network learns.', [TESTS]));
+    'in percent: 0 is perfect. For comparison, the first line fills the whole hole with one colour, the average of all that the eye sees. ' +
+    'The table grows while the network learns.', [TESTS]));
   WriteLn;
   Write('':34); for K := Low(TWallKind) to High(TWallKind) do Write(KINDS[K]:9); WriteLn;
 end;
@@ -307,7 +311,8 @@ begin
   IsHeadGone := ShowDoll(Eye);
   WriteLn;
   WriteLn('What follows');
-  if IsHeadGone then Say('  ', 'A picture can look complete and still have a hole. That is why you never see the hole in your own eye. The page helps you to find it.')
+  if IsHeadGone then Say('  ', 'A picture can look complete and still have a hole. So it is with your own eye: close the other one, and you still see no hole. ' +
+    'How your brain does that is another question. The page helps you to find the hole.')
   else Say('  ', 'What is in the hole is lost, however well the hole is painted over. The page helps you to find the hole in your own eye.');
   WriteLn;
   WriteLn('Time: ', (Now() - Start) * 24 * 60:0:1, ' minutes');

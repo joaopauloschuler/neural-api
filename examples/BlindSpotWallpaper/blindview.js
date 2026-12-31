@@ -387,17 +387,18 @@ var blindView = (function () {
       }
       return { x: moment.x, y: moment.y, eye: headSeen(moment), head: 100 * (reported / head), off: off / offCount, outside: outside / outsideCount };
     }
-    function isReportLate() { return !told || Math.hypot(shown.x - told.x, shown.y - told.y) > CLOSE; }
+    function isReportLate() { return !told || Math.hypot(shown.x - told.x, shown.y - told.y) > CLOSE || !shown.eye !== !told.eye; }
     function lessonText() {
       if (told && told.outside > limits.repainted) return 'This network has not learned where the hole is: it also paints over what the eye sees well.';
       if (shown.eye === 0) {
-        if (isReportLate() || told.eye) return 'The head is in the hole. The eye sends nothing of it.';
+        if (isReportLate()) return 'The head is in the hole. The eye sends nothing of it.';
         if (told.head >= limits.headGone) return 'The eye sends nothing of the head. What looks a little like it in the report is only a guess of the network.';
         return told.off < limits.wellPainted ?
           'The head is still there, but the network reports only wall. It cannot do better: with the head and without it, the eye sends the same picture.' :
           'The head is still there, but the eye sends the same picture with it and without it. This network has not learned to paint this wall well.';
       }
       if (shown.eye < 98) return 'A part of the head is in the hole. The network paints the hole from what the eye sees around it.';
+      if (told && told.head < 90) return 'The eye sees the head, but this network does not report all of it.';
       return 'The eye sees the head, and so the network reports it. Now put the head into the hole.';
     }
     function showTexts() {
@@ -417,7 +418,7 @@ var blindView = (function () {
     function isInHole() { return Math.abs(doll.x - rest.x) < 1 && Math.abs(doll.y - rest.y) < 1; }
     // At the visitor's hand the first two pictures come at once and the report catches up. Otherwise all three wait for the report and change together.
     function draw() {
-      setText(intoHole, isInHole() ? 'Take the head out of the hole' : 'Put the head into the hole');
+      setText(intoHole, isInHole() ? 'Take the head out' : 'Put the head into the hole');
       if (isByHand) {
         paintDoll();
         showEye(live);
@@ -586,7 +587,7 @@ var blindView = (function () {
       var group, panels, row;
       player = examplePage.endlessPlayer(root, { advance: walk, draw: draw });
       group = html(root.querySelector('.page-bar'), 'div');
-      intoHole = html(group, 'button', '', 'Put the head into the hole');
+      intoHole = html(group, 'button', 'blind-into', 'Put the head into the hole');
       intoHole.onclick = function () { if (isInHole()) glideTo(WALK_FROM, rest.y); else glideTo(rest.x, rest.y); };
       wallButtons = examplePage.buttons(root.querySelector('.page-bar'), 'Wall', ['Stripes', 'Checks', 'Dots'], function (n) { chooseWall(n, false); });
       html(wallButtons[0].parentNode, 'button', '', '↻ New wall').onclick = function () { chooseWall(kind, true); };
