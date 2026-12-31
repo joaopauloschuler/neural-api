@@ -1,15 +1,17 @@
 program DontWakeTheRhino;
 (*
-A rhino sleeps on a wall of loose bricks. A hamster needs those bricks and takes them out from under him, one after another. Which one can go?
+A rhino sleeps on a wall of loose bricks, and a hamster wants the bricks. Many can go, but one wrong brick brings the wall down, and which bricks are needed changes
+with every brick that goes.
 
-A small network sees only the picture of the wall and says for every brick whether everything still stands without it. It learns from walls that a calculation of
-the statics has judged. Then it plays: it always takes the brick of which it is most certain.
+A calculation of all forces can tell whether the wall stands without a brick. Can a small network see in a picture of the wall which bricks are needed, without calculating a
+force? The calculation is its teacher: it says for thousands of walls with holes which bricks can go. It is also the judge of every game: it decides when the wall falls. In a game
+the network always takes the brick of which it is surest.
 
-The statics: bricks touch at their horizontal joints. At both ends of a joint a force acts between two bricks; it can push, never pull, and lean sideways as far as
+The calculation: bricks touch at their horizontal joints. At both ends of a joint a force acts between two bricks; it can push, never pull, and lean sideways as far as
 friction allows. The wall stands if there are such forces that hold every brick and the rhino in balance, also when everything is tilted by 3 degrees. That is a
 linear program, solved here by the simplex method.
 
-At the end it writes DontWakeTheRhino.html: a page on which the visitor takes the bricks, with the same statics and the network. README.md tells more.
+At the end it writes DontWakeTheRhino.html: a page on which the visitor pulls out the bricks, with the same calculation and the network. README.md tells more.
 
   DontWakeTheRhino [seed]                        three minutes on one core
 
@@ -26,7 +28,7 @@ const
   CELLS = 12; COURSES = 6; MOST = 50;            // width in half bricks; rows; the most bricks
   RHINO = 80; HIS_MIDDLE = 2; FRICTION = 0.15;   // his weight in bricks, how high his middle is above the wall; little friction: this is a careful calculation
   LEAN = 0.0524; SHIFT = 1; EDGE = 0.2;          // the reserve: a tilt of 3 degrees, his weight half a brick beside the middle, forces that act a little inside the joints
-  WALLS = 6000; ROUNDS = 5; BATCH = 32; GAMES = 20;
+  WALLS = 6000; TESTS = 500; ROUNDS = 5; BATCH = 32; GAMES = 20;
 
 type
   THere = array[0..MOST - 1] of boolean;
@@ -47,7 +49,7 @@ type
 var
   Count: integer; Row, X, Long: array[0..MOST - 1] of integer; Index: array[0..COURSES - 1, 0..CELLS - 1] of integer;
   Now_, Try_: array[0..1] of TForces; Here: THere; Taken: integer; Net: TNNet; Seen: TNNetVolume;
-  RightAnswers: double; Played: string = '';     // for the page: the network's right answers in percent; the bricks out before the fall, a list for the three players
+  RightAnswers: double; Average: array[0..2] of double;     // the network's right answers in percent; the bricks out before the wall falls, for the three ways to choose
 
 procedure Build();
 var r, c, n: integer;
@@ -68,11 +70,11 @@ var r, c, b: integer;
 begin
   for r := COURSES - 1 downto 0 do
   begin
-    Write('   '); for c := 0 to CELLS - 1 do begin b := Index[r, c]; if not Here[b] then Write('  ') else if X[b] < c then Write('_]') else if Long[b] = 1 then Write('[]') else Write('[_'); end; WriteLn;
+    Write('    '); for c := 0 to CELLS - 1 do begin b := Index[r, c]; if not Here[b] then Write('  ') else if X[b] < c then Write('_]') else if Long[b] = 1 then Write('[]') else Write('[_'); end; WriteLn;
   end;
 end;
 
-// ---- the statics -----------------------------------------------------------------------------------------------------------------------------------
+// ---- the calculation of the forces -----------------------------------------------------------------------------------------------------------------------------------
 
 constructor TForces.Create(ASide: double);
 begin Side := ASide; Rows := 3 * (Count + 1); Forces := 0; Table(); end;
@@ -204,19 +206,19 @@ end;
 function Sure(b: integer): double; begin Result := 1 / (1 + Exp(EnsureRange(-Net.GetLastLayer().Output.FData[b], -30, 30))); end;
 
 procedure Learn();
-var Walls_: array of TSeen; E: TNNetVolume; Order: array of integer; n, i, j, k, b, g, m, Right, Sum: integer; List: array[0..MOST - 1] of integer; T0: TDateTime;
+var Walls_: array of TSeen; E: TNNetVolume; Order: array of integer; n, i, j, k, b, g, m, Right, Sum: integer; List: array[0..MOST - 1] of integer;
 begin
-  SetLength(Walls_, WALLS + 500); n := 0; T0 := Now;
-  while n < Length(Walls_) do                    // games in which any brick is taken that can go; every wall on the way is judged brick by brick
+  SetLength(Walls_, WALLS + TESTS); n := 0; Write('  Walls calculated:');
+  while n < Length(Walls_) do                    // games in which a brick that can go is drawn by lot; the calculation judges every wall on the way, brick by brick
   begin
     NewWall();
     repeat
       k := 0; Walls_[n].Here := Here;
       for b := 0 to Count - 1 do begin Walls_[n].Good[b] := Here[b] and Stands(b); if Walls_[n].Good[b] then begin List[k] := b; Inc(k); end; end;
-      Inc(n);
+      Inc(n); if n mod 500 = 0 then begin Write(' ', n); Flush(Output); end;
     until (k = 0) or (n = Length(Walls_)) or not Take(List[Random(k)]);
   end;
-  WriteLn(Format('%d walls judged by the statics, %.0f seconds', [n, (Now - T0) * 86400])); T0 := Now;
+  WriteLn; WriteLn(Format('  The network learns from %d of them ...', [WALLS]));
 
   Net := TNNet.Create(); Net.AddLayer([TNNetInput.Create(CELLS, COURSES + 1, 5), TNNetConvolutionReLU.Create(16, 3, 1, 1), TNNetConvolutionReLU.Create(16, 3, 1, 1), TNNetFullConnectReLU.Create(96), TNNetFullConnectLinear.Create(Count)]);
   Seen := TNNetVolume.Create(CELLS, COURSES + 1, 5); E := TNNetVolume.Create(1, 1, Count);
@@ -234,12 +236,12 @@ begin
   end;
   Right := 0; Sum := 0; for i := WALLS to High(Walls_) do with Walls_[i] do begin Look(Here); for b := 0 to Count - 1 do if Here[b] then begin Inc(Sum); if (Sure(b) > 0.5) = Good[b] then Inc(Right); end; end;
   RightAnswers := 100 * Right / Sum;
-  WriteLn(Format('%d weights, %.0f seconds of learning; on walls that it has never seen it judges %.1f %% of the bricks right', [Net.CountWeights(), (Now - T0) * 86400, RightAnswers])); E.Free;
+  WriteLn(Format('  On the other %d walls, which are new to it, it is right for %.1f %% of the bricks.', [TESTS, RightAnswers])); E.Free;
 end;
 
-// ---- games: how many bricks can be taken before anything falls? ----------------------------------------------------------------------------------------
+// ---- games: how many bricks come out before the wall falls? ----------------------------------------------------------------------------------------
 
-procedure Play(const Name: string; Who: integer);        // 0: any brick, 1: the statics is asked before every theft, 2: the network
+procedure Play(const Name: string; Who: integer);        // 0: any brick, 1: a brick that can go, as the calculation says, 2: the network's choice
 var g, b, Best, Low, High_: integer; Top, v, Sum: double; Before: THere; Falls: boolean;
 begin
   Low := 99; High_ := 0; Sum := 0; RandSeed := 77;
@@ -258,29 +260,56 @@ begin
     end;
     Sum := Sum + (Taken - 1) / GAMES; Low := Min(Low, Taken - 1); High_ := Max(High_, Taken - 1);
   end;
-  WriteLn(Format('%-32s %4.1f bricks of %d (%d to %d)', [Name, Sum, Count, Low, High_]));
-  AddItem(Played, JsonNumber(Sum, 3));
-  if Who = 2 then begin WriteLn('The last game, before the last theft:'); Here := Before; Show(); end;
+  WriteLn(Format('  %-30s%8.1f%9d%9d', [Name, Sum, Low, High_]));
+  Average[Who] := Sum; Here := Before;           // the last wall, just before the brick that made it fall
 end;
 
-// ---- the page: the wall, the numbers of the statics, the results and the network ------------------------------------------------------------------------
+function Conclusion(): string;
+begin
+  if Average[2] >= 0.9 * Average[1] then Result := 'The network gets about as far as the calculation that taught it, and it only looks at the picture.'
+  else if Average[2] > Average[0] then Result := 'The network gets further than bricks drawn by lot, but not as far as the calculation that taught it.'
+  else Result := 'The network has not learned it in this run: bricks drawn by lot do as well.';
+end;
+
+// ---- the page: the wall, the numbers of the calculation, the results and the network ------------------------------------------------------------------------
 
 function PageData(): string;
-var b: integer; Bricks: string;
+var b, Who: integer; Bricks, Played, Needed: string;
 begin
+  Needed := ''; NewWall(); for b := 0 to Count - 1 do if not Stands(b) then AddItem(Needed, IntToStr(b));            // in the wall without holes
+  Played := ''; for Who := 0 to 2 do AddItem(Played, JsonNumber(Average[Who], 3));
   Bricks := ''; for b := 0 to Count - 1 do AddItem(Bricks, Format('[%d,%d,%d]', [Row[b], X[b], Long[b]]));
   Result := Format('{"cells":%d,"courses":%d,"bricks":[%s],"rhino":%d,"middle":%d,"shift":%d', [CELLS, COURSES, Bricks, RHINO, HIS_MIDDLE, SHIFT]) +
     Format(',"friction":%s,"lean":%s,"edge":%s', [JsonNumber(FRICTION, 4), JsonNumber(LEAN, 4), JsonNumber(EDGE, 4)]) +
-    Format(',"walls":%d,"games":%d,"right":%s,"played":[%s]', [WALLS, GAMES, JsonNumber(RightAnswers, 2), Played]) + ',"net":' + JsonNet(Net) + '}';
+    Format(',"walls":%d,"games":%d,"right":%s,"played":[%s]', [WALLS, GAMES, JsonNumber(RightAnswers, 2), Played]) + ',"conclusion":' + JsonText(Conclusion()) + ',"needed":[' + Needed + ']' + ',"net":' + JsonNet(Net) + '}';
 end;
 
 var i: integer;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   RandSeed := StrToIntDef(ParamStr(1), 1); Build(); for i := 0 to 1 do begin Now_[i] := TForces.Create(2 * i - 1); Try_[i] := TForces.Create(2 * i - 1); end;
-  Learn();
-  Play('any brick', 0); Play('any that the statics allows', 1); Play('the network, from the picture', 2);
-  SavePage('DontWakeTheRhino.html', PageText('Don''t wake the rhino', 'rhinoView', PageData(), 'exampleNet'));
+  WriteLn('Don''t wake the rhino: which brick can go?'); WriteLn;
+  WriteLn('The problem');
+  Say('  ', Format('A rhino sleeps on a wall of %d loose bricks, and a hamster wants the bricks. Many can go, but one wrong brick brings the wall down. ' +
+    'And which bricks are needed changes with every brick that goes.', [Count])); WriteLn;
+  WriteLn('Who chooses the bricks?');
+  Say('  ', 'A calculation of all forces in the wall can tell whether the wall stands without a brick. Can a small neural network see in a picture of the wall which bricks are needed, without calculating a force?'); WriteLn;
+  WriteLn('The practice: walls with holes (some minutes)');
+  Say('  ', 'The calculation is the teacher: it says for each brick of each wall whether it can go.');
+  Learn(); WriteLn;
+  WriteLn(Format('The game: how many of the %d bricks come out before the wall falls?', [Count]));
+  Say('  ', Format('The calculation is also the judge: it decides when the wall falls. %d walls for each line. More bricks are better.', [GAMES])); WriteLn;
+  WriteLn(Format('  %-30s%8s%9s%9s', ['Bricks out', 'average', 'fewest', 'most']));
+  Play('Any brick, by lot', 0); Play('A brick that can go, by lot', 1); Play('The network''s choice', 2); WriteLn;
+  Say('  ', 'In the second line the calculation says which bricks can go. The network chooses the brick of which it is surest. ' +
+    'Only its first two bricks are drawn by lot from those that can go, so that no two games are alike.'); WriteLn;
+  WriteLn('The network''s last wall, just before the brick that made it fall');
+  WriteLn('  [__] is a brick, [] is half a brick. The rhino lies on top.'); WriteLn;
+  Show(); WriteLn;
+  WriteLn('What follows');
+  Say('  ', Conclusion()); WriteLn;
+  WriteLn('Pull out the bricks yourself.');
+  SavePage('DontWakeTheRhino.html', PageText('Don''t wake the rhino: which brick can go?', 'rhinoView', PageData(), 'exampleNet'));
   for i := 0 to 1 do begin Now_[i].Free; Try_[i].Free; end; Net.Free; Seen.Free;
   Write('Press ENTER to quit'); ReadLn;
 end.

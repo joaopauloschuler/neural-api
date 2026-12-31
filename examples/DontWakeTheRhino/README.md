@@ -1,37 +1,71 @@
-# Don't wake the rhino
+# Don't wake the rhino: which brick can go?
 
-A rhino sleeps on a wall of 39 loose bricks. A hamster needs those bricks and takes them out from under him, one after another. A small network sees only the picture of the wall and says for every brick whether everything still stands without it.
+A rhino sleeps on a wall of 39 loose bricks, and a hamster wants the bricks. Many can go, but one wrong brick brings the wall down. And which bricks are needed changes with every brick that goes.
 
-At the end the program writes one page, `DontWakeTheRhino.html`:
+A calculation of all forces in the wall can tell whether the wall stands without a brick. Here a small network sees in a picture of the wall which bricks are needed, without calculating a force. The calculation is its teacher, and the judge of every game.
+
+```
+Don't wake the rhino: which brick can go?
+
+The problem
+  A rhino sleeps on a wall of 39 loose bricks, and a hamster wants the bricks. Many can
+  go, but one wrong brick brings the wall down. And which bricks are needed changes with
+  every brick that goes.
+
+Who chooses the bricks?
+  A calculation of all forces in the wall can tell whether the wall stands without a
+  brick. Can a small neural network see in a picture of the wall which bricks are needed,
+  without calculating a force?
+
+The practice: walls with holes (some minutes)
+  The calculation is the teacher: it says for each brick of each wall whether it can go.
+  Walls calculated: 500 1000 1500 2000 2500 3000 3500 4000 4500 5000 5500 6000 6500
+  The network learns from 6000 of them ...
+  On the other 500 walls, which are new to it, it is right for 97.9 % of the bricks.
+
+The game: how many of the 39 bricks come out before the wall falls?
+  The calculation is also the judge: it decides when the wall falls. 20 walls for each
+  line. More bricks are better.
+
+  Bricks out                     average   fewest     most
+  Any brick, by lot                  3.0        0        7
+  A brick that can go, by lot       18.2       13       21
+  The network's choice              17.8       12       21
+
+  In the second line the calculation says which bricks can go. The network chooses the
+  brick of which it is surest. Only its first two bricks are drawn by lot from those that
+  can go, so that no two games are alike.
+
+The network's last wall, just before the brick that made it fall
+  [__] is a brick, [] is half a brick. The rhino lies on top.
+
+    []        [__]        []
+    [__]    [__]        [__]
+    []        [__]        []
+    [__]    [__]        [__]
+    []        [__]        []
+    [__]    [__]        [__]
+
+What follows
+  The network gets about as far as the calculation that taught it, and it only looks at
+  the picture.
+```
+
+No network is needed for this: whoever calculates the forces before every brick does as well.
+
+## The page
 
 ![The page: a rhino sleeps at night on a wall with many holes, and a hamster has the bricks](DontWakeTheRhino.png)
 
-You pull the bricks out yourself, ask the network for hints, or let it play on from the same start. When the wall falls, the page shows which brick was needed and which one tips without it. The page calculates the statics and the network for every wall that you make; how the bricks tumble is only drawn.
+The program writes `DontWakeTheRhino.html` into the current folder, a page that works in any browser without a network connection. You pull the bricks out yourself. After your first brick the page shows which bricks have become needed. Then the network tries from the same start and shows what it thinks of every brick. When the wall falls, you see which brick was needed. The page runs the calculation and the network for every wall that you make; how the bricks tumble is only drawn.
 
-The parts:
+## The parts
 
-- **The statics** is the teacher. Bricks touch at their horizontal joints; at both ends of every joint a force acts that can push, never pull, and that leans sideways as far as friction allows. The wall stands if there are such forces that hold every brick and the rhino in balance, also when everything is tilted by 3 degrees to either side. That is a linear program, solved by a simplex method of 40 lines. When a brick is taken away, the solution is carried on instead of starting again.
-- **The walls**: games in which any brick is taken that can go. Every wall on the way, 6,000 of them, is judged brick by brick.
-- **The network**: the wall as a picture of 12 x 7 points with 5 channels (brick, left half, right half, half brick, rhino), two `TNNetConvolutionReLU` with 16 features, one `TNNetFullConnectReLU` with 96 units, and one number for every brick. A few seconds of learning.
-- **The page**: `rhinoview.js` and `rhinoview.css` have the scene, the statics and the game; [examples/shared](../shared) has the parts that all pages use. After a change to them, run `fpcres -of res -o rhinoview.res rhinoview.rc` here and build with `lazbuild -B`.
+- **The calculation of the forces** is the teacher and the judge. Bricks touch at their horizontal joints; at both ends of every joint a force acts that can push, never pull, and that leans sideways as far as friction allows. The wall stands if there are such forces that hold every brick and the rhino in balance, also when everything is tilted by 3 degrees to either side. That is a linear program, solved by a simplex method of 40 lines. When a brick is taken away, the solution is carried on instead of starting again.
+- **The walls**: games in which a brick that can go is drawn by lot. The calculation judges every wall on the way, brick by brick: 6,000 walls to learn from and 500 for the test.
+- **The network**: the wall as a picture of 12 x 7 points with 5 channels (brick, left half, right half, half brick, rhino), two `TNNetConvolutionReLU` with 16 features, one `TNNetFullConnectReLU` with 96 units, and one number for every brick: 135,792 weights. A few seconds of learning.
+- **The page**: `rhinoview.js` and `rhinoview.css` have the scene, the calculation and the game; [examples/shared](../shared) has the parts that all pages use. After a change to them, run `fpcres -of res -o rhinoview.res rhinoview.rc` here and build with `lazbuild -B`.
 - **How it is done with neural-api**: a brick that is not there must teach nothing, so the error is written by hand (the sigmoid of the output minus the label, 0 for a missing brick) and goes in with `BackpropagateFromOutputError`. `SetBatchUpdate(true)`, `CalcAdamDelta` and `UpdateWeightsAdam` make one step of 32 walls.
-
-```
-6500 walls judged by the statics, 155 seconds
-135792 weights, 4 seconds of learning; on walls that it has never seen it judges 97.9 % of the bricks right
-any brick                         3.0 bricks of 39 (0 to 7)
-any that the statics allows      18.2 bricks of 39 (13 to 21)
-the network, from the picture    17.8 bricks of 39 (12 to 21)
-The last game, before the last theft:
-   []        [__]        []
-   [__]    [__]        [__]
-   []        [__]        []
-   [__]    [__]        [__]
-   []        [__]        []
-   [__]    [__]        [__]
-```
-
-The network gets as far as the calculation that taught it, from the picture alone, and in the end he sleeps on three crooked legs. No network is needed for this: whoever calculates the statics before every theft does as well.
 
 That a network can see in a picture whether blocks will stand is known: [Li and others, 2016](https://arxiv.org/abs/1604.00066), [Lerer, Gross and Fergus, 2016](https://arxiv.org/abs/1603.01312).
 
@@ -42,8 +76,6 @@ lazbuild DontWakeTheRhino.lpi
 ../../bin/x86_64-linux/bin/DontWakeTheRhino 1
 ```
 
-The number is a random seed. About three minutes on one core, no data needed; most of it is the statics.
+The number is a random seed. About three minutes on one core, no data needed; most of it is the calculation of the forces.
 
 Floating-point rounding differs between compilers and CPUs and can change the numbers a little.
-
-A wall of 60 bricks, ten networks, and the same thefts in a rigid-body engine: that is the experiment behind the film *Don't wake the rhino*.

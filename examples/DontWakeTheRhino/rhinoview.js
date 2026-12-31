@@ -7,7 +7,7 @@ var rhinoView = (function () {
   var PULL = 0.55, CARRY = 0.6, LOOK = 0.55, PAUSE = 0.35;                  // seconds: a brick comes out, flies to the heap; the network shows its choice, waits
   var CALM = 'M80 -47Q88 -41 96 -46', SKIN = '#8d93a3', DARK_SKIN = '#6d7384', LINE = '#4d5261';
 
-  // ---- the statics: which walls stand?
+  // ---- the calculation of the forces: which walls stand?
   // data.bricks holds [row, first cell, cells] of each brick; a cell is half a brick wide and high.
   function makeStatics(data) {
     var bricks = data.bricks, rhino = bricks.length, GROUND = -1, contacts = [];
@@ -359,8 +359,8 @@ var rhinoView = (function () {
           for (var x = 60; x < WIDE; x += 55) addDust(x, FLOOR - 10, 5, 30);
         }
       },
-      // glow: null, or how sure the network is about each brick; chosen: the brick that the network is about to take, or -1.
-      draw: function (glow, chosen) {
+      // glow: null, or how sure the network is about each brick; chosen: the brick that the network is about to take, or -1; framed: a list of bricks.
+      draw: function (glow, chosen, framed) {
         var tremble = shake > 1 ? 1.1 * shake : 0.9 * shake, rhino = Object.assign({ angle: 0 }, home), part;
         bricks.forEach(function (one, b) {
           var x = one.x + tremble * Math.sin(clock * 61 + b * 2.4), y = one.y, angle = 0, to = one.landing, name;
@@ -373,6 +373,7 @@ var rhinoView = (function () {
           }
           one.element.setAttribute('transform', placed(x, y, angle, 1));
           one.element.classList.toggle('chosen', b === chosen);
+          one.element.classList.toggle('framed', framed.indexOf(b) >= 0);
           one.element.classList.toggle('still', !!fall);
           one.glow.style.fill = glow && !fall ? 'color-mix(in srgb,#ffd84a ' + Math.round(100 * glow[b]) + '%,#1b1530)' : 'transparent';
           name = one.name + (glow ? '. The network is ' + sureText(glow[b]) + ' sure that it can go.' : '');
@@ -436,7 +437,8 @@ var rhinoView = (function () {
   function show(root, data) {
     var statics = makeStatics(data), findFall = timed(statics.findFall), judge = timed(makeNetwork(data)), isStill = examplePage.prefersStillness();
     var here, sure, sureOfLast, takers, order, given, isOver, isPlaying, waits, chosen, isShowingHints = false, visitorsEnd = null;
-    var bar, play, hints, fresh, left, right, words, message, times, count, scene, rows, showThis, wake;
+    var framed = [], neededBefore = data.needed, search = null, hasSeenFrames = false;
+    var bar, next, hints, fresh, legend, left, right, results, words, message, lesson, times, count, scene, rows, showThis, wake;
 
     function newWall(first) {
       here = data.bricks.map(function () { return true; });
@@ -448,7 +450,27 @@ var rhinoView = (function () {
       isPlaying = false;
       waits = 0;
       chosen = -1;
+      framed = [];
+      search = null;
+      neededBefore = data.needed;
+      setText(lesson, '');
       scene.reset();
+    }
+    // Which bricks are needed now? The calculation takes a few of them at every frame, so that the picture does not stop.
+    function searchOn() {
+      var start = performance.now(), more;
+      while (search && search.left.length && performance.now() - start < 8) {
+        var b = search.left.pop();
+        if (!stand(b)) search.needed.push(b);
+      }
+      if (!search || search.left.length) return;
+      more = search.needed.filter(function (b) { return neededBefore.indexOf(b) < 0; });
+      neededBefore = search.needed;
+      search = null;
+      if (!more.length) { setText(message, 'He still sleeps, and no other brick became needed. Take one more.'); return; }
+      hasSeenFrames = true;
+      framed = more;
+      setText(message, 'He still sleeps. But now ' + (more.length === 1 ? 'the brick in the orange frame is needed, too: without it' : 'the ' + more.length + ' bricks in orange frames are needed, too: without any one of them') + ' the wall falls. From here on, find the needed ones yourself.');
     }
     function countOf(taker) { return takers.filter(function (one) { return one === taker; }).length; }
     function stand(b) {
@@ -463,7 +485,7 @@ var rhinoView = (function () {
     }
     // Why the wall fell without the brick that was just taken.
     function reason(tipping) {
-      if (tipping) return tipping.isBare ? 'the white one above it has nothing else to lie on.' : 'the white one now lies on one half only, with nothing above that half to hold it down.';
+      if (tipping) return tipping.isBare ? 'the brick in the white frame has nothing else to lie on.' : 'the brick in the white frame now lies on one half only, with nothing above that half to hold it down.';
       return statics.standsAtRest(here) ? 'the rest holds him only while he lies quite still.' : 'the others still lie on something, but together they cannot hold him.';
     }
 
@@ -482,7 +504,9 @@ var rhinoView = (function () {
         if (side === null) {
           takers.push(taker);
           if (taker === 'you') setText(message, 'He still sleeps.');
-          if (order.length === takers.length && findLoose(sure) < 0) finish(null, taker);
+          if (order.length !== takers.length) return;
+          if (findLoose(sure) < 0) finish(null, taker);
+          else if (taker === 'you' && !hasSeenFrames && neededBefore) search = { left: data.bricks.map(function (brick, n) { return n; }).filter(function (n) { return here[n]; }), needed: [] };
         } else {
           order.pop();
           scene.fall(side, b, tipping ? tipping.brick : -1);
@@ -492,17 +516,23 @@ var rhinoView = (function () {
     }
     // side: to which the wall fell, or null when it stands and no brick can go any more.
     function finish(side, taker, tipping) {
-      var out = takers.length, yours = countOf('you'), text;
+      var out = takers.length, yours = countOf('you'), networks = countOf('network'), text, told = [];
       isOver = true;
       isPlaying = false;
       if (side === null) text = 'Not one more brick can go now, and he still sleeps!';
-      else if (taker === 'you') text = 'Your brick (orange) was needed: ' + reason(tipping) + ' The network was ' + sureText(sureOfLast) + ' sure that yours could go.';
-      else if (sureOfLast > 0.5) text = 'The network was wrong: it was ' + sureText(sureOfLast) + ' sure that the orange brick could go.';
-      else text = 'The network saw no safe brick any more, but there was one. It took the orange one, which was needed.';
-      if (visitorsEnd && visitorsEnd.isRepeated) text += ' From the same start you got ' + visitorsEnd.out + ' out, the network ' + out + '.';
-      else if (yours === out && taker === 'you') visitorsEnd = { first: order.slice(0, 2), out: out };
-      else if (yours) text += ' ' + yours + ' of the ' + out + ' bricks were your choice.';
+      else if (taker === 'you') text = 'Your brick (orange frame) was needed: ' + reason(tipping);
+      else if (sureOfLast > 0.5) text = 'The network was wrong: it was ' + sureText(sureOfLast) + ' sure that the brick in the orange frame could go, but it was needed.';
+      else text = 'The network thought that every brick was needed, but not all were. It took the one in the orange frame, which was.';
+      if (networks) text += ' The network calculated no force: it only looked at the picture.';
       setText(message, text);
+
+      if (side !== null && taker === 'you') told.push('The network was ' + sureText(sureOfLast) + ' sure that your last brick could go.');
+      if (visitorsEnd && visitorsEnd.isRepeated) told.push('From the same start you got ' + visitorsEnd.out + ' out, the network ' + out + '.');
+      else if (yours === out && taker === 'you') visitorsEnd = { first: order.slice(0, 2), out: out };
+      else if (yours) told.push('You chose ' + yours + ' of the ' + out + ' bricks.');
+      if (networks) told.push('The network chose ' + networks + ' of these bricks.');
+      setText(lesson, told.join(' '));
+      results.hidden = false;
     }
 
     function choose(b) {
@@ -510,21 +540,47 @@ var rhinoView = (function () {
       isPlaying = false;
       chosen = -1;
       given = [];
-      if (visitorsEnd) visitorsEnd.isRepeated = false;
+      framed = [];
+      if (search) { search = null; neededBefore = null; }        // the visitor was faster than the calculation
+      visitorsEnd = null;
       take(b, 'you');
       drawPage();
     }
-    function toggleNetwork() {
-      if (isPlaying) { isPlaying = false; chosen = -1; } else {
+    function canRepeat() { return isOver && !!visitorsEnd && !visitorsEnd.isRepeated; }
+    function startAgain() {
+      newWall();
+      visitorsEnd = null;
+      isShowingHints = false;
+      setText(message, 'A new wall. Tap a brick.');
+      drawPage();
+    }
+    // The yellow button: the network plays, stops, or leaves a new wall to the visitor.
+    function goOn() {
+      if (isPlaying) {
+        isPlaying = false;
+        chosen = -1;
+        setText(message, 'Your turn: tap a brick.');
+      } else if (isOver && !canRepeat()) {
+        startAgain();
+        return;
+      } else {
         if (isOver) {
-          if (visitorsEnd && visitorsEnd.isRepeated) visitorsEnd = null;
-          newWall(visitorsEnd ? visitorsEnd.first.slice() : []);
-          if (visitorsEnd) visitorsEnd.isRepeated = true;
+          newWall(visitorsEnd.first.slice());
+          visitorsEnd.isRepeated = true;
         }
+        framed = [];
+        search = null;
+        neededBefore = null;
         isPlaying = true;
+        isShowingHints = true;
         waits = 0;
       }
       drawPage();
+    }
+    function nextText() {
+      if (isPlaying) return '■ Stop the network';
+      if (isOver) return canRepeat() ? '▶ Let the network try from your start' : 'Now you: a new wall';
+      return takers.length ? '▶ Let the network go on from here' : '▶ Let the network play';
     }
     // The network shows its choice, takes it, and waits a little. As in the program, the first two bricks of a wall are not its own choice.
     function playOn(seconds) {
@@ -538,62 +594,71 @@ var rhinoView = (function () {
       }
       if (given.length) {
         chosen = given[0];
-        setText(message, 'It starts like you did.');
+        setText(message, 'The network starts with your brick.');
       } else if (order.length < 2) {
         chosen = findLoose(here.map(Math.random));
         setText(message, 'One of the first two bricks. They are drawn by lot, so that no two games are alike.');
       } else {
         chosen = best(here, sure);
-        setText(message, 'It is ' + sureText(sure[chosen]) + ' sure that this one can go.');
+        setText(message, 'The network is ' + (sure[chosen] < 0.5 ? 'only ' : '') + sureText(sure[chosen]) + ' sure that this brick can go' + (sure[chosen] < 0.5 ? ', and even less sure of all others.' : '.'));
       }
       waits = LOOK;
     }
 
     function drawPage() {
-      scene.draw(isShowingHints ? sure : null, chosen);
+      scene.draw(isShowingHints ? sure : null, chosen, framed);
       setText(count, takers.length);
-      setText(play, isPlaying ? '■ Stop' : isOver && visitorsEnd && !visitorsEnd.isRepeated ? '▶ Let the network try from your start' : '▶ Let the network play');
-      hints.setAttribute('aria-pressed', isShowingHints);
+      setText(next, nextText());
+      setText(hints, isShowingHints ? 'Hide what the network thinks' : 'Show what the network thinks');
+      hints.disabled = isOver;
+      legend.hidden = !isShowingHints || isOver;
+      fresh.hidden = isOver && !canRepeat();                                       // then the yellow button says the same
       showThis(takers.length, takers.length);
-      setText(times, findFall.average() ? 'On your device the network judges all bricks of a wall at one look, in ' + millisecondsText(judge) + '. The calculation needs ' + millisecondsText(findFall) + ' for each single brick.' : '');
+      setText(times, findFall.average() ? 'On your device the network judges all bricks at one look, in ' + millisecondsText(judge) + '. The calculation needs ' + millisecondsText(findFall) + ' for each brick.' : '');
       wake();
     }
 
-    examplePage.heading(root, 'Don’t wake the rhino', 'He sleeps on a wall of loose bricks, and the hamster wants the bricks. Tap one to pull it out. How many can go before the wall falls?');
-    bar = html(html(root, 'div', 'page-bar'), 'div');
-    play = html(bar, 'button', 'page-play');
-    hints = html(bar, 'button', '', 'Show the network’s hints');
-    fresh = html(bar, 'button', '', 'New wall');
-    play.onclick = toggleNetwork;
-    hints.onclick = function () { isShowingHints = !isShowingHints; drawPage(); };
-    fresh.onclick = function () { newWall(); visitorsEnd = null; setText(message, 'Tap a brick.'); drawPage(); };
+    examplePage.heading(root, 'Don’t wake the rhino: which brick can go?', 'A rhino sleeps on a wall of ' + data.bricks.length + ' loose bricks, and a hamster wants the bricks. Many can go, but one wrong brick brings the wall down. And which bricks are needed changes with every brick that goes.',
+      'Can a small network see in a picture of the wall which bricks are needed, without calculating a force?');
 
     var panels = html(root, 'div', 'page-panels rhino-panels');
     left = html(panels, 'section', 'page-panel');
     left.style.setProperty('--own', 'var(--orange)');
     words = html(left, 'div', 'rhino-head');
-    message = html(words, 'p', '', 'Tap a brick. The rhino is as heavy as ' + data.rhino + ' of them.');
+    message = html(words, 'p', '', 'Tap a brick to pull it out. The rhino is as heavy as ' + data.rhino + ' bricks.');
     message.setAttribute('aria-live', 'polite');
     words = html(words, 'div', 'rhino-count');
     count = html(words, 'b');
     html(words, 'span', '', 'bricks out');
     scene = makeScene(left, data, choose);
 
-    right = examplePage.panel(panels, 'var(--blue)', 'The network', 'It sees only a picture of the wall and says for each brick whether everything stands without it. With its hints on, a brick is bright if the network thinks that it can go, and dark if not. It can be wrong.');
-    html(right, 'h3', '', 'Bricks out before the wall falls');
-    rows = html(right, 'div', 'rhino-rows');
+    right = examplePage.panel(panels, 'var(--blue)', 'The network and its teacher', 'A calculation of all forces decides whether your wall falls. It was also the network’s teacher: for ' + data.walls.toLocaleString('en-US') + ' pictures of walls with holes, it said which bricks can go. On new walls the network is right for ' + Math.round(data.right) + ' of 100 bricks.');
+    next = html(right, 'button', 'page-next page-next-fixed');
+    bar = html(right, 'div', 'rhino-bar');
+    hints = html(bar, 'button');
+    fresh = html(bar, 'button', '', 'New wall');
+    legend = html(right, 'p', 'rhino-note', 'Yellow: the network thinks that this brick can go. Dark: it thinks that the brick is needed.');
+    next.onclick = goOn;
+    hints.onclick = function () { isShowingHints = !isShowingHints; drawPage(); };
+    fresh.onclick = startAgain;
+
+    lesson = examplePage.lesson(right);
+    results = html(right, 'div');
+    results.hidden = true;
+    html(results, 'h3', '', 'Bricks out before the wall falls (more is better)');
+    rows = html(results, 'div', 'rhino-rows');
     showThis = makeRow(rows, 'This wall', 'var(--orange)', data.bricks.length);
     data.played.forEach(function (average, n) {
-      makeRow(rows, ['At random', 'The calculation', 'The network'][n], ['var(--line)', 'var(--green)', 'var(--blue)'][n], data.bricks.length)(average, average.toFixed(1));
+      makeRow(rows, ['Any brick, by lot', 'A brick that can go, by lot', 'The network’s choice'][n], ['var(--line)', 'var(--green)', 'var(--blue)'][n], data.bricks.length)(average, average.toFixed(1));
     });
-    html(right, 'p', 'rhino-note', 'The last three are averages of ' + data.games + ' walls each.');
-    setText(examplePage.lesson(right), 'The network never calculates a force. It has seen ' + data.walls.toLocaleString('en-US') + ' walls and was told which bricks each of them could lose. Now it only looks, and on new walls ' + Math.round(data.right) + ' of 100 answers are right.');
-    times = html(right, 'p', 'rhino-note');
-    html(right, 'p', 'rhino-note', 'What decides whether your wall falls is the calculation: bricks push on each other but cannot pull, and friction is small. The wall must also hold when everything leans ' + Math.round(data.lean * 180 / Math.PI) + '° to either side and his weight moves a little with it, because nobody sleeps quite still. How the bricks tumble is only drawn.');
+    html(results, 'p', 'rhino-note', 'The last three are averages of ' + data.games + ' walls each. In the third row the calculation says which bricks can go. The network chooses the brick of which it is surest; only its first two are drawn by lot from those that can go, so that no two games are alike.');
+    html(results, 'p', 'rhino-conclusion', data.conclusion);
+    times = html(results, 'p', 'rhino-note');
+    html(results, 'p', 'rhino-note', 'The calculation is careful: the wall must hold even when it leans ' + Math.round(data.lean * 180 / Math.PI) + '° to either side and the rhino moves a little. How the bricks tumble is only drawn.');
     examplePage.reference(root, ['That a network can see in a picture whether blocks will stand is known: ', ['Li and others, 2016', 'https://arxiv.org/abs/1604.00066'], ', and ',
       ['Lerer, Gross and Fergus, 2016', 'https://arxiv.org/abs/1603.01312'], '.']);
 
-    wake = examplePage.frameLoop(function () { return !isStill || isPlaying || scene.isBusy(); }, function (seconds) { playOn(seconds); scene.advance(seconds); drawPage(); });
+    wake = examplePage.frameLoop(function () { return !isStill || isPlaying || !!search || scene.isBusy(); }, function (seconds) { playOn(seconds); searchOn(); scene.advance(seconds); drawPage(); });
     newWall();
     drawPage();
   }

@@ -17,7 +17,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [CrackThisEgg](../examples/CrackThisEgg): A two-ton wrecking ball swings from a crane and has to crack an egg without smashing it, but the driver can move only the trolley. A network learned to calm the ball first; then you drive.
 - [DodgingTheRain](../examples/DodgingTheRain): A mouse has to carry a burning match through heavy rain, but running and waiting both put the flame out. A network learned to dodge the drops; then you steer.
 - [DogWithoutAClock](../examples/DogWithoutAClock): Your dog wants to meet you at the door, but he has no clock. Find out what tells him the time, and fool him.
-- [DontWakeTheRhino](../examples/DontWakeTheRhino): Pull bricks out from under a sleeping rhino. The page calculates whether the wall holds.
+- [DontWakeTheRhino](../examples/DontWakeTheRhino): A rhino sleeps on a wall of loose bricks. Many can go, but one wrong brick brings it down. Pull them out yourself, then watch a network that only looks at a picture of the wall.
 - [GiraffesToBed](../examples/GiraffesToBed): A small dog brings forty giraffes to bed, until he meets one that is not afraid of him.
 - [GoodbyeAnHourAgo](../examples/GoodbyeAnHourAgo): A moth that learned to fly by the moon meets a lamp. You decide where it hangs.
 - [HiddenBear](../examples/HiddenBear): Hide a bear from a goose. With his paws over his eyes he is sure that nobody sees him.
