@@ -200,12 +200,10 @@ end;
 procedure PrintTableHead();
 begin
   WriteLn; WriteLn('The test: ', Format('%.0n', [1.0 * EGGS]), ' new eggs for each driver');
-  WriteLn('  cracked gently:    the shell is broken, at most 2 cm deep. This is the task.');
-  WriteLn('  not cracked:       the ball did not reach the egg, or touched it too softly.');
-  WriteLn('  cracked too deep:  2 to 5 cm deep.');
-  WriteLn('  smashed:           more than 5 cm deep.');
+  WriteLn('  The task is "cracked gently": the shell is broken, but the ball is at most 2 cm deep.');
   WriteLn; WriteLn(Format('  %-40s%9s%11s%11s%11s', ['', 'cracked', 'not', 'cracked', '']).TrimRight);
   WriteLn(Format('  %-40s%9s%11s%11s%11s', ['Who drives?', 'gently', 'cracked', 'too deep', 'smashed']));
+  WriteLn(Format('  %-40s%9s%11s%11s%11s', ['  how deep the ball went into the egg', '0-2 cm', '-', '2-5 cm', '> 5 cm']));
 end;
 
 function TableRow(const Name: string; const Marks: TMarks): string;
@@ -278,7 +276,7 @@ var Comparison: string; More: double;
 begin
   More := Textbook.Share[rGentle] - Learned.Share[rGentle];
   if More > 5 then Comparison := 'many more than' else if More > 0 then Comparison := 'a few more than' else if More = 0 then Comparison := 'as many as' else Comparison := 'fewer than';
-  Result := Format('A textbook rule for cranes cracks %.1f %% of the eggs gently, %s the network. But it has to be given the equations of the swing. The network was not given them.',
+  Result := Format('A textbook rule for cranes cracks %.1f %% of the eggs gently, %s the network. That rule is calculated from the equations of the swing. The network never saw them: it learned from corrections, which the program worked out with the equations.',
     [Textbook.Share[rGentle], Comparison]);
 end;
 
@@ -308,7 +306,7 @@ begin
   WriteLn(TITLE); WriteLn; WriteLn('The problem'); Say('  ', PROBLEM);
   WriteLn; WriteLn('The driver');
   Say('  ', 'A small neural network learns to drive the trolley. It sees the trolley, the ball and the clock, and decides twenty times a second how hard to push. ' +
-    'It practises on ' + Practice + ' simulated swings, without an egg. After each swing the program works out how the pushes should have been different.');
+    'It practises on ' + Practice + ' simulated swings, without an egg. After each swing the program works out how the pushes should have been different, and corrects the network.');
   if HasSightless then Say('  ', 'For comparison, another network practises just as much, but it cannot see the ball.');
   WriteLn; WriteLn('The practice (some minutes)');
   MakeTextbookRule(); Simple := Test(dSimple); Textbook := Test(dTextbook); Rows.Add(TableRow('The simple rule: drive there and brake', Simple));

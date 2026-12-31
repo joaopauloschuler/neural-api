@@ -8,7 +8,7 @@ A network of 24 tanh units learned to calm the ball first. When it pushes the tr
 
 ![A crane whose ball has just cracked an egg](CrackThisEgg.png)
 
-The program writes `CrackThisEgg.html` into the current folder. First the simple rule drives and smashes the egg, then the network drives with the same swing, and then the visitor. The page runs the network and the swing in the browser and shows the touch in slow motion.
+The program writes `CrackThisEgg.html` into the current folder. First the simple rule drives and smashes the egg, then the network drives with the same swing, and then the visitor. The page runs the network and the swing in the browser and shows the touch in slow motion. The crane is easier for the visitor than for the network: no clock runs, and the visitor's trolley drives at most 1 m/s and crawls to the egg with 3 cm/s on the last 60 cm.
 
 `eggview.js` and `eggview.css` draw the page with the parts of [examples/shared](../shared); `eggview.js` also repeats the swing and the egg of the program. After a change to one of them, run `fpcres -of res -o eggview.res eggview.rc` and build with `lazbuild -B` or `fpc -B`.
 
@@ -27,7 +27,7 @@ The driver
   A small neural network learns to drive the trolley. It sees the trolley, the ball and
   the clock, and decides twenty times a second how hard to push. It practises on 128,000
   simulated swings, without an egg. After each swing the program works out how the pushes
-  should have been different.
+  should have been different, and corrects the network.
   For comparison, another network practises just as much, but it cannot see the ball.
 
 The practice (some minutes)
@@ -35,13 +35,11 @@ The practice (some minutes)
   The network that cannot see the ball: 10 % 20 % 30 % 40 % 50 % 60 % 70 % 80 % 90 % 100 %
 
 The test: 1,000 new eggs for each driver
-  cracked gently:    the shell is broken, at most 2 cm deep. This is the task.
-  not cracked:       the ball did not reach the egg, or touched it too softly.
-  cracked too deep:  2 to 5 cm deep.
-  smashed:           more than 5 cm deep.
+  The task is "cracked gently": the shell is broken, but the ball is at most 2 cm deep.
 
                                             cracked        not    cracked
   Who drives?                                gently    cracked   too deep    smashed
+    how deep the ball went into the egg      0-2 cm          -     2-5 cm     > 5 cm
   The simple rule: drive there and brake      0.0 %      0.0 %      0.0 %    100.0 %
   The network                                98.2 %      0.0 %      1.8 %      0.0 %
   The network that cannot see the ball       49.9 %     11.2 %     29.4 %      9.5 %
@@ -54,8 +52,8 @@ What follows
   the ball is swinging, and the trolley catches up with the ball: the swing dies down.
   So the driver has to watch the ball, not only the way to the egg.
   A textbook rule for cranes cracks 99.6 % of the eggs gently, a few more than the
-  network. But it has to be given the equations of the swing. The network was not given
-  them.
+  network. That rule is calculated from the equations of the swing. The network never saw
+  them: it learned from corrections, which the program worked out with the equations.
 
 See it, and drive the crane yourself.
 Open this page in a browser: CrackThisEgg.html

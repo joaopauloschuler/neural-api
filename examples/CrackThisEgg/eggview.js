@@ -7,6 +7,7 @@ var eggView = (function () {
   var DT = 0.001, TICK_STEPS = 50, ARRIVE = 10, WATCH = 12;                                    // seconds
   var WEAK = 400, STRONG = 900, STIFF = 1 / (1 / 1e6 + 1 / 2e5), REST = 0.1;                   // N and N/m
   var AIM = 0.01, GENTLE_DEPTH = 0.02, SMASH_DEPTH = 0.05, EASY = 0.8 * PUSH / (TROLLEY + BALL);         // m; m/s2
+  var VISITOR_SPEED = 1, VISITOR_CRAWL = 0.03;                                                 // m/s
 
   function limit(value, low, high) { return Math.max(low, Math.min(high, value)); }
   // The front of the ball, seen from the shell, and its speed. x and v: trolley; a and w: angle of the rope and its rate.
@@ -29,10 +30,15 @@ var eggView = (function () {
         tanh(2 * place), tanh(4 * speed), tanh(15 * place), tanh(15 * speed), tanh(15 * now.a), tanh(15 * now.w)])[0]);
     };
   }
-  // As fast as it can to the goal, and brakes in time. The ball does not come into it.
-  function driveTo(goal, now) {
-    var way = goal - now.x;
-    return limit(20000 * (Math.sign(way) * Math.sqrt(2 * EASY * Math.abs(way)) * Math.min(1, Math.abs(way) * 4) - now.v), -PUSH, PUSH);
+  // As fast as it can to the goal, but not faster than fastest (m/s), and brakes in time. The ball does not come into it.
+  function driveTo(goal, now, fastest) {
+    var way = goal - now.x, speed = Math.min(fastest, Math.sqrt(2 * EASY * Math.abs(way)) * Math.min(1, Math.abs(way) * 4));
+    return limit(20000 * (Math.sign(way) * speed - now.v), -PUSH, PUSH);
+  }
+  // The visitor's trolley is slower than the others, and on its last 60 cm to the egg it crawls. goal: null for the brake.
+  function driveForVisitor(goal, now) {
+    if (goal === null) return limit(-20000 * now.v, -PUSH, PUSH);
+    return driveTo(goal, now, goal > now.x ? limit(0.3 * (-0.6 - now.x), VISITOR_CRAWL, VISITOR_SPEED) : VISITOR_SPEED);
   }
 
   // One egg. driver(now, seconds) returns the push in N; step() moves everything by DT.
@@ -238,7 +244,7 @@ var eggView = (function () {
       write(marks, mark[0] * 100 + mark[4], -13.8, 2.1, mark[2], mark[3], mark[1]).setAttribute('style', 'paint-order:stroke;stroke:#e4f1f8;stroke-width:.7');
     });
     return { site: site, draw: function (game, clock) {
-      var one = game.one, now = one.now, x = now.x * 100 - RADIUS, wide = 100 * swingOf(now), long = one.push / PUSH * 150, side = Math.sign(long);
+      var one = game.one, now = one.now, x = now.x * 100 - RADIUS, wide = 100 * swingOf(now), long = 150 * game.pushShown(), side = Math.sign(long);
       var ballX = x + 100 * ROPE * Math.sin(now.a), ballY = -600 * (1 - Math.cos(now.a)), isLost = game.lostAt !== null, since = isLost ? one.seconds() - game.lostAt : 0;
       setVisible(ring, !isLost);
       setVisible(marks, !isLost);
@@ -253,7 +259,7 @@ var eggView = (function () {
       setVisible(swingText, game.verdict === null || isLost);
       setVisible(arrow, !game.isWaiting && Math.abs(long) > 12);
       arrow.setAttribute('d', 'M' + x + ' -757h' + long + 'v-16l' + 34 * side + ' 26l' + -34 * side + ' 26v-16h' + -long + 'Z');
-      arrow.setAttribute('fill', one.push * now.w > 0 ? '#009b7e' : '#e2530e');
+      arrow.setAttribute('fill', long * now.w > 0 ? '#009b7e' : '#e2530e');
       views.forEach(function (view) {
         view.ball.setAttribute('transform', 'translate(' + ballX.toFixed(2) + ' ' + ballY.toFixed(2) + ') rotate(' + (-now.a * 180 / Math.PI).toFixed(2) + ')');
         setVisible(view.ball.yolk, isLost);
@@ -265,14 +271,14 @@ var eggView = (function () {
 
   // ---- the game
   var SIMPLE = 0, NETWORK = 1, VISITOR = 2, NOT_CRACKED = 0, GENTLE = 1, TOO_DEEP = 2, SMASHED = 3;
-  var VISITOR_SECONDS = 60, SETTLE_SECONDS = 3, SLOWER = 8, SHOW_SECONDS = 4.5, READY_SECONDS = 1;
+  var SETTLE_SECONDS = 3, SLOWER = 8, SHOW_SECONDS = 4.5, READY_SECONDS = 1;
 
   // Eggs one after the other. story: the last driver that the page has introduced; seen: the drivers whose result the visitor has seen.
   // goal: where the visitor wants the trolley, or null for the brake.
   function makeGame(network) {
-    var game = { who: SIMPLE, story: SIMPLE, seen: [], goal: null, tries: 0, gentle: 0, softest: Infinity }, egg = newEgg(), waiting = 0;
-    var drivers = [function (now) { return driveTo(AIM, now); }, makeNetworkDriver(network),
-      function (now) { return game.goal === null ? limit(-20000 * now.v, -PUSH, PUSH) : driveTo(game.goal, now); }];
+    var game = { who: SIMPLE, story: SIMPLE, seen: [], goal: null, tries: 0, gentle: 0 }, egg = newEgg(), waiting = 0;
+    var drivers = [function (now) { return driveTo(AIM, now, Infinity); }, makeNetworkDriver(network),
+      function (now) { return driveForVisitor(game.goal, now); }];
     function begin() {
       game.one = makeTry(egg, drivers[game.who]);
       game.verdict = game.lostAt = game.goal = null;
@@ -285,10 +291,10 @@ var eggView = (function () {
       if (swing > game.widest) game.widest = game.least = swing;
       else game.least = Math.min(game.least, swing);
     }
+    // No clock runs for the visitor.
     function isOver(one) {
-      var seconds = one.seconds();
-      if (game.who !== VISITOR) return seconds >= WATCH;
-      return seconds >= VISITOR_SECONDS || (one.brokenAt !== null && seconds > one.brokenAt + SETTLE_SECONDS);
+      if (game.who !== VISITOR) return one.seconds() >= WATCH;
+      return one.brokenAt !== null && one.seconds() > one.brokenAt + SETTLE_SECONDS;
     }
     function step() {
       var one = game.one;
@@ -303,18 +309,21 @@ var eggView = (function () {
       if (game.who !== VISITOR) return;
       game.tries++;
       if (game.verdict === GENTLE) game.gentle++;
-      if (one.brokenAt !== null) game.softest = Math.min(game.softest, one.touch);
     }
     function isStanding() { return game.verdict !== null && game.verdict !== SMASHED; }      // the last picture of an egg that survived
     game.isSlow = function () { var place = placeOf(game.one.now); return !isStanding() && game.one.touch !== null && place > -0.005 && place < 0.5; };
-    game.limit = function () { return game.who === VISITOR ? VISITOR_SECONDS : ARRIVE; };
+    // The arrow, from -1 to 1: the push of the motor, or where the visitor wants the trolley to go.
+    game.pushShown = function () {
+      if (game.who !== VISITOR) return game.one.push / PUSH;
+      return game.goal === null || Math.abs(game.goal - game.one.now.x) < 0.05 ? 0 : Math.sign(game.goal - game.one.now.x);
+    };
     game.isCalmer = function () { return game.one.seconds() > 3 && game.least < 0.6 * game.widest; };
     game.choose = function (who, isSameEgg) {
       if (game.verdict !== null && !isSameEgg) egg = newEgg();
       game.who = who;
       begin();
     };
-    // A press of the visitor takes over the crane, and starts the clock.
+    // A press of the visitor takes over the crane.
     game.drive = function (goal) {
       if (game.who !== VISITOR || (game.verdict !== null && game.shown > READY_SECONDS)) game.choose(VISITOR);
       if (game.verdict !== null) return;
@@ -335,14 +344,15 @@ var eggView = (function () {
 
   function depthText(one) { return (one.depth * 100).toFixed(1) + ' cm deep'; }
   function statusText(game) {
-    var one = game.one, left = game.limit() - one.seconds();
+    var one = game.one, left = ARRIVE - one.seconds();
     if (game.verdict === SMASHED) return 'Smashed.';
     if (game.verdict === GENTLE) return 'Cracked gently, ' + depthText(one) + '.';
     if (game.verdict === TOO_DEEP) return 'Cracked too deep, ' + (one.depth * 100).toFixed(1) + ' cm.';
     if (game.verdict === NOT_CRACKED) return one.touch === null ? 'Not cracked: the ball did not reach it.' : 'Not cracked: touched too softly.';
-    if (game.isWaiting) return 'Your turn. The clock starts when you do.';
+    if (game.isWaiting) return 'Your turn. Start when you like.';
     if (one.brokenAt !== null) return 'Cracked, ' + depthText(one) + '.';
     if (one.touch !== null) return 'Touched. The shell holds.';
+    if (game.who === VISITOR) return 'No clock: take your time.';
     return left > 0 ? examplePage.secondsText(left) + ' left' : 'Time is up.';
   }
   function centimetres(metres) { return Math.round(100 * metres) + ' cm'; }
@@ -359,16 +369,18 @@ var eggView = (function () {
         (game.story === NETWORK && !game.seen[NETWORK] ? 'The same swing again, but the' : 'The') + ' network watches the ball, too. The arrow shows how it pushes the trolley.';
     }
     if (isGentle) return 'You did it! ' + calmed;
-    return isOver ? 'Try this: stop well before the egg, calm the ball there, creep on, and pull back when the shell cracks.' :
-      'Calm the ball first: push the trolley the way the ball is swinging. Then creep to the egg.';
+    if (!isOver && game.one.brokenAt !== null) return 'The shell cracks. Push left, now!';
+    return isOver ? 'Try again: calm the ball above the striped barrier and once more near the egg. Push left as soon as the shell cracks.' :
+      'Drive to the striped barrier. Calm the ball there: push the way it is swinging, until it swings less than 15 cm. Then drive on, and calm it again when it swings more.';
   }
   function ruleText(game) {
-    return (game.who === VISITOR ? 'Let go, and the trolley brakes.' : 'The driver moves only the trolley.') + ' Green arrow: a push with the swing. Orange: against it.';
+    if (game.who === VISITOR) return 'Easier for you: no clock, and a slower trolley that crawls near the egg. Let go, and it stops.';
+    return 'The driver moves only the trolley. Green arrow: a push with the swing. Orange: against it.';
   }
 
   function show(root, data) {
     var game = makeGame(exampleNet.load(data.net)), clock = 0, player, left, right, pictures, drives, lesson, number, unit, status, choice, rule, closeUp, texts, isDragging = false,
-      next, note, softest, narrow = window.matchMedia('(max-width:820px)');
+      next, note, narrow = window.matchMedia('(max-width:820px)');
 
     function drive(goal) { game.drive(goal); player.draw(); }
     // Only for the last press: another key or button may be down already.
@@ -380,6 +392,7 @@ var eggView = (function () {
       game.choose(game.story, game.story === NETWORK);
       player.play();
       if (narrow.matches) lesson.scrollIntoView();                       // the crane, the egg and the buttons in one view
+      else if (game.story === VISITOR) drives[0].scrollIntoView({ block: 'nearest' });
     }
     function draw() {
       var one = game.one;
@@ -391,7 +404,6 @@ var eggView = (function () {
       setText(lesson, lessonText(game));
       setText(rule, ruleText(game));
       examplePage.press(choice.buttons, game.who);
-      if (game.softest < Infinity) setText(softest, 'Softest touch that broke the shell: ' + Math.round(100 * game.softest) + ' cm/s.');
       choice.buttons.forEach(function (button, n) { button.hidden = n > game.story; });
       setText(choice.results[SIMPLE], game.seen[SIMPLE] ? data.simple + ' %' : '');
       setText(choice.results[NETWORK], game.seen[NETWORK] ? data.learned + ' %' : '');
@@ -435,9 +447,8 @@ var eggView = (function () {
     choice = examplePage.cards(right, 'Who drives', [
       { name: 'The simple rule', rule: 'Drives to the egg and brakes. It ignores the ball.', colour: 'var(--orange)', result: '' },
       { name: 'The network', rule: 'It sees the ball, too. It learned by practising.', colour: 'var(--green)', result: '' },
-      { name: 'You', rule: 'You get a minute: arrow keys, buttons or drag.', colour: 'var(--blue)', result: '' }
+      { name: 'You', rule: 'Arrow keys, buttons, or drag in the picture.', colour: 'var(--blue)', result: '' }
     ], function (who) { game.choose(who); player.draw(); });
-    softest = choice.buttons[VISITOR].querySelector('small');
     note = html(root, 'p', 'egg-note', 'The network practised on ' + data.swings + ' simulated swings, without an egg. ' + data.textbook);
     examplePage.reference(root, ['Each egg breaks at a different force, between 400 and 900 N, and the driver is not told at which. That is about what ostrich eggs stood between steel plates: Nedomová, Buchar and Strnková (2013), ',
       ['Mechanical behaviour of ostrich’s eggshell at compression', 'https://actavia.mendelu.cz/pdfs/acu/2013/03/18.pdf'], ', and Juang and others (2017), ',
