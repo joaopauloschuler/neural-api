@@ -458,7 +458,7 @@ var diceView = (function () {
       wake();
     }
 
-    examplePage.heading(root, data.title, data.problem, 'A fair die weighs the same on all sides. When it rolls, each side has the same chance.');
+    examplePage.heading(root, data.title, data.problem, 'A fair die weighs the same on all sides. When it rolls over often enough, each side has the same chance.');
     stage = html(root, 'div', 'dice-stage');
     panel = { box: examplePage.panel(stage, HANDS[HUMAN].colour, HANDS[HUMAN].name, HANDS[HUMAN].rule) };
     panel.name = panel.box.children[0]; panel.rule = panel.box.children[1];
@@ -488,7 +488,7 @@ var diceView = (function () {
       { hand: HUMAN, start: wait, title: 'First, an ordinary throw', next: 'Throw the die',
         results: always(['A human hand throws the die. Will it be a six?']) },
       { hand: HUMAN, start: throwOnce, title: 'First, an ordinary throw', next: 'Throw it 100 times', again: 'Throw it once more',
-        text: always(['The die rolls over, and any side can come up.']),
+        text: always(['Nobody controls how the die rolls, so any side can come up.']),
         results: function () { return [thrown.isHit ? 'A six, but was it luck?' : 'No six.', 'How often does a six come?']; } },
       { hand: HUMAN, start: throwMany, title: '100 throws of the human hand', next: 'Now the robot hand', again: 'Throw it once more', text: always(['Each red die is a six.']),
         results: function () { return [hits(trays[HUMAN]) + ' ' + countText(trays[HUMAN], wanted) + '. By chance it is about one in six.']; } },
@@ -499,7 +499,7 @@ var diceView = (function () {
         results: function () {
           var sixes = hits(trays[ROBOT_HAND]);
           return [sixes + ' ' + countText(trays[ROBOT_HAND], wanted) + '. The human hand got ' + hits(trays[HUMAN]) + ', though it throws as fast and spins the die as much.',
-            sixes >= 30 ? 'It is the same fair die. How does the robot hand do it?' : 'That is hardly more than chance. What does the die do?'];
+            sixes >= 30 ? 'It is the same fair die. How does the robot hand do it?' : 'That is not much more than chance. What does the die do?'];
         } },
       { hand: ROBOT_HAND, start: throwSlowly, title: 'One of these throws in slow motion', next: 'And another number?', again: '↺ Once more',
         text: function () { return slowTexts(thrown, time); },
@@ -510,7 +510,7 @@ var diceView = (function () {
         results: always(['The robot hand has practised only sixes. For another number, the die is only turned in the hand until that number is up. The throw is the same.']) },
       { hand: ROBOT_HAND, start: throwMany, hasNumbers: true, title: '100 throws for another number', next: 'The test', again: 'Throw it once more', text: always(['Each red die shows the number that you need.']),
         results: function () {
-          return [hits(trays[ROBOT_HAND]) + ' ' + countText(trays[ROBOT_HAND], wanted) + '.', hits(trays[ROBOT_HAND]) >= 50 ? 'The robot hand keeps the side on top that was up in the hand.' : ''];
+          return [hits(trays[ROBOT_HAND]) + ' ' + countText(trays[ROBOT_HAND], wanted) + '.', tests.robot.kept >= 0.5 * tests.throws ? 'In most throws the side that was up in the hand stays on top.' : ''];
         } },
       { hand: ROBOT_HAND, start: function () { wanted = 6; wait(); }, isTest: true, title: 'The test: how many of ' + tests.throws + ' throws gave a six?', next: 'From the beginning', results: always([data.follows]) }
     ];

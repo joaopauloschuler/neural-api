@@ -2,8 +2,8 @@
 
 ![The page after 100 throws of each hand: the robot hand has thrown nearly only sixes, the human hand only a few](DiceAlwaysSix.png)
 
-You need a six. But a fair die that rolls shows it only once in six throws. It is not enough to hold the six up in your hand,
-because the die rolls over on the table.
+You need a six. But a fair die that rolls shows it only once in six throws. It helps only a little to hold the six up in your hand,
+because the die still rolls over on the table.
 
 Here a robot hand must throw a simulated fair die. The die must also stop near a mark, so the hand cannot just put it down. A
 small neural network decides how the robot hand holds, throws and spins the die. It gets a reward for each six, and a higher one
@@ -26,52 +26,39 @@ you choose another number. The page computes every throw with the same rules as 
 How do you get a six when you need one?
 
 The problem
-  You need a six. But a fair die that rolls shows it only once in six throws. It is not
-  enough to hold the six up in your hand, because the die rolls over on the table. Can a
-  hand throw it so that the six comes nearly every time?
+  You need a six. But a fair die that rolls shows it only once in six throws. It helps
+  only a little to hold the six up in your hand, because the die still rolls over on the
+  table. Can a hand throw it so that the six comes nearly every time?
 
 The practice (200 rounds, about 18 minutes)
   A robot hand throws a simulated fair die. The die must also stop near a mark, 20 to 55
   cm away, so the hand cannot just put it down. A small neural network decides how the
   robot hand holds, throws and spins the die. It gets a reward for each six, and a higher
   one near the mark. Nobody tells it how to throw.
-  Now and then the robot hand is tested with 960 new throws. By chance, 16.7 % are sixes.
-  "All the way" means from the hand until the die lies still.
-  "DiceAlwaysSix 1 100" practises only 100 rounds: half the time, but fewer sixes.
+  Now and then the robot hand is tested with 960 new throws. This is how many of them give
+  a six:
 
-                                                      six on top    distance
-                                            sixes     all the way   from the mark
-    after round 1                          32.5 %         7.6 %          29.9 cm
-    after round 50                         57.8 %        20.8 %          11.5 cm
-    after round 100                        83.4 %        72.3 %           6.2 cm
-    after round 150                        86.9 %        79.7 %           4.6 cm
-    after round 200                        92.5 %        87.8 %           4.2 cm
+    after round 1                    32.5 %
+    after round 50                   57.8 %
+    after round 100                  83.4 %
+    after round 150                  86.9 %
+    after round 200                  92.5 %
 
 The test
-  The human hand is as fast and spins as much, but holds any side up and spins any way.
+  Each hand throws the same fair die 960 times. The human hand throws as fast and spins
+  the die as much as the robot hand, but holds any side up and spins the die in any
+  direction. This is how many throws give a six:
 
-                                                      six on top    distance
-                                            sixes     all the way   from the mark
-    human hand                             15.5 %         3.2 %           8.6 cm
-    robot hand before practice             15.7 %         1.0 %          75.0 cm
-    robot hand after practice              92.5 %        87.8 %           4.2 cm
-    ... but with any side up in the hand   17.3 %         5.6 %           5.6 cm
-    ... but without spin                   72.3 %        71.6 %           9.5 cm
+    by chance                        16.7 %
+    human hand                       15.5 %
+    robot hand before practice       15.7 %
+    robot hand after practice        92.5 %
+    the same without spin            72.3 %
 
-  How the robot hand does it: it holds the six up and throws so that the die hardly ever
-  rolls over. The spin helps: without it, there are fewer sixes.
-
-One throw of the robot hand (0 degrees: the six looks straight up, 90: to the side)
-    time      the six leans    turns a second    way
-    0.00 s       3 degrees            28             0 cm
-    0.08 s      11 degrees            28            10 cm
-    0.16 s      32 degrees            21            18 cm
-    0.24 s      17 degrees            18            24 cm
-    0.32 s      10 degrees            12            29 cm
-    0.40 s       3 degrees             7            33 cm
-    0.48 s       0 degrees             2            35 cm
-    0.56 s       0 degrees             0            36 cm
-  The six leaned 36 degrees at most, so it was on top all the way.
+  How the robot hand does it: it holds the six up and throws so that the die does not roll
+  over. In 87.8 % of all its throws the six stayed on top from the hand until the die lay
+  still. The spin helps: without it there are fewer sixes.
+  On average the die of the robot hand stopped 4.2 cm from the mark.
 
 What follows
   A fair die is fair only if it rolls. A hand that keeps it from rolling over decides
@@ -81,7 +68,7 @@ This took 18.1 minutes.
 Open this page in a browser: DiceAlwaysSix.html
 ```
 
-The throw keeps the side on top that is up in the hand: with any side up, the same throw gives one six in six. For the sixes alone one fixed flat throw would do; the network also stops the die near its marks.
+The throw keeps the side on top that is up in the hand, so on the page it works for the other numbers, too. For the sixes alone one fixed flat throw would do; the network also stops the die near its marks.
 
 After 400 rounds, seven of eight networks got a six in at least 97.9 % of 2,016 new throws, and all eight had found the flat spin.
 

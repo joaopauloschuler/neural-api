@@ -51,8 +51,8 @@ const
   TESTS = 960; TEST_SEED = 900000000;
 
   TITLE = 'How do you get a six when you need one?';
-  PROBLEM = 'You need a six. But a fair die that rolls shows it only once in six throws. It is not enough to hold the six up in your hand, because ' +
-    'the die rolls over on the table. Can a hand throw it so that the six comes nearly every time?';
+  PROBLEM = 'You need a six. But a fair die that rolls shows it only once in six throws. It helps only a little to hold the six up in your hand, ' +
+    'because the die still rolls over on the table. Can a hand throw it so that the six comes nearly every time?';
 
 type
   TVec = record X, Y, Z: double; end;
@@ -85,7 +85,7 @@ type
     function Side(i: integer): double;               // how far up a side looks: 1 straight up; sides 0..5: +x -x +y -y +z -z
   end;
 
-  TKind = (RobotHand, AnySideUp, NoSpin, HumanHand);
+  TKind = (RobotHand, NoSpin, HumanHand);
   // Of TESTS throws: the sixes, the sixes that were on top all the way, and the average distance from the mark in metres.
   TMarks = record Sixes, Kept: integer; Miss: double; end;
   TFound = (Nothing, MoreSixes, SixStaysOnTop);      // what the network has found out
@@ -101,8 +101,7 @@ type
     function Score(const G: TGenome; Seed: QWord; Count: integer): double;
     function Evolve(Seed, Rounds: integer; out First: TGenome): TGenome;
     function Test(const G: TGenome; Kind: TKind): TMarks;
-    procedure ShowThrow(const G: TGenome);
-    procedure TellTest(const Mind, First: TGenome; const Robot, Plain, Human: TMarks);
+    procedure TellTest(const First: TGenome; const Robot, Plain, Human: TMarks);
     function PageData(const G: TGenome; const Robot, Plain, Human: TMarks): string;      // for show of diceview.js
   end;
 
@@ -271,9 +270,9 @@ begin
   Result := Format('%.1f %%', [100 * Count / TESTS]);
 end;
 
-procedure TellMarks(const Name: string; const Marks: TMarks);
+procedure TellSixes(const Name: string; Sixes: integer);
 begin
-  WriteLn(Format('    %-38s%7s%14s%14.1f cm', [Name, Percent(Marks.Sixes), Percent(Marks.Kept), 100 * Marks.Miss]));
+  WriteLn(Format('    %-32s%7s', [Name, Percent(Sixes)]));
 end;
 
 constructor TThrower.Create();
@@ -382,7 +381,7 @@ begin
       D[i] := (1 - c1 - cmu) * D[i] + c1 * Sqr(PC[i]) + cmu * D[i] * old;
     end;
     sigma := sigma * Exp(cs / ds * (len / size_ - 1));
-    if (k = 1) or (k mod 50 = 0) then TellMarks(Format('after round %d', [k]), Test(Mind, RobotHand));
+    if (k = 1) or (k mod 50 = 0) then TellSixes(Format('after round %d', [k]), Test(Mind, RobotHand).Sixes);
   end;
   Result := Mind;
 end;
@@ -397,7 +396,7 @@ begin
     Think(Tasks, Hands);
     for i := 0 to THROWS - 1 do
     begin
-      if Kind in [AnySideUp, HumanHand] then Hands[i].Q := Luck.AnyTurn();
+      if Kind = HumanHand then Hands[i].Q := Luck.AnyTurn();
       if Kind = NoSpin then Hands[i].W := Vec(0, 0, 0);
       if Kind = HumanHand then begin z := 2 * Luck.Dice() - 1; a := 2 * Pi * Luck.Dice(); miss := Size(Hands[i].W); Hands[i].W := Vec(miss * Sqrt(1 - z * z) * Cos(a), miss * Sqrt(1 - z * z) * Sin(a), miss * z); end;
       Shake(Hands[i], Luck);
@@ -406,22 +405,6 @@ begin
     end;
   until n >= TESTS;
   Result.Sixes := sixes; Result.Kept := kept; Result.Miss := all / n;
-end;
-
-procedure TThrower.ShowThrow(const G: TGenome);
-var Task: array[0..0] of TTask; Hand: array[0..0] of THand; Die: TDie; i: integer; lean, most: double; never: boolean;
-begin
-  Task[0].Far := 0.375; Task[0].High_ := 0.0425; Task[0].Grip := 0.30; Task[0].Bounce := 0.225; Load(G); Think(Task, Hand); Die.Place(Hand[0], Task[0], FINE);
-  i := 0; most := 0; never := true;
-  WriteLn('    time      the six leans    turns a second    way');
-  repeat
-    lean := ArcCos(EnsureRange(Die.C.Z, -1, 1)) * 180 / Pi; most := Max(most, lean); never := never and Die.SixOnTop();
-    if i mod 4000 = 0 then WriteLn(Format('    %.2f s%8.0f degrees%14.0f%14.0f cm', [Die.Time, lean, Size(Die.W) / 2 / Pi, Die.P.Y * 100]));
-    Die.Move(); Inc(i);
-  until (Die.Quiet > 0.02) or (Die.Time > LONGEST);
-  if never and Die.SixOnTop() then Say('  ', Format('The six leaned %.0f degrees at most, so it was on top all the way.', [most]))
-  else if Die.SixOnTop() then Say('  ', 'The six came up, but it was not on top all the way.')
-  else Say('  ', 'The six did not stay on top.');
 end;
 
 function WhatIsFound(const Robot: TMarks): TFound;
@@ -442,13 +425,7 @@ end;
 
 function SpinText(const Robot, Plain: TMarks): string;
 begin
-  if Plain.Sixes < Robot.Sixes - 0.05 * TESTS then Result := ' The spin helps: without it, there are fewer sixes.' else Result := '';
-end;
-
-procedure TellColumns();
-begin
-  WriteLn('                                                      six on top    distance');
-  WriteLn('                                            sixes     all the way   from the mark');
+  if Plain.Sixes < Robot.Sixes - 0.05 * TESTS then Result := ' The spin helps: without it there are fewer sixes.' else Result := '';
 end;
 
 function TThrower.PageData(const G: TGenome; const Robot, Plain, Human: TMarks): string;
@@ -466,30 +443,26 @@ begin
   WriteLn(LineEnding, Format('The practice (%d rounds, about %.0f minutes)', [Rounds, 2 + 0.08 * Rounds]));
   Say('  ', 'A robot hand throws a simulated fair die. The die must also stop near a mark, 20 to 55 cm away, so the hand cannot just put it down. ' +
     'A small neural network decides how the robot hand holds, throws and spins the die. It gets a reward for each six, and a higher one near the mark. Nobody tells it how to throw.');
-  Say('  ', Format('Now and then the robot hand is tested with %d new throws. By chance, 16.7 %% are sixes. "All the way" means from the hand until the die lies still.', [TESTS]));
-  if Rounds >= 200 then Say('  ', '"DiceAlwaysSix 1 100" practises only 100 rounds: half the time, but fewer sixes.');
+  Say('  ', Format('Now and then the robot hand is tested with %d new throws. This is how many of them give a six:', [TESTS]));
   WriteLn;
-  TellColumns();
 end;
 
-procedure TThrower.TellTest(const Mind, First: TGenome; const Robot, Plain, Human: TMarks);
+procedure TThrower.TellTest(const First: TGenome; const Robot, Plain, Human: TMarks);
 begin
   WriteLn(LineEnding, 'The test');
-  Say('  ', 'The human hand is as fast and spins as much, but holds any side up and spins any way.');
+  Say('  ', Format('Each hand throws the same fair die %d times. The human hand throws as fast and spins the die as much as the robot hand, but holds any side up ' +
+    'and spins the die in any direction. This is how many throws give a six:', [TESTS]));
   WriteLn;
-  TellColumns();
-  TellMarks('human hand', Human);
-  TellMarks('robot hand before practice', Test(First, RobotHand));
-  TellMarks('robot hand after practice', Robot);
-  TellMarks('... but with any side up in the hand', Test(Mind, AnySideUp));
-  TellMarks('... but without spin', Plain);
+  TellSixes('by chance', TESTS div 6);
+  TellSixes('human hand', Human.Sixes);
+  TellSixes('robot hand before practice', Test(First, RobotHand).Sixes);
+  TellSixes('robot hand after practice', Robot.Sixes);
+  TellSixes('the same without spin', Plain.Sixes);
+  WriteLn;
   if WhatIsFound(Robot) = SixStaysOnTop then
-  begin
-    WriteLn;
-    Say('  ', 'How the robot hand does it: it holds the six up and throws so that the die hardly ever rolls over.' + SpinText(Robot, Plain));
-  end;
-  WriteLn(LineEnding, 'One throw of the robot hand (0 degrees: the six looks straight up, 90: to the side)');
-  ShowThrow(Mind);
+    Say('  ', Format('How the robot hand does it: it holds the six up and throws so that the die does not roll over. In %s of all its throws the six stayed on top ' +
+      'from the hand until the die lay still.', [Percent(Robot.Kept)]) + SpinText(Robot, Plain));
+  Say('  ', Format('On average the die of the robot hand stopped %.1f cm from the mark.', [100 * Robot.Miss]));
   WriteLn(LineEnding, 'What follows');
   Say('  ', FollowsText(Robot));
 end;
@@ -503,7 +476,7 @@ begin
   TellProblem(Rounds);
   Mind := Thrower.Evolve(Seed, Rounds, First);
   Robot := Thrower.Test(Mind, RobotHand); Plain := Thrower.Test(Mind, NoSpin); Human := Thrower.Test(Mind, HumanHand);
-  Thrower.TellTest(Mind, First, Robot, Plain, Human);
+  Thrower.TellTest(First, Robot, Plain, Human);
   WriteLn(LineEnding, Format('This took %.1f minutes.', [(Now() - Began) * 24 * 60]));
   SavePage('DiceAlwaysSix.html', PageText(TITLE, 'diceView', Thrower.PageData(Mind, Robot, Plain, Human), 'exampleNet'));
   Thrower.Free;
