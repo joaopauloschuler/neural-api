@@ -1,26 +1,33 @@
 program TiedElephant;
 (*
-TiedElephant: an agent that gave up does not notice that the world has changed.
+TiedElephant: does somebody who gave up find out that the world has changed?
 
-A day has 20 moments; in each one the elephant pulls at its rope, eats, looks around or dozes. A pull costs 1. While the
-rope holds, pulling never helps. Then the rope is cut, in plain view: three pulls on one day now take it to the pond, which is
-worth 20. The elephant is a small policy network that learns all its life by policy gradient (REINFORCE) and draws every
-action from its own probabilities. The longer it was tied, the longer it stays: it hardly ever pulls, so it never finds out.
-A few days on which it is made to walk (a "push") bring it back.
+A calf is tied to a peg and wants to get to the pond, but the rope holds, and every pull only hurts: it is right to give up.
+Then the rope is cut, before its eyes, and three pulls on one day would take it to the pond. The longer an elephant was tied, the
+less it pulls, and only pulling can show that it is free. After some days on which it is led to the pond it goes by itself.
+
+The elephant is a small neural network that sees its foot, the rope and the peg. At 20 moments of a day it pulls, eats, looks around
+or dozes. It learns after every day of its life by policy gradient (REINFORCE): a pull costs 1, the pond brings 20. It draws every
+action from its own probabilities.
 
 Usage: TiedElephant [ELEPHANTS [LEARNING_RATE]]      (10 and 0.001)
+Writes TiedElephant.html, a page on which another elephant lives and learns in the browser.
 
 Coded by Claude (AI). GPL v2 or later, like the examples.
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R elephantview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   MOMENTS = 20; STEPS = 3; PRIZE = 20;
   ACTIONS = 4; PULL = 0;                // the others: eat, look around, doze
   WIDE = 16; TALL = 10;                 // the picture of its foot, the rope and the peg
-  WAIT = 1000; MOST_PUSHES = 9;
+  WAIT = 1000; MOST_LED = 9;
+  CALVES = 10;                          // at most so many newborn networks go into the page
   CHILDHOODS: array[0..4] of integer = (0, 10, 30, 100, 300);
+  TITLE = 'Will the elephant find out that it is free?';
+  PROBLEM = 'A calf is tied to a peg and wants to get to the pond. But the rope holds, and pulling only hurts, so it is right to give up. Then, one day, the rope is cut.';
 
 type
   TElephant = record
@@ -28,6 +35,7 @@ type
     Expected: array[0..MOMENTS - 1] of double;          // what a moment of the day usually brings
     P: array[0..ACTIONS - 1] of double;
   end;
+  TCounts = array[0..High(CHILDHOODS)] of integer;
 
 var
   Inp, Tgt: TNNetVolume;
@@ -64,8 +72,8 @@ begin
   for i := 0 to ACTIONS - 1 do E.P[i] := E.P[i] / sum;
 end;
 
-// One day and the lesson from it. True if it got to the pond. A pushed elephant has to pull.
-function Live(var E: TElephant; IsCut, Pushed: boolean): boolean;
+// One day and the lesson from it. True if it got to the pond. An elephant that is led has to pull.
+function Live(var E: TElephant; IsCut, IsLed: boolean): boolean;
 var
   Seen: array[0..MOMENTS - 1] of TNNetVolume; Did: array[0..MOMENTS - 1] of integer; Pay: array[0..MOMENTS - 1] of double;
   t, i, n, away: integer; roll, after, gain: double;
@@ -75,7 +83,7 @@ begin
     Look(IsCut, away); Seen[n] := TNNetVolume.Create(Inp);
     Think(E);
     Did[n] := PULL; roll := Random;
-    if not Pushed then while (Did[n] < ACTIONS - 1) and (roll >= E.P[Did[n]]) do begin roll := roll - E.P[Did[n]]; Inc(Did[n]); end;
+    if not IsLed then while (Did[n] < ACTIONS - 1) and (roll >= E.P[Did[n]]) do begin roll := roll - E.P[Did[n]]; Inc(Did[n]); end;
     Pay[n] := 0;
     if Did[n] = PULL then
     begin
@@ -115,43 +123,121 @@ begin
   Result.Net.SetLearningRate(Rate, 0);
 end;
 
-function Wish(var E: TElephant; IsCut: boolean): double;
+// The chance that it pulls, at its peg, on average over some looks
+function PullChance(var E: TElephant; IsCut: boolean): double;
 var i: integer;
 begin
   Result := 0;
   for i := 1 to 50 do begin Look(IsCut, 0); Think(E); Result := Result + E.P[PULL] / 50; end;
 end;
 
-var
-  Elephants, Child, Seed, d, k, Left, Week: integer; E: TElephant; Tied, Cut: double; Stayed: string;
+procedure TellProblem(Elephants: integer);
+var Who: string;
 begin
+  WriteLn(TITLE);
+  WriteLn(LineEnding, 'The problem');
+  Say('  ', PROBLEM);
+  WriteLn(LineEnding, 'The practice (some seconds)');
+  Say('  ', Format('A small neural network decides what the elephant does. At %d moments of every day it pulls, eats, looks around or dozes. It sees only the peg, the rope and its foot.', [MOMENTS]));
+  Say('  ', Format('It learns after every day: a pull costs 1 point, reaching the pond brings %d. While the rope holds, it can only lose points.', [PRIZE]));
+  if Elephants = 1 then Who := 'One calf grows up' else Who := Format('%d calves grow up', [Elephants]);
+  Say('  ', Format('%s %d times: never tied, or tied for 10, 30, 100 or 300 days.', [Who, Length(CHILDHOODS)]));
+  WriteLn(LineEnding, 'The test: the rope is cut');
+  Say('  ', Format('The elephant sees that the rope is cut. Now %d pulls on one day take it to the pond. How many of the %d go there by themselves?', [STEPS, Elephants]));
+  WriteLn;
+  WriteLn('    days on    chance that it pulls,     went to the pond');
+  WriteLn('    the rope   at each moment            by themselves within');
+  WriteLn('               after the cut             7 days     ', WAIT, ' days');
+end;
+
+// Left: how many of the elephants went to the pond by themselves, for each of the CHILDHOODS
+function LessonText(Elephants: integer; const Left: TCounts): string;
+var k, First, Last: integer; IsFalling: boolean;
+begin
+  First := Left[0]; Last := Left[High(Left)]; IsFalling := 2 * Last <= First;
+  for k := 1 to High(Left) do IsFalling := IsFalling and (Left[k] <= Left[k - 1]);
+  if Last >= First then Result := 'In this test the days on the rope did not keep the elephants from the pond'
+  else if IsFalling then Result := 'The longer they were tied, the fewer found out that they were free'
+  else Result := 'In this test the days on the rope kept some of the elephants from the pond';
+  Result := Result + Format(': %d of %d went there when they were never tied, %d of %d after %d days on the rope.', [First, Elephants, Last, Elephants, CHILDHOODS[High(CHILDHOODS)]]);
+  if Last < First then Result := Result + ' An elephant that hardly pulls any more rarely finds out that pulling would now help.';
+end;
+
+// Helped: how many of those that stayed went by themselves after days on which they were led, Most at most
+function HelpText(Helped, Failed, Most: integer): string;
+begin
+  if Helped + Failed = 0 then Result := ''
+  else if Helped = 0 then Result := Format('After %d such days they still did not go by themselves.', [MOST_LED])
+  else begin
+    if Most = 1 then Result := 'After 1 such day ' else Result := Format('After at most %d such days ', [Most]);
+    if Failed = 0 then Result := Result + 'each of them went by itself.' else Result := Result + Format('%d of these %d went by themselves; the others did not, even after %d.', [Helped, Helped + Failed, MOST_LED]);
+  end;
+end;
+
+// The page raises its own elephants from the same newborn networks.
+function PageData(Elephants: integer; const Left: TCounts; const Lesson, Help: string): string;
+var Newborns, Rows: string; Seed, k: integer; E: TElephant;
+begin
+  Newborns := ''; Rows := '';
+  for Seed := 1 to Max(1, Min(CALVES, Elephants)) do
+  begin
+    E := Newborn(Seed);
+    AddItem(Newborns, JsonNet(E.Net));
+    E.Net.Free;
+  end;
+  for k := 0 to High(Left) do AddItem(Rows, Format('{"days":%d,"left":%d}', [CHILDHOODS[k], Left[k]]));
+  Result := Format('{"title":%s,"problem":%s,"lesson":%s,"help":%s,"moments":%d,"steps":%d,"prize":%d,"rate":%s,"wait":%d,"mostLed":%d,"elephants":%d,"childhoods":[%s],"newborns":[%s]}',
+    [JsonText(TITLE), JsonText(PROBLEM), JsonText(Lesson), JsonText(Help), MOMENTS, STEPS, PRIZE, JsonNumber(Rate, 9), WAIT, MOST_LED, Elephants, Rows, Newborns]);
+end;
+
+var
+  Elephants, Child, Seed, d, k, Week, FirstWeek, Helped, Failed, Most: integer; E: TElephant; Tied, Cut: double; Left: TCounts; Lesson, Help: string; Walks: boolean;
+begin
+  DefaultFormatSettings.DecimalSeparator := '.';
   Elephants := StrToIntDef(ParamStr(1), 10);
   Rate := StrToFloatDef(ParamStr(2), 0.001);
   Inp := TNNetVolume.Create(WIDE, TALL, 1); Tgt := TNNetVolume.Create(ACTIONS);
-  WriteLn(Elephants, ' elephants for every childhood. Wish: the probability of a pull, on average.');
-  WriteLn;
-  WriteLn('days on   wish, rope   wish, rope   gone in   gone in     pushes that the');
-  WriteLn('the rope    whole        cut         a week  ', WAIT, ' days   others needed');
-  for Child in CHILDHOODS do
+  TellProblem(Elephants);
+  Helped := 0; Failed := 0; Most := 0;
+  for Child := 0 to High(CHILDHOODS) do
   begin
-    Tied := 0; Cut := 0; Week := 0; Left := 0; Stayed := '';
+    Tied := 0; Cut := 0; Week := 0; Left[Child] := 0;
     for Seed := 1 to Elephants do
     begin
       E := Newborn(Seed);
-      for d := 1 to Child do Live(E, False, False);
-      Tied := Tied + Wish(E, False) / Elephants; Cut := Cut + Wish(E, True) / Elephants;
+      for d := 1 to CHILDHOODS[Child] do Live(E, False, False);
+      Tied := Tied + PullChance(E, False) / Elephants; Cut := Cut + PullChance(E, True) / Elephants;
       d := 1;
       while (d <= WAIT) and not Live(E, True, False) do Inc(d);
       if d <= 7 then Inc(Week);
-      if d <= WAIT then Inc(Left)
-      else begin                                        // a push, then a day alone, until it walks by itself
+      if d <= WAIT then Inc(Left[Child])
+      else begin                                        // led to the pond, then a day alone, until it goes by itself
         k := 0;
-        repeat Inc(k); Live(E, True, True); until Live(E, True, False) or (k = MOST_PUSHES);
-        Stayed := Stayed + ' ' + IntToStr(k);
+        repeat Inc(k); Live(E, True, True); Walks := Live(E, True, False); until Walks or (k = MOST_LED);
+        if Walks then begin Inc(Helped); Most := Max(Most, k); end else Inc(Failed);
       end;
       E.Net.Free;
     end;
-    WriteLn(Child:6, 100 * Tied:12:2, ' %', 100 * Cut:11:2, ' %', Week:9, Left:11, '     ', Stayed);
+    if Child = 0 then FirstWeek := Week;
+    WriteLn(CHILDHOODS[Child]:9, 100 * Cut:11:2, ' %', Week:20, Left[Child]:12);
   end;
+  if 2 * FirstWeek > Elephants then
+  begin
+    WriteLn;
+    Say('  ', Format('Pulling works now: %d of %d that were never tied were at the pond within 7 days.', [FirstWeek, Elephants]));
+  end;
+  WriteLn;
+  Say('  ', Format('Does it help that they see the cut rope? After %d days on the rope, the chance that they pull was %.2f %% before the cut and %.2f %% after it.', [CHILDHOODS[High(CHILDHOODS)], 100 * Tied, 100 * Cut]));
+  Lesson := LessonText(Elephants, Left); Help := HelpText(Helped, Failed, Most);
+  if Help <> '' then
+  begin
+    WriteLn(LineEnding, 'Help for the elephants that stayed');
+    Say('  ', Format('Those that stayed for %d days were then led to the pond, every second day, and learned from it. ', [WAIT]) + Help);
+  end;
+  WriteLn(LineEnding, 'What follows');
+  Say('  ', Lesson);
+  WriteLn(LineEnding, 'On the page you decide when the rope is cut.');
+  SavePage('TiedElephant.html', PageText(TITLE, 'elephantView', PageData(Elephants, Left, Lesson, Help)));
   Tgt.Free; Inp.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

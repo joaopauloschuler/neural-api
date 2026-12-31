@@ -1,17 +1,21 @@
 program CantTickleYourself;
 (*
-CantTickleYourself: why can't you tickle yourself? A small network guesses every touch on a belly a tenth of a second before it lands. It gets a
-copy of the commands that go to its own hand, and what the skin has felt. It never stops learning. Take "how wrong is the guess" for "how much
-does it tickle", and three things happen that are known from people (Blakemore et al. 1999, Kilteni et al. 2019):
+CantTickleYourself: why can't you tickle yourself? A body is touched all day long, by itself and by others. It has to notice what is not its own
+doing. Here a hippo does that with a small network. It knows what it tells its own hand to do, and it feels its belly. From this the network works
+out which touch to expect, a tenth of a second before it comes. The surprise is the difference between the expected and the felt touch, and it
+stands here for tickling. The network never stops learning.
 
-- The own hand does not tickle, somebody else's does.
-- A machine that copies the own hand a fifth of a second late does tickle. After an hour it does not any more: the network has learned the delay.
-- Then, without the machine, the own hand tickles: it comes too early. After some minutes this wears off as well.
+- The normal case: the hippo's own hand does not tickle, a monkey's hand does.
+- A robot repeats what the hippo's hand does, a fifth of a second late: it tickles.
+- After an hour with the robot this is reversed: the robot does not tickle, its own hand does, because it comes too early. Twenty minutes with its
+  own hand set that right. Blakemore et al. (1999) and Kilteni et al. (2019) found similar things in people.
 
 - The skin: 37 cells on a disc. A hand presses a soft spot on it; it strokes and pats from place to place.
 - The network: the last 0.6 s of commands and 0.1 s of feeling, 110 numbers -> 96 tanh units -> 37 numbers, what the cells will feel.
 - The learning: online, two small steps of Adam a second, from moments of the last two minutes.
-- The control: the same life without the copy of the commands.
+- For comparison: a second hippo with the same life, whose network is not told what its own hand will do.
+
+It also writes the page CantTickleYourself.html, in which the networks of the first hippo run in the browser and the visitor can stroke it, too.
 
 Usage: CantTickleYourself [SEED]
 
@@ -20,29 +24,31 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R tickleview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   TICK = 0.05;                     // seconds; one guess
   WAY_OUT = 2;                     // ticks from a command to the hand
   WAY_IN = 2;                      // ticks from the skin to the head
-  MEMORY = 12;                     // ticks of his own commands that go into a guess
+  MEMORY = 12;                     // ticks of its own commands that the network gets
   FELT = 2;                        // and of what the skin felt
   CELLS = 37;                      // on the skin of the belly, a disc of radius 1
   WIDTH = 0.24;                    // of a touch
   INPUTS = 3 * MEMORY + FELT * CELLS; HIDDEN = 96;
   RATE = 0.001; BATCH = 32;        // one step of learning: that many moments out of the last ones
-  LATELY = 2400;                   // ticks he learns from: the last two minutes
+  LATELY = 2400;                   // ticks it learns from: the last two minutes
   EVERY = 10;                      // ticks between two steps of learning
   PAST = 32;                       // ticks that are kept
-  CHILDHOOD = 10;                  // hours, three quarters of it with his own hand
+  LATE = 4;                        // ticks the robot is behind the hippo's own hand
+  CHILDHOOD = 10;                  // hours, three quarters of it with its own hand, the rest with the monkey
 
 type
-  TWho = (wOwn, wLate, wFriend);
+  TWho = (wOwn, wMonkey, wRobot);
   TTouch = record X, Y, Press: double; end;                     // a place on the belly; Press 0: not there
   TSkin = array[0..CELLS - 1] of single;
 
-  // A hand that tickles: strokes and pats from place to place for some seconds, then a rest.
+  // A hand with a feather: strokes and pats from place to place for some seconds, then a rest.
   THand = object
     Now, From, Goal: TTouch;
     At, Long, Stay, Bout: double;                               // seconds: since the last place, for the way, there, until the rest
@@ -61,7 +67,6 @@ type
     procedure Learn();
   public
     Mute, Learns: boolean;
-    Late: integer;                                              // ticks the machine is behind his hand
     Own, Other: THand;
     Command: array[0..PAST - 1] of TTouch;                      // by tick
     Skin: array[0..PAST - 1] of TSkin;
@@ -140,7 +145,7 @@ begin
   for i := 1 to 2 do FNet.Layers[i].InitAdam(0.9, 0.999, 1E-8);
   FNet.ClearDeltas();
   FIn := TNNetVolume.Create(INPUTS); FWant := TNNetVolume.Create(CELLS);
-  FKnown := 0; Late := 4; Learns := true; Mute := false; Calm(0.5);
+  FKnown := 0; Learns := true; Mute := false; Calm(0.5);
 end;
 
 destructor TBody.Destroy();
@@ -149,7 +154,7 @@ begin
   inherited Destroy();
 end;
 
-// Nobody touches him, nothing was felt.
+// Nobody touches it, nothing was felt.
 procedure TBody.Calm(Rest: double);
 begin
   Clock := 0; Own.Rest(Rest); Other.Rest(Rest);
@@ -171,7 +176,7 @@ end;
 procedure TBody.Step(Who: TWho);
 var i, k, n: integer; p: TTouch;
 begin
-  Inc(Clock); Own.Step(Who <> wFriend); Other.Step(Who = wFriend);
+  Inc(Clock); Own.Step(Who <> wMonkey); Other.Step(Who = wMonkey);
   Command[Clock mod PAST] := Own.Now;
   // the guess
   n := 0; FIn.Fill(0);
@@ -187,8 +192,8 @@ begin
   // the touch that it is about
   case Who of
     wOwn: Touch := Own.Now;
-    wLate: Touch := Command[(Clock - Late + PAST) mod PAST];
-    wFriend: Touch := Other.Now;
+    wRobot: Touch := Command[(Clock - Late + PAST) mod PAST];
+    wMonkey: Touch := Other.Now;
   end;
   Wrong := 0; Strong := 0;
   for k := 0 to CELLS - 1 do
@@ -197,14 +202,14 @@ begin
     Skin[(Clock + WAY_OUT) mod PAST][k] := FWant.FData[k];
     Wrong := Wrong + Sqr(Guess[k] - FWant.FData[k]); Strong := Strong + Sqr(FWant.FData[k]);
   end;
-  if Strong < 0.01 then Wrong := 0;                             // without a touch nothing tickles
+  if Strong < 0.01 then Wrong := 0;                             // without a touch there is no surprise
   if not Learns then exit;
   Move(FIn.FData[0], FThen[FKnown mod LATELY].Known, SizeOf(FThen[0].Known)); Move(FWant.FData[0], FThen[FKnown mod LATELY].Felt, SizeOf(TSkin));
   Inc(FKnown); if FKnown mod EVERY = 0 then Learn();
 end;
 
-// How wrong the guesses are for each bit of touch, over some minutes without learning. Lag: with the touch of how many ticks before the guess
-// fits best. Afterwards he is as he was.
+// The surprise over some minutes without learning: 0: every touch as expected, 1: as if no touch had been expected. Lag: how many ticks
+// later than the touch comes it is expected. Afterwards the hippo is as it was.
 function TBody.Test(Who: TWho; Minutes: double; out Lag: integer): double;
 const REACH = 8;
 var i, j, k: integer; w, s: double; was: boolean; luck: integer; Off: array[-REACH..REACH] of double; Before: array[-REACH..REACH] of TSkin;
@@ -224,7 +229,16 @@ end;
 
 // ---- a life ---------------------------------------------------------------------------------------------------------------------
 
-var Body: TBody;
+const MINUTES: array[0..4] of integer = (0, 1, 5, 20, 60);       // when the hippo is tested, with the robot and then with its own hand
+  AN_HOUR = 4; TWENTY = 3;                                      // places in MINUTES
+  SMALL = 0.2; LARGE = 0.5;                                     // surprise: below SMALL it does not tickle, from LARGE on it tickles
+
+type TSurprise = record Own, Monkey, Robot: double; Lag: integer; end;
+
+var
+  Body: TBody;
+  Latest: TSurprise;                                            // of the last test
+  Stages: string;                                               // for the page: the life of the first hippo
 
 procedure Live(Who: TWho; Seconds: integer);
 var i: integer;
@@ -232,33 +246,149 @@ begin
   for i := 1 to Round(Seconds / TICK) do Body.Step(Who);
 end;
 
-procedure Row(const Name: string);
-var own, late, friend: double; lag, none: integer;
+procedure TestAll();
+var none: integer;
 begin
-  own := Body.Test(wOwn, 10, lag); late := Body.Test(wLate, 10, none); friend := Body.Test(wFriend, 10, none);
-  Write(Format('%-26s%8.2f%12.2f%14.2f', [Name, own, late, friend]));
-  if own < 0.95 then Write(Format('%14.2f s before', [lag * TICK]));
-  WriteLn; Flush(Output);
+  Latest.Own := Body.Test(wOwn, 10, Latest.Lag); Latest.Robot := Body.Test(wRobot, 10, none); Latest.Monkey := Body.Test(wMonkey, 10, none);
 end;
 
-procedure Life(Seed: integer; Mute: boolean);
+function Percent(Surprise: double): string;
+begin
+  Result := Format('%d %%', [Round(100 * Surprise)]);
+end;
+
+procedure Row(const Name: string; Left, Right: double);
+begin
+  WriteLn(Format('    %-34s%8s%12s', [Name, Percent(Left), Percent(Right)])); Flush(Output);
+end;
+
+procedure AddStage(Minutes: integer);
+begin
+  AddItem(Stages, Format('{"minutes":%d,"lag":%d,"surprise":[%s,%s,%s],"net":%s}', [Minutes, Latest.Lag, JsonNumber(Latest.Own, 4), JsonNumber(Latest.Monkey, 4),
+    JsonNumber(Latest.Robot, 4), JsonNet(Body.FNet)]));
+end;
+
+procedure GrowUp(Seed: integer; Mute: boolean);
 var i: integer;
 begin
   RandSeed := Seed; Body := TBody.Create(); Body.Mute := Mute;
-  if Mute then WriteLn('The same without the copy of the commands') else WriteLn('How wrong the guess is, for every bit of touch. 0: all foreseen. 1: as if nothing had been guessed');
-  WriteLn(' ':26, 'own hand  late machine  somebody else   guess for the own hand fits best the touch');
-  Row('newborn');
-  for i := 1 to CHILDHOOD * 360 do if Random < 0.75 then Live(wOwn, 10) else Live(wFriend, 10);
-  Row('grown up');
-  Live(wLate, 60); Row('machine, 1 minute'); Live(wLate, 4 * 60); Row('machine, 5 minutes'); Live(wLate, 15 * 60); Row('machine, 20 minutes'); Live(wLate, 40 * 60); Row('machine, 60 minutes');
-  Live(wOwn, 60); Row('own hand, 1 minute'); Live(wOwn, 4 * 60); Row('own hand, 5 minutes'); Live(wOwn, 15 * 60); Row('own hand, 20 minutes');
-  WriteLn; Body.Free;
+  TestAll(); if not Mute then Row('before it has learned anything', Latest.Own, Latest.Monkey);
+  for i := 1 to CHILDHOOD * 360 do if Random < 0.75 then Live(wOwn, 10) else Live(wMonkey, 10);
+  TestAll(); if Mute then exit;
+  Row(Format('after %d hours', [CHILDHOOD]), Latest.Own, Latest.Monkey); AddStage(0);
 end;
 
-var Seed: integer; Began: TDateTime;
+// Lets the time up to MINUTES[Last] pass, with tests on the way. The page gets them all, the table those with the robot after the first minute.
+procedure Practise(Who: TWho; Last: integer);
+var n: integer;
+begin
+  for n := 1 to Last do
+  begin
+    Live(Who, (MINUTES[n] - MINUTES[n - 1]) * 60); TestAll();
+    if Body.Mute then continue;
+    AddStage(MINUTES[n]);
+    if (Who = wRobot) and (n > 1) then Row(Format('after %d minutes', [MINUTES[n]]), Latest.Robot, Latest.Own);
+  end;
+end;
+
+function Tickles(const Who: string; Surprise: double): string;
+begin
+  if Surprise < SMALL then Result := Who + ' does not tickle.' else if Surprise < LARGE then Result := Who + ' tickles a little.' else Result := Who + ' tickles.';
+end;
+
+// True if the robot and the hippo's own hand changed places.
+function FirstHippo(Seed: integer): boolean;
+var Grown, Hour: TSurprise; Told: string;
+begin
+  WriteLn('The normal case');
+  Say('  ', Format('The hippo grows up: %d hours of strokes, three quarters of them by its own hand, the others by the monkey.', [CHILDHOOD]));
+  WriteLn('    surprise at:                      own hand      monkey');
+  GrowUp(Seed, false); Grown := Latest;
+  Told := Tickles('Its own hand', Grown.Own) + ' ' + Tickles('The monkey', Grown.Monkey);
+  if (Grown.Own < SMALL) and (Grown.Monkey >= LARGE) then Told := Told + ' So the hippo notices what is not its own doing.';
+  Say('  ', Told);
+
+  WriteLn; WriteLn('Something new: a robot');
+  Say('  ', Format('The hippo now strokes a small pink disc, and a robot repeats every movement on the belly, %.1f s later. Surprise at the robot: %s.', [LATE * TICK, Percent(Grown.Robot)]));
+  Told := Tickles('The robot', Grown.Robot);
+  if Grown.Robot >= LARGE then
+  begin
+    Told := Told + ' Yet it only does what the hippo itself does.';
+    if Grown.Lag = 0 then Told := Told + ' But the hippo expects the touch at once, and it comes late.';
+  end;
+  Say('  ', Told);
+
+  WriteLn; WriteLn('An hour with the robot');
+  Say('  ', 'The network goes on learning. Can the hippo get used to the robot?');
+  WriteLn('    surprise at:                         robot    own hand');
+  Row('before', Grown.Robot, Grown.Own);
+  Practise(wRobot, AN_HOUR); Hour := Latest;
+  Told := Tickles('The robot', Hour.Robot) + ' ' + Tickles('Its own hand', Hour.Own);
+  if (Hour.Own >= SMALL) and (Hour.Lag > 0) then
+    Told := Told + Format(' The hippo now expects each touch about %.2f s late, as from the robot, so its own hand comes too early.', [Hour.Lag * TICK]);
+  Say('  ', Told);
+
+  WriteLn; WriteLn('Then 20 minutes with its own hand, without the robot');
+  Practise(wOwn, TWENTY);
+  Say('  ', Format('Surprise now: robot %s, own hand %s. ', [Percent(Latest.Robot), Percent(Latest.Own)]) + Tickles('The robot', Latest.Robot) + ' ' + Tickles('Its own hand', Latest.Own));
+
+  Result := (Grown.Own < SMALL) and (Grown.Robot >= LARGE) and (Hour.Robot < SMALL) and (Hour.Own >= LARGE);
+  Body.Free;
+end;
+
+// The same life, but the network is not told what its own hand will do.
+procedure SecondHippo(Seed: integer);
+var Told: string;
+begin
+  WriteLn; WriteLn('Does the hippo need to know what it tells its hand?');
+  Say('  ', 'A second hippo has the same life, but its network is not told. It only feels its belly.'); Flush(Output);
+  GrowUp(Seed, true); Practise(wRobot, AN_HOUR);
+  Told := Format('Surprise after the hour with the robot: own hand %s, monkey %s, robot %s.', [Percent(Latest.Own), Percent(Latest.Monkey), Percent(Latest.Robot)]);
+  if MaxValue([Latest.Own, Latest.Monkey, Latest.Robot]) - MinValue([Latest.Own, Latest.Monkey, Latest.Robot]) < 0.05 then
+    Told := Told + ' Yes: the second hippo cannot tell its own hand from any other.';
+  Say('  ', Told);
+  Body.Free;
+end;
+
+function PageData(): string;
+var k: integer; cells: string;
+begin
+  cells := '';
+  for k := 0 to High(Cell) do AddItem(cells, '[' + JsonNumber(Cell[k].X, 6) + ',' + JsonNumber(Cell[k].Y, 6) + ']');
+  Result := Format('{"tick":%s,"wayOut":%d,"wayIn":%d,"memory":%d,"felt":%d,"width":%s,"late":%d,"cells":[%s],"stages":[%s]}',
+    [JsonNumber(TICK, 3), WAY_OUT, WAY_IN, MEMORY, FELT, JsonNumber(WIDTH, 3), LATE, cells, Stages]);
+end;
+
+procedure Conclusion(HaveChangedPlaces: boolean);
+begin
+  WriteLn; WriteLn('What follows');
+  if HaveChangedPlaces then
+    Say('  ', 'What counts is not whose hand it is. Here a touch tickles when it does not come as expected, and what is expected can be learned anew.')
+  else Say('  ', 'This run is not clear: the robot should tickle only before the hour with it, and its own hand only after that hour.');
+  Say('  ', 'The hippo is a small model. It does not explain the human brain.');
+end;
+
+procedure Problem();
+begin
+  WriteLn('Why can''t you tickle yourself?'); WriteLn;
+  WriteLn('The problem');
+  Say('  ', 'A body is touched all day long, by itself and by others. It has to notice what is not its own doing.'); WriteLn;
+  WriteLn('The hippo');
+  Say('  ', 'Its belly is stroked with a feather: by its own hand, or by a monkey. The hippo knows what it tells its own hand to do, and it feels its belly. ' +
+    Format('From this a small neural network works out which touch to expect, %.1f s before it comes.', [WAY_OUT * TICK]));
+  Say('  ', 'The surprise is the difference between the expected touch and the felt one. Here it stands for tickling:');
+  WriteLn('      0 %   every touch came as expected');
+  WriteLn('    100 %   as if the hippo had not expected to be touched at all');
+  WriteLn('    more    the hippo expected a different touch');
+  Say('  ', Format('Below %s it does not tickle, from %s on it tickles. Each number comes from a test of 10 minutes.', [Percent(SMALL), Percent(LARGE)])); WriteLn;
+end;
+
+var Seed: integer; HaveChangedPlaces: boolean;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
-  Seed := StrToIntDef(ParamStr(1), 1); Began := Now();
-  PlaceCells(); Life(Seed, false); Life(Seed, true);
-  WriteLn((Now() - Began) * 24 * 60:0:1, ' minutes');
+  Seed := StrToIntDef(ParamStr(1), 1);
+  PlaceCells(); Problem(); HaveChangedPlaces := FirstHippo(Seed); SecondHippo(Seed); Conclusion(HaveChangedPlaces);
+  WriteLn;
+  SavePage('CantTickleYourself.html', PageText('Why can''t you tickle yourself?', 'tickleView', PageData(), 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.

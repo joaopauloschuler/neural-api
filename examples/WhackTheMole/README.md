@@ -1,55 +1,83 @@
-# You will miss this mole
+# Where was the mole?
 
-A lawn with two holes slides to and fro. A mole comes up at always the same spot, once in the left and once in the right hole. Where do you hit? A network that grew up with lawns that stand still hits beside him, every time. Its brother from a boat does not.
+![The page: the mole on the lawn, below him the three blows of the visitor, the blue and the green network, and beside him the reason why the blue network missed](WhackTheMole.png)
 
-The parts:
+A mole shows himself for a moment, then the lawn in the picture moves. Did the camera shake? Then the place to hit has moved, too. Did only the grass slide? Then he is still where you saw him. The picture does not tell which.
 
-- **What it sees**: a strip of 60 pixels, two glances, with a little noise. In the first glance there are a lawn, 21 pixels wide, and a mole somewhere on it. In the second the mole is gone, and the lawn lies up to 12 pixels further left or right.
-- **The network**: 120 inputs, 128 and 96 ReLU units, 60 outputs, one for each place of the second picture: what is a blow there worth? It hits the best one. A blow within 2 pixels of the mole pays 1, any other 0.
-- **The learning**: 600,000 lessons with `Backpropagate`. After each blow it sees where the mole was.
-- **The boar's childhood**: lawns stand still and his own head wobbles, so the whole picture shifts and the mole with it. **His brother's**: the head is still and the lawn slides on its own. **A third one** has met both, one as often as the other, and nothing in the pictures tells which of the two it was.
-- **The exam**, for all of them: the head is still, the lawn slides by 12 pixels, 57 % of its width, and the blow falls when it is half-way.
+Two small neural networks try it on a lawn where only the grass slides. The blue network, which has practised with shaking cameras, moves its blow along with the grass and misses him every time. The green network, which has practised with sliding lawns, hits him every time. Both see the same pictures. Each one takes for granted what was always true in its practice.
 
-With seed 1 (`=` is the lawn, `m` the mole, `X` the blow):
+On the page you first hit the mole on a lawn that stands still. Then the grass slides, you hit first, and the two networks try the same mole.
 
-```
-The boar: lawns stood still, his head wobbled
-  in the life he knows he hits 99.6 % of the moles
-  in the exam he hits 0.0 %; his two blows are 11.8 pixels apart, the lawn travels 12
-  ..........................====m================.............   he sees the mole
-  ....................=====X===============...................   he hits
-  ..............================m====.........................   he sees the mole
-  ....................===============X=====...................   he hits
+**What a network sees**: two pictures, each a row of 60 points with a little noise. In the first there are a lawn, 21 points wide, and a mole somewhere on it. In the second the mole is gone, and the lawn lies up to 12 points further left or right.
 
-His brother: his head was still, lawns slid about
-  in the life he knows he hits 100.0 % of the moles
-  in the exam he hits 100.0 %; his two blows are 0.6 pixels apart, the lawn travels 12
-  ..........................====m================.............   he sees the mole
-  ....................=========X===========...................   he hits
-  ..............================m====.........................   he sees the mole
-  ....................===========X=========...................   he hits
+**The network**: 120 inputs, 128 and 96 ReLU units, 60 outputs, one for each place of the second picture: what is a blow there worth? It hits the best one. A blow within 2 points of the middle of the mole is worth 1, any other 0.
 
-A third one, who has met both
-  in the life he knows he hits 66.5 % of the moles
-  in the exam he hits 100.0 %; his two blows are 2.7 pixels apart, the lawn travels 12
-  ..........................====m================.............   he sees the mole
-  ....................========X============...................   he hits
-  ..............================m====.........................   he sees the mole
-  ....................============X========...................   he hits
-```
+**The practice**: 600,000 moles for each network, with `Backpropagate`. After each blow the network is told where the mole was.
 
-- **The boar measures from the lawn**, as his childhood taught him: his two blows are as far apart as the lawn travels, and the mole sits in the middle between them.
-- **The third one cannot know.** At home he misses one mole in three; nobody could hit more than 70 % there. In the exam he hits close to the place where he saw the mole, a little towards the lawn.
-- **No network is needed for this.** "Measure from the edge of the lawn" is the boar, "hit where you saw him" is his brother.
+**The test on the sliding lawn**: the mole stays where he is, and the grass slides 6 points to the left or to the right before the blow. On the page it slides 3 to 9 points, so that the middle of the lawn does not give the mole away.
 
-People see it the way the boar does: a moving frame shifts what flashes inside it by about as much as the frame has moved (Özkan, Anstis, 't Hart, Wexler and Cavanagh, [*Paradoxical stabilization of relative position in moving frames*](https://pmc.ncbi.nlm.nih.gov/articles/PMC8237653/), PNAS 2021). The example shows what a childhood can do to a network, not why people see it.
+**A third network**, which the page leaves out, has practised with both, one as often as the other. The pictures do not tell which of the two it sees, so it misses one mole in three of its own practice, and nobody could hit more than about 70 % there.
+
+**No network is needed for this.** The rule "keep the distance to the edge of the lawn" hits like the blue network, the rule "hit where you saw him" like the green one.
+
+**And people?** In an experiment, two marks flashed inside a frame at the same place on the screen, one before and one after the frame moved. People saw them far apart, as if the frame had stood still (Özkan, Anstis, 't Hart, Wexler and Cavanagh, [*Paradoxical stabilization of relative position in moving frames*](https://pmc.ncbi.nlm.nih.gov/articles/PMC8237653/), PNAS 2021). The example shows what practice does to a network, not why people see it so.
 
 ## Run it
 
 ```
 lazbuild WhackTheMole.lpi
-../../bin/x86_64-linux/bin/WhackTheMole                # a minute and a half on one core
+../../bin/x86_64-linux/bin/WhackTheMole                # a minute or two on one core
 ../../bin/x86_64-linux/bin/WhackTheMole seed=3
 ```
+
+It prints:
+
+```
+Where was the mole?
+
+The problem
+  A mole shows himself for a moment, then the lawn in the picture moves. Did the camera
+  shake? Then the place to hit has moved, too. Did only the grass slide? Then he is still
+  where you saw him. The picture does not tell which.
+
+The practice (a minute or two)
+  Two small neural networks see two pictures: first the lawn with the mole, then the lawn
+  without him. Each picture is a row of 60 points. A network chooses the point to hit. If
+  it is at most 2 points beside the middle of the mole, that is a hit. After each blow the
+  network is told where he was.
+
+  The networks are built alike. Only their practice differs:
+    blue    The camera shakes. The mole's place always moves with the lawn.
+    green   Only the grass slides. The mole's place never moves.
+
+  The blue network practises with 600000 moles ...
+  The green network practises with 600000 moles ...
+  A third network practises with both, mixed ...
+
+The test
+  Each network gets 4000 new moles like those of its own practice. Then both get the
+  sliding lawn, with 2000 blows each: the mole stays where he is, and only the grass
+  slides, by 6 points.
+
+                        moles that the network hit
+                        as in its practice   on the sliding lawn
+    the blue network            99.6 %                 0.0 %
+    the green network          100.0 %               100.0 %
+
+  On the sliding lawn the blue network moves its blow along with the grass, by 98 % of the
+  way that the grass slides. It takes the sliding grass for a shaking camera.
+
+  A third network practised with both, mixed. It hit 66.5 % of the moles as in its
+  practice, and nobody can hit more than about 70 % there: the pictures do not tell what
+  moved.
+
+What follows
+  The pictures do not tell what moved. So each network takes for granted what was always
+  true in its practice, and that is right only where the world is like the practice.
+
+On the page you hit the mole yourself, and then the blue and the green network try it.
+```
+
+It then writes `WhackTheMole.html` into the current folder. The networks run in the browser. `moleview.js` and `moleview.css` draw the page with the parts of [examples/shared](../shared).
 
 Floating-point rounding differs between compilers and CPUs and can change the numbers a little.

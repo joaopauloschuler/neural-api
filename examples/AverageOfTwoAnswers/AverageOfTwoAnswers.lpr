@@ -1,21 +1,32 @@
 program AverageOfTwoAnswers;
 (*
-AverageOfTwoAnswers: skiers dodge one tree, a coin flip picks the side, and small networks learn whole paths from
-their tracks. Based on neural-api's examples/MixtureDensity and examples/MixtureDensityNetwork (Bishop 1994).
+AverageOfTwoAnswers: a tree stands in the middle of a ski slope. Passing it on the left is right, and so is passing it on
+the right, but the average of the two goes into the tree.
 
-  one   : MLP trunk -> 16 sideways offsets, squared error (a single answer)
-  two   : the same trunk -> TNNetMixtureDensity with 2 components over the 16 offsets (two answers)
-  left  : the same network as "one", trained on tracks that all pass left of the tree (control)
+Three small networks learn a path down the slope, 16 sideways positions, from the tracks of skiers who never hit the tree:
+  green   saw skiers who all went left; gives one path (squared error)
+  orange  saw skiers who went left or right by the flip of a coin; the same network as green
+  blue    saw the same skiers as orange; the same hidden layers, but TNNetMixtureDensity gives two paths and how likely
+          each of them is, and it takes the likelier one
+Squared error makes the orange skier learn the average of left and right. Based on examples/MixtureDensity and
+examples/MixtureDensityNetwork (Bishop 1994).
 
 Usage: AverageOfTwoAnswers [SEED [OUT.json]]      (1 and average_of_two_answers.json)
+It also writes AverageOfTwoAnswers.html, a page that tells the story with the same data. skiview.js and skiview.css draw it.
+After a change to one of them, run this here and build everything again (lazbuild -B or fpc -B):
+  fpcres -of res -o skiview.res skiview.rc
+
 The seed drives the tracks, the initial weights and the batches. The 1,000 test slopes are the same for all seeds.
 
 Coded by Claude (AI). GPL v2 or later, like the examples.
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R skiview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, Math, StreamIO, neuralnetwork, neuralvolume, examplepage;
 
 const
+  TITLE = 'Left or right of the tree?';
+  PROBLEM = 'A tree stands in the middle of a ski slope. Passing it on the left is right. Passing it on the right is right, too. But halfway between left and right stands the tree.';
   N = 16;                 // offsets along the slope
   L = 40.0;               // length of a slope, metres
   STEP = L / N;
@@ -36,12 +47,16 @@ type
   TPath = array[0..N] of double;                 // sideways position every 2.5 m; [0] is the start
   TTrack = record s: TSlope; p: TPath; side: integer; end;
   TTracks = array of TTrack;
+  TResult = record
+    Crashes, OtherCrashes: integer;              // on the test slopes; OtherCrashes: of the less likely path
+    Practised: TPath;                            // the path on the fixed slope after the training
+  end;
 
 const
-  FIXED_SLOPE: TSlope = (x0: 0; tx: 0; ty: 21; r: 1.7);  // the fixed slope, to follow the answers during training
+  FIXED_SLOPE: TSlope = (x0: 0; tx: 0; ty: 21; r: 1.7);  // the fixed slope, to follow the paths during training
 
 var
-  F: Text;
+  F: Text;                // collects the JSON text in memory, for the output file and for the page
 
 function RandomSlope(): TSlope;
 begin
@@ -95,6 +110,23 @@ begin
   if Gap(s, Result.p) <= 0 then raise Exception.Create('a skier hit the tree');
 end;
 
+// How far beside the middle of the tree a path goes, in metres. Negative: on the left.
+function BesideTree(const s: TSlope; const p: TPath): double;
+begin
+  Result := PathAt(p, s.ty / STEP) - s.tx;
+end;
+
+// The average of the tracks on the fixed slope.
+function AverageTrack(const Data: TTracks): TPath;
+var i, k: integer;
+begin
+  for k := 0 to N do
+  begin
+    Result[k] := 0;
+    for i := 0 to SHOWN - 1 do Result[k] := Result[k] + Data[i].p[k] / SHOWN;
+  end;
+end;
+
 procedure SetInput(V: TNNetVolume; const s: TSlope);
 begin
   V.FData[0] := s.x0 / 4; V.FData[1] := s.tx / 4; V.FData[2] := (s.ty - 21) / 4; V.FData[3] := (s.r - 1.6) / 0.4;
@@ -111,7 +143,7 @@ begin
   begin
     Head := Result.AddLayer(TNNetFullConnectLinear.Create(1, 1, 2 * (1 + 2 * N)));
     Result.AddLayer(TNNetMixtureDensity.Create(2, N));
-    for k := 0 to 1 do                            // spread the two answers, as the example does
+    for k := 0 to 1 do                            // start with one path on each side, as the example does
       for d := 0 to N - 1 do
       begin
         Head.Neurons[2 + k * N + d].BiasWeight := 2 * k - 1;
@@ -125,7 +157,7 @@ begin
   for i := 0 to Result.GetLastLayerIdx do Result.Layers[i].InitAdam(0.9, 0.999, 1e-8);
 end;
 
-// The network's own path: a head's offsets, from the given place in its output.
+// A path that the network gives: N offsets, from the given place in its output.
 function ReadPath(NN: TNNet; const s: TSlope; From: integer): TPath;
 var i: integer;
 begin
@@ -146,11 +178,11 @@ begin
   Write(F, '[', s.x0:0:3, ',', s.tx:0:3, ',', s.ty:0:3, ',', s.r:0:3, ']');
 end;
 
-// Trains one network and writes its answers: on the fixed slope during training, then on all test slopes.
-procedure Run(const Name: string; Two: boolean; const Data: TTracks; const Test: array of TSlope);
+// Trains one skier and writes his paths: on the fixed slope during training, then on all test slopes.
+function Run(const Name: string; Two: boolean; const Data: TTracks; const Test: array of TSlope): TResult;
 var
-  NN: TNNet; Inp, Tgt: TNNetVolume; u, b, i, j, best, hits, other, d: integer; T0: TDateTime; Seconds: double;
-  AnswerLog: string;
+  NN: TNNet; Inp, Tgt: TNNetVolume; u, b, i, j, best, d: integer; T0: TDateTime; Seconds: double;
+  PathLog: string;
   function Num(x: double): string; begin Str(x:0:3, Result); end;
   procedure Snapshot(At: integer);
   var k: integer; p: TPath; S: string; c: integer;
@@ -167,14 +199,19 @@ var
       for k := 0 to N do begin if k > 0 then S := S + ','; S := S + Num(p[k]); end;
       S := S + ']';
     end;
-    if AnswerLog <> '' then AnswerLog := AnswerLog + ',';
-    AnswerLog := AnswerLog + S + ']}';
+    if PathLog <> '' then PathLog := PathLog + ',';
+    PathLog := PathLog + S + ']}';
+  end;
+  function Likelier(): integer;
+  begin
+    Result := Ord(Two and (NN.GetLastLayer.Output.FData[1] > NN.GetLastLayer.Output.FData[0]));
   end;
 begin
+  WriteLn('  The ', Name, ' skier learns in ', UPDATES, ' steps ...'); Flush(Output);
   NN := BuildNet(Two);
   Inp := TNNetVolume.Create(1, 1, 4);
   Tgt := TNNetVolume.Create(NN.GetLastLayer.Output);
-  AnswerLog := '';
+  PathLog := '';
   Snapshot(0);
   T0 := Now();
   for u := 1 to UPDATES do
@@ -195,8 +232,10 @@ begin
     if (u <= 20) or ((u <= 200) and (u mod 10 = 0)) or (u mod 200 = 0) then Snapshot(u);
   end;
   Seconds := (Now() - T0) * 86400;
-  Write(F, ',"', Name, '":{"weights":', NN.CountWeights(), ',"seconds":', Seconds:0:2, ',"during_training":[', AnswerLog, '],"tests":[');
-  hits := 0; other := 0;
+  Write(F, ',"', Name, '":{"weights":', NN.CountWeights(), ',"seconds":', Seconds:0:2, ',"during_training":[', PathLog, '],"tests":[');
+  SetInput(Inp, FIXED_SLOPE); NN.Compute(Inp);
+  if Two then Result.Practised := ReadPath(NN, FIXED_SLOPE, 2 + Likelier() * N) else Result.Practised := ReadPath(NN, FIXED_SLOPE, 0);
+  Result.Crashes := 0; Result.OtherCrashes := 0;
   for i := 0 to High(Test) do
   begin
     SetInput(Inp, Test[i]);
@@ -205,11 +244,11 @@ begin
     if not Two then
     begin
       WritePath(ReadPath(NN, Test[i], 0));
-      if Gap(Test[i], ReadPath(NN, Test[i], 0)) <= 0 then Inc(hits);
+      if Gap(Test[i], ReadPath(NN, Test[i], 0)) <= 0 then Inc(Result.Crashes);
     end
     else
-    begin                                           // the likelier answer first, then the other one
-      best := Ord(NN.GetLastLayer.Output.FData[1] > NN.GetLastLayer.Output.FData[0]);
+    begin                                           // the likelier path first, then the other one
+      best := Likelier();
       Write(F, '[', NN.GetLastLayer.Output.FData[best]:0:3, ',', best);
       for j := 0 to 1 do
       begin
@@ -217,13 +256,87 @@ begin
         WritePath(ReadPath(NN, Test[i], 2 + (best xor j) * N));
       end;
       Write(F, ']');
-      if Gap(Test[i], ReadPath(NN, Test[i], 2 + best * N)) <= 0 then Inc(hits);
-      if Gap(Test[i], ReadPath(NN, Test[i], 2 + (1 - best) * N)) <= 0 then Inc(other);
+      if Gap(Test[i], ReadPath(NN, Test[i], 2 + best * N)) <= 0 then Inc(Result.Crashes);
+      if Gap(Test[i], ReadPath(NN, Test[i], 2 + (1 - best) * N)) <= 0 then Inc(Result.OtherCrashes);
     end;
   end;
-  Write(F, '],"hits":', hits, ',"hits_other":', other, '}');
-  WriteLn(Name:6, ' hits ', hits, ' (other answer ', other, ')  ', Seconds:0:1, ' s, ', NN.CountWeights(), ' weights');
+  Write(F, '],"hits":', Result.Crashes, ',"hits_other":', Result.OtherCrashes, '}');
   Tgt.Free; Inp.Free; NN.Free;
+end;
+
+// True if the orange skier crashes on most slopes and the other two on few.
+function IsAsExpected(const Green, Orange, Blue: TResult): boolean;
+begin
+  Result := (Orange.Crashes > TESTS div 2) and (Green.Crashes <= TESTS div 20) and (Blue.Crashes <= TESTS div 20);
+end;
+
+function FollowsText(const Green, Orange, Blue: TResult): string;
+begin
+  if IsAsExpected(Green, Orange, Blue) then
+    Result := 'When two answers are right, their average can be wrong. A network that learns from both needs room for more than one answer.'
+  else
+    Result := 'This run does not show it clearly. Expected: the orange skier crashes on most slopes, the green and the blue one on few.';
+end;
+
+procedure TellProblem(Lefts: integer);
+begin
+  WriteLn(TITLE);
+  WriteLn(LineEnding, 'The problem');
+  Say('  ', PROBLEM);
+  WriteLn(LineEnding, 'The practice (less than a minute)');
+  Say('  ', Format('A green, an orange and a blue skier learn from the tracks of %d other skiers. None of those hit the tree. ' +
+    'Each of the three is a small neural network: it is told where the start and the tree are, and gives a path down the slope.', [SLOPES]));
+  WriteLn;
+  WriteLn('    green    saw only skiers who went left             can give one path');
+  WriteLn(Format('    orange   saw %d who went left and %d right     can give one path', [Lefts, SLOPES - Lefts]));
+  WriteLn('    blue     saw the same skiers as the orange one     can give two paths,');
+  WriteLn('                                                       and takes the likelier one');
+  WriteLn;
+end;
+
+procedure TellTest(const Green, Orange, Blue: TResult; const Average: TPath);
+begin
+  WriteLn(LineEnding, 'The test');
+  Say('  ', Format('Each of them skis down %d new slopes, each with its tree in another place. Who touches the tree has crashed.', [TESTS]));
+  WriteLn;
+  WriteLn('    skier    crashes');
+  WriteLn('    green    ', Green.Crashes:7);
+  WriteLn('    orange   ', Orange.Crashes:7);
+  WriteLn('    blue     ', Blue.Crashes:7);
+  if IsAsExpected(Green, Orange, Blue) and (Gap(FIXED_SLOPE, Average) <= 0) and (Gap(FIXED_SLOPE, Orange.Practised) <= 0) then
+  begin
+    WriteLn;
+    Say('  ', Format('Why the orange skier crashes: he can give only one path, so he learned the average of the tracks that he saw. ' +
+      'About half of them go left, the others right, and their average goes into the tree. On the slope that the page shows, his path goes %.1f m beside the middle of a tree that is %.1f m wide.',
+      [Abs(BesideTree(FIXED_SLOPE, Orange.Practised)), 2 * FIXED_SLOPE.r]));
+    WriteLn;
+    Say('  ', 'The green skier can give only one path, too. But all the skiers whom he saw went left, so their average also goes left.');
+    WriteLn;
+    if Blue.Crashes + Blue.OtherCrashes = 0 then
+      Say('  ', Format('The blue skier has room for two paths, so he does not have to mix left and right. Both of his paths pass the tree on all %d slopes.', [TESTS]))
+    else
+      Say('  ', Format('The blue skier has room for two paths, so he does not have to mix left and right. Of the %d slopes, the path that he takes hits the tree on %d, and his other path on %d.',
+        [TESTS, Blue.Crashes, Blue.OtherCrashes]));
+  end;
+  WriteLn(LineEnding, 'What follows');
+  Say('  ', FollowsText(Green, Orange, Blue));
+  WriteLn(LineEnding, 'On the page you watch the three skiers, one after the other.');
+end;
+
+// The JSON data of the run, and what the page needs besides.
+function PageData(const RunJson: string; const Green, Orange, Blue: TResult; const Left: TTracks): string;
+var Tracks, Points: string; i, k: integer;
+begin
+  Tracks := '';
+  for i := 0 to SHOWN - 1 do
+  begin
+    Points := '';
+    for k := 0 to N do AddItem(Points, JsonNumber(Left[i].p[k], 3));
+    AddItem(Tracks, '[' + Points + ']');
+  end;
+  Result := '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"follows":' + JsonText(FollowsText(Green, Orange, Blue)) +
+    ',"isAsExpected":' + BoolToStr(IsAsExpected(Green, Orange, Blue), 'true', 'false') + ',"skiers":' + IntToStr(SLOPES) + ',"batch":' + IntToStr(BATCH) + ',"step":' + JsonNumber(STEP, 2) +
+    ',"body":' + JsonNumber(BODY, 2) + ',"leftTracks":[' + Tracks + '],"run":' + RunJson + '}';
 end;
 
 var
@@ -231,8 +344,12 @@ var
   Coin, Left: TTracks;
   Test: array of TSlope;
   Worst: double;
+  Green, Orange, Blue: TResult;
   OutName: string;
+  OutFile: Text;
+  Json: TStringStream;
 begin
+  DefaultFormatSettings.DecimalSeparator := '.';
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   Seed := StrToIntDef(ParamStr(1), 1);
   if ParamCount >= 2 then OutName := ParamStr(2) else OutName := 'average_of_two_answers.json';
@@ -248,7 +365,9 @@ begin
     Left[i] := Ski(Coin[i].s, -1);
     Worst := Min(Worst, Min(Gap(Coin[i].s, Coin[i].p), Gap(Left[i].s, Left[i].p)));
   end;
-  Assign(F, OutName); Rewrite(F);
+  Assign(OutFile, OutName); Rewrite(OutFile);
+  Json := TStringStream.Create('');
+  AssignStream(F, Json); Rewrite(F);
   Write(F, '{"seed":', Seed, ',"skier_gap":', Worst:0:3, ',"fixed_slope":'); WriteSlope(FIXED_SLOPE);
   Lefts := 0;
   for i := 0 to SLOPES - 1 do if Coin[i].side < 0 then Inc(Lefts);
@@ -257,10 +376,16 @@ begin
   Write(F, '],"slopes":[');
   for i := 0 to TESTS - 1 do begin if i > 0 then Write(F, ','); WriteSlope(Test[i]); end;
   Write(F, ']');
-  Write('seed ', Seed, ': ');
-  Run('one', False, Coin, Test);
-  Run('two', True, Coin, Test);
-  Run('left', False, Left, Test);
+  TellProblem(Lefts);
+  Orange := Run('orange', False, Coin, Test);
+  Blue := Run('blue', True, Coin, Test);
+  Green := Run('green', False, Left, Test);
   WriteLn(F, '}');
   Close(F);
+  Write(OutFile, Json.DataString);
+  Close(OutFile);
+  TellTest(Green, Orange, Blue, AverageTrack(Coin));
+  SavePage('AverageOfTwoAnswers.html', PageText(TITLE, 'skiView', PageData(Json.DataString, Green, Orange, Blue, Left)));
+  Json.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

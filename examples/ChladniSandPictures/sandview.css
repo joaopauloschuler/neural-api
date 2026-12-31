@@ -1,0 +1,29 @@
+.sand-stage{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:16px;align-items:start}
+.page-view .sand-stage .page-rule{min-height:0;font-size:14px}
+.sand-scene{position:relative;margin-top:6px;border-radius:8px;overflow:hidden;background:linear-gradient(#4a5a63,#64767f 74%,#17191c 76%,#22262a)}
+.sand-scene canvas{display:block;width:100%;height:auto}
+.page-view .sand-scene svg{position:absolute;inset:0;width:100%;height:100%;margin:0;pointer-events:none}
+.page-view .sand-state{margin-top:8px;font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
+.page-view [hidden]{display:none}
+.sand-stage{--pad:250px}
+.sand-wish{display:grid;grid-template-columns:150px 1fr;gap:16px;align-items:start;margin-top:10px}
+.sand-wish canvas{display:block;width:100%;border-radius:6px}
+.sand-wish:has(.sand-pad-open){grid-template-columns:var(--pad) 1fr}
+.sand-wish .sand-pad-open{cursor:crosshair;touch-action:none;outline:2px dashed var(--line);outline-offset:2px}
+.sand-wish .sand-pad-open:focus-visible{outline:3px solid var(--focus)}
+.sand-wish h3{font-size:16px;font-weight:600;margin:0 0 8px}
+.sand-wish [role=group]:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.page-view .sand-ruler{margin-top:12px;color:var(--soft);font-size:15px}
+.sand-ruler i{display:block;box-sizing:border-box;width:calc(var(--pad)*4/45);height:7px;border:2px solid var(--soft);border-top:0}
+.sand-texts{min-height:210px}
+.sand-story:has(.sand-pad-open) .sand-texts,.sand-story:has(.sand-test:not([hidden])) .sand-texts{min-height:0}
+.sand-texts p{font-size:17px;margin-top:10px}
+.sand-texts p:empty{display:none}
+.sand-test{width:100%;border-collapse:collapse;margin-top:8px;font-size:16px}
+.sand-test th{font-weight:400;color:var(--soft);text-align:right;padding:6px 0 6px 12px}
+.sand-test th:first-child{text-align:left;padding-left:0}
+.sand-test td{border-top:1px solid var(--edge);font-size:20px;font-weight:700;text-align:right;white-space:nowrap}
+.sand-test tr+tr th{border-top:1px solid var(--edge);color:var(--ink)}
+/* On a small screen the story stands above the plate. */
+@media(max-width:820px){.sand-stage{--pad:200px;grid-template-columns:minmax(0,1fr);gap:10px}.sand-story{order:-1}.sand-texts{min-height:0}.sand-texts p{font-size:16px;margin-top:6px}
+ .sand-wish{gap:12px}.sand-wish:not(:has(.sand-pad-open)){display:none}}

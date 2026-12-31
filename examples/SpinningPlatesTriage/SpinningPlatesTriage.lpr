@@ -1,12 +1,14 @@
 program SpinningPlatesTriage;
 (*
-SpinningPlatesTriage: twelve plates spin on poles, and one pair of hands cannot keep them all. Whoever always runs to the plate
-that wobbles most ends with two or three. A network of 109 weights learns to give some plates up, and keeps the others spinning.
+SpinningPlatesTriage: twelve plates spin on poles. A plate that nobody touches falls after about 6 seconds, but one juggler needs
+almost 7 seconds to spin all twelve once, so he cannot save them all. The orange juggler always runs to the plate that wobbles
+most, and keeps two or three. A small neural network leads the blue juggler: it learns by trial and error to let some plates fall,
+and he keeps about six. Two simple rules without a network that also let plates fall keep almost five.
 
-The network is a scheduling rule: it gives every plate a score, and the hands go to the highest. No gradient goes through such a
-choice, so an evolution strategy trains it: small random changes of all weights, each tried forwards and backwards on the same
-games; the weights then move towards the changes that did better. A TNNet serves as a vector here: CopyWeights and
-MulAddWeights are all that the strategy needs.
+The network (109 weights) gives every plate a score, and the juggler goes to the highest. No gradient goes through such a choice, so
+an evolution strategy trains it: small random changes of all weights, each tried forwards and backwards on the same games; the
+weights then move towards the changes that did better. A TNNet serves as a vector here: CopyWeights and MulAddWeights are all that
+the strategy needs.
 
 Usage: SpinningPlatesTriage [SEED [GENERATIONS]]      (1 and 150)
 
@@ -15,16 +17,21 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralthread;
+{$R plateview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralthread, examplepage, examplenet;
 
 const
+  TITLE = 'How can one juggler keep as many plates spinning as possible?';
+  // The two times follow from the constants below: SecondsLeft(FRESH, CALM), and twelve spins with the way along the row
+  PROBLEM = 'Twelve plates spin on poles. A plate that nobody touches falls after about 6 seconds, but one juggler needs almost 7 seconds to walk along the row ' +
+    'and spin all twelve once. So he cannot save them all.';
   PLATES = 12; GAP = 0.25;                       // the poles stand in a row, 25 cm apart
   HZ = 20; SECONDS = 60;                         // steps a second, and a game
   // A plate: turns a second, and degrees that it leans
   FRESH = 3.0; FRICTION = 0.45;                  // just spun; lost every second
   CRITICAL = 1.5; GROWTH = 2.7;                  // below this spin the wobble grows, for a plate at rest by this part every second
   CALM = 2.5; FALL = 35.0;                       // every plate leans a little; here it falls
-  // The hands
+  // The juggler
   SPIN_STEPS = 6; SPEED = 0.9;                   // 0.3 s to spin a plate up again; m/s on the way to the next one
   // The evolution strategy
   INPUTS = 7; HIDDEN = 12;
@@ -35,10 +42,9 @@ const
 type
   TTable = record
     Spin, Lean: array[0..PLATES - 1] of double;            // a plate that leans by FALL or more has fallen
-    Touched: array[0..PLATES - 1] of boolean;
     Hand, LastWay: double;                                 // m along the row; the direction of the last trip, -1 or 1
-    Target, Busy, First: integer;                          // the plate they go to or spin (-1: none); steps left to spin it; where plFive starts
-    Dice: longword;                                        // every game has its own, so all players meet the same luck
+    Target, Busy, First: integer;                          // the plate he goes to or spins (-1: none); steps left to spin it; where plFive starts
+    Dice: longword;                                        // every game has its own, so all jugglers meet the same luck
   end;
   TPlayer = (plRandom, plWobbly, plSoonestAndNear, plFive, plNetwork);
 
@@ -82,7 +88,7 @@ begin
   Result := 0; for i := 0 to PLATES - 1 do Inc(Result, Ord(T.Lean[i] < FALL));
 end;
 
-// All twelve turn, some faster, some slower, and none wobbles yet. The hands have just spun one of them.
+// All twelve turn, some faster, some slower, and none wobbles yet. The juggler has just spun one of them.
 procedure NewGame(out T: TTable; Dice: longword);
 var i, k: integer; Sum, Most: double;
 begin
@@ -96,7 +102,7 @@ begin
   end;
 end;
 
-// The plate that the hands go to next: the one with the highest score. The network scores all of them with one Compute().
+// The plate that the juggler goes to next: the one with the highest score. The network scores all of them with one Compute().
 function Choose(const T: TTable; Player: TPlayer; Net: TNNet): integer;
 var i, j, Up: integer; Score, Best, Near, Fast, N: double; Seen: TNNetVolume;
 begin
@@ -148,7 +154,7 @@ begin
   if T.Target < 0 then Exit;
   Path := T.Target * GAP - T.Hand; if Path <> 0 then T.LastWay := Sign(Path);
   if Abs(Path) > SPEED / HZ then T.Hand := T.Hand + Sign(Path) * SPEED / HZ
-  else begin T.Hand := T.Target * GAP; T.Busy := SPIN_STEPS; T.Touched[T.Target] := true; end;
+  else begin T.Hand := T.Target * GAP; T.Busy := SPIN_STEPS; end;
 end;
 
 // Plays on for some seconds. Returns how many plates stood, on average.
@@ -214,52 +220,127 @@ end;
 
 // ---- the test -----------------------------------------------------------------------------------------------------
 
-procedure Test(const Name: string; Player: TPlayer; Net: TNNet);
-var g, i: integer; T: TTable; Up, Never: double;
+// Returns how many plates still spin at the end, on average
+function Test(const Name: string; Player: TPlayer; Net: TNNet): double;
+var g: integer; T: TTable;
 begin
-  RandSeed := 1; Up := 0; Never := 0;
+  RandSeed := 1; Result := 0;
   for g := 1 to GAMES do
   begin
-    NewGame(T, 100000 + 7919 * g); Play(T, Player, Net, SECONDS); Up := Up + Standing(T) / GAMES;
-    for i := 0 to PLATES - 1 do Never := Never + Ord(not T.Touched[i]) / GAMES;
+    NewGame(T, 100000 + 7919 * g); Play(T, Player, Net, SECONDS); Result := Result + Standing(T) / GAMES;
   end;
-  WriteLn(Name:48, Up:10:1, Never:16:1);
+  WriteLn(Format('    %-62s %4.1f', [Name, Result]));
 end;
 
-// The same start, twice: which plates stand, every ten seconds
+// One game of both jugglers from the same start: which plates still spin, every ten seconds
 procedure ShowGame(Net: TNNet);
-var A, B: TTable; k: integer;
+var Orange, Blue: TTable; k, Early: integer;
   function Row(const T: TTable): string;
   var i: integer;
   begin Result := ''; for i := 0 to PLATES - 1 do if T.Lean[i] < FALL then Result := Result + ' O' else Result := Result + ' .'; end;
 begin
-  WriteLn('seconds     to the one that wobbles most     the trained network');
-  NewGame(A, 1000); NewGame(B, 1000);
+  WriteLn('One more game, as an example: both jugglers start with the same plates');
+  WriteLn('  O the plate spins    . the plate has fallen');
+  WriteLn;
+  WriteLn('  seconds     the orange juggler         the blue juggler');
+  NewGame(Orange, 1000); NewGame(Blue, 1000); Early := PLATES;
   for k := 0 to 6 do
   begin
-    WriteLn(10 * k:7, Row(A):28, Row(B):33); Play(A, plWobbly, nil, 10); Play(B, plNetwork, Net, 10);
+    if k > 0 then begin Play(Orange, plWobbly, nil, 10); Play(Blue, plNetwork, Net, 10); end;
+    if k = 1 then Early := Standing(Blue);
+    WriteLn(10 * k:9, '    ', Row(Orange), '   ', Row(Blue));
   end;
+  WriteLn;
+  if (Standing(Blue) = Early) and (Early < PLATES) and (Early > Standing(Orange)) then
+    Say('  ', Format('The orange juggler tries to save every plate, and keeps %d. The blue juggler loses %d in the first 10 seconds, and keeps the other %d.',
+      [Standing(Orange), PLATES - Early, Early]))
+  else Say('  ', Format('In this one game the orange juggler keeps %d, and the blue juggler keeps %d.', [Standing(Orange), Standing(Blue)]));
+end;
+
+// What the test shows, for the terminal and the page. The results of the simple rules do not depend on the practice.
+function LessonText(Wobbly, Five, Network: double): string;
+begin
+  Result := Format('On average, the juggler who tries to save every plate keeps %.1f of %d. A simple rule lets seven plates fall, looks after five neighbouring ones, and keeps %.1f. ',
+    [Wobbly, PLATES, Five]);
+  if Network <= Five then Result := Result + Format('This time the network did not find a better way: it keeps %.1f.', [Network])
+  else if Five - Wobbly > (Network - Wobbly) / 2 then
+    Result := Result + Format('So most of the gain comes from letting plates fall, not from the network. The network keeps a little more, %.1f, and nobody told it to let plates fall.', [Network])
+  else Result := Result + Format('The network keeps %.1f, and nobody told it to let plates fall.', [Network]);
+end;
+
+// ---- the page -----------------------------------------------------------------------------------------------------
+
+// The network for one plate, as examplenet.js runs it: a 1x1 convolution is a full connection at every point
+function JsonPlateNet(Net: TNNet): string;
+var OnePlate: TNNet; l, n: integer;
+begin
+  OnePlate := TNNet.Create();
+  OnePlate.AddLayer([TNNetInput.Create(1, 1, INPUTS), TNNetFullConnect.Create(HIDDEN), TNNetFullConnectLinear.Create(1)]);
+  for l := 1 to 2 do for n := 0 to OnePlate.Layers[l].Neurons.Count - 1 do
+  begin
+    OnePlate.Layers[l].Neurons[n].Weights.Copy(Net.Layers[l].Neurons[n].Weights);
+    OnePlate.Layers[l].Neurons[n].BiasWeight := Net.Layers[l].Neurons[n].BiasWeight;
+  end;
+  Result := JsonNet(OnePlate);
+  OnePlate.Free;
+end;
+
+procedure PrintProblem();
+begin
+  WriteLn(TITLE);
+  WriteLn;
+  WriteLn('The problem');
+  Say('  ', PROBLEM + ' Which plate should he go to next?');
+  WriteLn;
+  WriteLn('The two jugglers');
+  Say('  ', 'The orange juggler always runs to the plate that wobbles most.');
+  Say('  ', 'The blue juggler is led by a small neural network. It sees how fast each plate spins, how much it wobbles, how far away it is and what spins near it. ' +
+    'It gives each plate a score, and he goes to the highest.');
+  WriteLn;
+  WriteLn('The practice of the network (up to about five minutes)');
+  Say('  ', 'It learns by trial and error: small random changes make new versions, and it moves towards those that keep more plates. Nobody tells it to let plates fall.');
 end;
 
 procedure Run(Seed, Generations: integer);
-var Training: TTraining; Untrained: TNNet; g: integer; T0: QWord;
+var Training: TTraining; Untrained: TNNet; g: integer; Rules, Lesson: string; Wobbly, Five, Trained: double;
 begin
+  PrintProblem();
   RandSeed := Seed; Training := TTraining.Create(); Untrained := NewNet(); Untrained.CopyWeights(Training.Best);
-  RandSeed := Seed; T0 := GetTickCount64();      // again, so that any number of cores gets the same games
-  for g := 0 to Generations - 1 do Training.Generation(RATE * Min(1, 2 * (1 - g / Generations)));
-  WriteLn(Format('practised in %d games, %d s'#10, [Generations * 2 * PAIRS * CLASS_SIZE, (GetTickCount64() - T0) div 1000]));
-  WriteLn('Mean of ', GAMES, ' new games', '':28, 'stand at 60 s   never touched');
-  Test('random', plRandom, nil);
-  Test('to the one that wobbles most', plWobbly, nil);
-  Test('soonest to fall, a second of way counts double', plSoonestAndNear, nil);
-  Test('five neighbours only, soonest to fall first', plFive, nil);
-  Test('untrained network', plNetwork, Untrained);
-  Test('trained network', plNetwork, Training.Best);
-  WriteLn; ShowGame(Training.Best);
+  Write(Format('  %.0n games of one minute ', [1.0 * Generations * 2 * PAIRS * CLASS_SIZE]));
+  RandSeed := Seed;                              // again, so that any number of cores gets the same games
+  for g := 0 to Generations - 1 do
+  begin
+    Training.Generation(RATE * Min(1, 2 * (1 - g / Generations)));
+    if (g + 1) mod Max(1, Generations div 10) = 0 then Write('.');
+  end;
+  WriteLn(' done.');
+  WriteLn;
+  WriteLn(Format('The test: %d new games of one minute', [GAMES]));
+  WriteLn(Format('  How many of the %d plates still spin at the end? (average; more is better)', [PLATES]));
+  WriteLn;
+  WriteLn('  The juggler goes to ...');
+  Rules := '';
+  AddItem(Rules, JsonNumber(Test('any plate, by chance', plRandom, nil), 4));
+  Wobbly := Test('the plate that wobbles most (the orange juggler)', plWobbly, nil); AddItem(Rules, JsonNumber(Wobbly, 4));
+  AddItem(Rules, JsonNumber(Test('the plate that falls soonest, but he prefers near ones', plSoonestAndNear, nil), 4));
+  Five := Test('five neighbouring plates only, and lets the others fall', plFive, nil); AddItem(Rules, JsonNumber(Five, 4));
+  Test('the plate that the network chose before its practice', plNetwork, Untrained);
+  Trained := Test('the plate that the network chooses now (the blue juggler)', plNetwork, Training.Best);
+  WriteLn;
+  ShowGame(Training.Best);
+  Lesson := LessonText(Wobbly, Five, Trained);
+  WriteLn;
+  WriteLn(Format('What follows from the %d games', [GAMES]));
+  Say('  ', Lesson);
+  WriteLn;
+  WriteLn('Now take the place of the orange juggler. How many plates do you keep?');
+  SavePage('SpinningPlatesTriage.html', PageText(TITLE, 'plateView', Format('{"title":%s,"problem":%s,"lesson":%s,"net":%s,"games":%d,"rules":[%s],"network":%s}',
+    [JsonText(TITLE), JsonText(PROBLEM), JsonText(Lesson), JsonPlateNet(Training.Best), GAMES, Rules, JsonNumber(Trained, 4)]), 'exampleNet'));
   Untrained.Free; Training.Free;
 end;
 
 begin
-  DefaultFormatSettings.DecimalSeparator := '.';
+  DefaultFormatSettings.DecimalSeparator := '.'; DefaultFormatSettings.ThousandSeparator := ',';
   Run(StrToIntDef(ParamStr(1), 1), StrToIntDef(ParamStr(2), 150));
+  Write('Press ENTER to quit'); ReadLn;
 end.

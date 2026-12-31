@@ -1,0 +1,18 @@
+.ski-stage{display:grid;grid-template-columns:572px 1fr;gap:16px}
+.ski-stage.ski-three{grid-template-columns:2fr 1fr}
+.ski-stage [hidden]{display:none}
+.ski-scene{display:block;width:100%;aspect-ratio:400/430;border-radius:8px}
+.ski-single{position:relative}
+.ski-word{position:absolute;left:0;right:0;top:14px;text-align:center;font-size:40px;line-height:1.1;color:#fff;-webkit-text-stroke:7px #26323d;paint-order:stroke fill}
+.ski-trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.ski-trio h2{margin-bottom:6px}
+.ski-count{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:8px;min-height:46px;margin-top:6px}
+.ski-count b{font-size:36px;line-height:1.2;font-variant-numeric:tabular-nums}
+.ski-story p{font-size:18px;margin:6px 0}
+.ski-story .ski-result{min-height:128px}
+.ski-again{margin-top:10px}
+.ski-choice{margin-top:22px}
+.ski-choice>div{display:flex;flex-wrap:wrap;gap:6px}
+.ski-choice .page-name{width:100%}
+@media(max-width:820px){.ski-stage,.ski-stage.ski-three{grid-template-columns:minmax(0,1fr)}
+ .ski-stage .page-panel{padding:10px 12px 12px}.ski-trio{gap:8px}.ski-count b{font-size:26px}.ski-story .ski-result{min-height:0}}

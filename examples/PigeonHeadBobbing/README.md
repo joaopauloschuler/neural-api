@@ -1,56 +1,74 @@
-# A pigeon's head that stands still, because it is paid in crumbs
+# Why does a pigeon bob its head?
 
-A walking pigeon does not bob its head. The head stands still in the air while the body walks on, and then it snaps to the next place. Here a network of 81 weights moves a simulated neck and is
-paid for crumbs that its eye can recognise. Nobody tells it to hold still, and it learns the same.
+![The page in slow motion: a dashed line marks where the head of the pigeon stands still, and beside it is the sharp picture that its eye sees](PigeonHeadBobbing.png)
 
-- **The eye** adds up light for 25 ms; all blur comes from this sum. A small convolutional network, trained on 1.5 million sharp and smeared pictures, says of every thing on the ground whether it is a crumb or a
-  pebble. Only when it is 90 % sure, a crumb counts. While the head goes along with the body, it is never sure.
-- **The neck** can put the head 3 cm forwards and back, with a weak muscle that answers 15 ms late. The network feels where the head is on the neck, how fast the neck moves and how fast the picture slides, and
-  answers with a push, 200 times a second.
-- **The training**: an evolution strategy (mirrored changes, ranks, Adam) on walks at 0.1 to 0.6 m/s and on birds that only stand. The score: crumbs recognised, minus pebbles taken for crumbs, minus effort.
-- **The second kind** of neck also hears the rhythm of the legs.
+A pigeon looks for crumbs while it walks. But a head that goes along with the body gives a smeared picture, and in a smeared picture a crumb looks like a pebble. If the pigeon stopped to look, it would get nowhere.
 
-## Run
+Here a small network moves the neck of a simulated pigeon and gets a point for every crumb that the eye recognises. Nobody tells it what to do with the head. It learns what real pigeons do: the head stands still for a moment while the body walks on, and the picture is sharp; then the head jumps forward to catch up with the body. That is the bob.
+
+On a treadmill the legs walk, but the pigeon stays in its place and its picture hardly slides. There the network almost stops bobbing, like the pigeons that B. J. Frost put on a treadmill. A second pigeon, which feels its legs, goes on bobbing there.
+
+The parts:
+
+- **The eye** adds up light for 25 ms; all blur comes from this sum. A small convolutional network, trained on 1.5 million sharp and smeared pictures, says of every thing on the ground whether it is a crumb or a pebble. A crumb counts as recognised when the eye is 90 % sure.
+- **The neck** can put the head 3 cm forwards and back, with a weak muscle that answers 15 ms late. The network has 81 weights. It feels where the head is on the neck, how fast the neck moves and how fast the picture slides, and answers with a push, 200 times a second.
+- **The practice**: an evolution strategy (mirrored changes, ranks, Adam) on walks at 10 to 60 cm/s and on birds that only stand. The points: crumbs recognised, minus pebbles taken for crumbs, minus effort.
+- **A bob** counts when the neck goes forwards by more than 5 mm and back again.
+
+The program prints:
+
+```
+Why does a pigeon bob its head?
+
+The problem
+  A pigeon looks for crumbs while it walks. But a head that goes along with the body gives
+  a smeared picture, and in a smeared picture a crumb looks like a pebble. If the pigeon
+  stopped to look, it would get nowhere.
+
+The practice (about 15 minutes on one processor core, less on more)
+  First the eye learns to tell crumbs from pebbles, with 1.5 million sharp and smeared
+  pictures. Then a small neural network learns to move the neck. It feels the neck and how
+  fast its picture slides, but it does not feel its legs. It gets a point for every crumb
+  that the eye recognises, and loses points for pebbles taken for crumbs and for effort.
+  Nobody tells it what to do with the head.
+  A second pigeon practises in the same way, but it also feels its legs.
+  For a shorter practice, start: PigeonHeadBobbing 1 25
+    pigeon, round           25    50    75   100
+    second pigeon, round    25    50    75   100
+
+The test
+  40 new walks at 40 cm/s
+                                        bobs a second    crumbs recognised
+    before the practice                           0.0                  0 %
+    after the practice                            3.2                 53 %
+    after the practice, on a treadmill            0.1                 94 %
+
+  On the treadmill the legs walk, but the pigeon stays in its place. It looks at the same
+  few crumbs all the time, so they are easy. Real pigeons on a treadmill stopped bobbing,
+  too (Frost, 1978).
+  Pushed along with resting legs, the pigeon bobs 3.2 times a second.
+  The second pigeon, which feels its legs, bobs 4.9 times a second on the treadmill.
+
+What follows
+  Points for crumbs were enough: the network found the bob by itself. The sliding picture
+  makes this pigeon bob, not its legs.
+
+Open this page in a browser: PigeonHeadBobbing.html
+```
+
+The page `PigeonHeadBobbing.html` tells this story step by step: before the practice, after it, in slow motion, on the treadmill, and at a walking speed that you choose. The trained neck and eye run in the page.
+
+## Run it
 
 ```bash
-PigeonHeadBobbing [SEED [GENERATIONS]]
+PigeonHeadBobbing [SEED [GENERATIONS]]      # 1 and 100; about 6 minutes on 4 cores, 15 on one
+PigeonHeadBobbing 1 25                      # about 4 minutes on one core: it bobs, but goes on bobbing on the treadmill
 ```
 
-About six minutes on 4 cores. It prints half a second of a walk (`b` is the body, `H` the head, a line every 15 ms) and a comparison on new walks:
+## Files
 
-```
-                    b H
-                      bH
-                       Hb
-                       H  b
-                       H    b
-                       H      b
-                       H        b
-                         H        b
-                           H        b
-                               H     b
-                                   H   b
-                                       H b
-                                           H
-                                             b   H
-
-at 0.4 m/s                        crumbs found       head held  bobs a second   neck strokes
-untrained, walks                         0 %             0 %           0.0           0.0 cm/s
-trained, walks                          53 %            40 %           3.2          18.9 cm/s
-trained, on a treadmill                 94 %            97 %           0.1           0.5 cm/s
-trained, pushed                         54 %            39 %           3.2          18.9 cm/s
-hears its legs, walks                   41 %            27 %           4.9          14.6 cm/s
-hears its legs, on a treadmill          90 %            19 %           4.9          10.3 cm/s
-hears its legs, pushed                   0 %             0 %           0.0           0.0 cm/s
-```
-
-**The treadmill** tells the two kinds apart; neither has met one in its training. The legs walk, but the world stands still. The first kind stops bobbing or, with other seeds, does much less of it, like the pigeons that B. J. Frost put on a treadmill. That is no surprise: it hears
-nothing from its legs. The second kind bobs once per step, and goes on with it on the treadmill. Pushed along with resting legs, the first one bobs as if it walked, and the second one hardly finds a crumb.
-
-In the seeds 1 to 3 the necks of the first kind make strokes of 16 to 19 cm/s on the walk and 0.5 to 5.7 cm/s on the treadmill, those of the second kind 13 to 15 and 10 to 12 cm/s. When pushed, the second kind finds
-0, 0 and 15 % of the crumbs, the first kind 48 to 56 %. In the longer version, with 150 generations, the first kind holds stiller (0 to 2.5 cm/s on the treadmill).
-
-The longer version, not in this folder, also has scripted necks,
-more seeds and speeds, and the controls. Without blur nobody bobs, and with a stiff neck the eye does the holding and snapping.
+- `PigeonHeadBobbing.lpr`: the pigeon, its eye, the practice and the tests.
+- `bobpage.pas`: writes the page. `bobview.js`, `bobview.css`: simulate and draw it with the parts of [examples/shared](../shared). After a change to one of them, run
+  `fpcres -of res -o bobview.res bobview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 Reference: Frost (1978), [*The Optokinetic Basis of Head-Bobbing in the Pigeon*](https://doi.org/10.1242/jeb.74.1.187).

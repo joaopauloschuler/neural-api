@@ -1,36 +1,47 @@
 program NobodyHelps;
 (*
-NobodyHelps: one lies on his back, and N friends stand round him. Each decides once, all at the same moment: go or stay. If anybody
-goes, he is up, and everybody gains 1; whoever went has paid 0.7. All are copies of one network of 81 weights that learns from its own
-gains and losses only (policy gradient). The more friends, the more often nobody goes: the volunteer's dilemma.
+NobodyHelps: a tortoise lies on its back and calls for help. One friend is enough to turn it over. But that is work, so each friend hopes that
+another one comes: with one friend help nearly always comes, with ten friends nobody comes in two of three calls (the volunteer's dilemma).
 
-In half of the rings he points at one of them. That changes no price and no gain, and nothing says what it means. Still the networks learn it, and
-then that one always goes. But this needs rings with a single friend: a network that was never alone settles for either meaning.
+All friends decide at the same moment: come or stay. If anybody comes, each friend gains 1; a friend who comes loses 0.7. One network of
+81 weights decides for each friend. It learns from its own gains and losses only (policy gradient).
 
-A TNNet with 1x1 convolutions decides for everybody in 100 rings with one Compute(); the target for Backpropagate() is the output plus the
+In half of the calls the tortoise also points at one friend. That changes no gain, and nothing says what it means. Still the networks learn it, and
+then that friend comes. But this needs practice with only one friend: without it, a network settles for either meaning.
+
+A TNNet with 1x1 convolutions decides for all friends in 100 calls with one Compute(); the target for Backpropagate() is the output plus the
 wanted change, which is how a policy gradient goes into it.
 
-Usage: NobodyHelps [SEEDS [STEPS]]      (4 and 40000; a step is 100 rings)
+At the end it writes NobodyHelps.html: the visitor is the tortoise, calls or points, and the first network decides for the friends.
+
+Usage: NobodyHelps [NETWORKS [STEPS]]      (4 and 40000; a step is 100 calls)
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}{$Q-}{$R-}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralthread;
+{$R tortoiseview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralthread, examplepage, examplenet;
 
 const
-  CROWD = 10;                                    // friends in a ring, at most
-  COST = 0.7;                                    // for whoever goes
-  RINGS = 100;                                   // in one step of the practice
+  TITLE = 'Ten friends, and nobody helps?';
+  CROWD = 10;                                    // friends near the tortoise, at most
+  COST = 0.7;                                    // for a friend who comes
+  CALLS = 100;                                   // in one step of the practice
   RATE = 0.01;                                   // Adam's step, falling to a hundredth
-  GAMES = 20000;                                 // new rings for each number of the test
+  TEST_CALLS = 20000;                            // for each number of the test
+  FIRM = 95;                                     // % of the test calls that make a habit
   SIZES: array[0..4] of integer = (1, 2, 3, 5, 10);
 
 type
-  TKind = (kNobody, kMe, kAnother);              // at whom he points
-  TSituations = array[1..CROWD, TKind] of double;                            // one number for each: friends in the ring, at whom he points
-  TPractice = class                              // one network for each seed
+  TKind = (kNobody, kMe, kAnother);              // at whom the tortoise points
+  TSituations = array[1..CROWD, TKind] of double;                            // one number for each: friends near the tortoise, at whom it points
+  TShares = record Nobody, NobodyPointed, ThatOne: double; end;              // % of the test calls: nobody comes, the same after pointing, that friend comes
+  TNetTests = array of TShares;                  // of one network, one for each number of friends
+  TNetworksTests = array of TNetTests;
+  THabit = (hStays, hUnclear, hComes);           // of the friend that the tortoise points at
+  TPractice = class                              // some networks that practise separately
     Nets: array of TNNet; Fewest, Steps: integer;
     constructor Create(Seeds, AFewest, ASteps: integer);
     destructor Destroy(); override;
@@ -57,24 +68,24 @@ end;
 
 // ---- the network --------------------------------------------------------------------------------------------------
 
-// Everybody is one point of a row, so that the same small network decides for each
+// Each friend is one point of a row, so that the same small network decides for each
 function NewNet(): TNNet;
 var l: integer;
 begin
   Result := TNNet.Create();
-  Result.AddLayer([TNNetInput.Create(RINGS * CROWD, 1, 3), TNNetConvolution.Create(16, 1, 0, 1), TNNetConvolutionLinear.Create(1, 1, 0, 1)]);
+  Result.AddLayer([TNNetInput.Create(CALLS * CROWD, 1, 3), TNNetConvolution.Create(16, 1, 0, 1), TNNetConvolutionLinear.Create(1, 1, 0, 1)]);
   Result.SetBatchUpdate(true); Result.SetL2Decay(0);
   for l := 0 to Result.GetLastLayerIdx() do Result.Layers[l].InitAdam(0.9, 0.999, 1e-8);
 end;
 
 procedure Look(Seen: TNNetVolume; Who, Friends: integer; Kind: TKind);
 begin
-  Seen[Who, 0, 0] := 2 * Log10(Friends) - 1;     // how many stand here
-  Seen[Who, 0, 1] := Ord(Kind <> kNobody);       // does he point at anybody
-  Seen[Who, 0, 2] := Ord(Kind = kMe);            // does he point at me
+  Seen[Who, 0, 0] := 2 * Log10(Friends) - 1;     // how many friends are near
+  Seen[Who, 0, 1] := Ord(Kind <> kNobody);       // does the tortoise point at anybody
+  Seen[Who, 0, 2] := Ord(Kind = kMe);            // does it point at me
 end;
 
-function Chance(LogOdds: double): double;        // to go
+function Chance(LogOdds: double): double;        // to come
 begin
   Result := 1 / (1 + Exp(-EnsureRange(LogOdds, -30, 30)));
 end;
@@ -112,31 +123,31 @@ begin
   k := Index; while k < Length(Nets) do begin Learn(Nets[k], NewDice(k + 1)); Inc(k, ThreadNum); end;
 end;
 
-// More of what brought more than usual in this situation, less of what brought less. The gain does not know whether he points, or at whom.
+// More of what brought more than usual in this situation, less of what brought less. The gain does not depend on whether the tortoise points, or at whom.
 procedure TPractice.Learn(Net: TNNet; Dice: longword);
 var
-  s, r, w, n, Who: integer; Friends, Target: array[0..RINGS - 1] of integer; Goes: array[0..CROWD - 1] of boolean; Up: boolean;
+  s, r, w, n, Who: integer; Friends, Target: array[0..CALLS - 1] of integer; Comes: array[0..CROWD - 1] of boolean; Up: boolean;
   k: TKind; Gain: double; Usual: TSituations; Seen, Wanted: TNNetVolume;
 begin
   Usual := Default(TSituations); Seen := TNNetVolume.Create(Net.Layers[0].Output); Wanted := TNNetVolume.Create(Net.GetLastLayer().Output);
   for s := 0 to Steps - 1 do
   begin
     Seen.Fill(0); Who := 0;
-    for r := 0 to RINGS - 1 do
+    for r := 0 to CALLS - 1 do
     begin
       Friends[r] := Fewest + Trunc((CROWD - Fewest + 1) * Roll(Dice));
       if Roll(Dice) < 0.5 then Target[r] := Trunc(Friends[r] * Roll(Dice)) else Target[r] := -1;
       for w := 0 to Friends[r] - 1 do begin Look(Seen, Who, Friends[r], KindOf(w, Target[r])); Inc(Who); end;
     end;
     Net.Compute(Seen); Wanted.Copy(Net.GetLastLayer().Output); Who := 0;
-    for r := 0 to RINGS - 1 do
+    for r := 0 to CALLS - 1 do
     begin
       n := Friends[r]; Up := false;
-      for w := 0 to n - 1 do begin Goes[w] := Roll(Dice) < Chance(Wanted.FData[Who + w]); Up := Up or Goes[w]; end;
+      for w := 0 to n - 1 do begin Comes[w] := Roll(Dice) < Chance(Wanted.FData[Who + w]); Up := Up or Comes[w]; end;
       for w := 0 to n - 1 do
       begin
-        k := KindOf(w, Target[r]); Gain := Ord(Up) - COST * Ord(Goes[w]);
-        Wanted.FData[Who] := Wanted.FData[Who] + (Gain - Usual[n, k]) * (Ord(Goes[w]) - Chance(Wanted.FData[Who])) / RINGS;
+        k := KindOf(w, Target[r]); Gain := Ord(Up) - COST * Ord(Comes[w]);
+        Wanted.FData[Who] := Wanted.FData[Who] + (Gain - Usual[n, k]) * (Ord(Comes[w]) - Chance(Wanted.FData[Who])) / CALLS;
         Usual[n, k] := 0.995 * Usual[n, k] + 0.005 * Gain; Inc(Who);
       end;
     end;
@@ -148,46 +159,172 @@ end;
 
 // ---- the test -----------------------------------------------------------------------------------------------------
 
-// % of new rings: nobody goes; the one he points at goes
+// % of new calls: nobody comes; the friend that the tortoise points at comes
 procedure Test(const C: TSituations; Friends: integer; Points: boolean; Dice: longword; out Nobody, ThatOne: double);
-var g, w, Target: integer; Goes, Up: boolean;
+var g, w, Target: integer; Comes, Up: boolean;
 begin
   Nobody := 0; ThatOne := 0;
-  for g := 1 to GAMES do
+  for g := 1 to TEST_CALLS do
   begin
     Up := false; if Points then Target := Trunc(Friends * Roll(Dice)) else Target := -1;
     for w := 0 to Friends - 1 do
     begin
-      Goes := Roll(Dice) < C[Friends, KindOf(w, Target)]; Up := Up or Goes;
-      if Goes and (w = Target) then ThatOne := ThatOne + 100 / GAMES;
+      Comes := Roll(Dice) < C[Friends, KindOf(w, Target)]; Up := Up or Comes;
+      if Comes and (w = Target) then ThatOne := ThatOne + 100 / TEST_CALLS;
     end;
-    if not Up then Nobody := Nobody + 100 / GAMES;
+    if not Up then Nobody := Nobody + 100 / TEST_CALLS;
   end;
 end;
 
-procedure Report(const Name: string; Seeds, Fewest, Steps: integer);
-var P: TPractice; n, k: integer; Nobody, ThatOne, Ignore, Sum, Theory: double; Line: string;
+// The test of network number k of a practice
+function TestNet(P: TPractice; k: integer): TNetTests;
+var n: integer; C: TSituations; Shares: TShares; Ignore: double;
 begin
-  P := TPractice.Create(Seeds, Fewest, Steps); WriteLn(Name);
-  WriteLn('friends   nobody goes   theory      he points: that one goes, seed by seed');
-  for n in SIZES do if n >= Fewest then
+  Result := nil; C := ChancesOf(P.Nets[k]);
+  for n in SIZES do if n >= P.Fewest then
   begin
-    Sum := 0; Line := '';
-    for k := 0 to Seeds - 1 do
-    begin
-      Test(ChancesOf(P.Nets[k]), n, false, NewDice(1000 + k), Nobody, Ignore); Sum := Sum + Nobody / Seeds;
-      Test(ChancesOf(P.Nets[k]), n, true, NewDice(2000 + k), Ignore, ThatOne); Line := Line + Format('%7.1f %%', [ThatOne]);
-    end;
-    if n = 1 then Theory := 0 else Theory := 100 * Power(COST, n / (n - 1));                       // when all think alike
-    WriteLn(n:7, Sum:12:1, ' %', Theory:7:1, ' %   ', Line);
+    Test(C, n, false, NewDice(1000 + k), Shares.Nobody, Ignore);
+    Test(C, n, true, NewDice(2000 + k), Shares.NobodyPointed, Shares.ThatOne);
+    Insert(Shares, Result, Length(Result));
   end;
-  WriteLn; P.Free;
 end;
 
-var Seeds, Steps: integer;
+// How often the friend that the tortoise points at comes, at least and at most, when others are near
+procedure ThatOneRange(const Tests: TNetTests; Fewest: integer; out Low, High: double);
+var i: integer; Share: double;
+begin
+  Low := 100; High := 0;
+  for i := 0 to Length(Tests) - 1 do if SIZES[i + Length(SIZES) - Length(Tests)] >= Fewest then
+  begin
+    Share := Tests[i].ThatOne; Low := Min(Low, Share); High := Max(High, Share);
+  end;
+end;
+
+function HabitOf(const Tests: TNetTests): THabit;
+var Low, High: double;
+begin
+  ThatOneRange(Tests, 2, Low, High);
+  if Low >= FIRM then Result := hComes else if High <= 100 - FIRM then Result := hStays else Result := hUnclear;
+end;
+
+function TestsJson(const Tests: TNetTests): string;
+var i: integer;
+begin
+  Result := '';
+  for i := 0 to High(Tests) do AddItem(Result, Format('{"friends":%d,"called":%s,"pointed":%s,"thatOne":%s}', [SIZES[i + Length(SIZES) - Length(Tests)],
+    JsonNumber(Tests[i].Nobody, 3), JsonNumber(Tests[i].NobodyPointed, 3), JsonNumber(Tests[i].ThatOne, 3)]));
+  Result := '[' + Result + ']';
+end;
+
+// ---- the words ----------------------------------------------------------------------------------------------------
+
+function CountOf(const All: array of TNetTests; Habit: THabit): integer;
+var Tests: TNetTests;
+begin
+  Result := 0; for Tests in All do Inc(Result, Ord(HabitOf(Tests) = Habit));
+end;
+
+// What the friend does that the tortoise points at, and in how many networks
+function HabitText(const All: array of TNetTests): string;
+const DOES: array[THabit] of string = ('nearly always stays', 'sometimes comes and sometimes stays', 'nearly always comes');
+var h: THabit; Count: integer;
+begin
+  Result := '';
+  for h in THabit do
+  begin
+    Count := CountOf(All, h);
+    if Count = 0 then continue;
+    if Result <> '' then Result := Result + Format('; in %d of them it ', [Count])
+    else if Length(All) = 1 then Result := 'In this network, this friend '
+    else if Count = Length(All) then Result := Format('In all %d networks, this friend ', [Count])
+    else Result := Format('In %d of the %d networks, this friend ', [Count, Length(All)]);
+    Result := Result + DOES[h];
+  end;
+end;
+
+// The smallest share of the test calls in which this friend comes, in % and rounded down
+function LeastText(const All: array of TNetTests): string;
+var Low, High, Least: double; Tests: TNetTests;
+begin
+  Least := 100;
+  for Tests in All do begin ThatOneRange(Tests, 2, Low, High); Least := Min(Least, Low); end;
+  Result := Format('%.1f %%', [Floor(10 * Least + 1e-6) / 10]);
+end;
+
+// Is there less help, on average, with each larger number of friends?
+function IsRising(const Average: TNetTests): boolean;
+var i: integer;
+begin
+  Result := Average[High(Average)].Nobody > Average[0].Nobody + 10;
+  for i := 1 to High(Average) do Result := Result and (Average[i].Nobody >= Average[i - 1].Nobody - 1);
+end;
+
+function Conclusion(const Average: TNetTests; AllCome: boolean): string;
+begin
+  if IsRising(Average) then Result := 'The more friends are near, the less help comes: each leaves it to the others.'
+  else Result := 'In this run, more friends did not simply mean less help.';
+  if not AllCome then Result := Result + ' And pointing at one friend is not reliable here.'
+  else if Average[High(Average)].NobodyPointed < Average[High(Average)].Nobody - 10 then Result := Result + ' So with friends like these, point at one.'
+  else Result := Result + ' But if the tortoise points at one friend, that friend comes.';
+end;
+
+// Returns the tests as JSON, a list for each network; NetJson is the first network
+function PracticeAndTest(Networks, Fewest, Steps: integer; out All: TNetworksTests; out NetJson: string): string;
+var P: TPractice; k: integer;
+begin
+  Flush(Output);
+  P := TPractice.Create(Networks, Fewest, Steps); SetLength(All, Networks); Result := '';
+  for k := 0 to Networks - 1 do begin All[k] := TestNet(P, k); AddItem(Result, TestsJson(All[k])); end;
+  Result := '[' + Result + ']'; NetJson := JsonNet(P.Nets[0]); P.Free;
+end;
+
+var
+  Networks, Steps, i, k: integer; MixedJson, NeverAloneJson, Net, Ignored: string; Mixed, NeverAlone: TNetworksTests; Average: TNetTests; AllCome: boolean;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
-  Seeds := Max(1, StrToIntDef(ParamStr(1), 4)); Steps := StrToIntDef(ParamStr(2), 40000);
-  Report('Practice in rings of 1 to 10 friends', Seeds, 1, Steps);
-  Report('The same, but never alone: 2 to 10 friends', Seeds, 2, Steps);
+  Networks := Max(1, StrToIntDef(ParamStr(1), 4)); Steps := Max(0, StrToIntDef(ParamStr(2), 40000));
+  WriteLn(TITLE); WriteLn;
+  WriteLn('The problem');
+  Say('  ', 'A tortoise lies on its back and calls for help. One friend is enough to turn it over. But that is work, so each friend hopes that another one comes. ' +
+    'Is the tortoise better off with one friend near it, or with ten?');
+  WriteLn;
+  WriteLn('The practice (some minutes)');
+  Say('  ', Format('Each friend gets 1 point when the tortoise is turned over, but a friend who comes loses %.1f for the work. ' +
+    'All decide at the same moment and cannot ask each other.', [COST]));
+  Say('  ', 'A small neural network decides for each friend: come or stay. It learns only from these points. In half of the calls the tortoise also points at one friend. ' +
+    'That changes no points, and nobody tells the network what it means.');
+  WriteLn;
+  Write(Format('  %s %.0n calls%s, with 1 to %d friends ... ', [BoolToStr(Networks > 1, IntToStr(Networks) + ' networks practise separately:', 'One network practises:'), 1.0 * CALLS * Steps, BoolToStr(Networks > 1, ' each', ''), CROWD]));
+  MixedJson := PracticeAndTest(Networks, 1, Steps, Mixed, Net); WriteLn('done.'); WriteLn;
+
+  Average := nil; SetLength(Average, Length(SIZES)); AllCome := CountOf(Mixed, hComes) = Networks;
+  for i := 0 to High(SIZES) do for k := 0 to Networks - 1 do
+  begin
+    Average[i].Nobody := Average[i].Nobody + Mixed[k][i].Nobody / Networks;
+    Average[i].NobodyPointed := Average[i].NobodyPointed + Mixed[k][i].NobodyPointed / Networks;
+  end;
+  WriteLn('The test: the tortoise only calls');
+  Say('  ', Format('How often does nobody come? 0 %% is best. Each network gets %.0n new calls for each line%s.', [1.0 * TEST_CALLS, BoolToStr(Networks > 1, '; the table shows the average', '')]));
+  WriteLn;
+  WriteLn('    friends near   nobody comes');
+  for i := 0 to High(SIZES) do WriteLn(SIZES[i]:16, Average[i].Nobody:13:1, ' %');
+  WriteLn;
+  Say('  ', Format('With only one friend near, the tortoise gets no help in %.1f %% of its calls; with %d friends, in %.1f %%.', [Average[0].Nobody, CROWD, Average[High(Average)].Nobody]));
+  WriteLn;
+  WriteLn('The test: the tortoise points at one friend');
+  Say('  ', 'Does this friend come, also when others are near? ' + HabitText(Mixed) + BoolToStr(AllCome, ', in at least ' + LeastText(Mixed) + ' of the test calls.', '.'));
+  WriteLn;
+  WriteLn('How did they learn what pointing means?');
+  Write(Format('  %s in the same way, but never with only one friend ... ', [BoolToStr(Networks > 1, IntToStr(Networks) + ' other networks practise', 'Another network practises')]));
+  NeverAloneJson := PracticeAndTest(Networks, 2, Steps, NeverAlone, Ignored); WriteLn('done.');
+  Say('  ', 'Again the tortoise points at one friend. ' + HabitText(NeverAlone) + '.');
+  if AllCome and (CountOf(NeverAlone, hStays) > 0) then
+    Say('  ', 'So without calls to only one friend, a network may learn the opposite. Those calls make the meaning clear: ' +
+      'there the tortoise can only point at this one, and if this one stays, nobody comes.');
+  WriteLn;
+  WriteLn('What follows'); Say('  ', Conclusion(Average, AllCome)); WriteLn;
+  WriteLn('Be the tortoise yourself.');
+  SavePage('NobodyHelps.html', PageText(TITLE, 'tortoiseView', Format('{"title":%s,"cost":%s,"testCalls":%d,"practiceCalls":%d,"mixed":%s,"neverAlone":%s,"net":%s}',
+    [JsonText(TITLE), JsonNumber(COST, 1), TEST_CALLS, Int64(CALLS) * Steps, MixedJson, NeverAloneJson, Net]), 'exampleNet'));
+  Write('Press ENTER to quit'); ReadLn;
 end.

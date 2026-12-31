@@ -1,0 +1,26 @@
+.dice-stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:16px;align-items:start}
+.dice-stage [hidden],.dice-trays [hidden]{display:none}
+.page-view .page-rule{min-height:0}
+.dice-picture{display:block;width:100%;height:300px;margin-top:8px;border-radius:8px}
+.page-view .dice-state{margin-top:8px;font-size:18px;font-weight:600}
+.dice-texts{min-height:150px}
+.dice-story p{font-size:17px;margin-top:8px}
+.dice-story p:empty{display:none}
+.dice-test{display:grid;grid-template-columns:auto 1fr;gap:4px 20px;margin-top:10px;font-size:17px;font-variant-numeric:tabular-nums}
+.page-view .dice-choice{margin:8px 0 0}
+.dice-again{margin-top:10px}
+.dice-trays{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+.dice-number{display:flex;align-items:baseline;gap:10px;font-variant-numeric:tabular-nums}
+.dice-number b{font-size:36px;line-height:1.15}
+.dice-tray{display:grid;grid-template-columns:repeat(20,1fr);gap:2px;margin-top:4px}
+.page-view .dice-tray svg{margin:0}
+.dice-tray rect{fill:var(--page)}
+.dice-tray path{stroke-width:3.6;stroke-linecap:round}
+.dice-tray .dice-other rect{fill:var(--soft)}
+.dice-tray .dice-other path{stroke:var(--page)}
+.dice-tray .dice-hit rect{fill:#e02830}
+.dice-tray .dice-hit path{stroke:#fff}
+/* On a small screen the story stands above the picture, so that its button covers nothing. */
+@media(max-width:820px){.dice-stage{grid-template-columns:minmax(0,1fr);gap:10px}.dice-story{order:-1}.page-view .page-panel{padding:8px 12px 10px}
+ .dice-texts{min-height:0}.dice-story p{font-size:16px;margin-top:4px}.dice-picture{height:220px}.dice-choice button{width:36px;padding:6px 0}
+ .dice-trays{gap:8px;margin-top:10px}.dice-tray{grid-template-columns:repeat(10,1fr)}.dice-number{flex-wrap:wrap;gap:0 8px}}

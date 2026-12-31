@@ -2,7 +2,7 @@ unit twistingcat;
 (*
 A falling cat of two halves with a waist that bends and twists, a small network that steers its muscles, the training by an
 evolution strategy, and a slice of toast that slides off a table.
-The example FallingCat of neural-api trains and tests one cat; CatVersusToast.lpr tests many and records the film.
+FallingCat.lpr trains and tests one cat; catpage.pas records its falls for the page.
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 
@@ -45,6 +45,7 @@ const
   COUNT_FROM = 0.7;                              // the last 30 %
   WORST = 0.5; BENT_COST = 0.1; LAND_LEGS = 0.8; WORK_COST = 0.002;
   LANDING = 30;                                  // degrees: landed when both halves point within this of straight down
+  LOG_EVERY = 400;                               // generations
   CHECKS = 300;                                  // falls on which the best of the late networks is chosen
 
 type
@@ -76,10 +77,10 @@ type
     procedure Think(const Crowd: TCrowd; const Side: array of double);        // Side: 1 cat, -1 toast (up and down swapped)
   end;
 
-  TRule = (ruCat, ruToast, ruStiff, ruEqual, ruLoser);      // who has the muscles: the cat, the toast, nobody, both, whoever is losing
+  TRule = (ruCat, ruStiff, ruEqual, ruTurns);               // who moves the muscles: the cat, nobody, both at once, both in turn
 
-  // A crowd of falling cats with one brain, or two. The toast's brain is a copy of the cat's that gets "up" upside down: in free
-  // fall no direction is special, so landing on the butter is the cat's own task turned over.
+  // A crowd of falling cats with one network, or two. The toast's network is a copy of the cat's that is told that up is down: in
+  // free fall no direction is special, so landing on the butter is the cat's own task turned over.
   TArena = class
   private
     FBrain: TBrain;
@@ -90,15 +91,14 @@ type
     Cats: TCrowd;
     Muscles: array of double;                    // 1 the cat, -1 the toast, 0 nobody or both
     Turns: array of double;                      // around the spine since the start, the mean of both halves
-    Handovers: array of integer;
     constructor Create(const G: TGenome; Rule: TRule; Toast: boolean; ACount: integer);
     destructor Destroy(); override;
     procedure Start(const Crowd: TCrowd);
     procedure Drop(MeanRoll: double);            // all of them, each at a random tilt around this roll
     // Run() in pieces, for those who want to look closer, 60 times a second:
-    procedure Plan();                            // the brains decide,
+    procedure Plan();                            // the networks decide,
     procedure Act(H: double);                    // the bodies move for H seconds, until 1/60 s is over,
-    procedure Decided();                         // and the winner lets go
+    procedure Decided();                         // and whoever is the right way up lets go
     procedure Run(Seconds: double; Substeps: integer);
     function Landed(Side: double): integer;      // how many are with both halves within LANDING of Side's wish
   end;
@@ -132,6 +132,7 @@ function Up(const F: TFaller): TVec;                                 // "up" as 
 function UpRear(const F: TFaller): TVec;
 function RearQ(const F: TFaller): TQuat;                             // rear half -> world
 function RollOf(const UpSeen: TVec): double;                         // the angle around the spine, 0: feet down
+function PartOfTurn(Angle: double): double;                          // the shorter way round, -0.5 to 0.5 turns
 procedure Drop(out F: TFaller; Roll, Pitch, Heading: double);        // relaxed and at rest. Roll 0: feet down
 procedure RandomDrop(out F: TFaller; MeanRoll: double);
 procedure SubMove(var F: TFaller; const Target: TPose; Toast: boolean; H: double);       // H seconds towards the wished pose
@@ -380,6 +381,11 @@ begin
   Result := ArcTan2(UpSeen.Y, UpSeen.Z);
 end;
 
+function PartOfTurn(Angle: double): double;
+begin
+  Result := (Angle - 2 * Pi * Round(Angle / (2 * Pi))) / (2 * Pi);
+end;
+
 function Product(const A: TQuat; Angle: double; Axis: integer): TQuat;                      // A, then a turn around x, y or z
 var S, C: double; B: TVec;
 begin
@@ -520,7 +526,7 @@ begin
   inherited Create();
   FRule := Rule; FToast := Toast;
   FBrain := TBrain.Create(ACount); FBrain.Load(G);
-  SetLength(Cats, ACount); SetLength(FTarget, ACount); SetLength(Muscles, ACount); SetLength(Turns, ACount); SetLength(Handovers, ACount);
+  SetLength(Cats, ACount); SetLength(FTarget, ACount); SetLength(Muscles, ACount); SetLength(Turns, ACount);
 end;
 
 destructor TArena.Destroy();
@@ -534,11 +540,10 @@ var i: integer;
 begin
   for i := 0 to High(Cats) do
   begin
-    Cats[i] := Crowd[i]; FTarget[i] := Cats[i].Pose; Turns[i] := 0; Handovers[i] := 0;
+    Cats[i] := Crowd[i]; FTarget[i] := Cats[i].Pose; Turns[i] := 0;
     case FRule of
       ruCat: Muscles[i] := 1;
-      ruToast: Muscles[i] := -1;
-      ruLoser: if Up(Cats[i]).Z > 0 then Muscles[i] := -1 else Muscles[i] := 1;
+      ruTurns: if Up(Cats[i]).Z > 0 then Muscles[i] := -1 else Muscles[i] := 1;
       else Muscles[i] := 0;
     end;
   end;
@@ -572,28 +577,20 @@ end;
 
 procedure TArena.Act(H: double);
 var i: integer; F0, R0: double;
-
-  function Change(Angle: double): double;
-  begin
-    Result := (Angle - 2 * Pi * Round(Angle / (2 * Pi))) / (2 * Pi);
-  end;
-
 begin
   for i := 0 to High(Cats) do
   begin
     F0 := RollOf(Up(Cats[i])); R0 := RollOf(UpRear(Cats[i]));
     SubMove(Cats[i], FTarget[i], FToast, H);
-    Turns[i] := Turns[i] + (Change(RollOf(Up(Cats[i])) - F0) + Change(RollOf(UpRear(Cats[i])) - R0)) / 2;
+    Turns[i] := Turns[i] + (PartOfTurn(RollOf(Up(Cats[i])) - F0) + PartOfTurn(RollOf(UpRear(Cats[i])) - R0)) / 2;
   end;
 end;
 
 procedure TArena.Decided();
 var i: integer;
 begin
-  if FRule = ruLoser then for i := 0 to High(Cats) do if twistingcat.Landed(Cats[i], Muscles[i]) then
-  begin
-    Muscles[i] := -Muscles[i]; Inc(Handovers[i]);
-  end;
+  if FRule = ruTurns then for i := 0 to High(Cats) do if twistingcat.Landed(Cats[i], Muscles[i]) then
+    Muscles[i] := -Muscles[i];
 end;
 
 procedure TArena.Run(Seconds: double; Substeps: integer);
@@ -703,9 +700,9 @@ begin
 end;
 
 procedure TTraining.Run(Generations: integer; AfterGeneration: TAfterGeneration);
-var g: integer; Done, Level, Score, BestScore: double; Champion: TGenome; T0: QWord; Arena: TArena;
+var g: integer; Done, Level, Score, BestScore: double; Champion: TGenome; Arena: TArena;
 begin
-  T0 := GetTickCount64(); BestScore := -1e9; Champion := Best; Arena := TArena.Create(Best, ruCat, false, CHECKS);
+  BestScore := -1e9; Champion := Best; Arena := TArena.Create(Best, ruCat, false, CHECKS);
   for g := 1 to Generations do
   begin
     Done := g / Generations; Level := Min(1, Done / 0.5); FWorkCost := WORK_COST * EnsureRange((Done - 0.4) / 0.4, 0.1, 1);
@@ -716,10 +713,10 @@ begin
       Arena.FBrain.Load(Best); Score := ScoreFalls(Arena.FBrain, Copy(FCheck), WORK_COST);
       if Score > BestScore then begin BestScore := Score; Champion := Best; BestAt := g; end;
     end;
-    if Log and ((g = Generations) or (g mod 100 = 0)) then
+    if Log and ((g = Generations) or (g mod LOG_EVERY = 0)) then
     begin
       Arena.FBrain.Load(Best); Arena.Start(FCheck); Arena.Run(FALL, TRAIN_SUBSTEPS);
-      WriteLn('generation', g:5, '  falls begin', Level * 180:5:0, ' degrees from the feet  score', MeanScore:6:2, '  from upside down on the feet', Arena.Landed(1):4, ' of ', CHECKS, (GetTickCount64() - T0) / 1000:5:0, ' s');
+      WriteLn('    after round ', g:4, Arena.Landed(1):11, ' of ', CHECKS);
       Flush(Output);
     end;
   end;

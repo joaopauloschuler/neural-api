@@ -2,23 +2,28 @@ program CrackThisEgg;
 (*
 Crack this egg. Gently.
 
-A two-ton wrecking ball hangs from the trolley of a crane and is already swinging. Ten seconds later it has to touch an ostrich egg so softly that the shell
-cracks and nothing else happens. A network of 24 tanh units reads where trolley, rope and ball are and how fast they move, and says how hard the trolley is
-pushed, twenty times a second. It learns through the simulated swing: how much the end changes with every push is carried back from the last moment to the first.
+A two-ton wrecking ball hangs from the trolley of a crane and swings. In ten seconds it has to crack an ostrich egg, but not smash it. The driver can move only
+the trolley, never the ball. If the trolley drives to the egg and brakes, the ball swings on and smashes the egg.
+A network of 24 tanh units learns to calm the ball first. It sees where trolley, rope and ball are and how fast they move, and says how hard the trolley is
+pushed, twenty times a second. It practises on simulated swings, without an egg: how much the end changes with every push is carried back from the last moment
+to the first, through the swing and through the network.
 
-  CrackThisEgg                                   one network, its blind twin and two rules: seven minutes on one core
-  CrackThisEgg seeds=4 longer=0.3                four networks and four blind twins, also with a rope that is 0.3 m longer than the one they learned with
+  CrackThisEgg                                   a network, a network that cannot see the ball, and two rules: seven minutes on one core
+  CrackThisEgg seeds=4 longer=0.3                four networks of each kind, also with a rope that is 0.3 m longer than the one they learned with
   CrackThisEgg do=learn seed=1 net=net1.nn       learns and keeps the network
-  CrackThisEgg do=list net=net1.nn               how the first eggs of the examination go
+  CrackThisEgg do=list net=net1.nn               how the first eggs of the test go
   CrackThisEgg do=record net=net1.nn egg=3 out=run.txt    the whole motion for egg number 3, a hundred lines a second
-                                                 (seconds=16: for longer; who=1: the plain push, who=2: the regulator)
+                                                 (seconds=16: for longer; who=1: the simple rule, who=2: the textbook rule)
+
+The first use also writes the page CrackThisEgg.html, on which the simple rule drives, then the first network, then the visitor.
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume;
+{$R eggview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   G = 9.81;
@@ -35,18 +40,26 @@ const
   WEAK = 400.0; STRONG = 900.0;                  // N: every egg breaks somewhere in between; the network is not told where
   STIFF = 1 / (1 / 1.0e6 + 1 / 2.0e5);           // N/m
   REST = 0.1;                                    // a broken shell still pushes back with this share of the force that broke it
-  OPENED = 0.02; SMASHED = 0.05;                 // m: fixed before the last runs. Opened: the shell is broken and the ball never went deeper than 2 cm.
+  GENTLE_DEPTH = 0.02; SMASH_DEPTH = 0.05;       // m: fixed before the last runs. Cracked gently: the shell is broken and the ball never went deeper than 2 cm.
                                                  // Smashed: deeper than 5 cm, more than the air under the shell of an egg that is about to hatch
+  EGGS = 1000;                                   // for each driver in the test
+  SWINGS = 32;                                   // in one round of practice
+  TITLE = 'Crack this egg. Gently.';
+  { The program and the page use the same words. }
+  PROBLEM = 'A two-ton wrecking ball hangs from the trolley of a crane and swings. In ten seconds it has to crack an ostrich egg, but not smash it. ' +
+    'The driver can move only the trolley, never the ball. If the trolley drives to the egg and brakes, the ball swings on and smashes the egg.';
 
 type
   TState = record x, v, a, w: double; end;       // trolley: place (the egg is at 0) and speed; rope: angle and its rate
-  TDriver = (dNet, dPush, dRegulator);
+  TDriver = (dNet, dSimple, dTextbook);
   TEgg = record Start: TState; Strength: double; end;
   TEnd = record Touch, Depth: double; Broken: boolean; end;
+  TResult = (rGentle, rNotCracked, rTooDeep, rSmashed);
+  TMarks = record Share: array[TResult] of double; Speed: double; end;       // %, and cm/s: half of the touches were slower. Speed is 0 if no egg was touched
 
 var
   Rope: double = 6.0;                            // m, from the trolley to the middle of the ball
-  Net: TNNet; Error_: TNNetVolume; Blind: boolean = false; Gain: array[0..STEPS] of array[0..4] of double; Fastest, Quickest: double;
+  Net: TNNet; Error_: TNNetVolume; Blind: boolean = false; Gain: array[0..STEPS] of array[0..4] of double;
 
 function Place(const S: TState): double; begin Result := S.x + Rope * Sin(S.a); end;                   // of the front of the ball, seen from the shell
 function Speed(const S: TState): double; begin Result := S.v + Rope * S.w * Cos(S.a); end;
@@ -88,14 +101,14 @@ begin
 end;
 
 // As fast as it can towards the egg, and brakes in time so that the trolley stops above it. The ball does not come into it
-function PlainPush(const S: TState): double;
+function SimpleRule(const S: TState): double;
 const EASY = 0.8 * PUSH / (TROLLEY + BALL);
 var Way: double;
 begin Way := AIM - S.x; Result := EnsureRange(20000 * (Sign(Way) * Sqrt(2 * EASY * Abs(Way)) * Min(1, Abs(Way) * 4) - S.v), -PUSH, PUSH); end;
 
 { The rule out of the textbook: a linear quadratic regulator with an end. For a small swing the best push is a weighted sum of the state; the weights are
   calculated backwards from the end, with the same wishes for the last moment as the network has. }
-procedure MakeRegulator();
+procedure MakeTextbookRule();
 var A, P, Q, C: array[0..3, 0..3] of double; B, PB, K: array[0..3] of double; T: array[0..3] of double; i, j, l, n: integer; R, D, h: double; L_: array[0..3] of double;
   procedure AddWish(const W: array of double; Goal, Weight: double);       // Weight * (W . state - Goal)^2
   var i, j: integer; begin for i := 0 to 3 do begin L_[i] := L_[i] - Weight * Goal * W[i]; for j := 0 to 3 do P[i, j] := P[i, j] + Weight * W[i] * W[j]; end; end;
@@ -125,7 +138,7 @@ begin
   end;
 end;
 
-function Regulated(const S: TState; k: integer): double;
+function TextbookRule(const S: TState; k: integer): double;
 begin
   if k >= DUE then Exit(EnsureRange(-20000 * S.v, -PUSH, PUSH));               // done: the trolley stops where it is, behind the ball, which swings back
   Result := EnsureRange(-(Gain[k, 0] * S.x + Gain[k, 1] * S.v + Gain[k, 2] * S.a + Gain[k, 3] * S.w + Gain[k, 4]), -PUSH, PUSH);
@@ -133,7 +146,7 @@ end;
 
 function Drive(Who: TDriver; const S: TState; k: integer): double;
 var Slope: double;
-begin case Who of dNet: Result := Wanted(S, k * TICK, Slope); dPush: Result := PlainPush(S); else Result := Regulated(S, k); end; end;
+begin case Who of dNet: Result := Wanted(S, k * TICK, Slope); dSimple: Result := SimpleRule(S); else Result := TextbookRule(S, k); end; end;
 
 // ---- one egg --------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -153,7 +166,7 @@ begin
         if Result.Touch = 0 then Result.Touch := Speed(S);
         if not Result.Broken then begin Shell := STIFF * b; Result.Broken := Shell >= Egg.Strength; end; if Result.Broken then Shell := REST * Egg.Strength;
       end;
-      Accelerations(S, F, Shell, ax, aa); Fastest := Max(Fastest, Abs(S.v)); Quickest := Max(Quickest, Abs(ax));
+      Accelerations(S, F, Shell, ax, aa);
       if (Log <> nil) and (j mod 10 = 0) then Log.Add(Format('%.2f %.5f %.5f %.6f %.6f %.0f %.0f %d', [k * TICK + j * H, S.x, S.v, S.a, S.w, F, Shell, Ord(Result.Broken)]) + Lamps);
       Move(S, ax, aa, H);
     end;
@@ -166,19 +179,35 @@ begin
   for i := 1 to High(A) do begin t := A[i]; j := i - 1; while (j >= 0) and (A[j] > t) do begin A[j + 1] := A[j]; Dec(j); end; A[j + 1] := t; end; Result := A[Round(Share * High(A))];
 end;
 
-function Exam(Who: TDriver; const Name: string; Eggs: integer = 1000): double;
-var i, Opened_, Smashed_, Whole: integer; E: TEnd; Touch, Depth: array of double;
+function ResultOf(const E: TEnd): TResult;
 begin
-  RandSeed := 4711; Opened_ := 0; Smashed_ := 0; Whole := 0; Fastest := 0; Quickest := 0; SetLength(Touch, Eggs); SetLength(Depth, Eggs);
-  for i := 0 to Eggs - 1 do
-  begin
-    E := Try_(Who, NewEgg()); Touch[i] := 100 * E.Touch; Depth[i] := 100 * E.Depth;
-    if not E.Broken then Inc(Whole) else if E.Depth <= OPENED then Inc(Opened_); if E.Depth > SMASHED then Inc(Smashed_);
-  end;
-  Result := 100 * Opened_ / Eggs;
-  WriteLn(Format('%-22s opened %5.1f %%, still whole %5.1f %%, smashed %5.1f %%; touches at %5.1f cm/s (%.1f to %.1f), goes %5.1f cm deep (95 of 100 less than %.1f, all less than %.1f); trolley up to %.1f m/s, %.1f m/s2',
-    [Name, Result, 100 * Whole / Eggs, 100 * Smashed_ / Eggs, At_(Touch, 0.5), At_(Touch, 0.05), At_(Touch, 0.95), At_(Depth, 0.5), At_(Depth, 0.95), At_(Depth, 1), Fastest, Quickest])); Flush(Output);
+  if not E.Broken then Result := rNotCracked else if E.Depth <= GENTLE_DEPTH then Result := rGentle else if E.Depth <= SMASH_DEPTH then Result := rTooDeep else Result := rSmashed;
 end;
+
+// Every driver gets the same eggs
+function Test(Who: TDriver): TMarks;
+var i, Touched: integer; E: TEnd; Touch: array of double; r: TResult; Counts: array[TResult] of integer;
+begin
+  RandSeed := 4711; Touched := 0; SetLength(Touch, EGGS); for r in TResult do Counts[r] := 0;
+  for i := 1 to EGGS do
+  begin
+    E := Try_(Who, NewEgg()); Inc(Counts[ResultOf(E)]); if E.Touch > 0 then begin Touch[Touched] := 100 * E.Touch; Inc(Touched); end;
+  end;
+  for r in TResult do Result.Share[r] := 100 * Counts[r] / EGGS;
+  SetLength(Touch, Touched); if Touched > 0 then Result.Speed := At_(Touch, 0.5) else Result.Speed := 0;
+end;
+
+procedure PrintTableHead();
+begin
+  WriteLn; WriteLn('The test: ', Format('%.0n', [1.0 * EGGS]), ' new eggs for each driver');
+  WriteLn('  The task is "cracked gently": the shell is broken, but the ball is at most 2 cm deep.');
+  WriteLn; WriteLn(Format('  %-40s%9s%11s%11s%11s', ['', 'cracked', 'not', 'cracked', '']).TrimRight);
+  WriteLn(Format('  %-40s%9s%11s%11s%11s', ['Who drives?', 'gently', 'cracked', 'too deep', 'smashed']));
+  WriteLn(Format('  %-40s%9s%11s%11s%11s', ['  how deep the ball went into the egg', '0-2 cm', '-', '2-5 cm', '> 5 cm']));
+end;
+
+function TableRow(const Name: string; const Marks: TMarks): string;
+begin with Marks do Result := Format('  %-40s%7.1f %%%9.1f %%%9.1f %%%9.1f %%', [Name, Share[rGentle], Share[rNotCracked], Share[rTooDeep], Share[rSmashed]]); end;
 
 // ---- learning -------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -220,17 +249,19 @@ begin
   end;
 end;
 
-procedure Learn(Seed, Rounds: integer; Sightless: boolean; Pace: double = 0.05);
-const SWINGS = 32;
+// Prints Name and how much of the practice is done
+procedure Learn(const Name: string; Seed, Rounds: integer; Sightless: boolean; Pace: double = 0.05);
 var i, k: integer;
 begin
-  RandSeed := Seed; Blind := Sightless; Net.Free; Net := TNNet.Create(); Net.AddLayer([TNNetInput.Create(1, 1, INPUTS, 1), TNNetFullConnect.Create(UNITS), TNNetFullConnectLinear.Create(1)]);   // TNNetFullConnect: tanh
+  Write('  ', Name, ':'); Flush(Output); RandSeed := Seed; Blind := Sightless; Net.Free; Net := TNNet.Create(); Net.AddLayer([TNNetInput.Create(1, 1, INPUTS, 1), TNNetFullConnect.Create(UNITS), TNNetFullConnectLinear.Create(1)]);   // TNNetFullConnect: tanh
   Net.Layers[2].MulWeights(0.1); Net.Layers[2].FlushWeightCache(); Net.SetBatchUpdate(true); for k := 1 to 2 do Net.Layers[k].InitAdam(0.9, 0.99, 1e-8); Net.ClearDeltas();
   for i := 1 to Rounds do
   begin
     Net.SetLearningRate(Pace * Power(0.02, i / Rounds) * Min(1, i / 50), 0); for k := 1 to SWINGS do Lesson();
     for k := 1 to 2 do Net.Layers[k].ForceMaxAbsoluteDelta(1); Net.CalcAdamDelta(); Net.UpdateWeightsAdam(); Net.ClearDeltas();
+    if 10 * i div Rounds > 10 * (i - 1) div Rounds then begin Write(' ', 10 * (10 * i div Rounds), ' %'); Flush(Output); end;
   end;
+  WriteLn;
 end;
 
 // ---- what to do -----------------------------------------------------------------------------------------------------------------------------------------
@@ -239,30 +270,90 @@ function Option(const Name, Else_: string): string;
 var i: integer;
 begin Result := Else_; for i := 1 to ParamCount do if Copy(ParamStr(i), 1, Length(Name) + 1) = Name + '=' then Result := Copy(ParamStr(i), Length(Name) + 2, 200); end;
 
-var k, Rounds, Seed: integer; Log: TStringList; Egg: TEgg; E: TEnd;
+// How the textbook rule did, beside the network. The page shows it, too
+function TextbookText(const Textbook, Learned: TMarks): string;
+var Comparison: string; More: double;
 begin
-  DefaultFormatSettings.DecimalSeparator := '.'; SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-  Error_ := TNNetVolume.Create(1, 1, 1); Rounds := StrToInt(Option('rounds', '4000')); Seed := StrToInt(Option('seed', '1'));
-  if Option('do', 'table') = 'table' then
+  More := Textbook.Share[rGentle] - Learned.Share[rGentle];
+  if More > 5 then Comparison := 'many more than' else if More > 0 then Comparison := 'a few more than' else if More = 0 then Comparison := 'as many as' else Comparison := 'fewer than';
+  Result := Format('A textbook rule for cranes cracks %.1f %% of the eggs gently, %s the network. That rule is calculated from the equations of the swing. The network never saw them: it learned from corrections, which the program worked out with the equations.',
+    [Textbook.Share[rGentle], Comparison]);
+end;
+
+procedure SayWhatFollows(const Simple, Textbook, Learned: TMarks; HasSightless: boolean; const Sightless: TMarks);
+const CLEARLY = 10; WELL = 80;                   // %
+begin
+  WriteLn; WriteLn('What follows');
+  if Learned.Speed > 0 then
+    Say('  ', Format('At the touch the ball moves at about %.0f cm/s with the simple rule and at about %.0f cm/s with the network.', [Simple.Speed, Learned.Speed]));
+  if (Learned.Share[rGentle] < WELL) or (Learned.Share[rGentle] < Simple.Share[rGentle] + CLEARLY) then
+    Say('  ', Format('This time the network did not learn its task well enough: it cracked only %.1f %% of the eggs gently.', [Learned.Share[rGentle]]))
+  else
   begin
-    MakeRegulator(); Exam(dPush, 'plain push'); Exam(dRegulator, 'regulator');
-    for k := Seed to Seed + StrToInt(Option('seeds', '1')) - 1 do
-    begin
-      Learn(k, Rounds, false); Exam(dNet, Format('network %d', [k])); if Option('longer', '') <> '' then begin Rope := Rope + StrToFloat(Option('longer', '')); Exam(dNet, Format('  rope %.2f m', [Rope])); Rope := Rope - StrToFloat(Option('longer', '')); end;
-      if Option('twin', '1') = '1' then begin Learn(k, Rounds, true); Exam(dNet, Format('its blind twin %d', [k])); end;
-    end;
+    Say('  ', 'The network learned to calm the ball before it touches the egg. Push the trolley the way the ball is swinging, and the trolley catches up with the ball: the swing dies down.');
+    if HasSightless and (Learned.Share[rGentle] < Sightless.Share[rGentle] + CLEARLY) then Say('  ', 'But the network that cannot see the ball did about as well.')
+    else Say('  ', 'So the driver has to watch the ball, not only the way to the egg.');
   end;
-  if Option('do', '') = 'learn' then begin Learn(Seed, Rounds, Option('blind', '0') = '1'); Exam(dNet, 'network'); Net.SaveToFile(Option('net', 'net.nn')); end;
+  Say('  ', TextbookText(Textbook, Learned));
+end;
+
+// The table and the page
+procedure CompareDrivers(Seed, Rounds: integer);
+var k, Networks: integer; Rows: TStringList; Simple, Textbook, First, FirstSightless, Marks: TMarks; HasSightless: boolean; Name, Longer, PageNet, Row, Practice: string;
+begin
+  Networks := StrToInt(Option('seeds', '1')); HasSightless := Option('twin', '1') = '1'; Longer := Option('longer', ''); Rows := TStringList.Create(); PageNet := '';
+  Practice := Format('%.0n', [1.0 * Rounds * SWINGS]);
+  WriteLn(TITLE); WriteLn; WriteLn('The problem'); Say('  ', PROBLEM);
+  WriteLn; WriteLn('The driver');
+  Say('  ', 'A small neural network learns to drive the trolley. It sees the trolley, the ball and the clock, and decides twenty times a second how hard to push. ' +
+    'It practises on ' + Practice + ' simulated swings, without an egg. After each swing the program works out how the pushes should have been different, and corrects the network.');
+  if HasSightless then Say('  ', 'For comparison, another network practises just as much, but it cannot see the ball.');
+  WriteLn; WriteLn('The practice (some minutes)');
+  MakeTextbookRule(); Simple := Test(dSimple); Textbook := Test(dTextbook); Rows.Add(TableRow('The simple rule: drive there and brake', Simple));
+  for k := 0 to Networks - 1 do
+  begin
+    Name := 'The network'; if Networks > 1 then Name := Format('Network %d', [k + 1]);
+    Learn(Name, Seed + k, Rounds, false); Marks := Test(dNet); Rows.Add(TableRow(Name, Marks)); if k = 0 then begin First := Marks; PageNet := JsonNet(Net); end;
+    if Longer <> '' then begin Rope := Rope + StrToFloat(Longer); Rows.Add(TableRow(Format('  with a rope of %.1f m instead of 6 m', [Rope]), Test(dNet))); Rope := Rope - StrToFloat(Longer); end;
+    if not HasSightless then Continue;
+    Name := 'The network that cannot see the ball'; if Networks > 1 then Name := Format('Network %d that cannot see the ball', [k + 1]);
+    Learn(Name, Seed + k, Rounds, true); Marks := Test(dNet); Rows.Add(TableRow(Name, Marks)); if k = 0 then FirstSightless := Marks;
+  end;
+  Rows.Add(TableRow('The textbook rule: has the equations', Textbook));
+  PrintTableHead(); for Row in Rows do WriteLn(Row); Rows.Free;
+  if PageNet = '' then Exit;
+  SayWhatFollows(Simple, Textbook, First, HasSightless, FirstSightless);
+  WriteLn; WriteLn('See it, and drive the crane yourself.');
+  SavePage('CrackThisEgg.html', PageText(TITLE, 'eggView', Format('{"net":%s,"learned":%s,"simple":%s,"swings":%s,"title":%s,"problem":%s,"textbook":%s}',
+    [PageNet, JsonNumber(First.Share[rGentle], 1), JsonNumber(Simple.Share[rGentle], 1), JsonText(Practice), JsonText(TITLE), JsonText(PROBLEM), JsonText(TextbookText(Textbook, First))]), 'exampleNet'));
+end;
+
+const RESULT_WORDS: array[TResult] of string = ('cracked gently', 'not cracked', 'cracked too deep', 'smashed');
+var k, Rounds, Seed: integer; Log: TStringList; Egg: TEgg; E: TEnd; Text: string;
+begin
+  DefaultFormatSettings.DecimalSeparator := '.'; DefaultFormatSettings.ThousandSeparator := ',';
+  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  Error_ := TNNetVolume.Create(1, 1, 1); Rounds := StrToInt(Option('rounds', '4000')); Seed := StrToInt(Option('seed', '1'));
+  if Option('do', 'table') = 'table' then CompareDrivers(Seed, Rounds);
+  if Option('do', '') = 'learn' then
+  begin
+    WriteLn('The network practises to crack an egg with a wrecking ball.'); Learn('Practice', Seed, Rounds, Option('blind', '0') = '1');
+    PrintTableHead(); WriteLn(TableRow('The network', Test(dNet))); Net.SaveToFile(Option('net', 'net.nn'));
+  end;
   if (Option('do', '') = 'list') or (Option('do', '') = 'record') then
   begin
-    Net := TNNet.Create(); Net.LoadFromFile(Option('net', 'net.nn')); Blind := Option('blind', '0') = '1'; MakeRegulator(); Log := TStringList.Create(); RandSeed := 4711;
+    Net := TNNet.Create(); Net.LoadFromFile(Option('net', 'net.nn')); Blind := Option('blind', '0') = '1'; MakeTextbookRule(); Log := TStringList.Create(); RandSeed := 4711;
     for k := 1 to StrToInt(Option('egg', '60')) do
     begin
       Egg := NewEgg(); if (Option('do', '') = 'record') and (k < StrToInt(Option('egg', '60'))) then Continue;
       Log.Clear; E := Try_(TDriver(StrToInt(Option('who', '0'))), Egg, Log, Round(StrToFloat(Option('seconds', '12')) / TICK));
-      WriteLn(Format('egg %3d: starts %.2f m away, rope at %5.1f degrees and turning %5.1f degrees/s; the shell breaks at %3.0f N; touched at %.1f cm/s, broken %d, %.1f cm deep', [k, -Egg.Start.x, RadToDeg(Egg.Start.a), RadToDeg(Egg.Start.w), Egg.Strength, 100 * E.Touch, Ord(E.Broken), 100 * E.Depth]));
+      Text := Format('egg %d: %s', [k, RESULT_WORDS[ResultOf(E)]]); if ResultOf(E) in [rGentle, rTooDeep] then Text := Text + Format(', %.1f cm deep', [100 * E.Depth]);
+      if E.Touch > 0 then Text := Text + Format(', touched at %.1f cm/s', [100 * E.Touch]);
+      WriteLn(Text, Format('; its shell breaks at %.0f N', [Egg.Strength]));
+      WriteLn(Format('  the start: %.2f m to the egg, rope at %.1f degrees, turning %.1f degrees/s', [-Egg.Start.x, RadToDeg(Egg.Start.a), RadToDeg(Egg.Start.w)]));
     end;
     if Option('do', '') = 'record' then Log.SaveToFile(Option('out', 'run.txt')); Log.Free;
   end;
   Error_.Free; Net.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

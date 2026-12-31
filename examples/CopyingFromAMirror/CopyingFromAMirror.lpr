@@ -1,11 +1,13 @@
 program CopyingFromAMirror;
 (*
-Six animals with very different faces have only ever seen one face: their own, in a mirror. Each has a small network that learned which of
-its moves makes which face. Then it sees somebody else yawn, takes that for a move of its own, and names it: copying, without ever having
-seen anybody else. A mirror that is one face behind teaches the opposite: a yawn is answered with the tongue.
+CopyingFromAMirror: somebody yawns, and you yawn too. How does your face know how? You see the other face, but not your own.
 
-All faces are one puppet with six muscles and six sets of measures. The networks get only where a face changes: the picture now minus the
-picture at rest, without the sign.
+Six animals with very different faces, from a hippo to a mouse, have each only ever seen one face: their own, in a mirror. Each has a
+small network that learned which of its moves makes which picture in the mirror. Then it sees another animal yawn, for the first time,
+and names the move. A slow mirror that always shows the face before teaches the wrong answer: a yawn is answered with the tongue.
+
+All faces are one puppet with six muscles and six sets of measures. A network gets only where a face changes: the picture now minus the
+picture at rest, without the sign. The program writes CopyingFromAMirror.html, where all networks and the puppet run in the browser.
 
 Usage: CopyingFromAMirror [FACES]        faces in front of each mirror, 16000 by default
 
@@ -19,9 +21,16 @@ any later version.
 *)
 {$mode objfpc}{$H+}
 
-uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, Math, neuralnetwork, neuralvolume, neuralthread;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, Math, neuralnetwork, neuralvolume, neuralthread,
+  examplepage, examplenet;
+
+{$R mirrorview.res}
 
 const
+  TITLE = 'You catch a yawn. How does your face know how?';
+  PROBLEM = 'Somebody yawns, and you yawn too. But how does your face know which move to make? You see the yawn on the other face, ' +
+    'and you cannot see your own. And the other face may look quite different from yours.';
+  LEARNED = 60;                         // % of the yawns, from which on the texts call it a success
   SIGHT = 32;                           // points along each side of a picture
   FINE = 2;                             // each is the mean of FINE x FINE places
   N = SIGHT * FINE;
@@ -37,6 +46,11 @@ type
   TMuscles = array[TMuscle] of single;  // 0 at rest, 1 as far as it goes
   TPicture = array[0..SIGHT * SIGHT - 1] of single;
   TSure = array[TMove] of single;
+  TResults = record                     // all in %
+    Own, Others: array[TMove] of double;          // moves that are named right on the own face and on the other faces
+    WorstPair: double;                            // yawns named right by the pair of animals that does it worst
+    Slow: array[TMove] of double;                 // what the slow mirrors made of the yawns of others
+  end;
 
   { What an animal looks like. Lengths are in half widths of the head; y goes up, the eyes and the mouth are at the same distance from 0. }
   TLooks = record
@@ -265,6 +279,7 @@ begin
   begin
     for s := 0 to Steps - 1 do Pupils[i].Learn(RATE * Min(1, 2 * (1 - s / Steps)));
     i := i + Threads;
+    if (Index = 0) and (i <= High(Pupils)) then begin WriteLn(Format('  %d %% of the practice is over.', [100 * i div Length(Pupils)])); System.Flush(Output); end;
   end;
 end;
 
@@ -279,50 +294,129 @@ begin
   for k in TMove do if Sum[k] > 0.5 then Result := k;
 end;
 
-procedure Print(const P: TPicture; Gain: single);
-const SHADES = ' .:-=+*#%@';
-var x, y: integer; Line: string;
+// The same tries for every pair of animals: all look at yawns, then at every move; at last those with the slow mirrors look at yawns.
+procedure Test(School: TSchool; out R: TResults);
+var Dice: TDice; a, b: TAnimal; Move: TMove; k, Hits, Own, Others: integer; Counts: array[TMove] of integer;
 begin
-  for y := 0 to SIGHT div 2 - 1 do
+  Dice.Start(7); R.WorstPair := 100;
+  for a in TAnimal do for b in TAnimal do
   begin
-    Line := '  ';
-    for x := 0 to SIGHT - 1 do Line := Line + SHADES[1 + EnsureRange(Trunc(Gain * 5 * (P[2 * y * SIGHT + x] + P[(2 * y + 1) * SIGHT + x])), 0, 9)];
-    WriteLn(Line);
+    Hits := 0; for k := 1 to TESTS do Inc(Hits, Ord(Answer(School.Pupils[Ord(a)], b, moYawn, Dice) = moYawn));
+    R.WorstPair := Min(R.WorstPair, 100 * Hits / TESTS);
   end;
-end;
-
-var
-  School: TSchool; Threads: TNeuralThreadList; Dice: TDice; a, b: TAnimal; Move, Said: TMove; k, i, Own, Others: integer; Start: double;
-  M: TMuscles; Now, Change: TPicture; Counts: array[TMove] of integer;
-begin
-  RandSeed := 1; School := TSchool.Create; School.Steps := StrToIntDef(ParamStr(1), 16000) div BATCH;
-  for a in TAnimal do for i := 0 to 1 do School.Pupils[Ord(a) + i * (Ord(High(TAnimal)) + 1)] := TPupil.Create(a, i = 1);
-  Dice.Start(5); Pull(moYawn, Dice, M);
-  WriteLn('The kitten yawns, and what a network gets of it:'); Look(anKitten, M, 0, 0, Dice, Now, Change); Print(Now, 1); Print(Change, 1.6);
-  WriteLn(High(School.Pupils) + 1, ' networks of ', School.Pupils[0].Net.CountWeights(), ' weights, each makes ', School.Steps * BATCH, ' faces in front of its mirror.');
-  Threads := TNeuralThreadList.Create(4); Start := SysUtils.Now(); Threads.StartProc(@School.Run);
-  WriteLn(Format('That took %.0f s.', [(SysUtils.Now() - Start) * 86400])); WriteLn;
-
-  WriteLn('Good mirrors. Yawns that are answered with a yawn, in %. Rows look, columns yawn.'); Write(' ':10); for b in TAnimal do Write(FACE[b].Name:8); WriteLn;
-  Dice.Start(7);
-  for a in TAnimal do
-  begin
-    Write(FACE[a].Name:10);
-    for b in TAnimal do begin Own := 0; for k := 1 to TESTS do Inc(Own, Ord(Answer(School.Pupils[Ord(a)], b, moYawn, Dice) = moYawn)); Write(100 * Own / TESTS:8:0); end;
-    WriteLn;
-  end;
-  WriteLn; WriteLn('move        own face   other faces');
   for Move in TMove do
   begin
     Own := 0; Others := 0;
     for a in TAnimal do for b in TAnimal do for k := 1 to TESTS do
       if Answer(School.Pupils[Ord(a)], b, Move, Dice) = Move then if a = b then Inc(Own) else Inc(Others);
-    WriteLn(Format('%-10s %6.0f %%  %9.0f %%', [MOVE_NAME[Move], 100 * Own / TESTS / 6, 100 * Others / TESTS / 30]));
+    R.Own[Move] := 100 * Own / TESTS / 6; R.Others[Move] := 100 * Others / TESTS / 30;
   end;
-  WriteLn; WriteLn('Slow mirrors, always one face behind. What the same animals answer to the yawns of the others:');
   FillChar(Counts, SizeOf(Counts), 0);
   for a in TAnimal do for b in TAnimal do if a <> b then for k := 1 to TESTS do Inc(Counts[Answer(School.Pupils[Ord(a) + 6], b, moYawn, Dice)]);
-  for Said in TMove do if Counts[Said] > 0 then WriteLn(Format('  %-8s %5.1f %%', [MOVE_NAME[Said], 100 * Counts[Said] / TESTS / 30]));
+  for Move in TMove do R.Slow[Move] := 100 * Counts[Move] / TESTS / 30;
+end;
+
+// ---- what the program says -------------------------------------------------------------------------------------------------------------
+
+// What the numbers of this run allow to say, in the program and on the page.
+function FollowsText(const R: TResults): string;
+begin
+  if R.Others[moYawn] < LEARNED then
+    Exit(Format('In this run the practice was too short: the animals recognise only %.0f %% of the yawns of others.', [R.Others[moYawn]]));
+  Result := 'An animal that knows its own moves from a mirror can recognise a yawn on a face that it has never seen. Nobody told the networks that other animals exist.';
+  if R.Slow[moTongue] >= LEARNED then Result := Result + ' But the slow mirror taught a wrong answer just as well. So here copying is learned, and one can learn it wrongly.';
+end;
+
+procedure SayProblem();
+begin
+  WriteLn(TITLE); WriteLn;
+  WriteLn('The problem');
+  Say('  ', PROBLEM);
+  WriteLn;
+end;
+
+procedure SayPractice(Faces: integer);
+begin
+  if Faces < 16000 then WriteLn('The practice') else
+  begin
+    WriteLn('The practice (a minute on four processor cores, a few minutes on one)');
+    Say('  ', '(For a shorter try, write 4000 after the program name.)');
+  end;
+  Say('  ', Format('A hippo, a frog, an owl, a kitten, a rabbit and a mouse have never seen each other. Each sits alone in front of a mirror, makes %.0n faces, ' +
+    'and its small neural network learns which move makes which picture.', [1.0 * Faces]));
+  Say('  ', 'Then all start again from nothing with a slow mirror. It always shows the face before. They make their faces always in the same order, and the tongue comes after the yawn. ' +
+    'So when the mouse sticks out her tongue, she sees her yawn.');
+  System.Flush(Output);
+end;
+
+procedure SayTest(const R: TResults);
+var Move: TMove; List: string;
+begin
+  WriteLn; WriteLn('The test: now they see each other for the first time');
+  Say('  ', 'Moves that the networks name right, in % (large is good, luck gives 14 %):');
+  WriteLn; WriteLn('    move         on the own face    on the faces of the others');
+  for Move in TMove do WriteLn(Format('    %-10s %12.0f %%  %18.0f %%', [MOVE_NAME[Move], R.Own[Move], R.Others[Move]]));
+  WriteLn; List := '';
+  if R.WorstPair >= LEARNED then Say('  ', Format('Whoever looks at whom: at least %.0f %% of the yawns are recognised.', [R.WorstPair]));
+  for Move in TMove do if R.Slow[Move] >= 0.5 then
+  begin
+    if List <> '' then List := List + ', ';
+    List := List + Format('%s %.0f %%', [MOVE_NAME[Move], R.Slow[Move]]);
+  end;
+  Say('  ', 'After the slow mirror, the yawns of the others are taken for: ' + List + '.');
+  WriteLn; WriteLn('How can a mouse know the yawn of a hippo?');
+  Say('  ', 'A network does not get the face. It gets only a picture of where the face changes. There, both yawns show two eyes and a mouth. The page shows these pictures.');
+  WriteLn; WriteLn('What follows'); Say('  ', FollowsText(R));
+  WriteLn;
+end;
+
+// ---- the page --------------------------------------------------------------------------------------------------------------------------
+
+function JsonNumbers(const Values: array of single; Decimals: integer): string;
+var i: integer;
+begin
+  Result := '';
+  for i := 0 to High(Values) do AddItem(Result, JsonNumber(Values[i], Decimals));
+  Result := '[' + Result + ']';
+end;
+
+function JsonShares(const Values: array of double): string;
+var i: integer;
+begin
+  Result := '';
+  for i := 0 to High(Values) do AddItem(Result, JsonNumber(Values[i], 1));
+  Result := '[' + Result + ']';
+end;
+
+procedure WritePage(School: TSchool; const R: TResults);
+var Animals, Moves, Recipes, Good, Slow: string; a: TAnimal; Move: TMove;
+begin
+  Animals := ''; Moves := ''; Recipes := ''; Good := ''; Slow := '';
+  for a in TAnimal do
+  begin
+    with FACE[a] do AddItem(Animals, '{"name":' + JsonText(Name) + ',"measures":' +
+      JsonNumbers([HeadH, HeadTone, ChinTone, EyeX, EyeY, EyeR, Iris, MouthW, Gape, TongueW], 2) + ',"ears":' + IntToStr(Ears) + '}');
+    AddItem(Good, JsonNet(School.Pupils[Ord(a)].Net, {IsCompact=}true));
+    AddItem(Slow, JsonNet(School.Pupils[Ord(a) + 6].Net, {IsCompact=}true));
+  end;
+  for Move in TMove do begin AddItem(Moves, JsonText(MOVE_NAME[Move])); AddItem(Recipes, JsonNumbers(RECIPE[Move], 2)); end;
+  SavePage('CopyingFromAMirror.html', PageText(TITLE, 'mirrorView', '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"follows":' + JsonText(FollowsText(R)) +
+    Format(',"faces":%d,"looks":%d,"learned":%d', [School.Steps * BATCH, LOOKS, LEARNED]) + ',"own":' + JsonShares(R.Own) + ',"others":' + JsonShares(R.Others) + ',"slowYawn":' + JsonShares(R.Slow) +
+    ',"moves":[' + Moves + '],"recipes":[' + Recipes + '],"animals":[' + Animals + '],"good":[' + Good + '],"slow":[' + Slow + ']}', 'exampleNet'));
+end;
+
+var
+  School: TSchool; Threads: TNeuralThreadList; a: TAnimal; i: integer; Results: TResults;
+begin
+  DefaultFormatSettings.DecimalSeparator := '.'; DefaultFormatSettings.ThousandSeparator := ',';
+  RandSeed := 1; School := TSchool.Create; School.Steps := StrToIntDef(ParamStr(1), 16000) div BATCH;
+  for a in TAnimal do for i := 0 to 1 do School.Pupils[Ord(a) + i * (Ord(High(TAnimal)) + 1)] := TPupil.Create(a, i = 1);
+  SayProblem(); SayPractice(School.Steps * BATCH);
+  Threads := TNeuralThreadList.Create(4); Threads.StartProc(@School.Run);
+  Test(School, Results);
+  SayTest(Results);
+  WritePage(School, Results);
   for i := 0 to High(School.Pupils) do School.Pupils[i].Free;
   Threads.Free; School.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

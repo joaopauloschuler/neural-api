@@ -1,22 +1,31 @@
 program ChladniSandPictures;
 (*
-ChladniSandPictures: sand on a shaking steel plate gathers where the plate is quiet. A network gets a picture and a chord, and
-sets the strength and the timing of 144 shakers under the plate so that the quiet places form the picture.
+ChladniSandPictures: a mouse wants to draw a cat in the sand on a steel plate, but she dares not touch the sand. She can only shake the
+plate from below. Shaken sand hops about until it finds a place where the plate is quiet. So a small neural network gets the wanted
+picture and sets the strength and the timing of 144 shakers, for three notes at once, so that the plate is quiet where the picture is.
+The program writes ChladniSandPictures.html, which tells the story and lets visitors draw a picture of their own.
 
-It practises on random scribbles, and nobody shows it a solution. The trick: the plate is a formula, so the error (sand would
+The network practises on random scribbles, and nobody shows it a solution. The trick: the plate is a formula, so the error (sand would
 gather here, but the scribble is there) goes back through the plate by hand, down to a slope for every shaker. These slopes
 enter the network as the error of its last layer (BackpropagateFromOutputError), and the library does the rest.
 
 Usage: ChladniSandPictures [SEED [STEPS]]      (1 and 400)
+
+After a change to sandview.js or sandview.css: fpcres -of res -o sandview.res sandview.rc, then build with lazbuild -B or fpc -B.
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, ucomplex, neuralnetwork, neuralvolume, neuralthread;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, ucomplex, neuralnetwork, neuralvolume, neuralthread, examplepage, examplenet;
+
+{$R sandview.res}
 
 const
+  TITLE = 'Can you draw a cat in sand without touching the sand?';
+  PROBLEM = 'A mouse wants to draw a cat in sand. But the sand lies on a steel plate, right under the nose of a real cat, and she dares not come out. ' +
+    'From her hiding place below she can only shake the plate, and then the sand hops about.';
   SIDE = 12; SHAKERS = SIDE * SIDE;              // the shakers stand on a square grid
   CELL = 4; GRID = CELL * SIDE; PLACES = GRID * GRID;      // the picture and the shaking: 48 x 48 places
   PLACE = 0.45 / GRID;                           // m; the plate is 45 cm wide
@@ -28,9 +37,13 @@ const
   // The sand of the test: a grain hops, unless its place has less than STILL of the mean power and no more than FULL grains
   GRAINS = 5000; HOPS = 400; HOP = 0.034; STILL = 0.004; FULL = 12;
   CASES = 16;
+  CLEAR = 60;                                    // %; so much of the sand must lie on the cat before the program says that one sees it
+
+  ROW_NAMES: array[0..3] of string = ('strewn evenly, nothing shakes', 'network before the practice', 'after the practice, settings mixed up', 'network after the practice');
+  REPORT_AT: array[0..2] of double = (0, 1 / 4, 1);    // parts of the practice
 
   // One character stands for two places, one above the other
-  CAT: array[0..GRID div 2 - 1] of string[GRID] = (
+  CAT_LINES: array[0..GRID div 2 - 1] of string[GRID] = (
     '                                                ',
     '                                                ',
     '        ####                        ####        ',
@@ -60,6 +73,7 @@ type
   TPicture = array[0..PLACES - 1] of single;     // 1 where the plate has to be quiet
   TChord = array[0..VOICES - 1] of integer;
   TDrive = array[0..VOICES - 1, 0..1, 0..SHAKERS - 1] of single;     // strength and timing of every shaker, as a complex number
+  TShares = array[0..1] of double;               // %; of the sand on the cat and on scribbles
   TWaves = array[0..VOICES - 1, 0..1] of TPicture;
 
   // One step practises on a batch of scribbles, with a copy of the network on every core
@@ -72,8 +86,12 @@ type
     procedure Step(LearningRate: double);
   end;
 
+const
+  SHOWN: TChord = (0, 3, 6);                     // the notes of the printed sand and of the page
+
 var
   Plate: array[0..NOTES - 1, 0..1] of TNNetVolume;         // what a shaker of strength 1 does to every place, as a complex number
+  Ripples: array[0..NOTES - 1, 0..1] of TPicture;          // the same by the distance from the shaker, in rows and columns
 
 // ---- the plate ----------------------------------------------------------------------------------------------------
 
@@ -98,6 +116,7 @@ begin
     begin
       Z := Wave * PLACE * Sqrt(Sqr(dx + 0.5) + Sqr(dy + 0.5)) * (1 + i * DAMPING / 4);
       Ripple[dy, dx] := Hankel(Z) - Hankel(i * Z);
+      Ripples[n, 0][dy * GRID + dx] := Ripple[dy, dx].re; Ripples[n, 1][dy * GRID + dx] := Ripple[dy, dx].im;
     end;
     Plate[n, 0] := TNNetVolume.Create(PLACES, 1, SHAKERS); Plate[n, 1] := TNNetVolume.Create(PLACES, 1, SHAKERS);
     for p := 0 to PLACES - 1 do for s := 0 to SHAKERS - 1 do
@@ -286,6 +305,7 @@ begin
   for v := 0 to VOICES - 1 do for x := 0 to 1 do for s := 0 to SHAKERS - 1 do Result[v, x, s] := Drive[v, x, Order[s]];
 end;
 
+// Prints only if a slope is wrong.
 procedure CheckSlopes();
 var Picture: TPicture; Chord: TChord; Drive, Slope, Unused: TDrive; k, v, x, s: integer; Nudged, Worst, Largest: double;
 begin
@@ -300,61 +320,135 @@ begin
     Drive[v, x, s] := Drive[v, x, s] + 0.02;
     Worst := Max(Worst, Abs(Nudged - Slope[v, x, s])); Largest := Max(Largest, Abs(Slope[v, x, s]));
   end;
-  WriteLn(Format('Slopes by hand against nudged ones, 100 shakers: at most %.1e apart, the largest is %.1e', [Worst, Largest]));
+  if Worst > 1E-3 * Largest then WriteLn(Format('Warning: the slopes written by hand are up to %.1e away from nudged values, the largest is %.1e.', [Worst, Largest]));
 end;
 
 function CatPicture(): TPicture;
 var p: integer;
 begin
-  for p := 0 to PLACES - 1 do Result[p] := Ord(CAT[p div GRID div 2][p mod GRID + 1] = '#');
+  for p := 0 to PLACES - 1 do Result[p] := Ord(CAT_LINES[p div GRID div 2][p mod GRID + 1] = '#');
 end;
 
 procedure ShowSand(const Sand: TPicture);
 var y, x: integer; Line: string;
 begin
-  WriteLn('The picture', '':39, 'The sand');
   for y := 0 to GRID div 2 - 1 do
   begin
     Line := ''; for x := 0 to GRID - 1 do Line := Line + '  ..::ooooo#########'[Min(20, 1 + Round(Sand[2 * y * GRID + x] + Sand[(2 * y + 1) * GRID + x]))];
-    WriteLn(CAT[y], '  ', TrimRight(Line));
+    if Trim(Line) <> '' then WriteLn(TrimRight('    ' + Line));
   end;
 end;
 
-// Shares of the sand on the cat and on new scribbles, with several chords; every row of the table gets the same ones
-procedure Test(const Name: string; Net: TNNet; Swap: boolean);
-var k, n: integer; Picture, Sand: TPicture; Chord: TChord; Drive: TDrive; Share: array[0..1] of double;
+// How many times as strongly the plate shakes around the cat as on it. Takes no random number, so the practice stays the same.
+function LouderAround(Net: TNNet): double;
+var W: TWaves; Power, Cat: TPicture; Drive: TDrive; p: integer; OnCat, Around: double;
+begin
+  Cat := CatPicture(); OnCat := 0; Around := 0;
+  Think(Net, Cat, SHOWN, Drive); Shake(SHOWN, Drive, W, Power);
+  for p := 0 to PLACES - 1 do begin OnCat := OnCat + Power[p] * Cat[p]; Around := Around + Power[p] * (1 - Cat[p]); end;
+  Result := Sqrt(Around / (PLACES - Sum(Cat)) / (OnCat / Sum(Cat)));
+end;
+
+// The part of the sand, in %, on the cat and on new scribbles, with several chords; every row of the table gets the same ones.
+function Test(Net: TNNet; Swap: boolean): TShares;
+var k, n: integer; Picture, Sand: TPicture; Chord: TChord; Drive: TDrive;
 begin
   for k := 0 to 1 do
   begin
-    Share[k] := 0;
+    Result[k] := 0;
     for n := 1 to CASES do
     begin
       RandSeed := 20260000 + CASES * k + n;            // for each case, because Gather needs more or fewer random numbers
       if k = 0 then Picture := CatPicture() else Scribble(Picture);
       Chord := RandomChord();
-      if Net = nil then begin Share[k] := Share[k] + 100 * Mean(Picture) / CASES; continue; end;
+      if Net = nil then begin Result[k] := Result[k] + 100 * Mean(Picture) / CASES; continue; end;
       Think(Net, Picture, Chord, Drive); if Swap then Drive := Swapped(Drive);
-      Share[k] := Share[k] + Gather(Chord, Drive, Picture, Sand) / CASES;
+      Result[k] := Result[k] + Gather(Chord, Drive, Picture, Sand) / CASES;
     end;
   end;
-  WriteLn(Name:32, Share[0]:10:1, Share[1]:16:1);
+end;
+
+// ---- the page -----------------------------------------------------------------------------------------------------
+
+// What the numbers of this run allow to say.
+function FollowsText(const Mixed, Trained: TShares): string;
+begin
+  if Trained[0] < CLEAR then Exit(Format('In this run the network did not practise enough: only %.0f %% of the sand lies on the cat.', [Trained[0]]));
+  Result := 'You can draw with sand that you never touch, if you choose where the plate stays quiet. The network learned that from scribbles, and yet it can draw a cat.';
+  if 2 * Mixed[0] < Trained[0] then
+    Result := Result + Format(' It matters which shaker gets which setting: mixed up, only %.0f %% of the sand lies on the cat.', [Mixed[0]]);
+end;
+
+// What a shaker of strength 1 does at each distance, for the notes of the shown chord: first the real, then the imaginary parts.
+function JsonRipples(): string;
+var v, x, p: integer; Values: array of single;
+begin
+  SetLength(Values, VOICES * 2 * PLACES);
+  for v := 0 to VOICES - 1 do for x := 0 to 1 do for p := 0 to PLACES - 1 do Values[(2 * v + x) * PLACES + p] := Ripples[SHOWN[v], x][p];
+  Result := JsonSingles(Values);
+end;
+
+// The layers with weights, one after the other. sandview.js knows how NewNet connects them.
+function JsonShakerNet(Net: TNNet): string;
+var k: integer; Layer: TNNetLayer;
+begin
+  Result := '';
+  for k := 1 to Net.GetLastLayerIdx() do
+  begin
+    Layer := Net.Layers[k];
+    if Layer.Neurons.Count > 0 then AddItem(Result, JsonLayerWeights(Layer, Layer.Neurons[0].Weights.Size));
+  end;
+end;
+
+procedure WritePage(Net: TNNet; Practised: integer; const Rows: array of TShares; const Follows: string);
+var y, k: integer; Cat, Table: string;
+begin
+  Cat := ''; for y := 0 to High(CAT_LINES) do AddItem(Cat, JsonText(CAT_LINES[y]));
+  Table := ''; for k := 0 to High(Rows) do AddItem(Table, Format('{"name":%s,"cat":%s,"scribbles":%s}', [JsonText(ROW_NAMES[k]), JsonNumber(Rows[k][0], 1), JsonNumber(Rows[k][1], 1)]));
+  SavePage('ChladniSandPictures.html', PageText(TITLE, 'sandView', '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"follows":' + JsonText(Follows) +
+    Format(',"side":%d,"grid":%d,"width":%d,"blocks":%d,"notes":%d,"chord":[%d,%d,%d]', [SIDE, GRID, WIDTH, BLOCKS, NOTES, SHOWN[0], SHOWN[1], SHOWN[2]]) +
+    Format(',"grains":%d,"hops":%d,"hop":%s,"still":%s,"full":%d,"clear":%d,"cases":%d', [GRAINS, HOPS, JsonNumber(HOP, 4), JsonNumber(STILL, 5), FULL, CLEAR, CASES]) +
+    ',"cat":[' + Cat + '],"practised":' + IntToStr(Practised) + ',"table":[' + Table + '],"ripples":' + JsonRipples() + ',"layers":[' + JsonShakerNet(Net) + ']}', 'exampleNet'));
 end;
 
 procedure Run(Seed, Steps: integer);
-var Practice: TPractice; Untrained: TNNet; Chord: TChord; Drive: TDrive; Sand: TPicture; k: integer; T0: QWord;
+var Practice: TPractice; Untrained: TNNet; Drive: TDrive; Sand: TPicture; k, Reports: integer; Share: double; Rows: array[0..High(ROW_NAMES)] of TShares; Follows: string;
 begin
+  WriteLn(TITLE); WriteLn;
+  WriteLn('The problem'); Say('  ', PROBLEM);
+  Say('  ', 'Shaken sand comes to rest only where the plate is quiet. So the plate must stay quiet in the shape of a cat, while all the rest shakes.'); WriteLn;
+  WriteLn('The practice (half a minute to three minutes; for a shorter try, write 1 200 after the name)');
+  Say('  ', Format('A small neural network gets a picture and sets how strongly and when each of %d shakers below the plate pushes. ' +
+    'The program computes where the sand would gather, and corrects the network a little. It practises with random scribbles, never with a cat.', [SHAKERS]));
+  Say('  ', 'Shaking around a wanted cat, compared with on the cat (1: the same; large is good):'); Flush(Output);
+
   RandSeed := Seed; MakePlate(); CheckSlopes();
   Practice := TPractice.Create(); Untrained := NewNet(); Untrained.CopyWeights(Practice.Net);
-  RandSeed := Seed; T0 := GetTickCount64();                // again, so that any number of cores gets the same scribbles
-  for k := 0 to Steps - 1 do Practice.Step(RATE * Min(1, (k + 1) / 50) * (0.02 + 0.49 * (1 + Cos(Pi * k / Steps))));
-  WriteLn(Format('%d weights practised on %d scribbles in %d s'#10, [Practice.Net.CountWeights(), Steps * BATCH, (GetTickCount64() - T0) div 1000]));
-  for k := 0 to VOICES - 1 do Chord[k] := 3 * k;
-  Think(Practice.Net, CatPicture(), Chord, Drive); Gather(Chord, Drive, CatPicture(), Sand); ShowSand(Sand);
-  WriteLn(#10'Sand on the picture, in %', '':10, 'the cat   new scribbles');
-  Test('strewn evenly', nil, false);
-  Test('untrained network', Untrained, false);
-  Test('trained, the shakers swapped', Practice.Net, true);
-  Test('trained network', Practice.Net, false);
+  RandSeed := Seed; Reports := 0;                          // again, so that any number of cores gets the same scribbles
+  for k := 0 to Steps do
+  begin
+    if k >= REPORT_AT[Reports] * Steps then
+    begin
+      WriteLn(Format('    after %6.0n scribbles%8.1f times', [1.0 * k * BATCH, LouderAround(Practice.Net)])); Flush(Output);
+      while (Reports < High(REPORT_AT)) and (k >= REPORT_AT[Reports] * Steps) do Inc(Reports);
+    end;
+    if k < Steps then Practice.Step(RATE * Min(1, (k + 1) / 50) * (0.02 + 0.49 * (1 + Cos(Pi * k / Steps))));
+  end;
+  WriteLn;
+
+  WriteLn('The test');
+  Think(Practice.Net, CatPicture(), SHOWN, Drive); Share := Gather(SHOWN, Drive, CatPicture(), Sand);
+  Say('  ', Format('%.0n grains of sand are strewn evenly, and the network is asked for a cat. After %d hops the sand lies like this (# much sand), %.0f %% of it on the cat:', [1.0 * GRAINS, HOPS, Share]));
+  ShowSand(Sand); WriteLn;
+  Say('  ', Format('Sand on the wanted picture, in %% (large is good), on average over %d trials:', [CASES]));
+  WriteLn('a cat':53, 'scribbles':12);
+  Rows[0] := Test(nil, false); Rows[1] := Test(Untrained, false); Rows[2] := Test(Practice.Net, true); Rows[3] := Test(Practice.Net, false);
+  for k := 0 to High(Rows) do WriteLn(Format('    %-42s%7.1f%12.1f', [ROW_NAMES[k], Rows[k][0], Rows[k][1]]));
+  WriteLn;
+
+  Follows := FollowsText(Rows[2], Rows[3]);
+  WriteLn('What follows'); Say('  ', Follows); WriteLn;
+  WritePage(Practice.Net, Steps * BATCH, Rows, Follows);
   Untrained.Free; Practice.Free;
   for k := 0 to NOTES - 1 do begin Plate[k, 0].Free; Plate[k, 1].Free; end;
 end;
@@ -362,4 +456,5 @@ end;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   Run(StrToIntDef(ParamStr(1), 1), StrToIntDef(ParamStr(2), 400));
+  Write('Press ENTER to quit'); ReadLn;
 end.

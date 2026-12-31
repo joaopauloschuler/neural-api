@@ -1,0 +1,26 @@
+.page-panel .page-lesson{min-height:76px;margin-top:2px}
+.page-panel .page-rule{min-height:0}
+.page-view .page-cards button:disabled{opacity:.6;cursor:default;background:transparent}
+.page-view .fly-picture{border-radius:8px;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+.fly-picture[role=button]{cursor:pointer}
+.fly-picture:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.fly-wing{fill:rgba(240,250,255,.72);stroke:#6d7f88;stroke-width:.8}
+.fly-leg{fill:none;stroke:#1c2024;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.fly-dome .glass{fill:rgba(205,232,245,.3);stroke:#5b8ba8;stroke-width:3}
+.fly-dome.caught .glass{fill:rgba(0,168,136,.25);stroke:var(--green);stroke-width:5}
+.fly-dome.missed .glass{stroke:var(--orange);stroke-width:5}
+.fly-message{fill:#fff;font-size:20px;font-weight:700;text-anchor:middle;paint-order:stroke;stroke:rgba(60,30,10,.75);stroke-width:4px;stroke-linejoin:round}
+.fly-name{text-anchor:start;font-size:17px}
+.page-panel .fly-title{font-size:16px;margin:14px 0 0}
+.fly-score b{font-size:32px;margin-right:8px;font-variant-numeric:tabular-nums}
+.page-view .fly-note{color:var(--soft);font-size:14px;margin-top:8px}
+.fly-choice{margin-top:14px}
+.fly-choice>div{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.fly-choice .page-name{width:100%;color:var(--ink);font-weight:600}
+.fly-replay{display:grid;grid-template-columns:38% 1fr;gap:14px;align-items:center;margin-top:8px}
+.page-view .fly-replay .fly-picture{margin:0}
+.fly-track{position:relative;height:16px;border-radius:4px;background:var(--page)}
+.fly-track i{position:absolute;top:0;bottom:0}
+.fly-track .stay{background:var(--green)}
+.fly-track .mark{width:4px;margin-left:-2px;background:var(--orange)}
+.fly-track .now{width:2px;top:-4px;bottom:-4px;background:var(--ink)}

@@ -1,0 +1,25 @@
+.hand-chooser{display:grid;grid-template-columns:290px minmax(0,1fr);gap:4px 16px;align-items:center;margin-bottom:12px}
+.hand-rod{font-size:24px;line-height:1.2}
+.hand-rod::first-letter{text-transform:uppercase}
+.hand-chooser input{height:36px;margin:0 calc(100%/18 - 8px);accent-color:var(--ink);cursor:pointer}
+.hand-label{color:var(--soft)}
+.hand-scale,.hand-results{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:3px;text-align:center;font-variant-numeric:tabular-nums}
+.hand-scale span{color:var(--soft);white-space:nowrap;font-size:15px}
+.hand-scale .chosen{color:var(--ink);font-weight:700}
+.hand-results span{position:relative;isolation:isolate;overflow:hidden;border-radius:5px;background:var(--panel);font-weight:600;line-height:26px}
+.hand-results i{position:absolute;inset:0;z-index:-1;background:var(--own)}
+.page-view .hand-note{color:var(--soft);font-size:14px}
+.page-view [hidden]{display:none}
+.hand-story{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:center;min-height:54px;margin-bottom:12px}
+.hand-story .page-lesson,.hand-story .page-next{margin:0}
+.page-panels+.page-bar{margin:12px 0}
+.page-view .hand-hint{display:none}
+.hand-free .hand-hint{display:inline}
+.page-view .page-rule{min-height:0}
+.page-view .hand-scene{aspect-ratio:16/9;border-radius:8px;background:linear-gradient(#8cc7e6,#e8eed8);touch-action:manipulation}
+.hand-free .hand-scene{cursor:pointer}
+.page-view .hand-clock{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px;color:var(--soft)}
+.hand-clock b{font-size:38px;line-height:1.1;color:var(--ink);font-variant-numeric:tabular-nums}
+.page-view .hand-nudge{min-height:52px;font-size:18px;font-weight:600;touch-action:manipulation}
+@media(max-width:820px){.hand-chooser{grid-template-columns:minmax(0,1fr)}.hand-chooser{gap:3px}.hand-rod,.hand-chooser input{order:-2}.hand-scale{order:-1}.hand-story{grid-template-columns:minmax(0,1fr)}.hand-story .page-lesson{min-height:104px;font-size:17px}.hand-label{font-size:14px}.hand-scale span{font-size:12px}.hand-results{font-size:13px}
+ .page-view .page-rule{min-height:63px}.page-panels{grid-auto-flow:column;gap:8px}.page-panel{padding:10px}.page-view .hand-scene{aspect-ratio:3/5}.page-view .hand-clock{min-height:88px;align-content:start}}

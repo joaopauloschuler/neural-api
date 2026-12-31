@@ -1,0 +1,29 @@
+.robot-stage{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
+.robot-stage.robot-one{grid-template-columns:572px minmax(0,1fr)}
+.robot-panels{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:16px}
+.robot-stage [hidden]{display:none}
+.page-view .page-rule{min-height:0}
+.robot-body{display:grid;grid-template-columns:minmax(0,1fr) 128px;gap:14px;margin-top:8px}
+.robot-one .robot-body{grid-template-columns:320px minmax(0,1fr);gap:20px}
+.robot-house{display:block;width:100%;aspect-ratio:320/436}
+.robot-side>b{display:block;font-size:46px;line-height:1.05;font-variant-numeric:tabular-nums}
+.robot-side>span{display:block}
+.robot-side p{color:var(--soft);font-variant-numeric:tabular-nums;margin-top:8px}
+.robot-side strong{color:var(--ink);font-size:24px;line-height:1.1}
+.robot-looks{display:grid;grid-template-columns:repeat(2,minmax(0,96px));gap:8px;margin:14px 0 10px}
+.robot-looks figure{margin:0}
+.robot-looks figcaption{font-size:12px;color:var(--soft);white-space:nowrap}
+.robot-looks canvas{display:block;width:100%;aspect-ratio:1;border-radius:4px;image-rendering:pixelated}
+.robot-meter{height:16px;max-width:200px;border-radius:8px;background:var(--edge);overflow:hidden;margin-top:4px}
+.robot-meter i{display:block;height:100%;background:#ffd246}
+.robot-texts{min-height:240px}
+.robot-one .robot-texts{min-height:120px}
+.robot-story p{font-size:17px;margin-top:8px}
+.robot-story p:nth-child(3){font-size:15px;color:var(--soft)}
+.robot-again{margin-top:10px}
+/* On a phone the story stands above the houses, and the two houses stay side by side, so that both are in view. */
+@media(max-width:900px){.robot-stage,.robot-stage.robot-one{grid-template-columns:minmax(0,1fr);gap:10px}.robot-story{order:-1}.robot-story.page-panel{padding:8px 12px 10px}
+ .robot-texts,.robot-one .robot-texts{min-height:0}.robot-story p{font-size:16px;margin-top:4px}.robot-buttons{display:flex;gap:8px;margin-top:8px}.robot-buttons .page-next,.robot-again{margin-top:0}.robot-again{flex:none}
+ .robot-panels{gap:8px}.robot-panels .page-panel{padding:8px}.robot-panels h2{font-size:16px}.page-view .page-rule{font-size:13px;line-height:1.3}
+ .robot-body{grid-template-columns:minmax(0,1fr);gap:8px}.robot-one .robot-body{grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:12px}
+ .robot-side{font-size:14px;line-height:1.3}.robot-side>b{font-size:34px}.robot-looks{gap:6px;margin:8px 0 6px}}

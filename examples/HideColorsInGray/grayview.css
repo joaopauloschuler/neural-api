@@ -1,0 +1,42 @@
+.gray-stage{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px;align-items:start}
+.page-view .page-intro{color:var(--ink);font-size:18px}
+.page-view [hidden]{display:none}
+.gray-wall{--side:192px;display:grid;grid-template-columns:repeat(3,var(--side));justify-content:space-between;row-gap:4px}
+.gray-stage figure{margin:0;position:relative}
+.gray-stage canvas{display:block;width:var(--side);height:var(--side);image-rendering:pixelated;border-radius:4px}
+.gray-stage figcaption{font-size:15px;line-height:1.25;margin-top:4px}
+.gray-wall figcaption{min-height:24px}
+.gray-wall figure:not([data-sign=""])::before{content:attr(data-sign);position:absolute;right:100%;top:calc(var(--side)/2 - 18px);font-size:26px;line-height:36px;width:34px;text-align:center}
+.gray-stage .gray-pad{cursor:crosshair;outline:2px dashed #ffd23e;outline-offset:3px}
+.gray-stage .gray-pad:focus-visible{outline:3px solid var(--focus)}
+.page-view .gray-stage svg{margin:2px 0 4px}
+.page-view .gray-state{margin-top:4px;font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+.gray-wire{animation:gray-wire .5s linear infinite}
+@keyframes gray-wire{to{stroke-dashoffset:-20}}
+.gray-glad{animation:gray-hop .35s ease-out 4 alternate}
+@keyframes gray-hop{to{transform:translateY(-9px)}}
+.gray-paints [role=group]:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px}
+.page-view .gray-paints button{background:var(--paint);color:#15171a;border:2px solid transparent;font-weight:600;padding:4px 11px}
+.page-view .gray-paints button[aria-pressed=true]{outline:3px solid var(--ink);outline-offset:2px}
+.gray-compared{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:3px;margin-top:10px;font-size:15px}
+.gray-compared th{font-weight:400;color:var(--soft)}
+.gray-compared th:first-child{text-align:left;width:76px}
+.gray-compared td{background:var(--paint);color:#15171a;font-weight:600;text-align:center;border-radius:4px;padding:3px 0}
+.gray-texts{min-height:200px}
+.gray-story:has(.gray-compared:not([hidden])) .gray-texts,.gray-story:has(.gray-test:not([hidden])) .gray-texts,.gray-story:has(.gray-extra:not([hidden])) .gray-texts{min-height:0}
+.gray-texts p{font-size:17px;margin-top:10px}
+.gray-texts p:empty{display:none}
+.gray-extra{--side:128px;display:flex;gap:16px;align-items:end;margin-top:10px}
+.gray-extra figure{display:flex;gap:12px}
+.gray-extra button{white-space:nowrap}
+.gray-test{width:100%;border-collapse:collapse;margin-top:8px;font-size:16px}
+.gray-test th{font-weight:400;text-align:left;padding:6px 12px 6px 0}
+.gray-test tr:first-child th{color:var(--soft)}
+.gray-test tr>:last-child{text-align:right;padding-right:0}
+.gray-test td{font-size:20px;font-weight:700}
+.gray-test tr+tr>*{border-top:1px solid var(--edge)}
+/* On a small screen the story stands above the pictures. */
+@media(max-width:820px){.gray-stage{grid-template-columns:minmax(0,1fr);gap:10px}.gray-story{order:-1}.gray-texts{min-height:0}.gray-texts p{font-size:16px;margin-top:6px}
+ .gray-wall{--side:calc((100vw - 28px - 32px - 36px)/3)}.gray-stage figcaption{font-size:13px}
+ .gray-wall figure:not([data-sign=""])::before{font-size:17px;width:18px}.gray-compared{font-size:13px;border-spacing:2px}.gray-compared th:first-child{width:54px}.gray-extra{--side:96px}}
+@media(prefers-reduced-motion:reduce){.gray-wire,.gray-glad{animation:none}}

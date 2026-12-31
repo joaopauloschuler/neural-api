@@ -1,15 +1,21 @@
 program LateHandBalance;
 (*
-LateHandBalance: one small network keeps rods upright on one fingertip, but it sees everything 0.4 s late. A twig of 18 cm always falls, a tree of
-15 m stays up: a long thing falls slowly.
+LateHandBalance: which is easier to balance on a fingertip, a pencil or a tree?
+
+A pencil falls before the hand can follow. Here two simulated people try it, and try longer rods, too. The green person sees the rod almost at once and
+holds all of them. The orange person sees it 0.4 s late: the pencil always falls, the tree stays up, because a long rod falls slowly.
+
+Each person is a small neural network. They differ only in the delay (LATE and QUICK below). One attempt to keep a rod up is a TRide.
 
 - The rod: thin, uniform, on a hand that moves sideways. The true equation of motion for any lean; its weight cancels out:
   Lean" = 3 / (2 Length) * (g * Sin(Lean) + (Wind - HandPush) * Cos(Lean))
 - The hand: limits on push (acceleration), speed and reach, the same for every rod.
 - The network: 9 numbers -> 16 tanh units -> 1 tanh unit, the push; 177 weights. It sees lean, turning speed, hand and hand speed as they were
   DELAY seconds ago. It knows its own pushes since then (in four averages) and the length of the rod.
-- The training: evolution (sep-CMA-ES). Copies of the network with slightly changed weights take the same rides; the better half is blended.
-- The control: the same network, the same hand, the same training, but almost no delay.
+- The training: evolution (sep-CMA-ES). Copies of the network with slightly changed weights make the same attempts; the better half is blended.
+
+It writes the page LateHandBalance.html, where the visitor gives both people rods of all lengths. handview.js and handview.css draw it.
+After a change to one of them, run this and build again with lazbuild -B or fpc -B:  fpcres -of res -o handview.res handview.rc
 
 Usage: LateHandBalance [SEED [ROUNDS]]      (1 200)
 
@@ -18,7 +24,8 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume;
+{$R handview.res}
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, StrUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
 
 const
   // The world: metres, seconds, radians.
@@ -32,7 +39,7 @@ const
   LOST = 45 * Pi / 180;            // further over and it has slipped off the finger
   TICK = 0.02;                     // one decision
   SUBSTEPS = 4;                    // steps of the physics in it
-  LATE = 20; QUICK = 3;            // delays in ticks: 0.40 s and 0.06 s
+  LATE = 20; QUICK = 3;            // delays in ticks: 0.40 s for the orange person, 0.06 s for the green one
 
   INPUTS = 9; HIDDEN = 16;
   WEIGHTS = (INPUTS + 1) * HIDDEN + HIDDEN + 1;
@@ -43,10 +50,18 @@ const
   TESTS = 20 * RIDES;
   PRACTISED: array[0..5] of double = (0.18, 0.5, 1.2, 2.5, 5, 15);
   TESTED: array[0..8] of double = (0.18, 0.3, 0.5, 0.85, 1.2, 1.5, 2.5, 5, 15);
+  NAMES: array[0..8] of string = ('pencil', 'ruler', 'branch', 'walking stick', 'broom', 'hiking staff', 'javelin', 'vaulting pole', 'tree');
+  PRINTED = [0, 2, 3, 4, 7, 8];    // the rods in the printed table; the page shows all
+  PENCIL = 0; TREE = High(TESTED);
+  HELD_SHARE = 0.9;                // of the attempts in the test, to say that somebody can hold a rod
+  TITLE = 'Which is easier to balance: a pencil or a tree?';
+  PROBLEM = 'A pencil on your fingertip falls almost at once. You see it tip, but your hand needs time to follow, and then it is too late. ' +
+    'Is a longer rod easier to balance, or harder?';
   CHECK_SEED = 800000000; TEST_SEED = 900000000;
 
 type
   TGenome = record W: array[0..WEIGHTS - 1] of single; end;
+  THeldCounts = array[0..High(TESTED)] of integer;      // rides that stayed up, for each tested length
   TMoment = record Lean, Turn, X, V: double; end;
 
   // One ride, with its own random numbers, so that every copy meets the same start and the same gusts.
@@ -157,19 +172,25 @@ begin
   inherited Destroy();
 end;
 
-procedure TBalancer.Load(const G: TGenome);
+// NN has the two layers of the balancer, as convolutions or fully connected: the order of the weights is the same.
+procedure LoadWeights(NN: TNNet; const G: TGenome);
 var l, n, i, k: integer;
 begin
   k := 0;
   for l := 1 to 2 do
   begin
-    for n := 0 to FNet.Layers[l].Neurons.Count - 1 do with FNet.Layers[l].Neurons[n] do
+    for n := 0 to NN.Layers[l].Neurons.Count - 1 do with NN.Layers[l].Neurons[n] do
     begin
       for i := 0 to Weights.Size - 1 do begin Weights.FData[i] := G.W[k]; Inc(k); end;
       BiasWeight := G.W[k]; Inc(k);
     end;
-    FNet.Layers[l].FlushWeightCache();
+    NN.Layers[l].FlushWeightCache();
   end;
+end;
+
+procedure TBalancer.Load(const G: TGenome);
+begin
+  LoadWeights(FNet, G);
 end;
 
 procedure TBalancer.Think();
@@ -272,6 +293,7 @@ begin
     sigma := sigma * Exp(cs / ds * (len / size - 1));
     if k mod 20 = 0 then                                        // the best network of all rounds is kept
     begin
+      Write('.');
       Load(Mind); stay := 0;
       for L in PRACTISED do stay := stay + Held(L, 30, CHECK_SEED, 5 * RIDES);
       if stay >= best then begin best := stay; Champion := Mind; end;
@@ -280,76 +302,170 @@ begin
   Result := Champion;
 end;
 
-// One ride from the test as text, a line every tenth of a second: how far over the rod is, in degrees, and what the network saw at that moment.
-procedure Show(Balancer: TBalancer);
-const TWIG = 0; TREE = 1;
-var i: integer; Rods: array[TWIG..TREE] of double = (0.18, 15); Line: string;
+procedure PrintProblem();
+begin
+  WriteLn(TITLE);
+  WriteLn;
+  WriteLn('The problem');
+  Say('  ', PROBLEM);
+  WriteLn;
+  WriteLn('The practice (some minutes)');
+  Say('  ', Format('Two simulated people try it. The green person sees the rod as it was %g s ago, the orange person as it was %g s ago. ' +
+    'That is the only difference between them.', [QUICK * TICK, LATE * TICK]));
+  Say('  ', 'Each person is a small neural network that moves one hand to the left and to the right. ' +
+    'Both practise equally long, with six lengths from a pencil (0.18 m) to a tree (15 m).');
+  WriteLn;
+end;
+
+// One attempt with the pencil and one with the tree, a line every tenth of a second at first: how far the rod leans, and what the person sees then.
+procedure PrintWhy(Balancer: TBalancer);
+const SHORT = 0; LONG = 1;
+var i: integer; Began, Leans, Sees, TreeLeans, Seconds: double;
 
   function Lean(const M: TMoment): double;
   begin
     Result := M.Lean * 180 / Pi;
   end;
 
+  function Seen(const Ride: TRide): double;
+  begin
+    Result := Lean(Ride.Seen[(i - Balancer.Delay + MEMORY) mod MEMORY]);
+  end;
+
+  function Columns(const Ride: TRide): string;
+  begin
+    if Ride.Down then Result := '  fallen        ' else Result := Format('%8.1f%8.1f', [Lean(Ride.Now), Seen(Ride)]);
+  end;
+
 begin
-  WriteLn('One start, twig and tree. Degrees from upright: as it is, and as the network sees it at that moment');
-  WriteLn('  time     twig    seen     tree    seen');
+  Say('  ', 'Why? Here is one attempt of the orange person with the pencil and one with the tree: how many degrees does the rod lean, ' +
+    'and what does the orange person see at that moment? 0 is upright, a minus is a lean to the other side, and at 45 the rod has fallen.');
+  WriteLn;
+  WriteLn('                  pencil              tree');
+  WriteLn('     time     leans    sees      leans    sees');
   with Balancer do
   begin
-    for i := 0 to RIDES - 1 do Ride[i].Start(TEST_SEED + 5, Rods[Min(i, TREE)]);
+    for i := 0 to RIDES - 1 do Ride[i].Start(TEST_SEED + 5, TESTED[IfThen(i = SHORT, PENCIL, TREE)]);
+    Began := Lean(Ride[LONG].Now);
     for i := 0 to 100 do
     begin
-      if (i mod 5 = 0) and ((i <= 30) or (i mod 25 = 0)) then
+      if (i mod 5 = 0) and ((i <= 25) or (i mod 25 = 0)) then
       begin
-        Line := Format('%6.1f', [i * TICK]);
-        if Ride[TWIG].Down then Line := Line + '     down        ' else
-          Line := Line + Format('%9.1f%8.1f', [Lean(Ride[TWIG].Now), Lean(Ride[TWIG].Seen[(i - Delay + MEMORY) mod MEMORY])]);
-        WriteLn(Line, Format('%9.1f%8.1f', [Lean(Ride[TREE].Now), Lean(Ride[TREE].Seen[(i - Delay + MEMORY) mod MEMORY])]));
+        WriteLn(TrimRight(Format('%7.1f s  %s   %s', [i * TICK, Columns(Ride[SHORT]), Columns(Ride[LONG])])));
+        if not Ride[SHORT].Down then
+        begin
+          Seconds := i * TICK; Leans := Abs(Lean(Ride[SHORT].Now)); Sees := Abs(Seen(Ride[SHORT])); TreeLeans := Lean(Ride[LONG].Now);
+        end;
       end;
       Think();
-      if not Ride[TWIG].Down then Ride[TWIG].Step(Push[TWIG]);
-      Ride[TREE].Step(Push[TREE]);
+      if not Ride[SHORT].Down then Ride[SHORT].Step(Push[SHORT]);
+      if not Ride[LONG].Down then Ride[LONG].Step(Push[LONG]);
+    end;
+    WriteLn;
+    if Ride[SHORT].Down and (Leans > 2 * Sees) then
+    begin
+      Say('  ', Format('After %.1f s the pencil leans %.0f degrees, but the orange person still sees %.0f. In the same time the tree has moved by %.1f degrees.',
+        [Seconds, Leans, Sees, Abs(TreeLeans - Began)]));
+      WriteLn;
     end;
   end;
 end;
 
+function CanHold(Count: integer): boolean;
+begin
+  Result := Count >= HELD_SHARE * TESTS;
+end;
+
+// What the test of this run shows, and no more.
+procedure PrintConclusion(const Orange, Green: THeldCounts);
+var i: integer; HoldsLonger: boolean;
+begin
+  HoldsLonger := false;
+  for i := PENCIL + 1 to TREE do HoldsLonger := HoldsLonger or CanHold(Orange[i]);
+  WriteLn('What follows');
+  if (Orange[PENCIL] = 0) and HoldsLonger then
+  begin
+    Say('  ', 'A pencil falls so fast that the orange person always moves too late.' + IfThen(CanHold(Green[PENCIL]), ' The green person can hold it.'));
+    Say('  ', 'A long rod falls slowly. That leaves time to catch it, even for somebody who sees it late.');
+    if CanHold(Orange[TREE]) then Say('  ', 'So for the orange person a tree is easier to balance than a pencil.')
+    else Say('  ', Format('But in this run the orange person held the tree in only %d of %d attempts. More practice may help.', [Orange[TREE], TESTS]));
+  end
+  else
+    Say('  ', Format('This run gives no clear answer: the orange person held the pencil in %d and the tree in %d of %d attempts. Another run can end differently.',
+      [Orange[PENCIL], Orange[TREE], TESTS]));
+  WriteLn;
+end;
+
+// One person for the page: the delay in ticks, the network for a single rod, and the test.
+function JsonHand(Delay: integer; const G: TGenome; const Held: THeldCounts): string;
+var NN: TNNet; List: string; Count: integer;
+begin
+  NN := TNNet.Create();
+  NN.AddLayer(TNNetInput.Create(1, 1, INPUTS));
+  NN.AddLayer(TNNetFullConnect.Create(HIDDEN));
+  NN.AddLayer(TNNetFullConnect.Create(1));
+  LoadWeights(NN, G);
+  List := '';
+  for Count in Held do AddItem(List, IntToStr(Count));
+  Result := '{"delay":' + IntToStr(Delay) + ',"net":' + JsonNet(NN) + ',"held":[' + List + ']}';
+  NN.Free;
+end;
+
+function PageData(const Hands: string): string;
+var Lengths, RodNames, Name: string; L: double;
+begin
+  Lengths := ''; RodNames := '';
+  for L in TESTED do AddItem(Lengths, JsonNumber(L, 2));
+  for Name in NAMES do AddItem(RodNames, JsonText(Name));
+  Result := '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"lengths":[' + Lengths + '],"names":[' + RodNames + '],"heldShare":' +
+    JsonNumber(HELD_SHARE, 2) + ',"tests":' + IntToStr(TESTS) + ',"testSeconds":' + JsonNumber(TEST_RIDE, 0) + ',"hands":[' + Hands + ']}';
+end;
+
 const
   DELAYS: array[0..1] of integer = (LATE, QUICK);
+  PEOPLE: array[0..1] of string = ('orange', 'green');
 var
   Balancer: TBalancer;
-  Minds: array[0..2] of TGenome;               // late, quick, untrained
+  Minds: array[0..2] of TGenome;               // the orange person, the green person, the orange person without practice
   Seed, Rounds, d, i: integer;
-  L: double;
-  Row: array[0..2] of integer;
-  Began: TDateTime;
+  Held: array[0..2] of THeldCounts;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   Seed := StrToIntDef(ParamStr(1), 1); Rounds := StrToIntDef(ParamStr(2), 200);
-  Began := Now();
+  PrintProblem();
   Balancer := TBalancer.Create();
   for d := 0 to 1 do
   begin
-    WriteLn('Practice with everything ', DELAYS[d] * TICK:4:2, ' s late: ', Rounds * COPIES * RIDES, ' rides with six lengths from 0.18 to 15 m');
+    Write('  The ', PEOPLE[d], ' person practises: ', Rounds * COPIES * RIDES, ' attempts ');
     Balancer.Delay := DELAYS[d];
     Minds[d] := Balancer.Evolve(Seed, Rounds);
+    WriteLn(' done.');
   end;
   RandSeed := Seed;
   for i := 0 to WEIGHTS - 1 do Minds[2].W[i] := RandG(0, 0.3);
   WriteLn;
-  WriteLn('Still up after ', TEST_RIDE:0:0, ' s, of ', TESTS, ' new starts');
-  WriteLn('  length   0.40 s late   0.06 s late   untrained, 0.40 s');
-  for L in TESTED do
+  WriteLn('The test');
+  Say('  ', Format('Each person makes %d new attempts with each rod. In how many does the rod stay up for %.0f s? (%0:d is best.)', [TESTS, TEST_RIDE]));
+  WriteLn;
+  WriteLn('                              green    orange   orange person');
+  WriteLn('    rod             length   person    person   without practice');
+  for i := 0 to High(TESTED) do
   begin
     for d := 0 to 2 do
     begin
       Balancer.Delay := DELAYS[d mod 2];
       Balancer.Load(Minds[d]);
-      Row[d] := Balancer.Held(L, TEST_RIDE, TEST_SEED, TESTS);
+      Held[d][i] := Balancer.Held(TESTED[i], TEST_RIDE, TEST_SEED, TESTS);
     end;
-    WriteLn(L:6:2, ' m', Row[0]:12, Row[1]:14, Row[2]:16);
+    if i in PRINTED then WriteLn(Format('    %-14s %5.2f m %8d %9d %10d', [NAMES[i], TESTED[i], Held[1][i], Held[0][i], Held[2][i]]));
   end;
   WriteLn;
   Balancer.Delay := LATE; Balancer.Load(Minds[0]);
-  Show(Balancer);
-  WriteLn; WriteLn((Now() - Began) * 24 * 60:0:1, ' minutes');
+  PrintWhy(Balancer);
+  PrintConclusion(Held[0], Held[1]);
+  WriteLn('Choose a rod and nudge it yourself.');
+  SavePage('LateHandBalance.html', PageText(TITLE, 'handView',
+    PageData(JsonHand(QUICK, Minds[1], Held[1]) + ',' + JsonHand(LATE, Minds[0], Held[0])), 'exampleNet'));
   Balancer.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

@@ -1,29 +1,41 @@
 program PaintForTwoLamps;
 (*
-PaintForTwoLamps: two lamps give the same white, but from different narrow bands of light. A small network mixes eight inks
-so that a dot of paint has one wanted colour under lamp A and another one under lamp B. It practises with random pairs of
-colours; then it paints a goldfish in a bowl that is there under one lamp and gone under the other.
+PaintForTwoLamps: a picture shows a goldfish under one lamp and an empty bowl under the other, although both lamps give the same white.
+The lamps mix their white from different narrow bands of light. A small network mixes eight inks for each dot of paint, so that the dot
+has one wanted colour under the round lamp and another one under the pointed lamp. It practises with random pairs of colours, not with
+the fish. The program writes PaintForTwoLamps.html, which tells the story and lets visitors paint a picture of their own.
 
 Lamp, ink, paper and eye are computed in spectra, 380 to 780 nm in steps of 5 nm. The way forward and the slope on the way
 back through eye, lamp and ink are written by hand; the library does the network in between.
 
 Usage: PaintForTwoLamps [SEED [STEPS]]      (1 and 40000)
 
+After a change to lampview.js or lampview.css: fpcres -of res -o lampview.res lampview.rc, then build with lazbuild -B or fpc -B.
+
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 *)
 {$mode objfpc}{$H+}
 
-uses {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math, neuralnetwork, neuralvolume;
+uses {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math, neuralnetwork, neuralvolume, examplepage, examplenet;
+
+{$R lampview.res}
 
 const
+  TITLE = 'Can a painted fish vanish when you change the lamp?';
+  PROBLEM = 'A goose wants to tease her cat with a painting. Under the round lamp, it should show a goldfish in its bowl. Under the pointed lamp, the ' +
+    'bowl should be empty. But both lamps look equally white, and ordinary paint looks almost the same under both.';
   WAVES = 81; INKS = 8;
   {$I cie1931.inc}
-  PEAKS: array[0..1, 0..2] of double = ((442, 506, 596), (474, 542, 638));   // nm
+  PEAKS: array[0..1, 0..2] of double = ((442, 506, 596), (474, 542, 638));   // nm; round lamp, pointed lamp
   BAND = 14;                                   // nm, width of a lamp's band at half its height
   WHITE: array[0..2] of double = (0.96422, 1.0, 0.82521);                    // the white of both lamps (D50)
   PAPER = 0.9; LIMIT = 4.5;                    // what the paper reflects; the most of one ink
   DARK = 0.012; LIGHT = 0.65;                  // the random colours, per linear channel
   BATCH = 64; HIDDEN = 128; RATE = 0.002; TESTS = 4096;
+  NARROW = 40; BROAD = 120;                    // nm, the width of the special inks and of ordinary inks
+  FILM: array[0..9] of double = (0, 0.005, 0.02, 0.05, 0.1, 0.2, 0.35, 0.55, 0.75, 1);       // parts of the practice after which the page shows the picture
+  MOST = 0.8;                                  // so many of the fish's dots must be right before the program says that they are
+  CLEAR = 5;                                   // a mean colour error of the fish that everybody would see
   TO_XYZ: array[0..2, 0..2] of double = ((0.4124564, 0.3575761, 0.1804375), (0.2126729, 0.7151522, 0.0721750), (0.0193339, 0.1191920, 0.9503041));
   SCREEN: array[0..2] of double = (1.1760, 0.9757, 0.7221);                  // the lamps' white as linear red, green, blue
   // the picture: f fish, o its eye, w water, g glass, . wall
@@ -37,12 +49,20 @@ type
   TPair = array[0..1] of TColor;               // Lab under lamp A and under lamp B
   TInks = array[0..INKS - 1] of double;
   TSpectrum = array[0..WAVES - 1] of double;
+  TMix = record                                // the paint of the whole picture and how it looks
+    Amounts: array[0..17 * 9 * INKS - 1] of single;
+    Shown: array[0..1, 0..8] of string;        // under each lamp, each dot as the letter of the nearest paint
+    Right: array[0..1] of integer;             // dots of the fish that have the wanted colour under each lamp
+    FishError: array[0..1] of double;          // mean distance in Lab of these dots from the wanted colour
+    Error, PairError: double;                  // the same for the whole picture and for new random pairs, both lamps together
+  end;
 
 var
+  Lamp: array[0..1] of TSpectrum;                      // the light of each lamp
   Seen: array[0..1, 0..WAVES - 1, 0..2] of double;     // what light of a wavelength adds to X, Y, Z under each lamp
   Ink: array[0..INKS - 1] of TSpectrum;
-  Promises: integer = 2;                               // 1: only the colour under lamp A counts
-  Net: TNNet; Asked, Error: TNNetVolume;
+  Promises: integer = 2;                               // 1: only the colour under the round lamp counts
+  Net: TNNet; Asked, Error: TNNetVolume; FilmData: string;
 
 function Bell(X, Center, Width: double): double;
 begin
@@ -63,7 +83,7 @@ begin
     for i := 0 to WAVES - 1 do
     begin
       f := 0; for k := 0 to 2 do f := f + m[k, 3] / m[k, k] * Bell(380 + 5 * i, PEAKS[l, k], BAND);
-      for j := 0 to 2 do Seen[l, i, j] := f * EYE[i, j];
+      Lamp[l, i] := f; for j := 0 to 2 do Seen[l, i, j] := f * EYE[i, j];
     end;
   end;
   for k := 0 to INKS - 1 do for i := 0 to WAVES - 1 do Ink[k, i] := Bell(380 + 5 * i, 436 + 36 * k, InkWidth);
@@ -156,11 +176,59 @@ begin
   for l := 0 to 1 do Result[l] := Wanted(Channel(), Channel(), Channel());
 end;
 
-procedure Train(Steps: integer);
-var step, d, k, i: integer; want: array[0..BATCH - 1] of TPair; amount, slope: TInks;
+function Paint(Name: char): TColor;
+var k: integer;
 begin
+  k := Pos(Name, NAMES) - 1; Result := Wanted(PAINTS[k, 0], PAINTS[k, 1], PAINTS[k, 2]);
+end;
+
+function FishDots(): integer;
+var y, x: integer;
+begin
+  Result := 0; for y := 0 to High(BOWL) do for x := 1 to Length(BOWL[y]) do if BOWL[y][x] in ['f', 'o'] then Inc(Result);
+end;
+
+// Mixes every dot: with the fish under the round lamp, and under the pointed lamp only if FishUnderBoth.
+function MixBowl(FishUnderBoth: boolean = false): TMix;
+var y, x, l, c, k: integer; want: TPair; amount: TInks; r: TSpectrum; got, s: TColor; wish: array[0..1] of char; best: char; least, far: double;
+begin
+  Result := Default(TMix);
+  for y := 0 to High(BOWL) do for x := 1 to Length(BOWL[y]) do
+  begin
+    wish[0] := BOWL[y][x]; wish[1] := wish[0]; if (wish[0] in ['f', 'o']) and not FishUnderBoth then wish[1] := 'w';
+    for l := 0 to 1 do want[l] := Paint(wish[l]);
+    Ask(0, want); Net.Compute(Asked); amount := Answer(0); Reflect(amount, r);
+    for k := 0 to INKS - 1 do Result.Amounts[(y * Length(BOWL[y]) + x - 1) * INKS + k] := amount[k];
+    for l := 0 to 1 do
+    begin
+      got := Look(r, l, s); Result.Error := Result.Error + Distance(got, want[l]) / (2 * Length(BOWL) * Length(BOWL[y])); least := 1E9; best := 'f';
+      for c := 1 to Length(NAMES) do begin far := Distance(got, Paint(NAMES[c])); if far < least then begin least := far; best := NAMES[c]; end; end;
+      Result.Shown[l, y] := Result.Shown[l, y] + best;
+      if BOWL[y][x] in ['f', 'o'] then begin Result.FishError[l] := Result.FishError[l] + Distance(got, want[l]) / FishDots(); if best = wish[l] then Inc(Result.Right[l]); end;
+    end;
+  end;
+end;
+
+procedure KeepFrame(Pairs: integer; IsPrinted: boolean);
+var mix: TMix;
+begin
+  mix := MixBowl();
+  AddItem(FilmData, Format('{"pairs":%d,"error":%s,"amounts":%s}', [Pairs, JsonNumber(mix.Error, 2), JsonSingles(mix.Amounts)]));
+  if IsPrinted then begin WriteLn(Format('    after %9.0n pairs%8.1f', [1.0 * Pairs, mix.Error])); Flush(Output); end;
+end;
+
+// IsFilm: keeps the picture at some moments for the page. It takes no random number, so the training is the same with and without it.
+procedure Train(Steps: integer; IsFilm: boolean = false);
+var step, d, k, i, frame: integer; want: array[0..BATCH - 1] of TPair; amount, slope: TInks;
+begin
+  frame := 0;
   for step := 0 to Steps - 1 do
   begin
+    if IsFilm and (step >= FILM[frame] * Steps) then
+    begin
+      KeepFrame(step * BATCH, frame in [0, 3, 5]);
+      while step >= FILM[frame] * Steps do Inc(frame);
+    end;
     Net.SetLearningRate(RATE * Min(1, 0.02 + 20 * step / Steps) * (0.002 + 0.499 * (1 + Cos(Pi * step / Steps))), 0);
     for d := 0 to BATCH - 1 do begin want[d] := RandomPair(); Ask(d, want[d]); end;
     Net.Compute(Asked);
@@ -173,6 +241,7 @@ begin
     Net.GetLastLayer().OutputError.Copy(Error); Net.GetLastLayer().Backpropagate();
     for i := 1 to 4 do begin Net.Layers[i].CalcAdamDelta(); Net.Layers[i].UpdateWeightsAdam(); end;
   end;
+  if IsFilm then KeepFrame(Steps * BATCH, true);
 end;
 
 // The mean colour error on new random pairs, under both lamps.
@@ -203,55 +272,112 @@ begin
       worst := Max(worst, Abs(nudged - s[k]) / (1 + Abs(s[k])));
     end;
   end;
-  WriteLn(Format('Slopes by hand against nudged values: at most %.0e apart', [worst]));
+  if worst > 1E-4 then WriteLn(Format('Warning: the slopes written by hand are up to %.0e away from nudged values.', [worst]));
 end;
 
-// Every dot of the bowl: with the fish under lamp A, only water under lamp B. Prints what each lamp shows, as the nearest paint.
-procedure PaintBowl();
-var y, x, l, c, best: integer; want: TPair; r: TSpectrum; got, s: TColor; line: array[0..1] of string; ch: char; least, far, sum: double;
-  function Paint(C: char): TColor; var k: integer; begin k := Pos(C, NAMES) - 1; Result := Wanted(PAINTS[k, 0], PAINTS[k, 1], PAINTS[k, 2]); end;
+// ---- the test and the page -----------------------------------------------------------------------------------------
+
+// Leaves the trained network in Net. Count: how many lamps matter in the practice.
+procedure Practise(Seed, Steps, Count: integer; InkWidth: double; IsFilm: boolean = false);
 begin
-  sum := 0; WriteLn('  lamp A             lamp B');
-  for y := 0 to High(BOWL) do
-  begin
-    line[0] := ''; line[1] := '';
-    for x := 1 to Length(BOWL[y]) do
-    begin
-      ch := BOWL[y][x]; want[0] := Paint(ch); if ch in ['f', 'o'] then ch := 'w'; want[1] := Paint(ch);
-      Ask(0, want); Net.Compute(Asked); Reflect(Answer(0), r);
-      for l := 0 to 1 do
-      begin
-        got := Look(r, l, s); sum := sum + Distance(got, want[l]); least := 1E9; best := 1;
-        for c := 1 to 5 do begin far := Distance(got, Paint(NAMES[c])); if far < least then begin least := far; best := c; end; end;
-        line[l] := line[l] + NAMES[best];
-      end;
-    end;
-    WriteLn('  ', line[0], '  ', line[1]);
-  end;
-  WriteLn(Format('  mean error of the dots: %.1f', [sum / (2 * Length(BOWL) * Length(BOWL[0]))]));
+  Net.Free; MakeLampsAndInks(InkWidth); Promises := Count; RandSeed := Seed; MakeNet(); Train(Steps, IsFilm);
 end;
 
-procedure Experiment(const Title: string; Seed, Steps, Count: integer; InkWidth: double);
-var started: QWord;
+// The same network for one dot at a time, in layers that the page can run.
+function PageNet(): string;
+var one: TNNet;
 begin
-  MakeLampsAndInks(InkWidth); Promises := Count; RandSeed := Seed; MakeNet(); started := GetTickCount64();
-  Train(Steps);
-  WriteLn(#10, Title);
-  WriteLn(Format('  mean error on %d new random pairs: %.1f   (%d weights, %d pairs practised, %d s)', [TESTS, Test(), Net.CountWeights(), Steps * BATCH, (GetTickCount64() - started) div 1000]));
-  PaintBowl(); Net.Free;
+  one := TNNet.Create();
+  one.AddLayer([TNNetInput.Create(6), TNNetFullConnectReLU.Create(HIDDEN), TNNetFullConnectReLU.Create(HIDDEN), TNNetFullConnectReLU.Create(HIDDEN), TNNetFullConnectLinear.Create(INKS)]);
+  one.CopyWeights(Net); Result := JsonNet(one); one.Free;
 end;
 
+function IsRight(const Mix: TMix; L: integer): boolean;
+begin
+  Result := (Mix.Right[L] >= MOST * FishDots()) and (Mix.FishError[L] < CLEAR);
+end;
+
+// What the numbers of this run allow to say.
+function FollowsText(const Special, OneLamp, Ordinary, OrdinaryFish: TMix): string;
+begin
+  if not (IsRight(Special, 0) and IsRight(Special, 1)) then Exit('In this run the network did not practise enough: colours of the fish are still clearly wrong.');
+  Result := 'One dot of paint can have two colours, because two lamps that look equally white need not send the same light.';
+  if IsRight(OrdinaryFish, 0) and IsRight(OrdinaryFish, 1) and not IsRight(Ordinary, 1) then Result := Result + ' It takes inks that swallow narrow bands of light: with ordinary inks the trick failed.';
+  if not IsRight(OneLamp, 1) then Result := Result + ' And the network must practise with both lamps: when it practised with the round lamp only, the pointed lamp did not hide the fish.';
+end;
+
+function JsonSpectra(const Spectra: array of TSpectrum): string;
+var values: array of single; k, i: integer;
+begin
+  SetLength(values, Length(Spectra) * WAVES);
+  for k := 0 to High(Spectra) do for i := 0 to WAVES - 1 do values[k * WAVES + i] := Spectra[k, i];
+  Result := JsonSingles(values);
+end;
+
+function JsonNumbers(const Values: array of double): string;
+var i: integer;
+begin
+  Result := ''; for i := 0 to High(Values) do AddItem(Result, JsonNumber(Values[i], 7)); Result := '[' + Result + ']';
+end;
+
+function JsonMix(const Name: string; const Mix: TMix): string;
+begin
+  Result := Format('{"name":%s,"right":[%d,%d],"isShown":%s,"isHidden":%s,"amounts":%s}', [JsonText(Name), Mix.Right[0], Mix.Right[1], LowerCase(BoolToStr(IsRight(Mix, 0), True)), LowerCase(BoolToStr(IsRight(Mix, 1), True)), JsonSingles(Mix.Amounts)]);
+end;
+
+procedure PrintMix(const Name: string; const Mix: TMix);
+begin
+  WriteLn(Format('    %-44s%10d%14d', [Name, Mix.Right[0], Mix.Right[1]]));
+end;
+
+const
+  NAMED: array[0..3] of string = ('ordinary inks, fish wanted under both', 'ordinary inks, fish wanted under one lamp', 'special inks, practice with one lamp only', 'special inks, practice with both lamps');
 var
-  seed, steps, i, l: integer; sheet: TSpectrum; s, c: TColor;
+  seed, steps, i, l, j: integer; sheet: TSpectrum; s, c: TColor; mixes: array[0..3] of TMix; seenData, mixData, bowlData, paintData, pageNetwork, special, ordinary, follows: string;
 begin
   seed := StrToIntDef(ParamStr(1), 1); steps := StrToIntDef(ParamStr(2), 40000);
+  WriteLn(TITLE); WriteLn;
+  WriteLn('The problem'); Say('  ', PROBLEM + ' How can one dot of paint be orange here and look like water there?'); WriteLn;
+  WriteLn('The practice (about two minutes; for a shorter try, write 1 4000 after the program name)');
+  Say('  ', 'A small neural network mixes the paint of each dot from eight special inks. It is told two colours, one for each lamp, ' +
+    'mixes, and learns from the colour errors. It practises with random pairs of colours, never with the fish.');
+  WriteLn; Say('  ', 'Colour error of the picture with the fish (0: perfect, about 2: just visible):'); Flush(Output);
+
   Asked := TNNetVolume.Create(BATCH, 1, 6); Error := TNNetVolume.Create(BATCH, 1, INKS);
-  MakeLampsAndInks(40); RandSeed := seed; CheckSlopes();
+  MakeLampsAndInks(NARROW); RandSeed := seed; CheckSlopes();
   for i := 0 to WAVES - 1 do sheet[i] := PAPER;
-  for l := 0 to 1 do begin c := Look(sheet, l, s); WriteLn(Format('White paper under lamp %s: Lab %.6f %.6f %.6f', [Chr(65 + l), c[0], c[1], c[2]])); end;
-  Experiment('Not trained', seed, 0, 2, 40);
-  Experiment('Two promises, inks 40 nm wide', seed, steps, 2, 40);
-  Experiment('One promise, lamp A only: the fish stays under lamp B', seed, steps div 4, 1, 40);
-  Experiment('Two promises, inks 120 nm wide, like ordinary pigments: too broad', seed, steps div 4, 2, 120);
-  Asked.Free; Error.Free;
+  for l := 0 to 1 do begin c := Look(sheet, l, s); if Abs(c[1]) + Abs(c[2]) > 1E-6 then WriteLn('Warning: white paper is not white under lamp ', l + 1, '.'); end;
+  special := JsonSpectra(Ink); seenData := '';
+  for l := 0 to 1 do for i := 0 to WAVES - 1 do for j := 0 to 2 do AddItem(seenData, JsonNumber(Seen[l, i, j], 9));
+  Practise(seed, steps, 2, NARROW, true); mixes[3] := MixBowl(); mixes[3].PairError := Test(); pageNetwork := PageNet();
+  WriteLn; Say('  ', 'Two more networks practise: one with the round lamp only, one with ordinary inks.'); WriteLn; Flush(Output);
+  Practise(seed, steps div 4, 1, NARROW); mixes[2] := MixBowl();
+  Practise(seed, steps div 4, 2, BROAD); mixes[1] := MixBowl(); mixes[0] := MixBowl(true); ordinary := JsonSpectra(Ink);
+
+  WriteLn('The test');
+  Say('  ', 'How each dot of the picture looks: f fish, o its eye, w water, g glass, . wall');
+  WriteLn('    under the round lamp     under the pointed lamp');
+  for i := 0 to High(BOWL) do WriteLn('    ', mixes[3].Shown[0, i], '        ', mixes[3].Shown[1, i]);
+  WriteLn; Say('  ', Format('How many of the %d dots of the fish have the wanted colour:', [FishDots()]));
+  WriteLn('                                                round lamp  pointed lamp');
+  for i := 0 to High(mixes) do PrintMix(NAMED[i], mixes[i]);
+  WriteLn;
+
+  WriteLn('Why it can work');
+  Say('  ', 'Each lamp mixes its white from three other colours. A special ink swallows a narrow band of colours, so it can take a colour from one lamp and spare its ' +
+    'neighbour from the other lamp. An ordinary ink takes both.'); WriteLn;
+  follows := FollowsText(mixes[3], mixes[2], mixes[1], mixes[0]);
+  WriteLn('What follows'); Say('  ', follows); WriteLn;
+
+  mixData := ''; for i := 0 to High(mixes) do AddItem(mixData, JsonMix(NAMED[i], mixes[i]));
+  bowlData := ''; for i := 0 to High(BOWL) do AddItem(bowlData, JsonText(BOWL[i]));
+  paintData := ''; for i := 0 to High(PAINTS) do AddItem(paintData, JsonNumbers(PAINTS[i]));
+  SavePage('PaintForTwoLamps.html', PageText(TITLE, 'lampView', '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"follows":' + JsonText(follows) +
+    ',"paper":' + JsonNumber(PAPER, 2) + ',"limit":' + JsonNumber(LIMIT, 2) + ',"white":' + JsonNumbers(WHITE) + ',"screen":' + JsonNumbers(SCREEN) +
+    ',"light":' + JsonSpectra(Lamp) + ',"seen":[' + seenData + '],"special":' + special + ',"ordinary":' + ordinary +
+    ',"bowl":[' + bowlData + '],"names":' + JsonText(NAMES) + ',"paints":[' + paintData + ']' +
+    Format(',"fishDots":%d,"tests":%d,"pairError":%s', [FishDots(), TESTS, JsonNumber(mixes[3].PairError, 2)]) +
+    ',"mixes":[' + mixData + '],"film":[' + FilmData + '],"net":' + pageNetwork + '}', 'exampleNet'));
+  Asked.Free; Error.Free; Net.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

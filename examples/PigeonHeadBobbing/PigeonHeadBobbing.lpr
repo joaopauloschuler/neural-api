@@ -1,15 +1,19 @@
 program PigeonHeadBobbing;
 (*
-PigeonHeadBobbing: a network moves a pigeon's neck and is paid in crumbs that its eye can recognise. Nobody tells it to hold the head
-still, yet it learns what pigeons do: the head stands still in the air while the body walks on, and then snaps to the next place.
+PigeonHeadBobbing: a pigeon looks for crumbs while it walks. A head that goes along with the body gives a smeared picture, and in a
+smeared picture a crumb looks like a pebble. If the pigeon stopped to look, it would get nowhere. A network moves the neck and gets a
+point for every crumb that the eye recognises. Nobody tells it what to do, and it learns what real pigeons do: the head stands still for
+a moment while the body walks on, then it jumps forward. That is the bob.
 
 - The eye adds up light for 25 ms. All blur comes from this sum. A small convolutional network looks at each thing on the ground and
   says how sure it is that this is a crumb, not a pebble. On a sharp picture it is often sure, on a smeared one never.
-- The neck: 81 weights. In: where the head is on the neck, how fast the neck moves, how fast the picture slides. Out: a push. A second
-  kind of neck hears the rhythm of the legs as well (113 weights).
+- The neck: 81 weights. In: where the head is on the neck, how fast the neck moves, how fast the picture slides. Out: a push. A
+  second pigeon also feels the rhythm of its legs (113 weights).
 - The training: an evolution strategy (Salimans et al. 2017) on walks at 0.1 to 0.6 m/s and on standing birds. The score: crumbs
   recognised, minus pebbles taken for crumbs, minus effort.
-- The tests: walking, on a treadmill (the legs walk, the world stands still), and pushed along with resting legs.
+- The tests: walking, on a treadmill (the legs walk, the pigeon stays in its place), and pushed along with resting legs.
+
+Writes PigeonHeadBobbing.html, a page that tells this step by step and shows what the eye of the pigeon sees.
 
 Usage: PigeonHeadBobbing [SEED [GENERATIONS]]      (1 and 100)
 
@@ -18,7 +22,7 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralthread;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralthread, examplepage, bobpage;
 
 const
   // Metres and seconds
@@ -352,9 +356,9 @@ begin
 end;
 
 procedure TTraining.Run(Generations: integer);
-var Time_, p, i, j: integer; Rank: array[0..2 * PAIRS - 1] of double; Step, Pull, Rate_: double; First, Second: array[0..MOST - 1] of double; T0: QWord;
+var Time_, p, i, j: integer; Rank: array[0..2 * PAIRS - 1] of double; Step, Pull, Rate_: double; First, Second: array[0..MOST - 1] of double;
 begin
-  T0 := GetTickCount64(); FillChar(First, SizeOf(First), 0); FillChar(Second, SizeOf(Second), 0);
+  FillChar(First, SizeOf(First), 0); FillChar(Second, SizeOf(Second), 0);
   for Time_ := 0 to Generations - 1 do
   begin
     Time := Time_;
@@ -373,17 +377,20 @@ begin
       First[i] := 0.9 * First[i] + 0.1 * Step; Second[i] := 0.999 * Second[i] + 0.001 * Step * Step;
       Best[i] := Best[i] + Rate_ * First[i] / (1 - Power(0.9, Time + 1)) / (Sqrt(Second[i] / (1 - Power(0.999, Time + 1))) + 1e-8);
     end;
-    if (Time + 1) mod 25 = 0 then begin WriteLn('  generation', Time + 1:4, '  mean score', Mean(Scores):6:2, (GetTickCount64() - T0) / 1000:7:0, ' s'); Flush(Output); end;
+    if ((Time + 1) mod 25 = 0) or (Time + 1 = Generations) then
+    begin
+      Write(Time + 1:6); Flush(Output);
+    end;
   end;
 end;
 
 // ---- the tests ---------------------------------------------------------------------------------------------------------------
 
-// 40 new walks of 5 s at 0.4 m/s. Held: the head goes slower than 0.1 m/s. Strokes: how far the neck goes forwards, in strokes of 5 mm or more.
-procedure Test(const Name: string; Legs: boolean; const G: TGenome; Eye: TEye; Gait: TGait);
-var Neck: TNeck; B: TBird; k, s, Crumbs, Found, c, f, Held, Bobs: integer; Low, Top, Way: double; Up: boolean;
+// 40 new walks of 5 s at 0.4 m/s. A bob: the neck goes forwards by more than 5 mm and back again.
+function Test(Legs: boolean; const G: TGenome; Eye: TEye; Gait: TGait): TBobResult;
+var Neck: TNeck; B: TBird; k, s, Crumbs, Found, c, f, Bobs: integer; Low, Top: double; Up: boolean;
 begin
-  Neck := TNeck.Create(Legs, 1); Neck.Load(G); Crumbs := 0; Found := 0; Held := 0; Bobs := 0; Way := 0;
+  Neck := TNeck.Create(Legs, 1); Neck.Load(G); Crumbs := 0; Found := 0; Bobs := 0;
   for k := 1 to 40 do
   begin
     B.Start(900000000 + k, Gait, 0.4, 5, True); Up := False; Low := B.Neck; Top := B.Neck;
@@ -391,59 +398,79 @@ begin
     begin
       Neck.Look(0, B); Neck.Net.Compute(Neck.Input);
       if B.Step(Neck.Net.GetLastLayer().Output.FData[0]) then Eye.LookAround(B);
-      Inc(Held, Ord(Abs(B.BodySpeed + B.NeckSpeed) < 0.1));
-      if Up then begin Top := Max(Top, B.Neck); if B.Neck < Top - 0.005 then begin Up := False; Inc(Bobs); Way := Way + Top - Low; Low := B.Neck; end; end
+      if Up then begin Top := Max(Top, B.Neck); if B.Neck < Top - 0.005 then begin Up := False; Inc(Bobs); Low := B.Neck; end; end
       else begin Low := Min(Low, B.Neck); if B.Neck > Low + 0.005 then begin Up := True; Top := B.Neck; end; end;
     end;
     B.Score(c, f); Inc(Crumbs, c); Inc(Found, f);
   end;
-  WriteLn(Format('%-34s', [Name]), 100 * Found / Crumbs:8:0, ' %', Held / 400:14:0, ' %', Bobs / 200:14:1, 100 * Way / 200:14:1, ' cm/s');
+  Result.Found := 100 * Found / Crumbs; Result.Bobs := Bobs / 200;
   Neck.Free;
 end;
 
-// Half a second of a walk, every 15 ms: the body B and the head H over the ground
-procedure Draw(const G: TGenome; Eye: TEye);
-var Neck: TNeck; B: TBird; s: integer; Line: string; From_: double;
+procedure PrintIntroduction(Generations: integer);
 begin
-  Neck := TNeck.Create(False, 1); Neck.Load(G); B.Start(900000001, gWalk, 0.4, 5, True); From_ := 0;
-  for s := 1 to 520 do
+  WriteLn(TITLE); WriteLn;
+  WriteLn('The problem'); Say('  ', PROBLEM); WriteLn;
+  WriteLn(Format('The practice (about %.0f minutes on one processor core, less on more)', [Max(1, 0.15 * Generations)]));
+  Say('  ', 'First the eye learns to tell crumbs from pebbles, with ' + JsonNumber(PICTURES / 1e6, 1) + ' million sharp and smeared pictures. ' +
+    'Then a small neural network learns to move the neck. It feels the neck and how fast its picture slides, but it does not feel its legs. ' +
+    'It gets a point for every crumb that the eye recognises, and loses points for pebbles taken for crumbs and for effort. Nobody tells it what to do with the head.');
+  Say('  ', 'A second pigeon practises in the same way, but it also feels its legs.');
+  if Generations > 25 then WriteLn('  For a shorter practice, start: PigeonHeadBobbing 1 25');
+  Flush(Output);
+end;
+
+// Pushed: the pigeon moved along with resting legs. FeelsLegs: the second pigeon on the treadmill.
+procedure PrintTest(const Before, Walk, Treadmill, Pushed, FeelsLegs: TBobResult);
+  procedure PrintRow(const Name: string; const R: TBobResult);
   begin
-    Neck.Look(0, B); Neck.Net.Compute(Neck.Input);
-    if B.Step(Neck.Net.GetLastLayer().Output.FData[0]) then Eye.LookAround(B);
-    if s = 400 then From_ := B.Body - 0.04;
-    if (s >= 400) and (s mod 3 = 0) then
-    begin
-      Line := StringOfChar(' ', 100); Line[EnsureRange(Round((B.Body - From_) * 300), 1, 100)] := 'b';
-      Line[EnsureRange(Round((B.Body + B.Neck - From_) * 300), 1, 100)] := 'H'; WriteLn(TrimRight(Line));
-    end;
+    WriteLn(Format('    %-36s%13s%19s %%', [Name, Rounded(R.Bobs, 1), Rounded(R.Found, 0)]));
   end;
-  Neck.Free;
+begin
+  WriteLn('The test'); WriteLn('  40 new walks at 40 cm/s');
+  WriteLn(Format('    %-36s%13s%21s', ['', 'bobs a second', 'crumbs recognised']));
+  PrintRow('before the practice', Before); PrintRow('after the practice', Walk); PrintRow('after the practice, on a treadmill', Treadmill); WriteLn;
+  Say('  ', 'On the treadmill the legs walk, but the pigeon stays in its place. It looks at the same few crumbs all the time, so they are easy. ' +
+    RealPigeonsText(Walk, Treadmill));
+  Say('  ', 'Pushed along with resting legs, the pigeon bobs ' + Rounded(Pushed.Bobs, 1) + ' times a second.');
+  Say('  ', 'The second pigeon, which feels its legs, bobs ' + Rounded(FeelsLegs.Bobs, 1) + ' times a second on the treadmill.'); WriteLn;
+end;
+
+procedure SavePageOf(const Trained, Untrained: TGenome; Eye: TEye; const Before, Walk, Treadmill, Pushed: TBobResult);
+var Necks: array[boolean] of TNeck; Pictures_: array of single;
+begin
+  Necks[False] := TNeck.Create(False, 1); Necks[False].Load(Untrained); Necks[True] := TNeck.Create(False, 1); Necks[True].Load(Trained);
+  SetLength(Pictures_, THINGS div 2 * SIZE * SIZE); Move(Skin[THINGS div 2], Pictures_[0], Length(Pictures_) * SizeOf(single));
+  SaveBobPage(Eye.Net, Necks[True].Net, Necks[False].Net, Pictures_, Before, Walk, Treadmill, Pushed);
+  Necks[False].Free; Necks[True].Free;
 end;
 
 var
-  Seed, Generations, k: integer;
+  Seed, Generations: integer;
   Eye: TEye;
   Training: array[boolean] of TTraining;
-  Untrained: TGenome;
+  Untrained, Trained: TGenome;
+  Before, Walk, Treadmill, Pushed: TBobResult;
   Legs: boolean;
-  T0: QWord;
 begin
-  Untrained := Default(TGenome); DefaultFormatSettings.DecimalSeparator := '.';
+  Untrained := Default(TGenome);
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-  Seed := StrToIntDef(ParamStr(1), 1); Generations := StrToIntDef(ParamStr(2), 100); T0 := GetTickCount64();
-  MakeThings(); RandSeed := Seed; Eye := TEye.Create();
-  WriteLn('The eye learns crumbs and pebbles from ', PICTURES, ' pictures.'); Eye.Learn();
+  Seed := StrToIntDef(ParamStr(1), 1); Generations := StrToIntDef(ParamStr(2), 100);
+  PrintIntroduction(Generations); MakeThings(); RandSeed := Seed; Eye := TEye.Create(); Eye.Learn();
   for Legs := False to True do
   begin
     Training[Legs] := TTraining.Create(Legs, Seed, Eye); if not Legs then Untrained := Training[Legs].Best;
-    WriteLn('A neck that ', BoolToStr(Legs, 'also hears the legs', 'feels only itself and its picture'), ':'); Training[Legs].Run(Generations);
+    if Legs then Write('    second pigeon, round') else Write('    pigeon, round       '); Flush(Output);
+    Training[Legs].Run(Generations); WriteLn;
   end;
-  WriteLn; WriteLn('b is the body, H the head; time runs down.'); Draw(Training[False].Best, Eye);
-  WriteLn; WriteLn(Format('%-34s', ['at 0.4 m/s']), 'crumbs found       head held  bobs a second   neck strokes');
-  Test('untrained, walks', False, Untrained, Eye, gWalk);
-  for k := 1 to 3 do Test('trained, ' + BoolToStr(k = 1, 'walks', BoolToStr(k = 2, 'on a treadmill', 'pushed')), False, Training[False].Best, Eye, TGait(k));
-  for k := 1 to 3 do Test('hears its legs, ' + BoolToStr(k = 1, 'walks', BoolToStr(k = 2, 'on a treadmill', 'pushed')), True, Training[True].Best, Eye, TGait(k));
-  WriteLn; WriteLn((GetTickCount64() - T0) / 1000:0:0, ' s');
+  WriteLn;
+  Trained := Training[False].Best;
+  Before := Test(False, Untrained, Eye, gWalk); Walk := Test(False, Trained, Eye, gWalk);
+  Treadmill := Test(False, Trained, Eye, gTreadmill); Pushed := Test(False, Trained, Eye, gPushed);
+  PrintTest(Before, Walk, Treadmill, Pushed, Test(True, Training[True].Best, Eye, gTreadmill));
+  WriteLn('What follows'); Say('  ', FollowsText(Before, Walk, Treadmill, Pushed)); WriteLn;
+  SavePageOf(Trained, Untrained, Eye, Before, Walk, Treadmill, Pushed);
   for Legs := False to True do Training[Legs].Free;
   Eye.Free;
+  Write('Press ENTER to quit'); ReadLn;
 end.

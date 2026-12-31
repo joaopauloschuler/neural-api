@@ -1,45 +1,88 @@
-# A falling cat, and a toast with a brain
+# How can a falling cat turn over with nothing to push against?
 
-A cat falls on its back, with nothing to push against, and a network of 357 weights turns it over in 0.85 s. Its total spin stays zero
-all the time: front half and rear half turn against each other. Then a slice of buttered toast on its back gets a brain too, a copy
-of the cat's in which up is down. When whoever is losing gets the muscles, the two turn over and over and never land.
+![The page: the orange cat in slow motion, with the front half and the rear half turning against each other](FallingCat.png)
 
-- **The cat**: two halves joined by a waist that twists and bends, legs that tuck in and stretch. In free fall, with an angular momentum of
+A cat that falls with its feet up must turn over before it lands. But it has nothing to push against: when its front half turns one way,
+its rear half must turn the other way. The grey cat keeps its muscles still and lands on its back.
+
+The muscles of the orange cat are moved by a small neural network, which learns by trial and error. It lands on its feet in 982 of 1,000
+falls, while the spin of both halves together stays zero. A half with its legs pulled in turns far, a half with its legs stretched
+out turns back only a little, and the two halves take turns at this.
+
+Then a buttered toast is tied to the orange cat's back. It gets a copy of the network that is told that up is down, so it wants the butter
+down. As soon as one of them is the right way up, the other one gets the muscles: the pair turns over and over. It is no perpetual motion:
+the muscles do the work.
+
+- **The cat**: two halves joined by a waist that twists and bends, legs that pull in and stretch out. In free fall, with an angular momentum of
   exactly zero: when the muscles change the pose, the body turns just so much that the two halves cancel out.
-- **The network**: where "up" is for each half, the pose and its speed in, 16 tanh units, the wished pose out, 60 times a second. The layers are 1x1
-  convolutions, so one `Compute()` steers a whole crowd of cats.
-- **The training**: an evolution strategy (Salimans et al.), without a gradient through the cat. In each of 1,200 generations 32 random changes of
+- **The network**: 357 weights. Where "up" is for each half, the pose and its speed in, 16 tanh units, the wished pose out, 60 times a
+  second. The layers are 1x1 convolutions, so one `Compute()` steers a whole crowd of cats.
+- **The training**: an evolution strategy (Salimans et al.), without a gradient through the cat. In each of 1,200 rounds 32 random changes of
   all weights are tried forwards and backwards on 8 falls, ranked, and averaged into one step (Adam). The falls begin with small
-  tilts and get wider, up to upside down. The score asks for feet down, a straight body and gentle muscles at the end, not for a way to turn.
-- **The test**: 1,000 new falls of 1.2 s from upside down, with a random tilt. *Landed*: both halves within 30 degrees of feet down.
+  tilts and get wider, up to feet up. The score asks for feet down, a straight body and gentle muscles at the end, not for a way to turn.
+- **The test**: 1,000 new falls of 1.2 s that begin with the feet up and a random tilt. *On its feet*: both halves within 30 degrees of feet down.
 
-| 1,000 falls each | seed 1 | seeds 1 to 8 |
+| 1,000 falls each | this run | 8 trainings |
 |---|---|---|
-| cat, on its feet | 982 | 976 to 995 |
-| cat with toast on its back, on its feet | 975 | 968 to 995 |
-| stiff cat, on its feet | 0 | 0 |
-| untrained network, on its feet | 0 | 0 |
-| the toast has the brain, on its butter | 977 | 969 to 996 |
-| two brains, the loser gets the muscles: turns in 20 s | 10.2 | 9.8 to 10.7 |
+| orange cat, on its feet | 982 | 976 to 995 |
+| grey cat, on its feet | 0 | 0 |
+| orange cat before the practice, on its feet | 0 | 0 |
+| cat and toast take turns with the muscles: turns in 20 s | 10.2 | 9.8 to 10.7 |
 
-With equal say, the two brains freeze the body in mid-air, in seven of the eight seeds. The rule of the duel is ours, and the muscles do the
-work: this is no perpetual motion.
+When cat and toast move the muscles at the same time, they block each other, in seven of the eight trainings.
 
-The program also prints one fall as text. The arrows show where the feet point, seen from behind:
+The program prints:
 
 ```
-seconds   feet of front, rear   off "feet down": front, rear    spin of front, rear, all (g m2/s)
-   0.00           ^     ^                 177   177                    0     0   0.0
-   0.17           ^     \                 163   115                   71   -71   0.0
-   0.33           ^     <                 158   101                  -95    95   0.0
-   0.50           /     \                  28   142                  -31    31   0.0
-   0.67           <     v                  76    15                   77   -77   0.0
-   0.83           /     v                  39     7                  -66    66   0.0
-   1.00           v     v                   9    14                    2    -2   0.0
+How can a falling cat turn over with nothing to push against?
+
+The problem
+  A cat falls with its feet up and must turn over before it lands. But in the air it has
+  nothing to push against: when its front half turns one way, its rear half must turn the
+  other way. So how can it get round?
+
+The practice (one to four minutes)
+  A small neural network moves the muscles of an orange cat, in its waist and its legs. It
+  learns by trial and error: small random changes are tried, and those that bring the feet
+  down count more. Nobody shows it how to turn. Now and then the orange cat is tested with
+  300 falls that begin with the feet up. This is how many end on its feet:
+
+    after round  400        145 of 300
+    after round  800        300 of 300
+    after round 1200        295 of 300
+
+The test
+  Each cat falls 1,000 times for 1.2 seconds and begins with its feet up. A grey cat keeps
+  its muscles still. This is how many falls end on the feet:
+
+    grey cat                                      0 of 1,000
+    orange cat before the practice                0 of 1,000
+    orange cat after the practice               982 of 1,000
+
+  How the orange cat moves, in one fall: its two halves always spin against each other,
+  and together that is zero. But a half with its legs pulled in turns far, and a half with
+  its legs stretched out turns back only a little. The two halves take turns at this until
+  the feet are down.
+
+And with a buttered toast?
+  A cat lands on its feet, and a toast that slides off a table lands on its butter side.
+  What if the toast is tied to the cat's back, butter side out? It gets a copy of the
+  cat's network that wants the butter down. The rule: as soon as one of them is the right
+  way up, the other one gets the muscles.
+
+  In 200 falls of 20 seconds they made 10.2 turns on average. They turned over and over in
+  every fall. It is no perpetual motion: the muscles do the work. Without the rule, when
+  both move the muscles at the same time, they block each other: 0.1 turns.
+
+What follows
+  You can turn over with nothing to push against, if one half of you turns far while the
+  other half turns back only a little.
+
+Open this page in a browser: FallingCat.html
 ```
 
-The spin is measured from the positions of 24 points of the body, a millisecond apart. Last, a slice of toast slides off a table: from 0.75 m it
-makes about half a turn and lands on the butter, from 3 m a whole one.
+It also writes the page `FallingCat.html` into the current folder: the falls of both cats, one of them in slow motion, and the fall with
+the toast.
 
 Head, tail and air are left out, and the waist is more flexible than a cat's may be. Floating-point rounding differs between compilers and CPUs and can
 change the trained network. The number of threads does not.
@@ -50,12 +93,17 @@ change the trained network. The number of threads does not.
 FallingCat [SEED [GENERATIONS]]
 ```
 
-About a minute on 4 CPU cores, 2 minutes on one.
+`GENERATIONS` is the number of rounds, 1200 when left out.
+
+About a minute on 4 CPU cores, 2 to 4 minutes on one.
 
 ## Files
 
 - `twistingcat.pas`: the cat, the network, the training, the toast.
-- `FallingCat.lpr`: trains one cat and prints the tests.
+- `FallingCat.lpr`: trains the orange cat and prints the tests.
+- `catpage.pas`: records the falls for the page, and holds the texts that page and terminal share.
+- `catview.js`, `catview.css`: draw the page with the parts of [examples/shared](../shared). After a change to one of them, run
+  `fpcres -of res -o catview.res catview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 See also [ThreeHundredPendulums](../ThreeHundredPendulums), trained in the same way.
 
