@@ -34,7 +34,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [StreetThatForgets](../examples/StreetThatForgets): Walk the dog away from your home and back: is it still there? The network that paints the street is shown only the screen.
 - [SuperstitiousFans](../examples/SuperstitiousFans): Your team scores while you have a sock on your ear. Did the sock help, or was it luck? Watch five football fans get superstitious.
 - [ThreeHundredPendulums](../examples/ThreeHundredPendulums): 300 pendulums swing wildly, and their motors are too weak to lift them. Can one small network make all of them stand upright? Push them.
-- [TiedElephant](../examples/TiedElephant): You cut the rope of an elephant that has stopped pulling. Will it notice?
+- [TiedElephant](../examples/TiedElephant): A calf is tied to a peg, and pulling only hurts, so it gives up. Then the rope is cut. Will it find out that it is free?
 - [TwoColdSleepers](../examples/TwoColdSleepers): A bear shares a bed with a flamingo who has ice-cold feet. Take his place.
 - [UnscrambleEgg](../examples/UnscrambleEgg): Stir an egg, and a network tries to put it back together, turn by turn.
 - [WhackTheMole](../examples/WhackTheMole): A mole comes up on a sliding lawn. Where do you hit? A network that grew up with lawns that stand still misses him.

@@ -1,5 +1,5 @@
 // Shows an elephant that grows up on a rope and learns while you watch: elephantView.show(element, data) is the only entry.
-// data is what TiedElephant.lpr writes. makeElephant follows its Look, Think, Live and Wish.
+// data is what TiedElephant.lpr writes. makeElephant follows its Look, Think, Live and PullChance.
 var elephantView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
@@ -280,7 +280,7 @@ var elephantView = (function () {
     };
   }
 
-  // The bird is you: it cuts the rope and leads the way.
+  // The red bird cuts the rope and leads the way.
   function makeBird(parent) {
     var bird = svg(parent, 'g', {}), wing;
     path(bird, 'M-14 2L-32 -4L-29 6L-12 9Z', '#cf3f2f');
@@ -373,39 +373,26 @@ var elephantView = (function () {
 
   // ---- the page
 
-  var BEAT = 1.25, WALK = 105, CUTTING = 1.5, NIGHT = 0.82, BATH = 3, LAST_BATH = 7;             // seconds; units a second; share of a day before the night
+  var BEAT = 1.25, WALK = 105, CUTTING = 1.5, NIGHT = 0.82, BATH = 3, LAST_BATH = 7, RUSH = 60, WEEK = 7;             // seconds; units a second; share of a day before the night; seconds; days a second; days
 
   function count(number) { return number.toLocaleString('en-US'); }
   function plural(number, name) { return count(number) + ' ' + name + (number === 1 ? '' : 's'); }
   function percentText(share) { return share < 0.001 ? '< 0.1 %' : (100 * share).toFixed(share < 0.1 ? 1 : 0) + ' %'; }
 
-  // The sentences follow the numbers of the run.
-  function lessonText(data) {
-    var first = data.childhoods[0], last = data.childhoods[data.childhoods.length - 1], all = ' of ' + data.elephants, numbers;
-    numbers = first.left + all + ' left when they were never tied, ' + last.left + all + ' after ' + plural(last.days, 'day') + ' on the rope.';
-    if (last.left >= first.left) return 'In this run the days on the rope did not keep them from leaving: ' + numbers;
-    return (last.left > first.left / 2 ? 'In this run the days on the rope held back only some of them: ' : 'Whoever stops pulling hardly ever finds out that the rope is cut: ') + numbers;
-  }
-  function helpText(data) {
-    var pushes = [], failed = 0, most;
-    data.childhoods.forEach(function (row) { pushes = pushes.concat(row.pushes); failed += row.failed; });
-    if (!pushes.length && !failed) return '';
-    most = Math.max.apply(null, pushes);
-    if (!pushes.length) return 'Whoever stayed was then led to the pond on ' + plural(data.mostPushes, 'day') + ', and still did not go alone.';
-    return 'Whoever stayed was then led to the pond on every second day' + (failed ? '. ' + count(pushes.length) + ' of ' + count(pushes.length + failed) : ', and') +
-      ' soon went alone: after ' + plural(most, 'such day') + (most > 1 ? ' at most.' : '.');
-  }
+  var EARLY = 0, LATE = 1, CHOOSE = 2, TEST = 3;                                                // the steps of the story
+  var TITLES = ['First: the rope is cut early', 'Then: a long time on the rope', 'Now choose the day yourself', 'What do most elephants do?'];
 
   function show(root, data) {
-    var longest = data.childhoods[data.childhoods.length - 1].days, newborn = Math.floor(Math.random() * data.newborns.length), records = [];
-    var life, clock = 0, bird = { x: PEG, y: 306, facing: 1 }, player, left, right, scene, sight, act, number, words, yours, scenePassed = 0;
+    var longest = data.childhoods[data.childhoods.length - 1].days, newborn = Math.floor(Math.random() * data.newborns.length), records = [], step = EARLY;
+    var life, clock = 0, bird = { x: PEG, y: 306, facing: 1 }, player, left, right, scene, sight, title, news, more, row, number, next, another, results, yours, scenePassed = 0;
 
     // phase: tied, cutting, free, walking (to the pond), bathing, returning, over.
     function begin() {
       newborn = (newborn + 1) % data.newborns.length;
       life = { elephant: makeElephant(data, data.newborns[newborn], Math.random), phase: 'tied', isCut: false, tied: 0, since: 0, part: 0, calm: 0, pulls: 0, today: null, led: 0, helped: 0, wasLed: false,
-        walked: 0, facing: 1, step: 0, phaseAge: 0, beatAge: 0, beat: null, route: [], amplitude: 1, sun: -0.5, darkness: 0, sink: 0, sights: null, isMoving: false };
+        walked: 0, facing: 1, step: 0, phaseAge: 0, beatAge: 0, beat: null, route: [], amplitude: 1, sun: -0.5, darkness: 0, sink: 0, sights: null, isMoving: false, isRushing: false };
       life.wishes = life.elephant.wishes(false, 100);
+      life.first = percentText(life.wishes[PULL]);
       startDay(false);
       showMoment();
     }
@@ -421,7 +408,11 @@ var elephantView = (function () {
       life.wasLed = life.isLed;
       life.isLed = isLed;
       if (life.isCut) life.since++; else life.tied++;
-      if (isLed) { life.led++; life.calm = 0; }
+      if (isLed) {
+        if (!life.led) life.beforeLed = percentText(life.wishes[PULL]);
+        life.led++;
+        life.calm = 0;
+      }
       if (today.isAtPond) startWalk(today);
     }
     function pullsToday(part) { return life.today.did.filter(function (action, n) { return action === PULL && n < part * life.today.did.length; }).length; }
@@ -440,13 +431,16 @@ var elephantView = (function () {
       setBeat({ action: today.did[n], away: today.away[n] + (life.isCut && today.did[n] === PULL ? 1 : 0), picture: today.seen[n] });
     }
 
+    // The day on which the bird cuts the rope if the visitor does not
+    function lastDay() { return step === EARLY ? 5 : step === LATE ? longest + 5 : longest; }
     // After the last day of waiting the bird helps, as in the program: a day with it, a day alone, and so on.
     function nextDay() {
-      if (!life.isCut && life.tied >= longest) startCutting();
+      if (!life.isCut && life.tied >= lastDay()) startCutting();
       else if (life.isCut && life.since >= data.wait && !life.isLed) {
-        if (life.helped === data.mostPushes) finish(false);
+        if (life.helped === data.mostLed) finish(false);
         else { life.helped++; startDay(true); }
       } else { life.calm++; startDay(false); }
+      if (step === LATE && !life.isCut && life.tied === longest) life.calm = life.isRushing = 0;
     }
     function startCutting() { life.beat = { action: LOOK, away: 0, picture: life.beat.picture }; life.beatAge = 0; enter('cutting'); }
     function cut() {
@@ -463,12 +457,12 @@ var elephantView = (function () {
     }
     function finish(isGone) {
       life.isGone = isGone;
-      records.unshift(plural(life.tied, 'day') + ' on the rope: ' + (isGone ? 'left on day ' + count(life.since) + ' after the cut' : 'did not leave alone') + (life.led ? ', after ' + plural(life.led, 'day') + ' with you' : ''));
+      records.unshift(plural(life.tied, 'day') + ' on the rope: ' + (isGone ? 'went by itself on day ' + count(life.since) + ' after the cut' : 'did not go by itself') + (life.led ? ', after the red bird had led it on ' + plural(life.led, 'day') : ''));
       records.length = Math.min(3, records.length);
       enter(isGone ? 'bathing' : 'over');
     }
 
-    function goTo(aim, seconds) {
+    function walkTo(aim, seconds) {
       var way = limit(aim - life.walked, -WALK * seconds, WALK * seconds);
       life.walked += way;
       life.isMoving = Math.abs(way) > 0.01;
@@ -478,14 +472,14 @@ var elephantView = (function () {
     }
     function size() { return 0.5 + 0.46 * Math.pow(limit((life.tied + life.since) / 300, 0, 1), 0.6); }
     function pondWay() { return POND - ANKLE + (HIND - 4) * size(); }
-    function rate() { return Math.max(0.24, life.calm / (life.isCut ? 3.5 : 4.5)); }                // days a second: more and more
+    function rate() { return life.isRushing ? RUSH : Math.max(0.24, life.calm / (life.isCut ? 3.5 : 4.5)); }                // days a second: more and more
 
     function passDays(seconds) {
       life.part += seconds * rate();
       while (life.part >= 1 && (life.phase === 'tied' || life.phase === 'free')) {
         var rest = life.part - 1;
         nextDay();
-        if (life.phase === 'tied' || life.phase === 'free') life.part = rest;
+        if (life.phase === 'tied' || life.phase === 'free') life.part = life.calm ? rest : 0;
       }
     }
 
@@ -500,7 +494,7 @@ var elephantView = (function () {
         isPassing = life.phase === 'tied' || life.phase === 'free';
         if (isPassing && life.beatAge > BEAT) showMoment();
       }
-      isThere = goTo(life.phase === 'bathing' ? pondWay() : life.phase === 'returning' ? 0 : life.beat.away * STEP, seconds);
+      isThere = walkTo(life.phase === 'bathing' ? pondWay() : life.phase === 'returning' ? 0 : life.beat.away * STEP, seconds);
       if (life.phase === 'cutting' && life.phaseAge > CUTTING) cut();
       else if (life.phase === 'walking' && isThere && life.beatAge > 0.8) {
         if (life.route.length) setBeat(life.route.shift());
@@ -536,68 +530,107 @@ var elephantView = (function () {
       if (Math.abs(dx) > 2) bird.facing = dx > 0 ? 1 : -1;
     }
 
-    function statusText() {
-      var pulls = life.pulls + pullsToday(life.part / NIGHT);
-      if (life.phase === 'over' && !life.isGone) return 'is its wish to pull. After ' + plural(life.led, 'day') + ' with you it still does not go alone.';
-      if (life.isGone) return 'is its wish to pull now. It went to the pond by itself, on day ' + count(life.since) + ' after the cut' + (life.led ? '. You had led it on ' + plural(life.led, 'day') : '') + '.';
-      if (life.phase === 'cutting') return 'is its wish to pull. Now you cut the rope, right before its eyes.';
-      if (!life.isCut) return 'is its wish to pull, the chance at each moment. ' + (pulls ? plural(pulls, 'pull') + ' so far, and the rope held every time.' : 'It has not pulled yet.');
-      if (life.isLed) return 'is its wish to pull. Today you lead it to the pond, and it learns from that.';
-      if (life.phase === 'walking') return 'is its wish to pull. But look: today it goes by itself!';
-      if (life.wasLed) return 'is its wish to pull. Back at its peg, it has a day alone. Will it go by itself?';
-      if (life.since < 2) return life.sights[0] === life.sights[1] ? 'is its wish to pull. The sight of the cut rope does not change it.' : 'is its wish to pull. The sight of the cut rope changed it from ' + life.sights[0] + ' to ' + life.sights[1] + '.';
-      return 'is its wish to pull. ' + (pulls < life.since / 2 ? 'The rope is gone, but it hardly tries: ' : '') + (pulls ? plural(pulls, 'step') : 'no step') + ' in ' + plural(life.since, 'day') + '. It takes ' + data.steps + ' on one day to reach the pond.';
+    // ---- the story
+
+    function isFinished() { return life.phase === 'over' || !!life.isGone; }
+    // What the visitor reads now: the news and an explanation
+    function wordsNow() {
+      var pulls = life.pulls + (life.today ? pullsToday(life.part / NIGHT) : 0), needed = data.steps + ' pulls on one day would take it to the pond.', chance;
+      if (step === TEST) return ['', 'The same ' + data.elephants + ' calves grew up ' + data.childhoods.length + ' times, each time with more days on the rope. Then the rope was cut. So many went to the pond by themselves within ' + count(data.wait) + ' days:'];
+      if (life.phase === 'over' && !life.isGone) return ['It still does not go by itself.', 'The red bird has led it to the pond on ' + plural(life.led, 'day') + '.'];
+      if (life.isGone) return ['It went to the pond by itself, on day ' + count(life.since) + ' after the cut.', life.led ? 'Before that, the red bird had led it there on ' + plural(life.led, 'day') + '. That was enough' + (life.tied >= longest ? ', even after ' + plural(life.tied, 'day') + ' on the rope.' : '.') :
+        'It was tied for ' + plural(life.tied, 'day') + ' and still pulled. So it found out that it is free.'];
+      if (life.phase === 'cutting') return ['The red bird cuts the rope, right before its eyes.', ''];
+      if (!life.isCut) {
+        chance = 'On its first day, the chance that it pulls was ' + life.first + '. Now it is ' + percentText(life.wishes[PULL]) + '.';
+        if (step === EARLY) return ['It wants to get to the pond, but the rope holds.', pulls ? plural(pulls, 'pull') + ' so far, and pulling only hurt.' : 'It has not pulled yet.'];
+        if (step === CHOOSE) return ['When shall the red bird cut the rope?', chance + ' The bird cuts the rope after ' + longest + ' days at the latest.'];
+        return [life.tied < longest ? 'Another calf. It stays on the rope for ' + longest + ' days.' : 'Now cut the rope. Will it go to the pond?', chance];
+      }
+      if (life.isLed) return ['The red bird leads it to the pond.', 'It learns from this day, too: the pond brings ' + data.prize + ' points.'];
+      if (life.phase === 'walking') return ['Look, today it goes by itself!', 'Nobody leads it.'];
+      if (life.led) return [life.wasLed ? 'Back at its peg, it has a day alone.' : 'It does not go by itself yet.', 'Before the red bird led it, the chance that it pulls was ' + life.beforeLed + '. Now it is ' + percentText(life.wishes[PULL]) + '.'];
+      if (life.since < 2) return ['The rope is cut. Now the elephant is free.', (life.sights[0] === life.sights[1] ? 'It sees the cut rope, but the chance that it pulls is still ' + life.sights[1] + '. ' :
+        'It sees the cut rope: the chance that it pulls was ' + life.sights[0] + ' and is now ' + life.sights[1] + '. ') + needed];
+      if (pulls < life.since / 2) return ['It is free, but it stays.', plural(pulls, 'pull') + ' in ' + plural(life.since, 'day') + ': it hardly pulls any more, so it does not find out that it is free. ' + needed];
+      return ['It is free. It has not reached the pond yet.', plural(pulls, 'pull') + ' in ' + plural(life.since, 'day') + '. ' + needed];
+    }
+    function goTo(chosen) { step = chosen; begin(); }
+    // The label of the yellow button and what it does, or no action while the visitor has to wait
+    function nextStep() {
+      if (step === TEST) return ['Raise another calf', function () { goTo(CHOOSE); }];
+      if (isFinished()) return [['What if the rope is cut late?', function () { goTo(LATE); }], ['Now choose the day yourself', function () { goTo(CHOOSE); }], ['What do most elephants do?', function () { step = TEST; }]][step];
+      if (life.phase === 'cutting') return ['The red bird cuts the rope …'];
+      if (life.phase === 'tied') {
+        if (life.isRushing) return ['The days pass …'];
+        if (step === LATE && life.tied < longest) return ['Let ' + longest + ' days pass quickly', function () { life.isRushing = true; }];
+        return ['Cut the rope', startCutting];
+      }
+      if (life.isLed) return ['The red bird leads it …'];
+      if (life.phase === 'walking') return ['It walks to the pond …'];
+      if (life.led ? life.wasLed : life.since < WEEK) return ['Will it go by itself? …'];
+      return [life.led ? 'Lead it to the pond again' : 'Lead it to the pond', function () { startDay(true); }];
     }
 
     function draw() {
-      var isBusy = !(life.phase === 'tied' || life.phase === 'free' || life.phase === 'over' || life.isGone), u = life.beatAge / BEAT, share = limit(Math.min(u * 5, (1.05 - u) * 5), 0, 1), isAtWork = life.beat.action === PULL && !life.isCut;
+      var words = wordsNow(), button = nextStep(), u = life.beatAge / BEAT, share = limit(Math.min(u * 5, (1.05 - u) * 5), 0, 1), isAtWork = life.beat.action === PULL && !life.isCut;
       if (life.phase === 'over' || life.phase === 'returning') share = 0;
-      setText(act, life.phase === 'over' || life.isGone ? 'Raise another calf' : life.isCut || life.phase === 'cutting' ? 'Show it the way' : 'Cut the rope');
-      act.setAttribute('aria-disabled', isBusy);
+      setText(title, TITLES[step]);
+      setText(news, words[0]);
+      setText(more, words[1]);
       setText(number, percentText(life.wishes[PULL]));
-      setText(words, statusText());
-      setText(yours, records.length ? records.join('. ') + '.' : 'None yet. Cut the rope early, or late, and compare.');
+      setText(next, button[0]);
+      next.setAttribute('aria-disabled', !button[1]);
+      news.hidden = row.hidden = step === TEST;
+      results.hidden = step !== TEST;
+      another.hidden = !isFinished() || step === EARLY || step === TEST;
+      yours.hidden = step !== CHOOSE || !records.length;
+      setText(yours, 'Your elephants: ' + records.join('; ') + '.');
       scene({ clock: clock, age: life.tied + life.since, since: life.since, isCut: life.isCut, sun: life.sun, darkness: life.darkness, wishes: life.wishes, bird: bird,
         tension: isAtWork ? share : 0, steps: life.phase === 'bathing' || life.phase === 'over' && life.isGone ? data.steps : Math.round(life.walked / STEP - 0.3),
-        day: 'Day ' + count(life.isCut ? life.since : life.tied), rope: life.isCut ? 'without the rope' : 'on the rope',
+        day: 'Day ' + count(life.isCut ? life.since : life.tied), rope: life.isCut ? 'after the cut' : 'on the rope',
         pose: { x: ANKLE + life.walked - HIND * size(), size: size(), facing: Math.abs(life.facing) < 0.12 ? 0.12 : life.facing, action: life.beat.action, share: share, age: life.beatAge, clock: clock, step: life.step,
           isMoving: life.isMoving, isCut: life.isCut, sink: life.sink, isBathing: life.sink > 12, isAsleep: !life.isMoving && (life.darkness > 0.3 || life.beat.action === DOZE && share > 0.3) } }, scenePassed);
       scenePassed = 0;
     }
 
-    function useButton() {
-      if (life.phase === 'over' || life.isGone) begin();
-      else if (life.phase === 'tied') startCutting();
-      else if (life.phase === 'free') startDay(true);
-      else return;
-      player.play();
-    }
+    function restart() { goTo(step === TEST ? CHOOSE : step); }
 
-    examplePage.heading(root, 'The elephant that stopped pulling', 'A rope holds a calf, and pulling never helps. You are the red bird: cut the rope whenever you like. Will the elephant notice?');
-    player = examplePage.endlessPlayer(root, { advance: advance, draw: draw, isOver: function () { return life.phase === 'over'; }, restart: begin });
+    examplePage.heading(root, data.title, data.problem, 'You decide what the red bird does: it can cut the rope, and it can lead the elephant to the pond.');
+    player = examplePage.endlessPlayer(root, { advance: advance, draw: draw, isOver: function () { return life.phase === 'over'; }, restart: restart });
     player.panels.classList.add('elephant-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'Your elephant', 'The cloud shows what it feels like doing: pull, eat, look around or doze. A bigger picture is more likely.');
+    left = examplePage.panel(player.panels, 'var(--orange)', '', 'The cloud: pull, eat, look around or doze? The bigger a picture, the more likely it does that next.');
     scene = makeScene(left);
-    act = html(left, 'button', 'elephant-act');
-    act.onclick = useButton;
-    right = html(left, 'div', 'elephant-row');
-    number = html(right, 'b');
-    words = html(right, 'p');
-    right = html(left, 'div', 'elephant-sight');
+    right = html(root, 'div', 'elephant-sight');
     sight = makeSight(right);
-    html(right, 'span', '', 'All it sees: the peg, the rope and its foot. It is a small neural network that learns in this page, after every day. A pull costs 1 point, the pond brings ' + data.prize + '.');
-    right = examplePage.panel(player.panels, 'var(--blue)', 'Who walks away alone?', plural(data.elephants, 'other elephant') + ', raised again for each line. Then the rope was cut. How many went to the pond by themselves within ' + count(data.wait) + ' days?');
-    data.childhoods.forEach(function (row) {
-      var box = html(right, 'div', 'elephant-test');
-      html(box, 'span', '', row.days ? 'Tied for ' + plural(row.days, 'day') : 'Never tied');
-      html(box, 'strong', '', row.left + ' of ' + data.elephants);
-      html(html(box, 'i'), 'i').style.width = 100 * row.left / Math.max(1, data.elephants) + '%';
+    html(right, 'span', '', 'A small neural network decides what the elephant does. This is all it sees: the peg, the rope and its foot. It learns in this page, after every day: a pull costs 1 point, reaching the pond brings ' + data.prize + '.');
+    right = examplePage.panel(player.panels, '#ffd23e', '', '');
+    title = right.querySelector('h2');
+    news = html(right, 'p', 'elephant-news');
+    news.setAttribute('aria-live', 'polite');
+    more = html(right, 'p', 'elephant-more');
+    results = html(right, 'div');
+    data.childhoods.forEach(function (childhood) {
+      var box = html(results, 'div', 'elephant-test');
+      html(box, 'span', '', childhood.days ? 'Tied for ' + plural(childhood.days, 'day') : 'Never tied');
+      html(box, 'strong', '', childhood.left + ' of ' + data.elephants);
+      html(html(box, 'i'), 'i').style.width = 100 * childhood.left / Math.max(1, data.elephants) + '%';
     });
-    setText(examplePage.lesson(right), lessonText(data));
-    html(right, 'p', 'elephant-note', helpText(data));
-    html(right, 'h2', 'elephant-yours', 'Your elephants');
+    html(results, 'p', 'page-lesson', data.lesson);
+    if (data.help) html(results, 'p', 'elephant-note', 'Those that stayed were then led to the pond, every second day. ' + data.help);
+    row = html(right, 'div', 'elephant-row');
+    number = html(row, 'b');
+    html(row, 'span', '', 'is now the chance that it pulls, at each moment');
+    next = html(right, 'button', 'page-next');
+    next.onclick = function () {
+      var action = nextStep()[1];
+      if (!action) return;
+      action();
+      player.play();
+    };
+    another = html(right, 'button', 'elephant-another', 'Raise another calf');
+    another.onclick = function () { restart(); player.play(); };
     yours = html(right, 'p', 'elephant-note');
-    html(right, 'p', 'elephant-note', 'In the old story the grown elephant could tear the rope. Here the rope is cut instead: pulling would work, if it tried.');
     examplePage.reference(root, ['It learns by the method of a scientific paper: Williams (1992), ',
       ['Simple statistical gradient-following algorithms for connectionist reinforcement learning', 'https://doi.org/10.1007/BF00992696'], '.']);
     begin();
