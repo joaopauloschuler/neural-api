@@ -1,4 +1,5 @@
-// Shows cars on a ring road that jam without a cause: trafficView.show(element, data) is the only entry.
+// Shows cars that drive in a circle and jam without a cause: trafficView.show(element, data) is the only entry.
+// The visitor sees ordinary drivers, the network, an ordinary driver again and the simple rule; then he chooses the driver of the white car.
 // data is what PhantomTrafficJam.lpr writes. The ring, its numbers and the drivers are those of that program.
 var trafficView = (function () {
   'use strict';
@@ -7,8 +8,10 @@ var trafficView = (function () {
   var WISH_SPEED = 30, HEADWAY = 1, MIN_GAP = 2, ACC = 1, BRAKE = 1.5, HARDEST_BRAKE = 8;
   var WHITE_ACC = 1, WHITE_BRAKE = 3, STOPPED = 0.1;
   var RULE_MEMORY = 15, RULE_CATCH_UP = 0.5, RULE_MIN_GAP = 3;
-  var ORDINARY = 0, NETWORK = 1, RULE = 2, TAGS = ['driver', 'network', 'rule'];
-  var PAST_SECONDS = 300, PAST_ROWS = 100, STRIP_ROWS = 8;                // the picture of the past: 1 column is 1 second
+  var ORDINARY = 0, NETWORK = 1, RULE = 2, FREE = 4;   // the drivers of the white car, and the steps of the story
+  var TAGS = [['ordinary', 'driver'], ['network'], ['simple rule']];
+  var PAST_SECONDS = 600, PAST_ROWS = 100, STRIP_ROWS = 8;                // the picture of the past: 1 column is 1 second
+  var JAM_SHOWN = 60, DRIVER_SHOWN = 150, PATIENCE = 400;                   // seconds of a step before its result and the next button
   var FREE_SPEED = 4, COLOURS = [[231, 102, 36], [246, 200, 80], [0, 176, 140]];   // m/s from which a car is all green
   var TREES = [[-46.5, -37, 5], [-40, -43.5, 3.4], [47, -38, 4.4], [41, -44, 2.8], [-48, 36.5, 4], [-41, 42.5, 4.4], [47, 37, 5], [40.5, 43.5, 3]];
 
@@ -48,6 +51,7 @@ var trafficView = (function () {
       ruleCommand = beta * (alpha * target + (1 - alpha) * lead) + (1 - beta) * ruleCommand;
       return (ruleCommand - v[WHITE]) / 0.5;
     }
+    ring.whiteGap = function () { return gap(WHITE); };
     ring.meanSpeed = function () { return v.reduce(function (sum, speed) { return sum + speed; }, 0) / cars; };
     ring.standing = function () { return v.filter(function (speed) { return speed < STOPPED; }).length; };
     ring.setDriver = function (driver) {
@@ -106,17 +110,32 @@ var trafficView = (function () {
 
   // The road from above. Returns draw(ring, part): part of the way from the last step to the present one.
   function makeRoad(parent, length, cars) {
-    var radius = length / (2 * Math.PI), big, standing, tag, tagText, all = [], i;
+    var radius = length / (2 * Math.PI), big, gapLine, tag, tagBox, tagTexts, all = [], i;
     var picture = svg(parent, 'svg', { 'class': 'traffic-ring', viewBox: '-54 -48 108 96', role: 'img', 'aria-label': 'Cars on a ring road, seen from above' });
     drawPlace(picture, radius);
+    gapLine = svg(picture, 'path', { 'class': 'gap' });
     big = svg(picture, 'text', { 'class': 'big', y: 1 });
     svg(picture, 'text', { 'class': 'unit', y: 8 }).textContent = 'km/h';
-    svg(picture, 'text', { y: 14 }).textContent = 'average of all cars';
-    standing = svg(picture, 'text', { y: -18 });
+    ['average of', 'all cars'].forEach(function (line, n) { svg(picture, 'text', { y: 14 + 5 * n }).textContent = line; });
     for (i = 0; i < cars; i++) all.push(makeCar(picture, i === WHITE));
     tag = svg(picture, 'g', { 'class': 'tag' });
-    svg(tag, 'rect', { x: -11, y: -3.2, width: 22, height: 6.4, rx: 3.2 });
-    tagText = svg(tag, 'text', { y: 1.5 });
+    tagBox = svg(tag, 'rect', { x: -14, width: 28, rx: 3.2 });
+    tagTexts = [svg(tag, 'text', {}), svg(tag, 'text', {})];
+
+    function place(metres) { return (radius * Math.sin(metres / radius)).toFixed(3) + ' ' + (-radius * Math.cos(metres / radius)).toFixed(3); }
+    function drawTag(lines) {
+      tagBox.setAttribute('y', -0.7 - 2.5 * lines.length);
+      tagBox.setAttribute('height', 1.4 + 5 * lines.length);
+      tagTexts.forEach(function (line, n) {
+        line.setAttribute('y', 1.5 + 5 * (n - (lines.length - 1) / 2));
+        setText(line, lines[n] || '');
+      });
+    }
+    function drawGap(ring, part) {
+      function front(i) { return ring.before[i] + (ring.x[i] - ring.before[i]) * part; }
+      var from = front(WHITE), to = Math.max(from, front(cars - 1) + ring.length - CAR_LENGTH);
+      gapLine.setAttribute('d', 'M' + place(from) + 'A' + radius + ' ' + radius + ' 0 ' + (to - from > ring.length / 2 ? 1 : 0) + ' 1 ' + place(to));
+    }
 
     return function (ring, part) {
       picture.classList.remove('driver-0', 'driver-1', 'driver-2');
@@ -128,9 +147,9 @@ var trafficView = (function () {
         else car.body.setAttribute('fill', speedColour(ring.v[i]));
         car.lights.setAttribute('opacity', ring.a[i] < -0.3 || ring.v[i] < STOPPED ? 1 : 0);
       });
-      setText(tagText, ring.isCrashed ? 'crash!' : TAGS[ring.driver]);
+      drawGap(ring, part);
+      drawTag(ring.isCrashed ? ['crash!'] : TAGS[ring.driver]);
       setText(big, Math.round(ring.meanSpeed() * 3.6));
-      setText(standing, ring.standing() === 1 ? '1 car stands still' : ring.standing() + ' cars stand still');
     };
   }
 
@@ -169,93 +188,168 @@ var trafficView = (function () {
 
   // Three big buttons, one for each driver of the white car, with the result of the test drives.
   function makeChoice(parent, data, choose) {
-    var rules = [
-      'Follows the car ahead, like everybody else.',
-      data.weights + ' numbers, found by trial and error.',
-      'Written by hand: keep to your own average speed.'];
+    var rules = ['Follows the car ahead, like everybody else.', 'Learned by trial and error to make all cars faster.', 'Written by hand: keep to your own average speed.'];
     var choice = examplePage.cards(parent, 'Driver of the white car', ['Ordinary driver', 'Neural network', 'Simple rule'].map(function (name, driver) {
       var result = data.results[driver];
       return { name: name, colour: 'var(--driver)',
-        rule: rules[driver] + (result.crashes > 0 ? ' Crashed in ' + result.crashes + ' of ' + data.drives + ' test drives.' : ''),
-        result: result.crashes < data.drives ? result.speed.toFixed(1) + ' km/h' : 'crashed' };
+        rule: (driver === NETWORK && !result.isCalming ? 'Did not learn to calm the traffic.' : rules[driver]) +
+          (result.crashes > 0 ? ' Crashed in ' + result.crashes + ' of ' + data.drives + ' test drives.' : ''),
+        result: result.crashes < data.drives ? speedText(result.speed) : 'crashed' };
     }), choose).buttons;
     choice.forEach(function (button, driver) { button.classList.add('driver-' + driver); });
     return choice;
   }
 
-  function noteText(data) {
-    var network = data.results[NETWORK], rule = data.results[RULE], hasCrash = data.results.some(function (result) { return result.crashes > 0; });
-    function beats(one, other) { return one.speed > other.speed && one.crashes <= other.crashes; }
-    return 'km/h: average of all cars in ' + data.drives + ' test drives' + (hasCrash ? ', without those that ended in a crash. ' : '. ') +
-      (beats(rule, network) ? 'The simple rule beat the network: nobody needs a network for this.' :
-        beats(network, rule) ? 'In this test the network beat the simple rule.' : '');
+  function speedText(speed) { return speed.toFixed(1) + ' km/h'; }
+
+  // What happened with one driver of the white car: the speed of all cars in his last minute, the gap in front of the white car, and who stood still.
+  function summary(seconds) {
+    function average(name, list) { return list.reduce(function (sum, second) { return sum + second[name]; }, 0) / list.length; }
+    var lastMinute = seconds.slice(-60), later = seconds.slice(30);         // later: after the jam in which the driver began
+    return { speed: average('speed', lastMinute), hasStop: lastMinute.some(function (second) { return second.standing > 0; }), gap: average('gap', seconds),
+      whiteStood: later.some(function (second) { return second.whiteStands; }), someStood: later.some(function (second) { return second.standing > 0; }) };
   }
 
-  // seen: since when the present driver drives, whether there was a jam before him, and whether he is the first one.
-  function lessonText(ring, seen, data) {
-    var since = ring.seconds - seen.since, calm = ring.seconds - Math.max(ring.lastStop, seen.since), result = data.results[ring.driver];
-    if (ring.isCrashed) return 'Crash! Press Play again, or choose a driver, to start once more.';
-    if (ring.driver === ORDINARY) {
-      if (ring.seconds - ring.lastStop < 20) {
-        return seen.isFirst ? 'A jam without a cause: no obstacle, no accident, only tiny differences between the drivers. Now give the white car to another driver.' :
-          'Cars stand still, and an ordinary driver sits in the white car.';
-      }
-      return seen.isFirst ? 'No obstacle, no traffic light. Everybody just follows the car ahead. Wait for it.' :
-        'An ordinary driver again. ' + (data.results[NETWORK].crashes === data.drives ? '' : 'In the test the jam came back in ' +
-          data.results[NETWORK].back + ' of ' + (data.drives - data.results[NETWORK].crashes) + ' drives after the network.');
+  // The words after a driver other than an ordinary one had his time: this drive first, then the test. Returns [news, more].
+  function resultText(driver, before, now, data) {
+    var ordinary = data.results[ORDINARY], network = data.results[NETWORK], result = data.results[driver], isFaster = now.speed > before.speed + 1;
+    var news = isFaster ? 'All cars are faster: ' + Math.round(now.speed) + ' instead of ' + Math.round(before.speed) + ' km/h.' :
+      'This time the cars are not faster: ' + Math.round(now.speed) + ' km/h now, ' + Math.round(before.speed) + ' km/h before.';
+    var gapWords = isFaster && now.gap > before.gap + 1 ? 'The white car kept a bigger gap: ' + Math.round(now.gap) + ' m on average, not ' + Math.round(before.gap) + ' m. ' +
+      (now.someStood && !now.whiteStood ? 'With this gap it could roll on slowly while other cars stood. ' : '') : '';
+    var test = 'In ' + data.drives + ' test drives, all cars drove ' + speedText(result.speed);
+    if (driver === NETWORK) {
+      return [news, gapWords + (now.hasStop ? 'Some cars still have to stop. ' : '') + (result.crashes < data.drives ? test + ' with the network and ' + speedText(ordinary.speed) + ' without it.' : '') +
+        (result.crashes > 0 ? ' The network crashed in ' + result.crashes + ' of ' + data.drives + ' test drives.' : '')];
     }
-    if (calm >= 60) return seen.wasJam ? 'No car has stopped for a minute. A jam needs no cause, and one calm driver can dissolve it.' : 'No car has stopped for a minute with this driver in the white car.';
-    if (since > 200) return 'Cars still stop now and then. In the test that happened in ' + result.withStops + ' of ' + data.drives + ' drives with this driver.';
-    return ring.driver === NETWORK ? 'The network was trained to make all cars faster, not only its own. Watch the white car and the average speed.' :
-      'The simple rule does not chase the car ahead: it holds the average speed of its last ' + RULE_MEMORY + ' seconds. Watch the average speed.';
+    return [news, test + ' with the simple rule and ' + speedText(network.speed) + ' with the network. ' +
+      (network.isCalming && result.speed > network.speed && result.crashes <= network.crashes ? 'So the rule is ' + (result.speed < network.speed + 1 ? 'slightly ' : '') +
+        'better! But people had to find it first. The network found its way by trial and error.' : '')];
   }
 
   function show(root, data) {
-    var network = exampleNet.load(data.net), ring, waiting, seen, player, road, past, choice, lesson, left, right;
+    var network = exampleNet.load(data.net), results = data.results, step = ORDINARY, isAgain = false, ring, waiting, since, seconds, before, words, isDone;
+    var player, road, past, choice, story, news, more, next, controls, legend, box;
 
     function restart() {
-      ring = makeRing(data.ring, network);
-      waiting = 0;
-      seen = { since: 0, wasJam: false, isFirst: true };
-      past.clear();
-      past.add(ring);
+      replaceRing();
+      if (step !== FREE) { step = ORDINARY; isAgain = false; }
+      begin(ORDINARY);
+    }
+    // Another driver gets into the white car. before: what happened with the last one.
+    function begin(driver) {
+      since = ring.seconds;
+      if (seconds.length) before = summary(seconds);
+      seconds = [];
+      words = null;
+      isDone = false;
+      ring.setDriver(driver);
     }
     function choose(driver) {
       if (ring.isCrashed) restart();
-      if (driver !== ring.driver) {
-        seen = { since: ring.seconds, wasJam: ring.seconds - ring.lastStop < 20, isFirst: false };
-        ring.setDriver(driver);
-      }
+      if (driver !== ring.driver) begin(driver);
       player.draw();
     }
-    function advance(seconds) {
-      for (waiting += seconds; waiting >= STEP_SECONDS && !ring.isCrashed; waiting -= STEP_SECONDS) {
+    // The story: ordinary drivers, the network, an ordinary driver again (isAgain), the simple rule, and then the visitor chooses.
+    function goOn() {
+      if (step === RULE) step = FREE;
+      else if (step === ORDINARY) step = isAgain ? RULE : NETWORK;
+      else { step = ORDINARY; isAgain = true; }
+      if (ring.isCrashed) replaceRing();
+      if (step !== FREE) begin(step);
+      player.play();
+    }
+    function replaceRing() {
+      ring = makeRing(data.ring, network);
+      waiting = 0;
+      seconds = [];
+      before = summary([{ speed: ring.meanSpeed() * 3.6, gap: ring.whiteGap(), standing: 0 }]);
+      past.clear();
+      past.add(ring);
+    }
+    function noteSecond() {
+      past.add(ring);
+      seconds.push({ speed: ring.meanSpeed() * 3.6, gap: ring.whiteGap(), standing: ring.standing(), whiteStands: ring.v[WHITE] < STOPPED });
+      if (step !== FREE && !isDone) look();
+    }
+    // Finds out whether the visitor has seen enough of this step, and what happened in it.
+    function look() {
+      var passed = ring.seconds - since, comes = results[NETWORK].back, drives = data.drives - results[NETWORK].crashes;
+      if (step !== ORDINARY) {
+        if (passed < DRIVER_SHOWN) return;
+        words = resultText(step, before, summary(seconds), data);
+        isDone = true;
+        return;
+      }
+      if (!words && ring.standing() >= (isAgain ? 3 : 1) && passed > (isAgain ? 30 : 0)) {
+        words = isAgain ? [before.hasStop ? 'The cars still jam.' : 'The jam is back.', 'Only the driver of the white car changed.' +
+          (results[NETWORK].isCalming ? ' In the test drives, too, cars had to stop again after the network: in ' + comes + ' of ' + drives + ' drives.' : '')] :
+          ['A jam! And nobody caused it.', 'One driver braked a little, the next one a little more, until somebody had to stop. The jam moves backwards: cars leave it at the front, and others arrive at its end.'];
+        words.at = ring.seconds;
+      }
+      if (words) isDone = ring.seconds - words.at >= JAM_SHOWN / (isAgain ? 2 : 1);
+      else if (passed > PATIENCE) {
+        words = ['No jam yet.', 'It can take longer. In the test drives with ordinary drivers only, cars had to stop in ' + results[ORDINARY].withStops + ' of ' + data.drives + ' drives.'];
+        isDone = true;
+      }
+    }
+    function beginText() {
+      if (step === NETWORK) return ['A neural network drives the white car now.', 'It sees its own speed, the gap and the speed of the car ahead. It learned by trial and error to make all cars faster, not only its own. Watch the gap in front of the white car: the blue line.'];
+      if (step === RULE) return ['Now the white car follows a simple rule.', 'People wrote it by hand: keep to your own average speed of the last ' + RULE_MEMORY + ' seconds, and brake when the gap gets small. Is it as good as the network?'];
+      return isAgain ? ['An ordinary driver sits in the white car again.', 'Nothing else changes. Does the jam come back?'] :
+        ['All cars have ordinary drivers.', 'The road is free, and each driver follows the car ahead. Watch what happens.'];
+    }
+    function freeText() {
+      var helpers = [NETWORK, RULE].filter(function (driver) { return results[driver].isCalming; });
+      return [helpers.length ? 'One single car can make a whole road faster.' : 'In this run, no driver of the white car made the road faster.', 'Who drives the white car? Choose and watch.'];
+    }
+    function nextText() {
+      if (step === FREE || (!isDone && !ring.isCrashed)) return '';
+      return step === RULE ? 'Choose the driver yourself' : step === NETWORK ? 'Put the ordinary driver back' : isAgain ? 'Try a simple rule' : 'Let a network drive the white car';
+    }
+    function advance(passed) {
+      for (waiting += passed; waiting >= STEP_SECONDS && !ring.isCrashed; waiting -= STEP_SECONDS) {
         ring.step();
-        if (Math.floor(ring.seconds + 1e-6) > Math.floor(ring.seconds - STEP_SECONDS + 1e-6)) past.add(ring);
+        if (Math.floor(ring.seconds + 1e-6) > Math.floor(ring.seconds - STEP_SECONDS + 1e-6)) noteSecond();
       }
     }
     function draw() {
+      var text = ring.isCrashed ? ['Crash!', 'The driver of the white car did not brake in time, or the car behind it did not.'] : step === FREE ? freeText() : words || beginText(), label = nextText(), standing = ring.standing();
       road(ring, ring.isCrashed ? 1 : waiting / STEP_SECONDS);
       examplePage.press(choice, ring.driver);
-      setText(lesson, lessonText(ring, seen, data));
+      setText(news, text[0]);
+      setText(more, text[1]);
+      setText(next, label);
+      next.hidden = !label;
+      controls.hidden = step !== FREE;
+      player.panels.classList.toggle('traffic-free', step === FREE);
+      setText(legend, standing === 0 ? 'No car stands still' : standing === 1 ? '1 car stands still' : standing + ' cars stand still');
     }
 
-    examplePage.heading(root, 'A traffic jam without a cause',
-      data.ring.places.length + ' cars drive in a circle. Nothing blocks the road, and still they jam. Can one single driver change that?');
+    examplePage.heading(root, data.title, data.problem, data.ring.places.length + ' cars drive in a circle. Green cars drive, yellow cars are slow, orange cars stand. Only the white car will change its driver.');
     player = examplePage.endlessPlayer(root, { speeds: [1, 10, 30], speed: 10, advance: advance, draw: draw, restart: restart,
       isOver: function () { return ring.isCrashed; } });
-    left = examplePage.panel(player.panels, 'var(--green)', 'The road', 'Orange cars stand, green cars drive. The white car gets the driver that you choose.');
-    road = makeRoad(left, data.ring.length, data.ring.places.length);
-    lesson = examplePage.lesson(left);
-    right = examplePage.panel(player.panels, 'var(--blue)', 'Who drives the white car?', 'Only this one car changes. All others stay ordinary drivers.');
-    choice = makeChoice(right, data, choose);
-    html(right, 'p', 'traffic-note', noteText(data));
-    html(right, 'p', 'traffic-title', 'The road during the last ' + PAST_SECONDS / 60 + ' minutes');
-    past = makePast(right);
-    left = html(right, 'div', 'traffic-times');
-    html(left, 'span', '', PAST_SECONDS / 60 + ' minutes ago');
-    html(left, 'span', '', 'now');
-    html(right, 'p', 'traffic-note', 'Cars drive upwards here. A jam is an orange stripe that goes down: it moves backwards. The white line is the white car, and the bar below shows who drove the white car.');
+    root.appendChild(player.panels.previousSibling);
+    box = html(player.panels, 'section', 'page-panel traffic-road');
+    road = makeRoad(box, data.ring.length, data.ring.places.length);
+    legend = html(box, 'p', 'traffic-standing');
+    story = html(player.panels, 'section', 'page-panel traffic-story');
+    box = html(story, 'div', 'traffic-words');
+    box.setAttribute('aria-live', 'polite');
+    news = html(box, 'p', 'traffic-news');
+    more = html(box, 'p');
+    next = html(story, 'button', 'page-next page-next-fixed');
+    next.onclick = goOn;
+    controls = html(story, 'div');
+    choice = makeChoice(controls, data, choose);
+    html(controls, 'p', 'traffic-note', 'The speed is the average of all cars in ' + data.drives + ' test drives' +
+      (results.some(function (result) { return result.crashes > 0; }) ? ', without those that ended in a crash.' : '.'));
+    html(controls, 'p', 'traffic-title', 'The road during the last ' + PAST_SECONDS / 60 + ' minutes');
+    past = makePast(controls);
+    box = html(controls, 'div', 'traffic-times');
+    html(box, 'span', '', PAST_SECONDS / 60 + ' minutes ago');
+    html(box, 'span', '', 'now');
+    html(controls, 'p', 'traffic-note', 'From bottom to top: once around the road. An orange stripe is a jam; it goes down because a jam moves backwards. The white line is the white car. The bar below has the colour of its driver.');
     examplePage.reference(root, ['The road follows an experiment with 22 real cars: Sugiyama et al. (2008), ',
       ['Traffic jams without bottlenecks', 'https://doi.org/10.1088/1367-2630/10/3/033001'], '. The simple rule follows Stern et al. (2018), ',
       ['Dissipation of stop-and-go waves via control of autonomous vehicles', 'https://arxiv.org/abs/1705.01693'], '. The ordinary drivers follow Treiber, Hennecke and Helbing (2000), ',

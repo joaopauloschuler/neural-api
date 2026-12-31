@@ -1,15 +1,17 @@
 program PhantomTrafficJam;
 (*
-PhantomTrafficJam: 22 cars on a ring road jam by themselves, without any obstacle. Then one of them is driven by a tiny
-network that was evolved for the mean speed of ALL cars, and the jam goes away.
+PhantomTrafficJam: a traffic jam without a cause. 22 cars drive in a circle. One driver brakes a little, the next one a little more, until
+somebody has to stop. Can one single car calm the whole road?
 
-- Traffic: every ordinary driver follows the Intelligent Driver Model (Treiber, Hennecke, Helbing 2000) plus small
-  random noise.
-- The AI car: own speed, gap and speed of the car ahead -> 12 tanh units -> its acceleration. It is trained by copying
+That car is the white car. A small neural network drives it, trained to make all cars faster. The jam shrinks. With an ordinary driver in
+the white car it comes back. A simple rule written by hand does the same work slightly better.
+
+- Ordinary drivers: the Intelligent Driver Model (Treiber, Hennecke, Helbing 2000) plus small random noise.
+- The network: own speed, gap and speed of the car ahead -> 12 tanh units -> the acceleration of the white car. It is trained by copying
   and mutation with TEvolutionary (neuralevolutionary.pas). A crash ends the drive and costs a penalty.
-- Every arm of the comparison gets the same ring, the same start and the same noise, car by car and step by step.
-- The page: PhantomTrafficJam.html runs the same ring and the evolved network in JavaScript (trafficview.js). A change of
-  TRing or of a constant here needs the same change there.
+- The test: every driver of the white car gets the same road, the same start and the same noise, car by car and step by step.
+- The page: PhantomTrafficJam.html runs the same road and the network in JavaScript (trafficview.js). A change of TRing or of a constant
+  here needs the same change there.
 
 Usage: PhantomTrafficJam [SEED [GENERATIONS]]      (1 and 120)
 
@@ -18,19 +20,19 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolume, neuralevolutionary, examplepage, examplenet;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, StrUtils, Math, neuralnetwork, neuralvolume, neuralevolutionary, examplepage, examplenet;
 
 {$R trafficview.res}
 
 const
   CARS = 22;
-  AI = 0;                          // the car that gets the network
+  WHITE = 0;                       // the car that changes its driver
   DT = 0.1;                        // seconds per step
   CAR_LENGTH = 5.0;                // metres
   // The driver formula (Intelligent Driver Model)
   WISH_SPEED = 30.0; HEADWAY = 1.0; MIN_GAP = 2.0; ACC = 1.0; BRAKE = 1.5;
   HARDEST_BRAKE = 8.0;
-  AI_ACC = 1.0; AI_BRAKE = 3.0;    // the network's acceleration stays within these
+  WHITE_ACC = 1.0; WHITE_BRAKE = 3.0;   // the network's acceleration stays within these
   STOPPED = 0.1; ROLLING = 1.0;    // m/s: a full stop is a fall below STOPPED after ROLLING
 
   INPUTS = 3; HIDDEN = 12;
@@ -40,8 +42,8 @@ const
   FIRST_SIGMA = 0.25; LAST_SIGMA = 0.03;
   SCENES = 12;                     // training starts per round
   TRAIN_STEPS = 2000;
-  JAM_STEPS = 3000;                // 300 s without AI, in which the jam forms
-  AI_STEPS = 3000;                 // 300 s of comparison after that
+  JAM_STEPS = 3000;                // 300 s of ordinary drivers, in which the jam forms
+  TEST_STEPS = 3000;                 // 300 s of comparison after that
   LATE = 1000;                     // the comparison leaves out its first 100 s
   CRASH_PENALTY = 10.0;
   NEAR_MISS = 1.0;                 // metres: coming closer than this costs a bit in training
@@ -49,6 +51,9 @@ const
   BEFORE_JAM = 400;                // the page starts this many steps before the first car stops
   // The hand-written rule, tuned like everything else on seeds from 101 on
   RULE_MEMORY = 15; RULE_CATCH_UP = 0.5; RULE_MIN_GAP = 3;
+  TITLE = 'A traffic jam without a cause';
+  PROBLEM = 'Sometimes the traffic stops, and nobody knows why: no accident, no traffic light, nothing blocks the road. Each driver only follows ' +
+    'the car ahead. Can one single car calm the whole road?';
 
 type
   TArm = (arDriver, arTrained, arUntrained, arRule);
@@ -70,12 +75,11 @@ type
     Moving: array[0..CARS - 1] of boolean;
     Crashed: boolean;
     SmallestGap, SpeedSum: double;           // SpeedSum: mean speed of the cars, summed over steps
-    CarSum: array[0..CARS - 1] of double;
     RuleSpeed, RuleCommand: double;          // memory of the hand-written rule
     procedure Start(Seed: QWord; ALength, ANoise: double);
     procedure ResetCounts();
     function Gap(i: integer): double;
-    procedure Step(AIAcceleration: double; AIDrives: boolean);
+    procedure Step(WhiteAcceleration: double; IsWhiteSpecial: boolean);
     function RuleAcceleration(): double;
   end;
 
@@ -101,7 +105,7 @@ type
   end;
 
   TTotals = record
-    Speed, OwnSpeed: double;
+    Speed: double;
     Stops, WithStops, Crashes, Back: integer;
   end;
   TComparison = array[TArm] of TTotals;
@@ -154,7 +158,7 @@ end;
 
 procedure TRing.ResetCounts();
 begin
-  Stops := 0; SmallestGap := 1e9; SpeedSum := 0; FillChar(CarSum, SizeOf(CarSum), 0);
+  Stops := 0; SmallestGap := 1e9; SpeedSum := 0;
 end;
 
 function TRing.Gap(i: integer): double;
@@ -162,19 +166,19 @@ begin
   if i = 0 then Result := X[CARS - 1] + Length - X[0] - CAR_LENGTH else Result := X[i - 1] - X[i] - CAR_LENGTH;
 end;
 
-procedure TRing.Step(AIAcceleration: double; AIDrives: boolean);
+procedure TRing.Step(WhiteAcceleration: double; IsWhiteSpecial: boolean);
 var i: integer; a: array[0..CARS - 1] of double; g, Wish, Mean, NewV: double;
 begin
   for i := 0 to CARS - 1 do
   begin
-    if AIDrives and (i = AI) then a[i] := EnsureRange(AIAcceleration, -AI_BRAKE, AI_ACC)
+    if IsWhiteSpecial and (i = WHITE) then a[i] := EnsureRange(WhiteAcceleration, -WHITE_BRAKE, WHITE_ACC)
     else
     begin
       g := Max(Gap(i), 0.1);
       Wish := MIN_GAP + Max(0, V[i] * HEADWAY + V[i] * (V[i] - V[(i + CARS - 1) mod CARS]) / (2 * Sqrt(ACC * BRAKE)));
       a[i] := Max(-HARDEST_BRAKE, ACC * (1 - Sqr(Sqr(V[i] / WISH_SPEED)) - Sqr(Wish / g)));
     end;
-    a[i] := a[i] + NoiseSize * Noise.Gauss();       // the AI car's pedal shakes as much as everybody's
+    a[i] := a[i] + NoiseSize * Noise.Gauss();       // the white car's pedal shakes as much as everybody's
   end;
   Mean := 0;
   for i := 0 to CARS - 1 do
@@ -183,7 +187,6 @@ begin
     X[i] := X[i] + (V[i] + NewV) / 2 * DT;
     V[i] := NewV;
     Mean := Mean + NewV / CARS;
-    CarSum[i] := CarSum[i] + NewV;
     if NewV > ROLLING then Moving[i] := true
     else if Moving[i] and (NewV < STOPPED) then begin Moving[i] := false; Inc(Stops); end;
   end;
@@ -195,7 +198,7 @@ begin
   end;
   SpeedSum := SpeedSum + Mean;
   Inc(Steps);
-  RuleSpeed := RuleSpeed + (V[AI] - RuleSpeed) * DT / RULE_MEMORY;
+  RuleSpeed := RuleSpeed + (V[WHITE] - RuleSpeed) * DT / RULE_MEMORY;
 end;
 
 // Hand-written: hold your own average speed of the last while, a little more when the gap is big, less when it is
@@ -203,13 +206,13 @@ end;
 function TRing.RuleAcceleration(): double;
 var g, Target, Safe, Alpha, Beta, Lead: double;
 begin
-  g := Gap(AI); Lead := V[CARS - 1];
+  g := Gap(WHITE); Lead := V[CARS - 1];
   Target := RuleSpeed + RULE_CATCH_UP * EnsureRange((g - 7) / 23, 0, 1);
-  Safe := Max(2 * (V[AI] - Lead), RULE_MIN_GAP);
+  Safe := Max(2 * (V[WHITE] - Lead), RULE_MIN_GAP);
   Alpha := EnsureRange((g - Safe) / 2, 0, 1);
   Beta := 1 - Alpha / 2;
   RuleCommand := Beta * (Alpha * Target + (1 - Alpha) * Lead) + (1 - Beta) * RuleCommand;
-  Result := (RuleCommand - V[AI]) / 0.5;
+  Result := (RuleCommand - V[WHITE]) / 0.5;
 end;
 
 constructor TNetDriver.Create();
@@ -256,14 +259,14 @@ end;
 
 function TNetDriver.Acceleration(const Ring: TRing): double;
 begin
-  FIn.FData[0] := (Ring.V[AI] - 4) / 4;
-  FIn.FData[1] := Min(Ring.Gap(AI), 60) / 15 - 1;
+  FIn.FData[0] := (Ring.V[WHITE] - 4) / 4;
+  FIn.FData[1] := Min(Ring.Gap(WHITE), 60) / 15 - 1;
   FIn.FData[2] := (Ring.V[CARS - 1] - 4) / 4;
   FNet.Compute(FIn);
   Result := FNet.GetLastLayer().Output.FData[0];
 end;
 
-// One step with the car AI driven by Arm.
+// One step with Arm in the white car.
 procedure Drive(var Ring: TRing; Arm: TArm);
 begin
   case Arm of
@@ -311,8 +314,8 @@ begin
   Result := 1000000 + QWord(Seed) * 1000 + k;
 end;
 
-// Drives Ring for JAM_STEPS without the AI: before the comparison a jam forms, after it the jam may come back.
-procedure WithoutAI(var Ring: TRing; CountFrom: integer);
+// Drives Ring for JAM_STEPS with ordinary drivers only: before the comparison a jam forms, after it the jam may come back.
+procedure DriveOrdinary(var Ring: TRing; CountFrom: integer);
 var t: integer;
 begin
   for t := 1 to JAM_STEPS do
@@ -322,14 +325,14 @@ begin
   end;
 end;
 
-// The comparison: the jam, then AI_STEPS with Arm, all counts without its first LATE steps.
+// The comparison: the jam, then TEST_STEPS with Arm, all counts without its first LATE steps.
 procedure Compare(var Ring: TRing; Arm: TArm);
 var t, i: integer;
 begin
   Ring.RuleSpeed := 0;
   for i := 0 to CARS - 1 do Ring.RuleSpeed := Ring.RuleSpeed + Ring.V[i] / CARS;
-  Ring.RuleCommand := Ring.V[AI];
-  for t := 1 to AI_STEPS do
+  Ring.RuleCommand := Ring.V[WHITE];
+  for t := 1 to TEST_STEPS do
   begin
     if t = LATE + 1 then Ring.ResetCounts();
     Drive(Ring, Arm);
@@ -337,13 +340,25 @@ begin
   end;
 end;
 
+// Does the white car with this driver calm the road: faster than with an ordinary driver, and nearly never a crash?
+function IsCalming(const Comparison: TComparison; Arm: TArm): boolean;
+begin
+  Result := (Comparison[Arm].Speed > Comparison[arDriver].Speed + 0.5) and (Comparison[Arm].Crashes * 20 <= TESTS);
+end;
+
 // Every arm on the same TESTS starts, none of which was used in training. Speeds are means over the drives without a crash.
 procedure PrintComparison(Seed: integer; const Start, Best: TGenome; out Comparison: TComparison);
-const NAMES: array[TArm] of string = ('ordinary driver', 'evolved network', 'untrained network', 'hand-written rule');
+const NAMES: array[TArm] of string = ('ordinary driver', 'network', '', 'simple rule');
 var k: integer; Arm: TArm; Ring: TRing; Tot: TTotals;
 begin
+  WriteLn('The test');
+  Say('  ', Format('%d new drives for each driver of the white car. Each begins in traffic with ordinary drivers only; the counting begins %d s ' +
+    'after the white car gets its driver. The simple rule was written by hand: keep to your own average speed of the last %d s.',
+    [TESTS, Round(LATE * DT), RULE_MEMORY]));
   WriteLn;
-  WriteLn('the white car is        km/h, all  km/h, own  full stops  drives with stops  crashes  jam back');
+  WriteLn('    who drives         average speed    drives in which     drives with');
+  WriteLn('    the white car      of all cars      a car had to stop   a crash');
+  WriteLn('                       (high is good)   (low is good)       (low is good)');
   for Arm := Low(TArm) to High(TArm) do
   begin
     if Arm = arUntrained then Driver.Load(Start) else Driver.Load(Best);
@@ -351,47 +366,140 @@ begin
     for k := 0 to TESTS - 1 do
     begin
       RandomRing(Ring, TestSeed(Seed, k));
-      WithoutAI(Ring, 0);
+      DriveOrdinary(Ring, 0);
       Compare(Ring, Arm);
       Inc(Tot.Crashes, Ord(Ring.Crashed)); Inc(Tot.WithStops, Ord(Ring.Stops > 0)); Tot.Stops := Tot.Stops + Ring.Stops;
       if Ring.Crashed then continue;
-      Tot.Speed := Tot.Speed + Ring.SpeedSum / (AI_STEPS - LATE); Tot.OwnSpeed := Tot.OwnSpeed + Ring.CarSum[AI] / (AI_STEPS - LATE);
-      WithoutAI(Ring, LATE);                       // an ordinary driver again
+      Tot.Speed := Tot.Speed + Ring.SpeedSum / (TEST_STEPS - LATE);
+      DriveOrdinary(Ring, LATE);                   // an ordinary driver again
       Inc(Tot.Back, Ord(Ring.Stops > 0));
     end;
     k := Max(1, TESTS - Tot.Crashes);
-    WriteLn(NAMES[Arm]:17, Tot.Speed / k * 3.6:16:1, Tot.OwnSpeed / k * 3.6:11:1, Tot.Stops:12, Tot.WithStops:19, Tot.Crashes:9, Tot.Back:10);
     Tot.Speed := Tot.Speed / k * 3.6;
     Comparison[Arm] := Tot;
+    if Arm <> arUntrained then WriteLn(Format('    %-17s %6.1f km/h %14d %18d', [NAMES[Arm], Tot.Speed, Tot.WithStops, Tot.Crashes]));
+  end;
+  WriteLn;
+  with Comparison[arUntrained] do
+    Say('  ', Format('Without practice the network crashes in %d drives', [Crashes]) +
+      IfThen(Crashes = TESTS, '.', IfThen(Speed < 1, ' and stands still in the others.', Format('; in the others all cars drive %.1f km/h.', [Speed]))));
+  with Comparison[arTrained] do
+    if Crashes < TESTS then
+      Say('  ', Format('When an ordinary driver follows the network in the white car, cars have to stop again in %d of %d drives.',
+        [Back, TESTS - Crashes]));
+  WriteLn;
+end;
+
+// What the test of this run shows, and no more.
+procedure PrintConclusion(const Comparison: TComparison);
+var Network, Rule: TTotals;
+begin
+  Network := Comparison[arTrained]; Rule := Comparison[arRule];
+  WriteLn('What follows');
+  if IsCalming(Comparison, arTrained) then
+  begin
+    Say('  ', Format('One single car can make a whole road faster: all cars drive %.1f instead of %.1f km/h. ', [Network.Speed, Comparison[arDriver].Speed]) +
+      IfThen(Network.WithStops = 0, 'No car had to stop any more.', IfThen(Network.WithStops = TESTS,
+        'But the jams do not disappear: a car still had to stop in every drive.',
+        Format('But not every jam disappears: in %d of %d drives a car still had to stop.', [Network.WithStops, TESTS]))));
+    if (Rule.Speed > Network.Speed) and (Rule.Crashes <= Network.Crashes) then
+      Say('  ', 'The simple rule does it ' + IfThen(Rule.Speed < Network.Speed + 1, 'slightly ') + 'better. But people had to find that rule first; the network found its way by trial and error.');
+  end
+  else
+  begin
+    Say('  ', 'In this run the network did not learn to calm the traffic. More practice may help.');
+    if IsCalming(Comparison, arRule) then
+      Say('  ', Format('But one single car can do it: with the simple rule all cars drive %.1f instead of %.1f km/h.', [Rule.Speed, Comparison[arDriver].Speed]));
+  end;
+  WriteLn;
+end;
+
+// The road as one line: a digit is a car and its speed in m/s, N is the white car with the network.
+function RoadText(const Ring: TRing; HasNetwork: boolean): string;
+const COLUMNS = 80;
+var i, c: integer; Place: double;
+begin
+  Result := StringOfChar('.', COLUMNS);
+  for i := CARS - 1 downto 0 do
+  begin
+    Place := Ring.X[i] / Ring.Length;
+    c := Min(COLUMNS, 1 + Trunc((Place - Floor(Place)) * COLUMNS));
+    if HasNetwork and (i = WHITE) then Result[c] := 'N' else Result[c] := Chr(Ord('0') + Min(9, Trunc(Ring.V[i])));
   end;
 end;
 
-// One drive as text, AI off -> on -> off: the ring unrolled, one line per 10 seconds. A digit is a car's speed in m/s, 0 is
-// a car that stands; A is the car with the network.
+// One drive as text: ordinary drivers, then the network in the white car, then an ordinary driver again.
 procedure PrintDrive(Seed: integer; const Best: TGenome);
-const COLUMNS = 98; SWITCH_ON = 2400; SWITCH_OFF = 3900; LAST = 4900;
-var Ring: TRing; t, i, c: integer; Line: string; Pos: double;
+const
+  ENDS: array[0..2] of integer = (2400, 3900, 5000);
+  LINES: array[0..9] of integer = (0, 1800, 2300, 2500, 2800, 3100, 3800, 4000, 4600, 4900);
+  HEADS: array[0..2] of string = ('Ordinary drivers in all cars:', 'The network drives the white car:', 'An ordinary driver in the white car again:');
+  MINUTE = 600;
+  BEGINNING = 300;                 // steps in which the white car may still stand in the old jam
+var Ring: TRing; t, i, Phase, Line, Began, Standing, MostStanding: integer; Gaps: array[0..2] of double; SomeStood, WhiteStood: boolean;
 begin
   Driver.Load(Best);
   RandomRing(Ring, TestSeed(Seed, 0));
-  WriteLn; WriteLn('One drive, a line every 10 s; the cars go to the right:');
-  for t := 0 to LAST do
+  WriteLn('One drive');
+  Say('  ', 'Each line is the whole circle at one moment; the cars drive to the right. A digit is a car and its speed in metres per second: ' +
+    '0 stands still. N is the white car with the network.');
+  t := 0; Line := 0;
+  for Phase := 0 to 2 do
   begin
-    if t = SWITCH_ON then WriteLn('--- AI ON ---');
-    if t = SWITCH_OFF then WriteLn('--- AI OFF ---');
-    if t mod 100 = 0 then
+    WriteLn;
+    WriteLn('  ', HEADS[Phase]);
+    Began := t; Gaps[Phase] := 0; SomeStood := false; WhiteStood := false; MostStanding := 0;
+    while (t < ENDS[Phase]) and not Ring.Crashed do
     begin
-      Line := StringOfChar('.', COLUMNS);
-      for i := CARS - 1 downto 0 do
+      if t = ENDS[Phase] - MINUTE then begin Ring.ResetCounts(); MostStanding := 0; end;
+      if (Line <= High(LINES)) and (t = LINES[Line]) then
       begin
-        Pos := Ring.X[i] / Ring.Length;
-        c := Min(COLUMNS, 1 + Trunc((Pos - Floor(Pos)) * COLUMNS));
-        if (i = AI) and (t >= SWITCH_ON) and (t < SWITCH_OFF) then Line[c] := 'A' else Line[c] := Chr(Ord('0') + Min(9, Trunc(Ring.V[i])));
+        WriteLn(t div 10:5, ' s ', RoadText(Ring, Phase = 1));
+        Inc(Line);
       end;
-      WriteLn(t div 10:4, ' s ', Line);
+      if Phase = 1 then Drive(Ring, arTrained) else Drive(Ring, arDriver);
+      Inc(t);
+      Gaps[Phase] := Gaps[Phase] + Ring.Gap(WHITE);
+      Standing := 0;
+      for i := 0 to CARS - 1 do if Ring.V[i] < STOPPED then Inc(Standing);
+      MostStanding := Max(MostStanding, Standing);
+      if t > Began + BEGINNING then
+      begin
+        SomeStood := SomeStood or (Standing > 0);
+        WhiteStood := WhiteStood or (Ring.V[WHITE] < STOPPED);
+      end;
     end;
-    if (t >= SWITCH_ON) and (t < SWITCH_OFF) then Drive(Ring, arTrained) else Drive(Ring, arDriver);
+    if Ring.Crashed then
+    begin
+      Say('  ', Format('Crash after %d s! The drive ends here.', [t div 10]));
+      break;
+    end;
+    Gaps[Phase] := Gaps[Phase] / (t - Began);
+    Say('  ', Format('The last minute: %.1f km/h on average, ', [Ring.SpeedSum / MINUTE * 3.6]) +
+      IfThen(MostStanding = 0, 'and no car stood still.', Format('and up to %d cars stood still at the same time.', [MostStanding])));
+    if (Phase = 0) and (MostStanding > 0) then
+      Say('  ', 'Nobody caused this jam: one driver braked a little, the next one a little more, until somebody had to stop.');
+    if (Phase = 1) and (Gaps[1] > Gaps[0] + 1) and (Ring.SpeedSum > ROLLING * MINUTE) then
+      Say('  ', Format('The white car kept a bigger gap: %.0f m on average, not %.0f m.', [Gaps[1], Gaps[0]]) +
+        IfThen(SomeStood and not WhiteStood, ' With this gap it could roll on slowly while other cars stood.'));
   end;
+  WriteLn;
+end;
+
+procedure PrintProblem(Generations: integer);
+begin
+  WriteLn(TITLE);
+  WriteLn;
+  WriteLn('The problem');
+  Say('  ', PROBLEM);
+  WriteLn;
+  WriteLn('The practice (some minutes)');
+  Say('  ', Format('%d cars drive in a circle. A small neural network drives one of them, the white car. It sees its own speed, the gap and the speed of ' +
+    'the car ahead, and decides how much to accelerate or to brake.', [CARS]));
+  Say('  ', 'It learns by trial and error: small random changes make new versions, and the best one goes on. The best one makes ALL cars fast, not only ' +
+    'the white one, and does not crash.');
+  WriteLn;
+  Write('  ', Generations div ROUNDS * ROUNDS * KIDS, ' versions try to calm the traffic ');
 end;
 
 // The state of a test ring shortly before its first jam: the ring of PrintDrive, or the next one if that does not jam in time.
@@ -423,9 +531,9 @@ begin
   Results := '';
   for Arm in [arDriver, arTrained, arRule] do with Comparison[Arm] do
     AddItem(Results, '{"speed":' + JsonNumber(Speed, 1) + ',"crashes":' + IntToStr(Crashes) +
-      ',"withStops":' + IntToStr(WithStops) + ',"back":' + IntToStr(Back) + '}');
+      ',"withStops":' + IntToStr(WithStops) + ',"back":' + IntToStr(Back) + ',"isCalming":' + BoolToStr(IsCalming(Comparison, Arm), 'true', 'false') + '}');
   Driver.Load(Best);
-  Result := '{"net":' + JsonNet(Driver.Net) + ',"weights":' + IntToStr(WEIGHTS) + ',"ring":' + RingBeforeJam(Seed) +
+  Result := '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"net":' + JsonNet(Driver.Net) + ',"ring":' + RingBeforeJam(Seed) +
     ',"drives":' + IntToStr(TESTS) + ',"results":[' + Results + ']}';
 end;
 
@@ -434,33 +542,36 @@ var
   Comparison: TComparison;
   Start, Best: TGenome;
   Seed, Generations, Round, s: integer;
-  T0: QWord;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   Seed := StrToIntDef(ParamStr(1), 1);
   Generations := StrToIntDef(ParamStr(2), 120);
+  PrintProblem(Generations);
   RandSeed := Seed;
   Driver := TNetDriver.Create();
   Driver.Save(Start);
   Evolution := TCarEvolution.Create(False, KIDS);
   Best := Start;
-  T0 := GetTickCount64();
   for Round := 0 to ROUNDS - 1 do
   begin
     for s := 0 to SCENES - 1 do
     begin
       RandomRing(TrainingJams[s], QWord(Seed) * 1000 + Round * SCENES + s);
-      WithoutAI(TrainingJams[s], 0);
+      DriveOrdinary(TrainingJams[s], 0);
       TrainingJams[s].ResetCounts();
     end;
     Evolution.Sigma := FIRST_SIGMA * Power(LAST_SIGMA / FIRST_SIGMA, Round / (ROUNDS - 1));
     Best := Evolution.Evolve(Best, Generations div ROUNDS);
-    WriteLn('generation', (Round + 1) * Generations div ROUNDS:5, '  reward', Evolution.LastEval:7:3, (GetTickCount64() - T0) / 1000:7:0, ' s');
+    Write('.');
   end;
+  WriteLn(' done.');
+  WriteLn;
   PrintDrive(Seed, Best);
   PrintComparison(Seed, Start, Best, Comparison);
-  SavePage('PhantomTrafficJam.html', PageText('A traffic jam without a cause', 'trafficView', PageData(Seed, Best, Comparison), 'exampleNet'));
+  PrintConclusion(Comparison);
+  WriteLn('Choose the driver of the white car yourself.');
+  SavePage('PhantomTrafficJam.html', PageText(TITLE, 'trafficView', PageData(Seed, Best, Comparison), 'exampleNet'));
   Evolution.Free; Driver.Free;
   Write('Press ENTER to quit'); ReadLn;
 end.
