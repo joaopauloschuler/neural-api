@@ -1,19 +1,23 @@
 program StillWheelsThatTurn;
 (*
-Still pictures that seem to turn, painted by a small network that nobody told how.
+Why do these still wheels seem to turn?
 
-The eye is a network that sees movement. It learns from random clouds, mosaics, bars and leaves which way and how fast they move. What it
-gets of a picture comes through a gate that is slow for weak contrast and quick for strong contrast, as measured in the visual cortex of
-monkeys (Conway, Kitaoka, Yazdanbakhsh, Pack and Livingstone, 2005), and then through overlapping receptive fields. It never gets a wheel or
-anything that repeats.
+A picture stands still, and yet many people see it move: wheels of black, dark gray, white and light gray tiles. One possible reason: black
+and white reach the brain a little sooner than grays, as measured in the visual cortex of monkeys (Conway, Kitaoka, Yazdanbakhsh, Pack and
+Livingstone, 2005).
+
+The blue eye is a network that sees movement. It learns from random clouds, mosaics, bars and leaves which way and how fast they move. What it
+gets of a picture comes with this delay, longer for weak contrast than for strong contrast, and then blurred: that is built in, not learned.
+It never gets a wheel or anything that repeats. Three more eyes learn in the same way from other pictures.
 
 The painter is a tiny network that gets a place within a pattern that repeats and gives a gray for it. It learns through the frozen eye, only
-to make the eye say: this moves to the right. The picture never moves. It arrives at black, dark gray, white, light gray: the order that makes
-people see wheels turn, too.
+to make the eye say: this moves to the right. The picture never moves. The program tests the eyes with ordinary pictures, with the painters'
+grays and with other orders of grays.
 
 Usage: StillWheelsThatTurn [ROUNDS]        lessons of each eye, 16 looks each, 2500 rounds by default
 
-At the end it writes StillWheelsThatTurn.html, a page where a visitor looks at the wheels, asks the eye and lets a painter learn.
+At the end it writes StillWheelsThatTurn.html, a page where a visitor looks at the wheels, asks the blue eye, lets a new
+painter learn and changes the grays.
 
 Coded by Claude (AI).
 Copyright (C) 2026 Joao Paulo Schwarz Schuler
@@ -27,10 +31,10 @@ any later version.
 
 {$R wheelview.res}
 
-uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, Math, neuralnetwork, neuralvolume, neuralthread, examplepage, examplenet;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, StrUtils, Math, neuralnetwork, neuralvolume, neuralthread, examplepage, examplenet;
 
 const
-  SIDE = 16;                            // receptive fields along each side of the patch that is seen
+  SIDE = 16;                            // blurred points (receptive fields) along each side of the patch that is seen
   FINE = 4;                             // points of the picture from one field to the next
   EDGE = 6;                             // a field also sees this many points on each side of its own four
   WIDE = SIDE * FINE + 2 * EDGE;        // points along each side of what they all see together
@@ -38,8 +42,8 @@ const
   MOMENTS = 6;                          // looks after a jump
   LOOK_MS: array[0..MOMENTS - 1] of single = (5, 10, 15, 20, 30, 40);
   STEP_MS = 2.5;
-  FAST = 8.0;                           // ms, the gate of a point with full contrast
-  SLOW = 32.0;                          // ms, the gate of a point with hardly any
+  FAST = 8.0;                           // ms, the delay of a point with full contrast
+  SLOW = 32.0;                          // ms, the delay of a point with hardly any
   JUMP = 32;                            // points, the farthest jump of the eye along each side
   WORLD = 128;                          // a random picture; it goes on at the other side
   VMAX = 4.0;                           // points in 10 ms, the fastest movement it learns
@@ -52,6 +56,9 @@ const
   JUMPS = 16;                           // of the eye, in a round of a painter
   BATCH = 16;                           // looks in a lesson of an eye
   JUDGE_LOOKS = 300;                    // the mean of as many answers counts
+  ORDINARY = 10;                        // new pictures that move, and as many that stand still, in the test of an eye
+  NEARLY_STILL = 1.5;                   // %, less can be chance
+  TITLE = 'Why do these still wheels seem to turn?';
 
 type
   { Random numbers that need no global state. }
@@ -70,15 +77,22 @@ type
   TGrays = array of single;                                          // luminances, 0 black, 1 white
   TSlope = array of double;
 
+  TProgress = procedure of object;
+
   TEye = class
     Net: TNNet;
     Dice: TDice;
-    EvenGate: boolean;                  // every contrast takes equally long
+    EvenDelay: boolean;                  // every contrast takes equally long
     Field: array[0..SPAN - 1] of single;                            // how much each point counts in a field
     Noise, Slowness: single;            // Slowness: how much later the six looks come
-    constructor Create(Seed: integer; AEvenGate: boolean = False; Blur: single = 8; ASlowness: single = 1; ANoise: single = 0.04);
+    // The test with ordinary pictures: right or left was correct for so many; how wrong the speed was, and the answer to still ones, both in %.
+    CorrectWays: integer;
+    SpeedError, StillError: single;
+    Examples: string;                   // JSON: the first picture that moved and the first that stood still
+    constructor Create(Seed: integer; AEvenDelay: boolean = False; Blur: single = 8; ASlowness: single = 1; ANoise: single = 0.04);
     destructor Destroy; override;
-    procedure Learn(Rounds: integer);
+    procedure Learn(Rounds: integer; ShowProgress: TProgress; Every: integer);
+    procedure TestOrdinary;
     // The eye lands on a still row of tiles that repeats G; each is Tile points wide. Its answer, 1 is the fastest movement it knows.
     function LookAtRow(const G: TGrays; Tile: single; Slope: TSlope = nil): double;
     function Judge(const G: TGrays; Looks: integer; Tile: single = 0): double;
@@ -89,6 +103,7 @@ type
     function Rise(Contrast: single; Look: integer): single;
     procedure Gather(const U: TPatch; Look: integer; out Seen: TSeen);
     procedure Lesson(out Vx, Vy: single; out Seen: TSeen);
+    procedure LookAtWorld(Vx, Vy: single; out Seen: TSeen);
     procedure Show(const Seen: TSeen);
     procedure Answer(const Seen: TSeen; out X, Y: single);
     procedure Center(var U: TPatch);
@@ -107,13 +122,16 @@ type
     Where, Wish: TNNetVolume;
   end;
 
-  { Every eye learns in a thread of its own, then two painters practise with it. }
+  { Every eye learns in a thread of its own. Then two painters practise with each, again in a thread for each eye. }
   TSchool = class
     Eyes: array[0..EYE_COUNT - 1] of TEye;
     Painters: array[0..EYE_COUNT - 1, 0..PAINTER_COUNT - 1] of TPainter;
     First: array[0..EYE_COUNT - 1, 0..PAINTER_COUNT - 1] of TGrays;
     Lessons: integer;
-    procedure Run(Index, Threads: integer);
+    Screen: TRTLCriticalSection;
+    procedure ShowProgress;
+    procedure TeachEyes(Index, Threads: integer);
+    procedure TeachPainters(Index, Threads: integer);
   end;
 
 procedure TDice.Start(Seed: QWord);
@@ -212,10 +230,10 @@ end;
 
 // ---- the eye ------------------------------------------------------------------------------------------------------------------------------
 
-constructor TEye.Create(Seed: integer; AEvenGate: boolean; Blur: single; ASlowness: single; ANoise: single);
+constructor TEye.Create(Seed: integer; AEvenDelay: boolean; Blur: single; ASlowness: single; ANoise: single);
 var i: integer; Sum: single;
 begin
-  EvenGate := AEvenGate; Slowness := ASlowness; Noise := ANoise; Dice.Start(Seed); RandSeed := Seed; Used := 0;
+  EvenDelay := AEvenDelay; Slowness := ASlowness; Noise := ANoise; Dice.Start(Seed); RandSeed := Seed; Used := 0;
   Sum := 0; for i := 0 to SPAN - 1 do begin Field[i] := Max(0, Blur - Abs(i + 0.5 - SPAN / 2)); Sum := Sum + Field[i]; end; for i := 0 to SPAN - 1 do Field[i] := Field[i] / Sum;
   Net := TNNet.Create();
   Net.AddLayer(TNNetInput.Create(SIDE, SIDE, MOMENTS).EnableErrorCollection);
@@ -239,7 +257,7 @@ end;
 function TEye.Rise(Contrast: single; Look: integer): single;
 var Tau: single;
 begin
-  if EvenGate then Tau := (FAST + SLOW) / 2 else Tau := SLOW + (FAST - SLOW) * Min(1, Abs(Contrast));
+  if EvenDelay then Tau := (FAST + SLOW) / 2 else Tau := SLOW + (FAST - SLOW) * Min(1, Abs(Contrast));
   Result := Power(1 - STEP_MS / Tau, Slowness * LOOK_MS[Look] / STEP_MS);
 end;
 
@@ -258,9 +276,10 @@ begin
   begin Sum := 0; for k := 0 to SPAN - 1 do Sum := Sum + Field[k] * T[j * FINE + k, i]; Seen[(j * SIDE + i) * MOMENTS + Look] := Sum + Noise * Dice.Bell(); end;
 end;
 
-// The eye lands somewhere on a random picture that moves by (Vx, Vy) points in 10 ms, or stands still. Before, it was elsewhere on it, or shut.
-procedure TEye.Lesson(out Vx, Vy: single; out Seen: TSeen);
-var U, C: TPatch; X0, Y0, t, a: single; i, s, m: integer;
+
+// The eye lands somewhere on the picture W, which moves by (Vx, Vy) points in 10 ms. Before, it was elsewhere on it, or shut.
+procedure TEye.LookAtWorld(Vx, Vy: single; out Seen: TSeen);
+var U, C: TPatch; X0, Y0, t: single; i, s, m: integer;
 
   procedure Cut(x, y: single);
   var i, j, ix, iy, x1, r0, r1: integer; a, b, d, e: single;
@@ -279,20 +298,27 @@ var U, C: TPatch; X0, Y0, t, a: single; i, s, m: integer;
   end;
 
 begin
-  if Used mod 8 = 0 then RandomWorld(Dice, W);
-  Inc(Used); Vx := 0; Vy := 0;
-  if Dice.One() >= STILLS then begin a := Dice.Within(0, 2 * Pi); t := Dice.Within(0, VMAX); Vx := t * Cos(a); Vy := t * Sin(a); end;
   X0 := Dice.Within(0, WORLD); Y0 := Dice.Within(0, WORLD);
   if Dice.Below(2) = 0 then FillChar(U, SizeOf(U), 0) else begin Cut(X0 + Dice.Within(-JUMP, JUMP), Y0 + Dice.Within(-JUMP, JUMP)); U := C; end;
   s := 0; m := 0;
   while m < MOMENTS do
   begin
     t := s * STEP_MS / 10; if (s = 0) or (Vx <> 0) or (Vy <> 0) then Cut(X0 - Vx * t, Y0 - Vy * t);
-    if EvenGate then for i := 0 to High(U) do U[i] := U[i] + (C[i] - U[i]) * (STEP_MS * 2 / (FAST + SLOW))
+    if EvenDelay then for i := 0 to High(U) do U[i] := U[i] + (C[i] - U[i]) * (STEP_MS * 2 / (FAST + SLOW))
     else for i := 0 to High(U) do U[i] := U[i] + (C[i] - U[i]) * STEP_MS / (SLOW + (FAST - SLOW) * Abs(C[i]));
     Inc(s);
     if s * STEP_MS >= Slowness * LOOK_MS[m] - 0.01 then begin Gather(U, m, Seen); Inc(m); end;
   end;
+end;
+
+// A look at a random picture that moves or stands still, and the answer that would be right.
+procedure TEye.Lesson(out Vx, Vy: single; out Seen: TSeen);
+var a, t: single;
+begin
+  if Used mod 8 = 0 then RandomWorld(Dice, W);
+  Inc(Used); Vx := 0; Vy := 0;
+  if Dice.One() >= STILLS then begin a := Dice.Within(0, 2 * Pi); t := Dice.Within(0, VMAX); Vx := t * Cos(a); Vy := t * Sin(a); end;
+  LookAtWorld(Vx, Vy, Seen);
   Vx := Vx / 2; Vy := Vy / 2;
 end;
 
@@ -319,7 +345,8 @@ begin
   Show(Seen); X := (Net.GetLastLayer.Output.FData[0] - X1) / 2; Y := (Net.GetLastLayer.Output.FData[1] + Y1) / 2;
 end;
 
-procedure TEye.Learn(Rounds: integer);
+// Calls ShowProgress after every so many rounds.
+procedure TEye.Learn(Rounds: integer; ShowProgress: TProgress; Every: integer);
 const RATE = 0.002;
 var r, b, k: integer; Vx, Vy, X, Y: single; Seen: TSeen;
 begin
@@ -336,6 +363,28 @@ begin
       end;
     end;
     Net.SetLearningRate(RATE * Min(1, 2 * (1 - r / Rounds)) * Min(1, (r + 1) / 100), 0); Net.CalcAdamDelta(); Net.UpdateWeightsAdam();
+    if (r + 1) mod Every = 0 then ShowProgress();
+  end;
+end;
+
+// New random pictures, the same for every eye: first those that move to the right or to the left, then still ones.
+procedure TEye.TestOrdinary;
+const TEST_SEED = 78;
+var n, i: integer; Speed, Said, X, Y: single; Seen: TSeen; Points: string;
+begin
+  CorrectWays := 0; SpeedError := 0; StillError := 0; Examples := ''; Dice.Start(TEST_SEED);
+  for n := 0 to 2 * ORDINARY - 1 do
+  begin
+    RandomWorld(Dice, W); Speed := 0; Said := 0;
+    if n < ORDINARY then Speed := 100 * Dice.Within(-1, 1);
+    for i := 1 to JUDGE_LOOKS do begin LookAtWorld(Speed / 100 * VMAX, 0, Seen); Answer(Seen, X, Y); Said := Said + 100 * X / (VMAX / 2) / JUDGE_LOOKS; end;
+    if n >= ORDINARY then StillError := StillError + Abs(Said) / ORDINARY
+    else begin SpeedError := SpeedError + Abs(Said - Speed) / ORDINARY; if Said * Speed > 0 then Inc(CorrectWays); end;
+    if n mod ORDINARY = 0 then
+    begin
+      SetLength(Points, Length(W)); for i := 0 to High(W) do Points[i + 1] := Chr(EnsureRange(Round(255 * W[i]), 0, 255));
+      AddItem(Examples, Format('{"points":%s,"side":%d,"speed":%s,"answer":%s}', [JsonBytes(Points), WORLD, JsonNumber(Speed, 3), JsonNumber(Said, 3)]));
+    end;
   end;
 end;
 
@@ -364,7 +413,7 @@ begin
   end;
   Answer(Seen, X, Y); Result := X / (VMAX / 2);
   if Slope = nil then exit;
-  // Backwards through the frozen network, the fields and the gate: how the answer grows with each gray.
+  // Backwards through the frozen network, the blur and the delay: how the answer grows with each gray.
   FillChar(Er, SizeOf(Er), 0); Aim := -1; Net.SetLearningRate(1, 0);
   for k := 0 to 1 do
   begin
@@ -441,22 +490,48 @@ end;
 
 // ---- the school ----------------------------------------------------------------------------------------------------------------------------
 
-procedure TSchool.Run(Index, Threads: integer);
+// One more dot. The eyes learn at the same time, so only one may write.
+procedure TSchool.ShowProgress;
+begin
+  EnterCriticalSection(Screen); Write('.'); Flush(Output); LeaveCriticalSection(Screen);
+end;
+
+procedure TSchool.TeachEyes(Index, Threads: integer);
+const PARTS = 5;                        // dots for each eye
+var i: integer;
+begin
+  i := Index;
+  while i < EYE_COUNT do
+  begin
+    Eyes[i].Learn(Lessons, @ShowProgress, Max(1, Lessons div PARTS)); Eyes[i].TestOrdinary;
+    i := i + Threads;
+  end;
+end;
+
+procedure TSchool.TeachPainters(Index, Threads: integer);
 var i, p, r: integer;
 begin
   i := Index;
   while i < EYE_COUNT do
   begin
-    Eyes[i].Learn(Lessons);
-    for p := 0 to PAINTER_COUNT - 1 do for r := 1 to PRACTICE do Painters[i, p].Practise(Eyes[i]);
+    for p := 0 to PAINTER_COUNT - 1 do begin for r := 1 to PRACTICE do Painters[i, p].Practise(Eyes[i]); ShowProgress; end;
     i := i + Threads;
   end;
 end;
 
-function Text_(const G: TGrays): string;
-var i: integer;
+// The same grays, beginning with the darkest: so the same order always looks the same.
+function FromDarkest(const G: TGrays): TGrays;
+var i, First: integer;
 begin
-  Result := ''; for i := 0 to High(G) do Result := Result + Format(' %4.2f', [G[i]]);
+  First := 0; for i := 1 to High(G) do if G[i] < G[First] then First := i;
+  Result := nil; SetLength(Result, Length(G)); for i := 0 to High(G) do Result[i] := G[(First + i) mod Length(G)];
+end;
+
+// Black, dark gray, white, light gray, beginning anywhere.
+function IsKnownOrder(const Grays: TGrays): boolean;
+var G: TGrays;
+begin
+  G := FromDarkest(Grays); Result := (G[0] < 0.15) and (G[0] < G[1]) and (G[1] < G[3]) and (G[3] < G[2]) and (G[2] > 0.85);
 end;
 
 function JsonNumbers(const G: array of single; Decimals: integer): string;
@@ -473,16 +548,36 @@ begin
     [JsonNet(Eye.Net), JsonSingles(Eye.Field), JsonNumbers(LOOK_MS, 1), SIDE, FINE, WIDE, JsonNumber(STEP_MS, 2), JsonNumber(FAST, 1), JsonNumber(SLOW, 1), JUMP, JsonNumber(Eye.Noise, 4), JsonNumber(VMAX / 2, 3), TILE_LO, TILE_HI]);
 end;
 
-var
-  School: TSchool; Threads: TNeuralThreadList; i, p: integer; Start: double; Before, After: single; Painted, Rows: string;
+type
+  TAnswers = array[0..EYE_COUNT - 1] of single;
 
-  // What each eye says to a still row of tiles, in % of the fastest movement that it knows.
-  procedure Say(const Name: string; const G: array of single);
-  var i: integer; Answers: array[0..EYE_COUNT - 1] of single;
+// What the answers of all eyes to a still row have in common.
+function VerdictText(const Answers: TAnswers): string;
+begin
+  if MinValue(Answers) >= NEARLY_STILL then Result := 'to the right'
+  else if MaxValue(Answers) <= -NEARLY_STILL then Result := 'to the left'
+  else if Max(MaxValue(Answers), -MinValue(Answers)) < NEARLY_STILL then Result := 'nearly still'
+  else Result := 'the eyes do not agree';
+end;
+
+var
+  School: TSchool; Threads: TNeuralThreadList; i, p, Found: integer; Before, After: single; Painted, Rows, Turning: string; Values: TAnswers; IsRightAsUsual: boolean;
+
+  procedure WriteRow(const Name: string; const Answers: TAnswers; Decimals: integer; const Verdict: string = '');
+  var i: integer; Line: string;
+  begin
+    Line := Format('  %-38s', [Name]); for i := 0 to EYE_COUNT - 1 do Line := Line + Format('%7.*f', [Decimals, Answers[i]]);
+    if Verdict <> '' then Line := Line + '  ' + Verdict;
+    WriteLn(Line);
+  end;
+
+  // What each eye says to a still row of tiles, in % of the fastest movement that it knows. Returns what they have in common.
+  function JudgeRow(const Name: string; const G: array of single): string;
+  var i: integer; Answers: TAnswers;
   begin
     for i := 0 to EYE_COUNT - 1 do Answers[i] := 100 * School.Eyes[i].Judge(List(G), JUDGE_LOOKS);
-    Write(Format('%-50s', [Name])); for i := 0 to EYE_COUNT - 1 do Write(Format('%7.1f', [Answers[i]])); WriteLn;
-    AddItem(Rows, Format('{"name":%s,"grays":%s,"answers":%s}', [JsonText(Name), JsonNumbers(G, 2), JsonNumbers(Answers, 3)]));
+    Result := VerdictText(Answers); WriteRow(Name, Answers, 1, Result);
+    AddItem(Rows, Format('{"name":%s,"grays":%s,"answers":%s,"verdict":%s}', [JsonText(Name), JsonNumbers(G, 2), JsonNumbers(Answers, 3), JsonText(Result)]));
   end;
 
 begin
@@ -492,28 +587,78 @@ begin
     School.Eyes[i] := TEye.Create(i + 1);
     for p := 0 to PAINTER_COUNT - 1 do begin School.Painters[i, p] := TPainter.Create(10 * (i + 1) + p + 1, 4); School.First[i, p] := Copy(School.Painters[i, p].Grays); end;
   end;
-  WriteLn(EYE_COUNT, ' eyes of ', School.Eyes[0].Net.CountWeights(), ' weights learn from ', BATCH * School.Lessons, ' looks at random pictures each, then ', PAINTER_COUNT, ' painters of ', School.Painters[0, 0].Net.CountWeights(), ' weights practise with each.');
-  Threads := TNeuralThreadList.Create(EYE_COUNT); Start := SysUtils.Now(); Threads.StartProc(@School.Run); WriteLn(Format('That took %.0f s.', [(SysUtils.Now() - Start) * 86400])); WriteLn;
+  InitCriticalSection(School.Screen); Threads := TNeuralThreadList.Create(EYE_COUNT);
 
-  WriteLn('Grays of four tiles that repeat (0 black, 1 white), and what the eye says to them:');
-  Painted := ''; Rows := '';
+  WriteLn(TITLE); WriteLn;
+  WriteLn('The problem');
+  Say('  ', 'Some pictures stand still, and yet many people see them move: for example wheels of black, dark gray, white and light gray tiles. ' +
+    'Why? One possible reason: black and white reach the brain a little sooner than grays. This was measured in monkeys. Is a neural network with such a delay fooled, too?');
+  WriteLn;
+  WriteLn('The two networks');
+  Say('  ', 'The blue eye looks at a picture and says how fast it moves to the right or to the left. Black and white reach it sooner than grays: this delay is built in.');
+  Say('  ', 'The painter chooses the grays of four tiles, which repeat in a still row, as on a wheel. It learns only one thing: to make the blue eye say "this moves to the right".');
+  WriteLn;
+  WriteLn('The practice (up to about seven minutes)');
+  Say('  ', Format('The blue eye learns from %.0n looks at random pictures, moving or still. It never sees a wheel or anything that repeats. Three more eyes learn from other pictures: is it luck?', [1.0 * BATCH * School.Lessons]));
+  Write('  '); Flush(Output); Threads.StartProc(@School.TeachEyes); WriteLn(' done.');
+  Say('  ', Format('Then %d painters practise with each eye. They start with random grays.', [PAINTER_COUNT]));
+  Write('  '); Flush(Output); Threads.StartProc(@School.TeachPainters); WriteLn(' done.');
+  WriteLn;
+
+  WriteLn('The test');
+  Say('  ', Format('The answers are in %%: 0 = nothing moves, 100 = the fastest movement that the eyes know, + to the right, - to the left. Each is the average of %d looks.', [JUDGE_LOOKS]));
+  WriteLn;
+  WriteLn(Format('  1. Ordinary new pictures: %d move, %d stand still', [ORDINARY, ORDINARY]));
+  WriteLn('':40, '   blue  eye 2  eye 3  eye 4');
+  IsRightAsUsual := True;
+  for i := 0 to EYE_COUNT - 1 do with School.Eyes[i] do
+  begin Values[i] := CorrectWays; IsRightAsUsual := IsRightAsUsual and (CorrectWays >= 0.9 * ORDINARY) and (StillError < NEARLY_STILL); end;
+  WriteRow(Format('right or left is correct, of %d', [ORDINARY]), Values, 0);
+  for i := 0 to EYE_COUNT - 1 do Values[i] := School.Eyes[i].SpeedError;
+  WriteRow('the speed is wrong by', Values, 1);
+  for i := 0 to EYE_COUNT - 1 do Values[i] := School.Eyes[i].StillError;
+  WriteRow('still pictures seem to move by', Values, 1);
+  if IsRightAsUsual then Say('  ', 'So the eyes see which ordinary pictures move, and that the others stand nearly still.') else Say('  ', 'So not all of these eyes are good judges of ordinary pictures.');
+  WriteLn;
+
+  WriteLn('  2. The still rows of the painters (grays: 0 is black, 1 is white)');
+  WriteLn('                         before    after    the four grays that repeat');
+  Painted := ''; Rows := ''; Found := 0;
   for i := 0 to EYE_COUNT - 1 do for p := 0 to PAINTER_COUNT - 1 do
   begin
     Before := 100 * School.Eyes[i].Judge(School.First[i, p], JUDGE_LOOKS); After := 100 * School.Eyes[i].Judge(School.Painters[i, p].Grays, JUDGE_LOOKS);
-    WriteLn(Format('  eye %d, painter %d   random%s %6.1f     after %d rounds%s %6.1f', [i + 1, p + 1, Text_(School.First[i, p]), Before, PRACTICE, Text_(School.Painters[i, p].Grays), After]));
+    Write(Format('  %-20s%8.1f %8.1f   ', [IfThen(i = 0, 'blue eye', 'eye ' + IntToStr(i + 1)) + ', painter ' + IntToStr(p + 1), Before, After]));
+    for Values[0] in FromDarkest(School.Painters[i, p].Grays) do Write(Format('%6.2f', [Values[0]])); WriteLn;
+    if IsKnownOrder(School.Painters[i, p].Grays) then Inc(Found);
     AddItem(Painted, Format('{"grays":%s,"answer":%s}', [JsonNumbers(School.Painters[i, p].Grays, 6), JsonNumber(After, 3)]));
   end;
+  if Found = EYE_COUNT * PAINTER_COUNT then Say('  ', Format('All %d painters found the same order: black, dark gray, white, light gray. Nobody told them. In this order many people see such wheels turn.', [Found]))
+  else Say('  ', Format('%d of %d painters found the order in which many people see such wheels turn: black, dark gray, white, light gray.', [Found, EYE_COUNT * PAINTER_COUNT]));
   WriteLn;
-  WriteLn('What the four eyes say to still tiles. + is to the right.');
-  Say('black, dark, white, light', [0, 0.25, 1, 0.75]);
-  Say('light, white, dark, black: mirrored', [0.75, 1, 0.25, 0]);
-  Say('every second group of four mirrored', [0, 0.25, 1, 0.75, 0, 0.75, 1, 0.25]);
-  Say('black, gray, white, gray', [0, 0.5, 1, 0.5]);
-  Say('black, dark, light, white', [0, 0.25, 0.75, 1]);
+
+  WriteLn('  3. Other still rows: does the order of the grays matter?');
+  WriteLn('':40, '   blue  eye 2  eye 3  eye 4');
+  Turning := JudgeRow('black, dark gray, white, light gray', [0, 0.25, 1, 0.75]);
+  Turning := Turning + ', ' + JudgeRow('the same, reversed', [0.75, 1, 0.25, 0]);
+  Turning := Turning + ', ' + JudgeRow('the same, every second four reversed', [0, 0.25, 1, 0.75, 0, 0.75, 1, 0.25]);
+  JudgeRow('black, gray, white, gray', [0, 0.5, 1, 0.5]);
+  JudgeRow('black, dark gray, light gray, white', [0, 0.25, 0.75, 1]);
+  Say('  ', 'Rows 3 and 4 look the same in a mirror: the eyes are built to say 0, apart from chance.');
   WriteLn;
-  SavePage('StillWheelsThatTurn.html', PageText('Still wheels that turn', 'wheelView', Format('{"eye":%s,"eyeWeights":%d,"painterWeights":%d,"lessons":%d,"practice":%d,"jumps":%d,"judge":%d,"painted":[%s],"rows":[%s]}',
-    [JsonEye(School.Eyes[0]), School.Eyes[0].Net.CountWeights(), School.Painters[0, 0].Net.CountWeights(), BATCH * School.Lessons, PRACTICE, JUMPS, JUDGE_LOOKS, Painted, Rows]), 'exampleNet'));
+
+  WriteLn('What follows');
+  if Turning = 'to the right, to the left, nearly still' then
+    Say('  ', 'The order of the grays decides whether a still row seems to move, and in which direction. ' + BoolToStr(IsRightAsUsual, 'Eyes that judge ordinary still pictures well make this mistake, as many people do. ', '') +
+      'The delay may be a reason in people, too, but this program cannot prove it.')
+  else Say('  ', 'In this run the still rows did not fool all eyes in the same way. Eyes that learn longer may give a clearer result.');
+  WriteLn;
+  WriteLn('Do the wheels turn for you? See them, and what the blue eye says.');
+  SavePage('StillWheelsThatTurn.html', PageText(TITLE, 'wheelView',
+    Format('{"title":%s,"eye":%s,"eyeWeights":%d,"painterWeights":%d,"lessons":%d,"practice":%d,"jumps":%d,"judge":%d,"nearlyStill":%s,"painted":[%s],"rows":[%s],' +
+      '"ordinary":{"pictures":%d,"correctWays":%d,"speedError":%s,"stillError":%s,"examples":[%s]}}',
+    [JsonText(TITLE), JsonEye(School.Eyes[0]), School.Eyes[0].Net.CountWeights(), School.Painters[0, 0].Net.CountWeights(), BATCH * School.Lessons, PRACTICE, JUMPS, JUDGE_LOOKS, JsonNumber(NEARLY_STILL, 1), Painted, Rows,
+      ORDINARY, School.Eyes[0].CorrectWays, JsonNumber(School.Eyes[0].SpeedError, 3), JsonNumber(School.Eyes[0].StillError, 3), School.Eyes[0].Examples]), 'exampleNet'));
   for i := 0 to EYE_COUNT - 1 do begin for p := 0 to PAINTER_COUNT - 1 do School.Painters[i, p].Free; School.Eyes[i].Free; end;
-  Threads.Free; School.Free;
+  Threads.Free; DoneCriticalSection(School.Screen); School.Free;
   Write('Press ENTER to quit'); ReadLn;
 end.

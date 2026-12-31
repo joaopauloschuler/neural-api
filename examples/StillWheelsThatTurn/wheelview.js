@@ -1,12 +1,14 @@
-// Wheels that stand still, a network that sees movement in them, and a painter that learns to fool it:
+// Wheels that stand still, the blue eye, a network that sees movement in them, and the painter, a network that learns to fool it:
 // wheelView.show(element, data) is the only entry. data is what StillWheelsThatTurn.lpr writes.
 var wheelView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
   var RINGS = 7, TILES = 48, SLOTS = 8, RING_STEP = 0.8;    // a wheel; the pattern repeats after 4 or 8 tiles; from a ring to the next one inside
-  var FORWARDS = 0, MIRRORED = 1, ALL = 0, SOFT = 2;        // buttons
+  var LOOK = 0, ORDINARY = 1, FOOLED = 2, PAINTER = 3, YOU = 4;   // the steps of the story
+  var FORWARDS = 0, REVERSED = 1, SYMMETRIC_BUTTON = 3, ALL = 0, SOFT = 2;    // buttons
   var SYMMETRIC = [0, 0.5, 1, 0.5];
-  var CLEAR = 1.5, MOST = 15;                               // %: less can be chance; the end of the scale
+  var MOST = 15;                                            // %, the end of the scale
+  var DRIFT = 40;                                           // points in a second, how fast the page moves a picture of the fastest movement
   var FIRST_LOOKS = 30, WORK_MS = 12;                       // looks before a new number appears; work in each frame
 
   // ---- the eye and the painter, as in the program
@@ -81,7 +83,7 @@ var wheelView = (function () {
       }
     }
 
-    return function (grays, tile, dice, slopes) {
+    function lookAt(grays, tile, dice, slopes) {
       var count = grays.length, start = dice.within(0, count * tile), jump = dice.within(-eye.jump, eye.jump), isShut = dice.one() < 0.5;
       var shareNow = shares(start, count, tile), shareBefore = isShut ? new Float64Array(shareNow.length) : shares(start + jump, count, tile);
       var now = contrasts(shareNow, grays), before = contrasts(shareBefore, grays), fieldSlopes = slopes && new Float64Array(eye.side * moments);
@@ -96,7 +98,7 @@ var wheelView = (function () {
       straight = ask(false);
       if (slopes) {
         askBack(false, fieldSlopes);
-        // On through the fields and the gate to the grays.
+        // On through the blur and the delay to the grays.
         for (m = 0; m < moments; m++) {
           line = new Float64Array(eye.wide);
           for (x = 0; x < eye.side; x++) for (k = 0; k < field.length; k++) line[x * eye.fine + k] += field[k] * fieldSlopes[x * moments + m];
@@ -108,7 +110,13 @@ var wheelView = (function () {
         }
       }
       return (straight - mirrored) / 2 / eye.fastest;
+    }
+    // The grays as far as they have reached the eye at a look, when it was shut before.
+    lookAt.arrived = function (grays, m) {
+      var mean = grays.reduce(function (sum, gray) { return sum + gray; }, 0) / grays.length;
+      return grays.map(function (gray) { var contrast = 2 * (gray - mean); return mean + contrast * (1 - left(contrast, m)) / 2; });
     };
+    return lookAt;
   }
 
   // A tiny network: the place of a tile within the four goes in, a gray comes out. It starts with random weights.
@@ -198,11 +206,11 @@ var wheelView = (function () {
   function limit(value, low, high) { return Math.max(low, Math.min(high, value)); }
   function percentText(answer) { return Math.abs(answer).toFixed(1) + ' %'; }
   function signedText(answer) { return (answer <= -0.05 ? '−' : '') + Math.abs(answer).toFixed(1); }
-  function wayText(answer) { return answer >= CLEAR ? 'to the right →' : answer <= -CLEAR ? '← to the left' : 'hardly any movement'; }
   function isSame(some, others) { return some.every(function (gray, n) { return Math.abs(gray - others[n]) < 0.005; }); }
+  function indexOfDarkest(grays) { return grays.indexOf(Math.min.apply(null, grays)); }
   // Black, dark gray, white, light gray, beginning anywhere.
   function isSnakeOrder(grays) {
-    var first = grays.indexOf(Math.min.apply(null, grays)), next = [0, 1, 2, 3].map(function (n) { return grays[(first + n) % 4]; });
+    var first = indexOfDarkest(grays), next = [0, 1, 2, 3].map(function (n) { return grays[(first + n) % 4]; });
     return next[0] < 0.15 && next[0] < next[1] && next[1] < next[3] && next[3] < next[2] && next[2] > 0.85;
   }
   function isItsOwnMirrorImage(tiles) {
@@ -236,28 +244,78 @@ var wheelView = (function () {
     return function (answer) { pupil.setAttribute('transform', 'translate(' + (18 * limit(answer / 10, -1, 1)).toFixed(1) + ' 0)'); };
   }
 
+  // The first looks after a jump, one below the other: what has reached the eye of the row of tiles. Returns draw(row, whether to mark the dark and the bright place).
+  function makeArrival(parent, look, looksAt) {
+    var SHOWN = [0, 1, 3, 5], TILE = 42, LEFT = 84, picture = svg(parent, 'svg', { 'class': 'wheel-arrival', viewBox: '0 0 420 118', 'aria-hidden': 'true' }), marks;
+    var strips = SHOWN.map(function (m, line) {
+      setText(svg(picture, 'text', { x: 0, y: 24 * line + 16 }), 'after ' + looksAt[m] + ' ms');
+      return Array.from({ length: 8 }, function (_, n) { return svg(picture, 'rect', { x: LEFT + TILE * n, y: 24 * line, width: TILE + 0.4, height: 22 }); });
+    });
+    marks = svg(picture, 'g', {});
+    [0, 2, 4, 6].forEach(function (n) {
+      var x = LEFT + TILE * n + 8;
+      svg(marks, 'path', { d: 'M' + x + ' 106h58m-9 -8l10 8l-10 8', fill: 'none', stroke: 'var(--own)', 'stroke-width': 4 });
+    });
+    return function (row, hasMarks) {
+      strips.forEach(function (strip, line) {
+        var seen = look.arrived(row, SHOWN[line]);
+        strip.forEach(function (tile, n) { tile.setAttribute('fill', grayColour(seen[n % seen.length])); });
+      });
+      marks.setAttribute('visibility', hasMarks ? 'visible' : 'hidden');
+    };
+  }
+
+  // A picture of the test, which repeats at its edges. Returns move(seconds).
+  function makeOrdinary(parent, example, wayText) {
+    var box = html(parent, 'div', 'wheel-ordinary'), view = html(box, 'div', 'wheel-photo'), canvas = document.createElement('canvas'), line, place = 0;
+    var context = canvas.getContext('2d'), points = examplePage.bytes(example.points), image = context.createImageData(example.side, example.side), isMoving = example.speed !== 0;
+    canvas.width = canvas.height = example.side;
+    points.forEach(function (value, n) { image.data.set([value, value, value, 255], 4 * n); });
+    context.putImageData(image, 0, 0);
+    view.style.backgroundImage = 'url(' + canvas.toDataURL() + ')';
+    view.setAttribute('role', 'img');
+    view.setAttribute('aria-label', isMoving ? 'A random picture that moves' : 'A random picture that stands still');
+    html(box, 'p', '', isMoving ? 'This picture really moves:' : 'This picture stands still:');
+    html(box, 'b', '', isMoving ? wayText(example.speed) : '0 %');
+    line = html(box, 'div', 'wheel-number');
+    makeEyePicture(line)(example.answer);
+    html(line, 'span', '', 'The blue eye says: ' + wayText(example.answer));
+    return function (seconds) {
+      place += DRIFT * example.speed / 100 * seconds;
+      view.style.backgroundPosition = 100 * place / example.side + 'cqw 0';
+    };
+  }
+
   // Every order that all the eyes of the program judged, as tiles and numbers.
   function drawRows(parent, rows) {
     var table = html(parent, 'table', 'wheel-table'), head = html(table, 'tr');
-    html(head, 'th', '', 'Tiles');
-    rows[0].answers.forEach(function (_, n) { html(head, 'th', '', 'Eye ' + (n + 1)); });
+    html(head, 'th', '', 'Still row');
+    rows[0].answers.forEach(function (_, n) { html(head, 'th', '', n ? 'Eye ' + (n + 1) : 'Blue eye'); });
     rows.forEach(function (row) {
-      var line = html(table, 'tr'), picture = svg(html(line, 'td'), 'svg', { viewBox: '0 0 160 20', role: 'img', 'aria-label': row.name }), n;
+      var line = html(table, 'tr'), cell = html(line, 'td'), picture = svg(cell, 'svg', { viewBox: '0 0 160 20', 'aria-hidden': 'true' }), n;
       for (n = 0; n < 8; n++) svg(picture, 'rect', { x: 20 * n, y: 0, width: 20.4, height: 20, fill: grayColour(row.grays[n % row.grays.length]) });
+      html(cell, 'small', '', row.name + ': ' + row.verdict);
       row.answers.forEach(function (answer) { html(line, 'td', '', signedText(answer)); });
     });
   }
 
   function show(root, data) {
-    var dice = makeDice(), look = makeEye(data.eye), painted = data.painted[0], grays = painted.grays, order = FORWARDS, view = examplePage.prefersStillness() ? SOFT : ALL, isColoured = true;
+    var dice = makeDice(), look = makeEye(data.eye), clear = data.nearlyStill, ordinary = data.ordinary, painted = data.painted[0], grays = painted.grays, first = indexOfDarkest(grays);
+    var step = LOOK, order = FORWARDS, view = examplePage.prefersStillness() ? SOFT : ALL, isColoured = true;
     var best = null, isByHand = false;                       // the visitor's best answer; painted is the last painter that finished
-    var judged = null, answer = painted.answer, learning = null, story = '';
-    var play, orderButtons, viewButtons, colourButtons, grayButtons, stage, status, number, way, meaning, drawGauge, drawEye, sliders, painterBest, yourBest, lesson, box, bar, wake;
+    var judged = null, answer = painted.answer, learning = null, outcome = '';
+    var words, next, story, layout, side, picture, ordinaryBox, moving, eyeBox, whyBox, whyText, graysBox, more, orderBar, colourBar, orderButtons, viewButtons, colourButtons;
+    var stage, status, number, way, meaning, drawGauge, drawEye, drawArrival, sliders, painterBest, yourBest, box, wake;
 
-    // The tiles that repeat: the four grays forwards, mirrored, or forwards and mirrored in turn.
-    function tiles() {
-      return order === FORWARDS ? grays : order === MIRRORED ? grays.slice().reverse() : grays.concat([grays[0], grays[3], grays[2], grays[1]]);
+    function wayText(value) { return percentText(value) + (value >= clear ? ' to the right →' : value <= -clear ? ' to the left ←' : ', nearly still'); }
+
+    // The tiles that repeat, from the darkest: the four grays forwards, reversed, or forwards and reversed in turn.
+    function row() {
+      var forwards = grays.map(function (_, n) { return grays[(first + n) % 4]; }), reversed = [forwards[0], forwards[3], forwards[2], forwards[1]];
+      return order === FORWARDS ? forwards : order === REVERSED ? reversed : forwards.concat(reversed);
     }
+    // The same row, beginning where the painter's network begins, so that the eye gets the picture of the program.
+    function tiles() { return row().map(function (_, n, all) { return all[(n - first + all.length) % all.length]; }); }
     function tileWidth() { return dice.within(data.eye.tiles[0], data.eye.tiles[1]); }
 
     // The mean answer of the eye to the same jumps as in the program, a few at a time.
@@ -275,8 +333,8 @@ var wheelView = (function () {
       else if (isByHand && answer > (best || 0)) best = answer;
     }
     function finish() {
-      story = 'From ' + signedText(learning.before) + ' % to ' + signedText(answer) + ' %. ' + (answer < CLEAR ? 'This time the painter hardly fools the eye.'
-        : isSnakeOrder(grays) ? 'The painter found black, dark gray, white, light gray: in this order many people see such wheels turn.' : 'The painter found other grays this time, and they fool the eye, too.');
+      outcome = 'At the start the blue eye said ' + signedText(learning.before) + ' %, now ' + signedText(answer) + ' %. ' + (answer < clear ? 'This time the painter hardly fools the eye.'
+        : isSnakeOrder(grays) ? 'The painter found black, dark gray, white, light gray. Nobody told it, and in this order many people see such wheels turn.' : 'The painter found other grays this time, and they fool the blue eye, too.');
       painted = { grays: grays.slice(), answer: answer };
       learning = null;
     }
@@ -287,6 +345,7 @@ var wheelView = (function () {
       if (++learning.look < data.jumps) return;
       learning.painter.learn(learning.slopes.map(function (slope) { return slope / data.jumps; }));
       grays = learning.painter.paint();
+      first = indexOfDarkest(grays);
       learning.answers = learning.answers.concat(learning.sum / data.jumps).slice(-10);
       answer = learning.answers.reduce(function (sum, value) { return sum + value; }, 0) / learning.answers.length;
       learning.look = learning.sum = 0;
@@ -294,134 +353,169 @@ var wheelView = (function () {
       if (++learning.round === data.practice) judge();
     }
 
-    function startOrStop() {
-      if (learning) { learning = null; story = 'You stopped the painter.'; judge(); draw(); return; }
+    function startPainter() {
       var painter = makePainter();
       learning = { painter: painter, seed: Math.floor(1e6 * Math.random()), round: 0, look: 0, sum: 0, slopes: [0, 0, 0, 0], answers: [] };
-      grays = painter.paint();
-      order = FORWARDS;
-      isByHand = false;
-      story = '';
-      judge();
-      draw();
+      choose(painter.paint(), FORWARDS, false);
     }
+    // While the visitor moves a slider, the row keeps its beginning.
     function choose(newGrays, newOrder, isHand) {
-      learning = null;
       grays = newGrays.slice();
+      if (!isHand) first = indexOfDarkest(grays);
       order = newOrder;
       isByHand = isHand;
-      story = '';
       judge();
       draw();
     }
+    function pressNext() {
+      step = step === YOU ? PAINTER : step + 1;
+      if (step === PAINTER) startPainter(); else draw();
+      story.scrollIntoView({ block: innerWidth > 820 ? 'nearest' : 'start' });
+    }
 
-    function lessonText() {
+    function seesOrdinaryPicturesWell() { return ordinary.correctWays >= 0.9 * ordinary.pictures && ordinary.stillError < clear; }
+    function storyText() {
+      if (step === LOOK) return 'Look beside the wheels and let your eyes jump about. Do the wheels turn? Not everybody sees it. To check that they stand still, cover most of the tiles.';
+      if (step === ORDINARY) return 'The blue eye is a neural network. It learned to see movement from random pictures and never saw a wheel. ' + (seesOrdinaryPicturesWell() ? 'It sees which ordinary pictures move, and that the others stand nearly still.' : 'It is not a good judge of ordinary pictures.');
+      if (step === FOOLED) return 'Now the blue eye looks at the still wheels. The right answer is 0 %. ' + (Math.abs(answer) < clear ? 'This time it is hardly fooled.' : 'But it says that they turn!');
+      if (step === PAINTER) return outcome && !learning ? outcome : 'A second network, the painter, chooses the four grays. It starts with random ones and learns only one thing: to make the blue eye say “this moves to the right”.';
+      return yourText();
+    }
+    function yourText() {
       var painterText = signedText(painted.answer) + ' %';
-      if (learning) return 'The painter tries grays and asks the eye, again and again. It wants to hear only one thing: this moves to the right.';
-      if (story) return story;
-      if (judged) return 'The eye is looking …';
-      if (isItsOwnMirrorImage(tiles())) return 'These tiles look the same in a mirror, so the eye says nearly 0. The small rest is chance. Do the wheels stop for you, too?';
-      if (order === MIRRORED) return 'The same four grays, the other way round.' + (Math.abs(answer) >= CLEAR ? ' The eye sees movement to the ' + (answer > 0 ? 'right' : 'left') + '. Do the wheels turn the other way for you, too?' : '');
-      if (isByHand) return answer <= -CLEAR ? 'The eye sees movement to the left. Only “to the right” counts, and there the painter has ' + painterText + '.'
-        : signedText(answer) === signedText(painted.answer) ? 'You fool the eye as much as the painter does. Can you do better?'
-        : answer > painted.answer ? 'You fool the eye more than the painter does: ' + signedText(answer) + ' % against ' + painterText + '!' : 'The painter still fools the eye more: ' + painterText + '. Can you do better?';
-      if (isSame(grays, painted.grays)) return answer >= CLEAR ? 'The tiles stand still, and yet the eye says that they move, a little. The painter found these four grays by itself, only by trying to fool the eye.' : 'The painter tried to find four grays that fool the eye. This time it hardly worked.';
-      return Math.abs(answer) < CLEAR ? 'These grays hardly fool the eye.' : 'These grays fool the eye.';
+      if (judged) return 'The blue eye is looking …';
+      if (isItsOwnMirrorImage(tiles())) return 'This row looks the same in a mirror. The blue eye is built to say 0 to it, apart from chance. Do the wheels stop for you, too?';
+      if (order === REVERSED) return 'The same four grays, reversed.' + (Math.abs(answer) >= clear ? ' The blue eye sees movement to the ' + (answer > 0 ? 'right' : 'left') + '. Do the wheels turn the other way for you, too?' : '');
+      if (!isByHand) return 'Your turn: reverse the order of the grays, or move the sliders. Can you fool the blue eye more than the painter does?';
+      return answer <= -clear ? 'The blue eye sees movement to the left. Only “to the right” counts, and there the painter has ' + painterText + '.'
+        : signedText(answer) === signedText(painted.answer) ? 'You fool the blue eye as much as the painter does. Can you do better?'
+        : answer > painted.answer ? 'You fool the blue eye more than the painter does: ' + signedText(answer) + ' % against ' + painterText + '!' : 'The painter fools the blue eye more: ' + painterText + '. Can you do better?';
+    }
+    function nextText() {
+      return ['Ask a network that sees movement', 'Show it the still wheels', 'Who found these four grays?', 'Now change the grays yourself', 'Let a new painter try'][step];
     }
 
     function draw() {
-      var row = tiles(), n;
+      var shown = row(), wheel = tiles(), isFooledRight = isSnakeOrder(grays) && order === FORWARDS, n;
       for (n = 0; n < SLOTS; n++) {
-        setColour('--tile' + n, (isColoured ? blueOrGold : grayColour)(row[n % row.length]));
-        setColour('--gray' + n, grayColour(row[n % row.length]));
+        setColour('--tile' + n, (isColoured ? blueOrGold : grayColour)(wheel[n % wheel.length]));
+        setColour('--gray' + n, grayColour(shown[n % shown.length]));
       }
       sliders.forEach(function (slider, n) {
-        if (+slider.input.value !== Math.round(100 * grays[n])) slider.input.value = Math.round(100 * grays[n]);
-        setText(slider.value, Math.round(100 * grays[n]) + ' %');
-        if (slider.swatch.style.background !== grayColour(grays[n])) slider.swatch.style.background = grayColour(grays[n]);
+        var gray = grays[(first + n) % 4];
+        if (+slider.input.value !== Math.round(100 * gray)) slider.input.value = Math.round(100 * gray);
+        setText(slider.value, Math.round(100 * gray) + ' %');
+        if (slider.swatch.style.background !== grayColour(gray)) slider.swatch.style.background = grayColour(gray);
       });
-      setText(play, learning ? '■ Stop' : '▶ Let the painter learn');
-      setText(status, learning && learning.round === data.practice ? 'The new grays are ready. The eye looks once more.' : learning && learning.round ? 'The grays are changing: round ' + learning.round + ' of ' + data.practice + '. Judge the wheels when it is over.'
-        : learning ? 'It starts from random grays.' : 'They stand still. Look beside them and let your eyes jump about. Not everybody sees them turn.');
+      layout.classList.toggle('wheel-alone', step === LOOK);
+      picture.hidden = step === ORDINARY;
+      ordinaryBox.hidden = step !== ORDINARY;
+      eyeBox.hidden = step < FOOLED;
+      whyBox.hidden = step !== FOOLED;
+      graysBox.hidden = orderBar.hidden = colourBar.hidden = more.hidden = step !== YOU;
+      setText(status, learning ? 'Round ' + learning.round + ' of ' + data.practice + ': the painter changes the grays. The wheels never turn.' : 'Nothing moves here.' + (isColoured ? ' Blue stands for dark gray, gold for light gray.' : ''));
       stage.className = 'wheel-stage ' + ['', 'wheel-covered', 'wheel-soft'][view];
-      examplePage.press(orderButtons, order);
+      examplePage.press(orderButtons, isByHand ? -1 : isSame(grays, SYMMETRIC) ? SYMMETRIC_BUTTON : order);
       examplePage.press(viewButtons, view);
       examplePage.press(colourButtons, isColoured ? 0 : 1);
-      examplePage.press(grayButtons, isSame(grays, painted.grays) ? 0 : isSame(grays, SYMMETRIC) ? 1 : -1);
       setText(number, percentText(answer));
-      setText(way, wayText(answer));
-      setText(meaning, (answer >= CLEAR ? 'Clockwise on the wheels. ' : answer <= -CLEAR ? 'Anticlockwise on the wheels. ' : '') + '100 % is the fastest movement that it knows, 0 % is standing still.');
+      setText(way, answer >= clear ? 'to the right →' : answer <= -clear ? '← to the left' : 'nearly still');
+      setText(meaning, (answer >= clear ? 'That is clockwise on the wheels. ' : answer <= -clear ? 'That is anticlockwise on the wheels. ' : '') + 'To ordinary still pictures it says ' + percentText(ordinary.stillError) + ' on average.');
       drawGauge(answer);
       drawEye(answer);
+      drawArrival(shown, isFooledRight);
+      setText(whyText, isFooledRight ? 'So dark grows from black into the dark gray, and bright from white into the light gray: both to the right.' : '');
       setText(painterBest, signedText(painted.answer) + ' %');
       setText(yourBest, best === null ? '–' : signedText(best) + ' %');
-      setText(lesson, lessonText());
+      setText(words, storyText());
+      setText(next, nextText());
+      next.classList.toggle('wheel-waiting', !!learning);
+      next.disabled = !!learning;
       wake();
     }
     function setColour(name, colour) { if (root.style.getPropertyValue(name) !== colour) root.style.setProperty(name, colour); }
-    function note(parent, text) { html(parent, 'p', 'wheel-note', text); }
+    function note(parent, text) { return html(parent, 'p', 'wheel-note', text); }
 
-    examplePage.heading(root, 'Still wheels that turn', 'These wheels stand still, and yet many people see them turn. Two neural networks play with them: an eye that sees movement, and a painter that tries to fool it.');
-    bar = html(root, 'div', 'page-bar');
-    play = html(html(bar, 'div'), 'button', 'page-play');
-    play.onclick = startOrStop;
-    orderButtons = examplePage.buttons(bar, 'Order of the tiles', ['Forwards', 'Mirrored', 'Every second group mirrored'], function (n) { choose(grays, n, isByHand); });
+    examplePage.heading(root, data.title, 'Nothing in this picture moves, and yet many people see the wheels turn.',
+      painted.answer >= clear ? 'A neural network that learned to see movement, the blue eye, makes the same mistake. This page shows one possible reason.' : 'Does a neural network that learned to see movement, the blue eye, make the same mistake?');
+    layout = html(root, 'div', 'wheel-layout');
 
-    lesson = examplePage.lesson(root);
-
-    bar = html(root, 'div', 'page-panels wheel-panels');
-    box = examplePage.panel(bar, 'var(--blue)', 'What the eye says', '');
-    box.classList.add('wheel-answer');
-    box.lastChild.remove();
-    stage = html(box, 'div', 'wheel-number');
-    drawEye = makeEyePicture(stage);
-    number = html(stage, 'b');
-    way = html(stage, 'span');
-    meaning = html(box, 'p', 'wheel-meaning');
-    drawGauge = makeGauge(box);
-
-    box = examplePage.panel(bar, 'var(--orange)', 'What you see', '');
-    box.classList.add('wheel-picture');
-    status = box.lastChild;
-    drawCover(box);
-    stage = html(box, 'div');
+    picture = examplePage.panel(layout, 'var(--orange)', 'The still wheels', '');
+    picture.classList.add('wheel-picture');
+    status = picture.lastChild;
+    drawCover(picture);
+    stage = html(picture, 'div');
     stage.setAttribute('role', 'img');
     stage.setAttribute('aria-label', 'Six wheels of rings of tiles in four shades that repeat. They stand still.');
     for (var wheel = 0; wheel < 6; wheel++) drawWheel(stage);
-    box = html(box, 'div', 'page-bar');
-    viewButtons = examplePage.buttons(box, 'Show', ['All', 'A few tiles', 'Softer'], function (n) { view = n; draw(); });
+    orderBar = html(picture, 'div', 'page-bar');
+    orderButtons = examplePage.buttons(orderBar, 'Order', ['the painter’s', 'reversed', 'every second four reversed', 'black, gray, white, gray'], function (n) {
+      choose(n === SYMMETRIC_BUTTON ? SYMMETRIC : painted.grays, n === SYMMETRIC_BUTTON ? FORWARDS : n, false);
+    });
+    box = html(picture, 'div', 'page-bar');
+    viewButtons = examplePage.buttons(box, 'Show', ['all tiles', 'cover most tiles', 'softer'], function (n) { view = n; draw(); });
     colourButtons = examplePage.buttons(box, 'In', ['colour', 'gray'], function (n) { isColoured = n === 0; draw(); });
+    colourBar = colourButtons[0].parentNode;
 
-    box = examplePage.panel(bar, 'var(--green)', 'Can you fool it more?', 'Choose four grays that make the eye see as much movement to the right as you can. 0 % is black, 100 % is white.');
-    box.classList.add('wheel-grays');
+    ordinaryBox = examplePage.panel(layout, 'var(--orange)', 'Two ordinary pictures', '100 % is the fastest movement that the blue eye knows. The page moves the first picture more slowly than the blue eye saw it.');
+    ordinaryBox.classList.add('wheel-picture');
+    box = html(ordinaryBox, 'div', 'wheel-pair');
+    moving = ordinary.examples.map(function (example) { return makeOrdinary(box, example, wayText); })[0];
+    note(ordinaryBox, 'The test: ' + ordinary.pictures + ' new pictures that move and ' + ordinary.pictures + ' that stand still. The blue eye was right about right or left for ' + ordinary.correctWays + ' of ' + ordinary.pictures +
+      ', and its speed was wrong by ' + percentText(ordinary.speedError) + ' on average. To still pictures it said ' + percentText(ordinary.stillError) + ' on average.');
+
+    side = html(layout, 'div', 'wheel-side');
+    story = html(side, 'section', 'wheel-story');
+    words = examplePage.lesson(story);
+    next = html(story, 'button', 'page-next page-next-fixed');
+    next.onclick = pressNext;
+
+    eyeBox = examplePage.panel(side, 'var(--blue)', 'What the blue eye says', '');
+    eyeBox.classList.add('wheel-answer');
+    eyeBox.lastChild.remove();
+    box = html(eyeBox, 'div', 'wheel-number');
+    drawEye = makeEyePicture(box);
+    number = html(box, 'b');
+    way = html(box, 'span');
+    meaning = html(eyeBox, 'p', 'wheel-meaning');
+    drawGauge = makeGauge(eyeBox);
+
+    whyBox = examplePage.panel(side, 'var(--blue)', 'One possible reason', 'After each jump of the eye, black and white arrive first, the grays a little later. This delay is built into the blue eye:');
+    whyBox.classList.add('wheel-why');
+    drawArrival = makeArrival(whyBox, look, data.eye.looksAt);
+    whyText = html(whyBox, 'p');
+
+    graysBox = examplePage.panel(side, 'var(--green)', 'Can you fool it more?', 'Four grays repeat. 0 % is black, 100 % is white.');
+    graysBox.classList.add('wheel-grays');
     sliders = grays.map(function (_, n) {
-      var line = html(box, 'label', 'wheel-slider'), swatch = html(line, 'i'), input = html(line, 'input');
+      var line = html(graysBox, 'label', 'wheel-slider'), swatch = html(line, 'i'), input = html(line, 'input');
       input.type = 'range';
       input.max = 100;
       input.setAttribute('aria-label', 'Gray of tile ' + (n + 1));
-      input.oninput = function () { choose(grays.map(function (gray, k) { return k === n ? input.value / 100 : gray; }), FORWARDS, true); };
+      input.oninput = function () { choose(grays.map(function (gray, k) { return k === (first + n) % 4 ? input.value / 100 : gray; }), FORWARDS, true); };
       return { swatch: swatch, input: input, value: html(line, 'span') };
     });
-    grayButtons = examplePage.buttons(html(box, 'div', 'page-bar'), 'Start from', ['the painter’s', 'black, gray, white, gray'], function (n) { choose(n ? SYMMETRIC : painted.grays, FORWARDS, false); });
-    box = html(box, 'div', 'wheel-best');
+    box = html(graysBox, 'div', 'wheel-best');
     html(box, 'span', '', 'The painter');
     painterBest = html(box, 'b');
     html(box, 'span', '', 'Your best');
     yourBest = html(box, 'b');
 
-    bar = html(root, 'div', 'page-panels wheel-more');
-    box = examplePage.panel(bar, 'var(--line)', 'Is it true that they stand still?', 'Put a finger or the mouse pointer on the edge of a tile, or show only a few tiles. The page draws the wheels anew only when their colours change. If they make you dizzy, take “Softer”.');
-    note(box, 'The eye is a network of ' + data.eyeWeights.toLocaleString('en-US') + ' weights. It learned from ' + data.lessons.toLocaleString('en-US') + ' looks at random clouds, mosaics, bars and leaves, moving or still, and never got anything that repeats. Here it gets no wheel, but the flat row of gray tiles above its arrow, right after a jump of the eye. To the right in the row is clockwise on the wheels. The number is the mean of ' + data.judge + ' jumps.');
-    note(box, 'Two things are built in, not learned: strong contrast reaches the network sooner than weak contrast, as in the brains of monkeys, and behind that it sees the tiles blurred. Which order of the grays wins was not built in.');
-    note(box, 'The colours are decoration, each as bright as its gray. Both networks know only the grays. The painter has ' + data.painterWeights + ' weights and learns here, in your browser, from new random grays each time.');
-    box = examplePage.panel(bar, 'var(--line)', 'All ' + data.rows[0].answers.length + ' eyes of the program', 'Each learned from other random pictures. Their answers in %; − is to the left.');
+    more = html(root, 'div', 'page-panels wheel-more');
+    box = examplePage.panel(more, 'var(--line)', 'How it works', 'The blue eye gets no wheel, but the flat row of gray tiles above its arrow. To the right in the row is clockwise on the wheels.');
+    note(box, 'It has ' + data.eyeWeights.toLocaleString('en-US') + ' weights and learned from ' + data.lessons.toLocaleString('en-US') + ' looks at random clouds, mosaics, bars and leaves, moving or still. Each number is the average of ' + data.judge + ' looks, each after a jump of the eye.');
+    note(box, 'Three things are built in, not learned: black and white arrive sooner than grays, as in the brains of monkeys; the picture is then blurred; and a row that looks the same in a mirror gets 0, apart from chance. Which order of the grays wins was not built in.');
+    note(box, 'So the delay may be a reason in people, too, but this page cannot prove it.');
+    note(box, 'The colours are decoration, each as bright as its gray. The painter has ' + data.painterWeights + ' weights and learns here, in your browser.');
+    box = examplePage.panel(more, 'var(--line)', 'Is it luck?', 'Three more eyes learned from other random pictures. Their answers in %; − is to the left.');
     drawRows(box, data.rows);
-    note(box, data.painted.filter(function (painter) { return isSnakeOrder(painter.grays); }).length + ' of ' + data.painted.length + ' painters of the program arrived at black, dark gray, white, light gray. The page uses eye 1.');
-    examplePage.reference(root, ['Akiyoshi Kitaoka’s ', ['Rotating Snakes', 'http://www.psy.ritsumei.ac.jp/akitaoka/rotsnakee.html'], ' made this kind of picture famous. Two papers behind the eye: Conway, Kitaoka, Yazdanbakhsh, Pack and Livingstone (2005) measured that ',
+    note(box, 'Two painters practised with each eye: ' + data.painted.filter(function (painter) { return isSnakeOrder(painter.grays); }).length + ' of ' + data.painted.length + ' found black, dark gray, white, light gray.');
+    examplePage.reference(root, ['Akiyoshi Kitaoka’s ', ['Rotating Snakes', 'http://www.psy.ritsumei.ac.jp/akitaoka/rotsnakee.html'], ' made this kind of picture famous. Two papers behind the blue eye: Conway, Kitaoka, Yazdanbakhsh, Pack and Livingstone (2005) measured that ',
       ['strong contrast is answered sooner', 'https://doi.org/10.1523/JNEUROSCI.1084-05.2005'], '; Backus and Oruç (2005) explain ', ['why that can look like movement', 'https://doi.org/10.1167/5.11.10'], '.']);
 
-    wake = examplePage.frameLoop(function () { return !!(judged || learning); }, function () {
+    wake = examplePage.frameLoop(function () { return !!(judged || learning) || step === ORDINARY && !examplePage.prefersStillness(); }, function (seconds) {
       var end = performance.now() + WORK_MS;
+      if (step === ORDINARY) moving(seconds);
       while ((judged || learning) && performance.now() < end) { if (judged) lookOnce(); else practiseOnce(); }
       draw();
     });
