@@ -232,21 +232,21 @@ end;
 
 procedure PrintResults(const Straight, Waiting, Learned: TScore);
   procedure Row(const Name: string; const Score: TScore);
-  begin WriteLn(Format('  %-30s %10.1f %% %10.2f m %10.1f s', [Name, Score.Home, Score.Metres, Score.Seconds])); end;
+  begin WriteLn(Format('  %-30s %10.1f %% %10.2f m on average', [Name, Score.Home, Score.Metres])); end;
 begin
   WriteLn(); WriteLn(Format('The test: %d tries for each', [EXAM_TRIES]));
-  WriteLn('                                  flames that   how far a    how long a');
-  WriteLn('                                     get home   flame comes  flame burns');
-  Row('The mouse just runs', Straight); Row('The mouse waits at the start', Waiting); Row('The network steers the mouse', Learned);
-  WriteLn('  Distances and times are averages. A time ends when the flame goes out or is home.');
+  WriteLn('                                  flames that     how far a flame comes');
+  WriteLn('                                     get home     (the house is 3 m away)');
+  Row('The mouse just runs', Straight); Row('The network steers the mouse', Learned);
+  WriteLn(Format('  If the mouse waits, a drop falls on the flame after %.1f seconds on average.', [Waiting.Seconds]));
   WriteLn(); WriteLn('What follows');
   if HasLearned(Straight, Learned) then
   begin
     Say('  ', Format('The network brings %.1f %% of the flames home, the mouse that just runs %.1f %%. ', [Learned.Home, Straight.Home]) +
       'It learned this only from how far its flames came; nobody told it what a drop does.');
-    if Learned.Home < 80 then Say('  ', Format('It still fails often: %.1f %% of its flames go out on the way.', [100 - Learned.Home]));
+    if Learned.Home < 80 then Say('  ', Format('It still fails often: %.1f %% of its flames do not get home.', [100 - Learned.Home]));
   end
-  else Say('  ', Format('This time the network has not learned to dodge the drops: it brings %.1f %% of the flames home, the mouse that just runs %.1f %%.', [Learned.Home, Straight.Home]));
+  else Say('  ', Format('This time the network has learned little: it brings %.1f %% of the flames home, the mouse that just runs %.1f %%.', [Learned.Home, Straight.Home]));
   WriteLn(); WriteLn('See it, and carry the match yourself.');
 end;
 

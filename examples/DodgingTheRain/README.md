@@ -8,7 +8,7 @@ A small neural network steers the mouse. It sees where the drops of the next 0.3
 
 ![A mouse with a burning match, steered by the network, between the drops](DodgingTheRain.png)
 
-The program writes `DodgingTheRain.html` into the current folder. First the mouse just runs, then it waits, then the network steers it, and then the visitor. The page runs the network and the rain in the browser, ten times slower than real. It chooses the first rain so that only the network gets home in it; all later rains are random, and the network often fails in them. It is easier for the visitor than for the network: only half as many drops, none on the flame in the first quarter of a second, and twenty times slower than real.
+The program writes `DodgingTheRain.html` into the current folder. First the mouse just runs, then it waits, then the network steers it, and then the visitor. The page runs the network and the rain in the browser, ten times slower than real. It chooses the first rain so that only the network gets home in it; all later rains are random, and the network often fails in them. It is easier for the visitor than for the network: only a quarter of the drops, and none on the flame in the first quarter of a second. The visitor steers five times slower than real, or ten times if that is too fast.
 
 `rainview.js` and `rainview.css` draw the page with the parts of [examples/shared](../shared); `rainview.js` also repeats the rain and the motion of the program. After a change to one of them, run `fpcres -of res -o rainview.res rainview.rc` and build with `lazbuild -B` or `fpc -B`.
 
@@ -40,17 +40,16 @@ The practice: 10,000 tries (a minute or two)
         10,000          47.0 %       2.02 m on average
 
 The test: 500 tries for each
-                                  flames that   how far a    how long a
-                                     get home   flame comes  flame burns
-  The mouse just runs                   0.0 %       0.39 m        0.5 s
-  The mouse waits at the start          0.0 %       0.00 m        0.6 s
-  The network steers the mouse         47.0 %       2.02 m        2.3 s
-  Distances and times are averages. A time ends when the flame goes out or is home.
+                                  flames that     how far a flame comes
+                                     get home     (the house is 3 m away)
+  The mouse just runs                   0.0 %       0.39 m on average
+  The network steers the mouse         47.0 %       2.02 m on average
+  If the mouse waits, a drop falls on the flame after 0.6 seconds on average.
 
 What follows
   The network brings 47.0 % of the flames home, the mouse that just runs 0.0 %. It learned
   this only from how far its flames came; nobody told it what a drop does.
-  It still fails often: 53.0 % of its flames go out on the way.
+  It still fails often: 53.0 % of its flames do not get home.
 
 See it, and carry the match yourself.
 Open this page in a browser: DodgingTheRain.html
