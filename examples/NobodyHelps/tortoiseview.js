@@ -1,5 +1,5 @@
-// Shows somebody on his back and the friends round him: tortoiseView.show(element, data) is the only entry.
-// data is what NobodyHelps.lpr writes. chancesOf is its Look, Compute and Chance; ringOf is one ring of its Test.
+// Shows a tortoise on its back and its friends: tortoiseView.show(element, data) is the only entry. The visitor is the tortoise.
+// data is what NobodyHelps.lpr writes. chancesOf is its Look, Compute and Chance; answersOf is one call of its Test.
 var tortoiseView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
@@ -12,7 +12,7 @@ var tortoiseView = (function () {
   function smooth(part) { part = limit(part, 0, 1); return part * part * (3 - 2 * part); }
   function ease(value, aim, most) { return value + limit(aim - value, -most, most); }
 
-  // ---- the ring. target: the number of the friend you point at, or -1
+  // ---- one call. target: the number of the friend you point at, or -1
 
   // The chance to come of each friend. The network decides for a whole row of them at once.
   function chancesOf(net, friends, target) {
@@ -28,18 +28,18 @@ var tortoiseView = (function () {
   }
 
   // Everybody decides at the same moment: true for each friend who comes
-  function ringOf(net, friends, target) { return chancesOf(net, friends, target).map(function (chance) { return Math.random() < chance; }); }
+  function answersOf(net, friends, target) { return chancesOf(net, friends, target).map(function (chance) { return Math.random() < chance; }); }
 
   // ---- the picture
 
   var WIDTH = 720, HEIGHT = 440, CENTRE = 360, GROUND = 338, SIZE = 1.3, DARK = '#23282d', SKIN = '#86b85a', SHADE = '#648f41';
   // Everything is drawn round the feet at 0, 0. ears, face and extras: [path, colour] or [path, colour, 'both'] for a mirrored pair
   var FRIENDS = [
-    { name: 'fox', says: 'Somebody will go.', fur: '#e8843c', belly: '#fff3e4', ears: [['M-25 -74L-27 -108L-5 -90Z', '#e8843c', 'both'], ['M-22 -84L-23 -99L-12 -90Z', '#5b3324', 'both']],
+    { name: 'fox', says: 'Somebody will come.', fur: '#e8843c', belly: '#fff3e4', ears: [['M-25 -74L-27 -108L-5 -90Z', '#e8843c', 'both'], ['M-22 -84L-23 -99L-12 -90Z', '#5b3324', 'both']],
       face: [['M-27 -68Q-13 -72 0 -57Q-8 -47 -14 -49Q-26 -56 -27 -68Z', '#fff3e4', 'both'], ['M-5 -63H5Q4 -56 0 -56Q-4 -56 -5 -63Z', DARK]], extras: [] },
     { name: 'rabbit', says: 'I am so late!', fur: '#ece7e1', belly: '#fff', ears: [['M-17 -84C-28 -112 -23 -134 -14 -134C-4 -134 -3 -106 -4 -88Z', '#ece7e1', 'both'], ['M-14 -90C-20 -112 -18 -126 -14 -126C-9 -126 -8 -106 -9 -90Z', '#f2b3bd', 'both']],
       face: [['M-4 -63H4L0 -58Z', '#e58aa0'], ['M-4 -51H4V-44H-4Z', '#fff']], extras: [['M-19 -53Q0 -42 19 -53L20 -45Q0 -33 -20 -45ZM8 -42L17 -44L19 -24L9 -24Z', '#e5484d']] },
-    { name: 'bear', says: 'You go, please.', fur: '#946745', belly: '#c79b70', ears: [['M-29 -88A9 9 0 1 0 -11 -88A9 9 0 1 0 -29 -88Z', '#946745', 'both'], ['M-24 -87A5 5 0 1 0 -14 -87A5 5 0 1 0 -24 -87Z', '#c79b70', 'both']],
+    { name: 'bear', says: 'After you!', fur: '#946745', belly: '#c79b70', ears: [['M-29 -88A9 9 0 1 0 -11 -88A9 9 0 1 0 -29 -88Z', '#946745', 'both'], ['M-24 -87A5 5 0 1 0 -14 -87A5 5 0 1 0 -24 -87Z', '#c79b70', 'both']],
       face: [['M-13 -58A13 10 0 1 0 13 -58A13 10 0 1 0 -13 -58Z', '#dfc09a'], ['M-5 -65H5Q4 -58 0 -58Q-4 -58 -5 -65Z', DARK]], extras: [['M0 -44L-14 -51V-37ZM0 -44L14 -51V-37Z', '#338ced']] },
     { name: 'duck', says: 'Quack?', fur: '#ffd23e', belly: '#ffe68a', ears: [['M-2 -88Q-10 -104 1 -108Q-1 -99 9 -103Q3 -95 4 -88Z', '#ffd23e']], beak: true,
       face: [['M-15 -61Q0 -72 15 -61Q11 -49 0 -49Q-11 -49 -15 -61Z', '#ee8130'], ['M-14 -60Q0 -56 14 -60Q0 -63 -14 -60Z', '#a9521a']], extras: [] },
@@ -145,7 +145,7 @@ var tortoiseView = (function () {
     svg(tortoise, 'rect', { x: -59, y: 8, width: 118, height: 13, rx: 6.5, fill: '#ecd08f' });
     hearts = svg(parent, 'g', {});
     for (n = 0; n < 4; n++) path(hearts, 'M0 8C-16 -3 -10 -15 0 -7C10 -15 16 -3 0 8Z', '#ff6b81');
-    // view: turned from 0 (on his back) to 1, side: -1 or 1, rock, kick, clock, hop, look, joy, points: the direction of the foot or null, love: seconds or -1
+    // view: turned from 0 (on its back) to 1, side: -1 or 1, rock, kick, clock, hop, look, joy, points: the direction of the foot or null, love: seconds or -1
     return { group: tortoise, hearts: hearts, draw: function (view) {
       var lift = 34 * Math.sin(Math.PI * view.turned) + view.hop, angle = 180 + view.side * 180 * view.turned + view.rock, isOver = view.turned > 0.5;
       move(tortoise, CENTRE, GROUND - SIZE * mix(44, 40, view.turned) - lift, ' rotate(' + angle.toFixed(2) + ') scale(' + SIZE + ')');
@@ -292,23 +292,23 @@ var tortoiseView = (function () {
   }
 
   function showPage(root, data) {
-    var layers = exampleNet.load(data.net), net = { compute: layers, places: data.net[0].width }, tests = data.mixed[0], habit = habitOf(tests);
-    var crowds = tests.map(function (test) { return test.friends; }), friends = crowds[crowds.length - 1], part = LYING, since = 0, clock = 0, target = -1, comes = [], near = [], turned = 0, side = 1, excuse = 0, hasCalled = false, hasPointed = false, isPointing = false, tallies = {};
-    var player, left, right, scene, news, acts, number, tally, crowdButtons, rows, box;
+    var layers = exampleNet.load(data.net), net = { compute: layers, places: data.net[0].width }, tests = data.mixed[0], habit = habitOf(tests), few = tests[0], many = tests[tests.length - 1];
+    var crowds = tests.map(function (test) { return test.friends; }), friends = few.friends, part = LYING, since = 0, clock = 0, target = -1, comes = [], near = [], turned = 0, side = 1, excuse = 0, hasCalled = false, isAnswered = false, isPointing = false, isFree = false, tallies = {};
+    var player, scene, story, news, more, next, again, controls, acts, crowdButtons, results, rows, box;
 
     function tallyOf() { var key = friends + (isPointing ? 'pointed' : 'called'); return tallies[key] || (tallies[key] = { calls: 0, alone: 0 }); }
     function isBusy() { return part >= CALLING && part <= LIFTING; }
     function helpers() { return FRIENDS.slice(0, friends).filter(function (friend, k) { return comes[k]; }); }
     function enter(next) { part = next; since = 0; }
     function gather(number) {
-      friends = number; target = -1; comes = []; turned = 0;
+      friends = number; target = -1; comes = []; turned = 0; hasCalled = isAnswered = false; excuse = -3;
       near = FRIENDS.slice(0, friends).map(function () { return 0; });
       enter(LYING);
       scene.cast(friends);
     }
     function decide() {
       var own = tallyOf(), first;
-      comes = ringOf(net, friends, target);
+      comes = answersOf(net, friends, target);
       first = comes.indexOf(true);
       own.calls++;
       if (first < 0) own.alone++; else side = scene.places()[first].x < CENTRE ? 1 : -1;
@@ -317,23 +317,40 @@ var tortoiseView = (function () {
     }
     function call(whom) {
       if (isBusy()) return;
-      target = whom; comes = []; hasCalled = true; isPointing = whom >= 0;
-      if (isPointing) hasPointed = true;
+      target = whom; comes = []; hasCalled = true; isAnswered = false; isPointing = whom >= 0;
       enter(CALLING);
       if (player.isPlaying()) player.draw(); else player.play();
+    }
+    function pointAtAny() { call(Math.floor(Math.random() * friends)); }
+    function canPoint() { return !isBusy() && (isFree || (isAnswered && !isPointing && friends === many.friends)); }
+    function setFree() {
+      isFree = true;
+      gather(friends);
+      player.draw();
+      acts[0].focus({ preventScroll: true });
+    }
+    // The label of the yellow button and what it does, or null while the visitor watches or plays freely
+    function nextStep() {
+      var own = tallyOf();
+      if (isFree || (hasCalled && !isAnswered)) return null;
+      if (!hasCalled) return ['Call for help', function () { call(-1); }];
+      if (isPointing) return ['Now choose the number of friends', setFree];
+      if (friends < many.friends) return ['Call ten friends', function () { gather(many.friends); call(-1); }];
+      return own.alone || own.calls > 2 ? ['Point at one friend', pointAtAny] : ['Call the ten friends again', function () { call(-1); }];
     }
     function advance(seconds) {
       clock += seconds; since += seconds;
       turned = ease(turned, part === LIFTING || part === THANKING ? 1 : 0, seconds * 1.8);
       near = near.map(function (at, k) { return ease(at, comes[k] && part >= RUNNING && part <= THANKING ? 1 : 0, seconds * 1.6); });
+      if (part >= THANKING && since > 0.8) isAnswered = true;
       if (since < SECONDS[part]) return;
       if (part === THINKING) decide();
       else if (part === THANKING) enter(SLIPPING);
-      else if (part === ALONE || part === SLIPPING) { target = -1; enter(LYING); }
+      else if (part === ALONE || part === SLIPPING) enter(LYING);
       else enter(part + 1);
     }
 
-    // The direction from friend k to a point, for his eyes
+    // The direction from friend k to a point, for its eyes
     function lookAt(place, x, y) { var far = Math.hypot(x - place.x, y - place.y) || 1; return [(x - place.x) / far, (y - place.y) / far]; }
     function lookOf(k, place) {
       var other, beat = Math.floor(clock / 0.42 + k * 0.37);
@@ -369,54 +386,67 @@ var tortoiseView = (function () {
       } else if (part === THANKING) words.push(['Thank you!', CENTRE - 122, GROUND - 78, -76]);
       else if (part === SLIPPING && since < 0.7) words.push(['Whoops!', CENTRE, GROUND - 140]);
       else if (part === ALONE) {
-        if (since > 0.5 && since < 2.6) above(excuse % friends, FRIENDS[excuse % friends].says);
+        if (since > 0.5 && since < 2.6) above(excuse % friends, friends === 1 ? 'Not today.' : FRIENDS[excuse % friends].says);
         if (since > 1.3 && friends > 2) above((excuse + Math.ceil(friends / 2)) % friends, FRIENDS[(excuse + Math.ceil(friends / 2)) % friends].says);
       }
       return words;
     }
 
+    // More friends, less help: is that what the test of this network shows?
+    function isRising() { return tests.every(function (test, k) { return !k || test.called >= tests[k - 1].called - 1; }) && many.called > few.called + 10; }
     function newsText() {
       var those = helpers().map(function (friend) { return 'the ' + friend.name; }), that = target >= 0 && FRIENDS[target].name;
-      if (part === LYING) return hasCalled ? 'You lie on your back. Call, or point at a friend.' : 'Call for help, or touch the friend you want.';
-      if (part < RUNNING) return that ? 'You point at the ' + that + ' …' : friends === 1 ? 'You call. Will the ' + FRIENDS[0].name + ' come?' : 'You call. Everybody looks at the others …';
+      if (!hasCalled) return isFree ? (friends === 1 ? 'One friend is' : friends + ' friends are') + ' near you. Call, or point at the friend you want.' : 'Only one friend is near you: the ' + FRIENDS[0].name + '.';
+      if (part >= CALLING && part < RUNNING) return that ? 'You point at the ' + that + ' …' : friends === 1 ? 'You call. Will the ' + FRIENDS[0].name + ' come?' : 'You call. Each friend looks at the others …';
       if (that && comes[target]) return 'You pointed at the ' + that + ', and the ' + that + ' came' + (those.length > 1 ? ', and ' + (those.length - 1) + ' more' : '') + '.';
       if (that) return 'You pointed at the ' + that + ', but the ' + that + ' stayed. ' + (those.length ? (those.length === 1 ? 'T' + those[0].slice(1) : those.length + ' others') + ' came.' : 'Nobody came.');
-      if (!those.length) return 'Nobody came!' + (hasPointed || friends === 1 ? '' : ' Try to point at one.');
+      if (!those.length) return friends === 1 ? 'The ' + FRIENDS[0].name + ' stayed.' : 'Nobody came!';
       return listText(those).replace('t', 'T') + ' came.' + (those.length > 1 ? ' One would have been enough.' : '');
     }
+    // In the story: why this happened and what the test says. Later: how often it happened to the visitor.
+    function moreText() {
+      var own = tallyOf();
+      if (!hasCalled && !isFree) return 'If the ' + FRIENDS[0].name + ' stays, nobody comes. Will it come?';
+      if (!hasCalled || (!isAnswered && !isFree)) return '';
+      if (isFree) return !own.calls ? '' : (isPointing ? 'Times that you pointed at ' + (friends === 1 ? 'your only friend' : 'one of ' + friends + ' friends') : 'Your calls to ' + friendsText(friends)) + ': ' + own.calls + '. Nobody came: ' + own.alone + (own.alone === 1 ? ' time' : ' times') +
+        '. In the test, nobody came in ' + percentText(tests[crowds.indexOf(friends)][isPointing ? 'pointed' : 'called']) + '.';
+      if (isPointing) return (habit > 0 ? 'Now each friend knew who should come. ' : '') + 'In the test, the friend you point at came in ' + percentText(many.thatOne) + ' of the calls.' + (isPointingBetter() ? ' So if you need help, point at one friend.' : '');
+      if (friends === 1) return 'In the test, a single friend came in ' + percentText(100 - few.called) + ' of the calls. Will ten friends be even better?';
+      return (!isRising() ? '' : comes.indexOf(true) < 0 ? 'Coming is work, so each friend left it to the others. And they could not ask each other who would come. ' : 'But coming is work, so each friend would rather leave it to the others. ') +
+        'In the test, nobody came in ' + percentText(many.called) + ' of the calls to ten friends.';
+    }
+    function isPointingBetter() { return habit > 0 && many.pointed < many.called - 10; }
     function draw() {
-      var own = tallyOf(), whom = friends === 1 ? 'one friend' : (isPointing ? 'one of ' : '') + friendsText(friends), isOnBack = turned < 0.5, isCalling = part === CALLING, love = part === THANKING ? since : -1;
-      var calm = part === ALONE ? 0.25 : part === THINKING ? 0.45 : 0.7, expected = percentText(tests[crowds.indexOf(friends)][isPointing ? 'pointed' : 'called']);
-      scene.draw({ isBusy: isBusy(), isLying: part === LYING, target: part >= CALLING && part <= THINKING ? target : -1, weed: part === ALONE ? since : -1, words: wordsNow(), friends: near.map(function (at, k) { return friendView(k); }),
+      var step = nextStep(), isOnBack = turned < 0.5, isCalling = part === CALLING, love = part === THANKING ? since : -1;
+      var calm = part === ALONE ? 0.25 : part === THINKING ? 0.45 : 0.7;
+      scene.draw({ isBusy: !canPoint(), isLying: part === LYING && canPoint(), target: part >= CALLING && part <= THINKING ? target : -1, weed: part === ALONE ? since : -1, words: wordsNow(), friends: near.map(function (at, k) { return friendView(k); }),
         tortoise: { turned: smooth(turned), side: side, rock: isOnBack && turned === 0 ? (isCalling ? 9 : 5 * calm) * Math.sin(clock * (isCalling ? 11 : 4)) : 0, kick: turned > 0 ? (part === THANKING ? 0.4 : 0.8) : isCalling ? 1 : calm, clock: clock,
           hop: love > 0.3 ? 16 * Math.abs(Math.sin(love * 6)) : 0, look: part === THANKING ? [-0.6, 0] : [0.7 * Math.sin(clock * 1.4), -0.5], blinks: clock % 3.1 < 0.13, joy: part === THANKING ? 1.5 : -1, love: love } });
       setText(news, newsText());
-      number.hidden = !own.calls;
-      setText(number, own.alone + ' of ' + own.calls);
-      setText(tally, own.calls ? 'times nobody came when you ' + (isPointing ? 'pointed at ' : 'called ') + whom + '. In the test: ' + expected + '.' :
-        'In the test nobody came in ' + expected + ' of the times when ' + 'the tortoise ' + (isPointing ? 'pointed at ' : 'called ') + whom + '. And for you?');
+      setText(more, moreText());
+      next.hidden = !step;
+      if (step) setText(next, step[0]);
+      if (step && hasCalled && document.activeElement === document.body) next.focus({ preventScroll: true });
+      again.hidden = !step || !canPoint() || step[1] !== pointAtAny;
+      controls.hidden = !isFree;
+      results.forEach(function (panel) { panel.hidden = !isFree; });
       acts.forEach(function (button) { button.setAttribute('aria-disabled', isBusy()); });
       examplePage.press(crowdButtons, crowds.indexOf(friends));
       rows.forEach(function (row, k) { row.setAttribute('aria-current', tests[k].friends === friends); });
     }
 
     function lessonText() {
-      var few = tests[0], many = tests[tests.length - 1], rises = tests.every(function (test, k) { return !k || test.called >= tests[k - 1].called - 1; }) && many.called > few.called + 10;
-      var first = rises ? 'The more friends, the less help: each leaves it to the others. ' : 'In this run, more friends did not simply mean less help. ';
-      if (habit > 0) return first + (many.pointed < many.called - 10 ? 'So point at one!' : 'If you point at one, that one comes.');
-      if (habit < 0) return first + 'And if you point at one, that one stays: these friends learned it the wrong way round.';
-      return first + 'And these friends did not learn what pointing means.';
+      return (isRising() ? 'The more friends, the less help: each leaves it to the others.' : 'In this run, more friends did not simply mean less help.') +
+        (isPointingBetter() ? ' So point at one!' : habit > 0 ? ' If you point at one, that one comes.' : habit < 0 ? ' And if you point at one, that one stays.' : ' And these friends did not learn what pointing means.');
     }
     // How many networks of a practice have the habit
-    function groupsWith(practice, habit) { return practice.filter(function (tests) { return habitOf(tests) === habit; }).length; }
+    function networksWith(practice, habit) { return practice.filter(function (tests) { return habitOf(tests) === habit; }).length; }
     function meaningText() {
-      var groups = data.neverAlone.length, stays = groupsWith(data.neverAlone, -1), comes = groupsWith(data.neverAlone, 1), others = groups === 1 ? 'Another group' : 'Of ' + groups + ' other groups', never = ' that never practised with a single friend';
-      var start = 'Your friends are copies of one small neural network. It learned only from its own points, in ' + count(data.rings) + ' practice rounds. Nobody told it what pointing means. ';
-      if (groupsWith(data.mixed, 1) === data.mixed.length && stays) start += 'Practice with a single friend made it clear: there you always point at the one who has to go. ';
-      if (groups === 1) return start + others + never + (stays ? ' learned that the one you point at stays.' : comes ? ' learned that the one you point at comes.' : ' did not learn a clear meaning.');
-      if (!stays && !comes) return start + others + never + ', none learned a clear meaning.';
-      if (!stays || !comes) return start + others + never + ', ' + (stays + comes === groups ? 'all' : stays + comes) + ' learned that the one you point at ' + (stays ? 'stays.' : 'comes.');
-      return start + others + never + ', ' + comes + ' learned that the one you point at comes, and ' + stays + ' that it stays.';
+      var others = data.neverAlone.length, stays = networksWith(data.neverAlone, -1);
+      var parts = [[stays, 'the friend you point at stays'], [networksWith(data.neverAlone, 1), 'the friend you point at comes'], [networksWith(data.neverAlone, 0), 'pointing has no clear meaning']];
+      return (networksWith(data.mixed, 1) === data.mixed.length && stays ? 'It learned the meaning from calls with only one friend near: if you pointed, you pointed at that one, and if it stayed, nobody came. ' : '') +
+        (others === 1 ? 'Another network' : others + ' other networks') + ' never practised with only one friend: ' +
+        parts.filter(function (part) { return part[0]; }).map(function (part) { return (others === 1 ? 'there ' : 'in ' + part[0] + ' of them ') + part[1]; }).join(', ') + '.';
     }
 
     function bar(parent, share, colour) {
@@ -427,29 +457,35 @@ var tortoiseView = (function () {
     }
     function legend(parent, colour, text) { html(parent, 'span', '', text).style.setProperty('--own', colour); }
 
-    examplePage.heading(root, 'Nobody helps?', 'You are the tortoise on its back, and one friend is enough to turn you over. Call for help!');
+    examplePage.heading(root, data.title, 'You are a tortoise, and you lie on your back. One friend is enough to turn you over. But that is work, so each friend hopes that another one comes. Are you better off with one friend near you, or with ten?',
+      'Each friend gets 1 point when you are turned over, but a friend who comes loses ' + data.cost + ' for the work. All decide at the same moment and cannot ask each other.');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('tortoise-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'You and your friends', 'When you are up, everybody is glad: 1 point each. Whoever comes pays ' + data.cost + ' for the work, pointed at or not. All decide at the same moment.');
-    right = examplePage.panel(player.panels, 'var(--blue)', 'How often does nobody come?', 'The program tested these friends ' + count(data.games) + ' times for each bar.');
-    scene = makeScene(left, call);
-    news = html(left, 'p', 'tortoise-news');
-    news.setAttribute('aria-live', 'polite');
-    box = html(left, 'div', 'tortoise-acts');
-    acts = [['Call: Help!', -1], ['Point at one', 0]].map(function (act) {
+    root.appendChild(player.panels.previousSibling);
+    scene = makeScene(html(player.panels, 'section', 'page-panel tortoise-meadow'), function (k) { if (canPoint()) call(k); });
+    story = html(player.panels, 'section', 'page-panel tortoise-story');
+    box = html(story, 'div', 'tortoise-words');
+    box.setAttribute('aria-live', 'polite');
+    news = html(box, 'p', 'tortoise-news');
+    more = html(box, 'p');
+    next = html(story, 'button', 'page-next page-next-fixed');
+    next.onclick = function () { nextStep()[1](); };
+    again = html(story, 'button', 'tortoise-again', 'Call the ten friends again');
+    again.onclick = function () { call(-1); };
+    controls = html(story, 'div');
+    crowdButtons = examplePage.buttons(html(controls, 'div', 'tortoise-crowd'), 'Friends near you', crowds.map(String), function (n) { gather(crowds[n]); player.draw(); });
+    box = html(controls, 'div', 'tortoise-acts');
+    acts = [['Call for help', function () { call(-1); }], ['Point at one', pointAtAny]].map(function (act) {
       var button = html(box, 'button', '', act[0]);
-      button.onclick = function () { call(act[1] < 0 ? -1 : Math.floor(Math.random() * friends)); };
+      button.onclick = act[1];
       return button;
     });
-    box = html(left, 'div', 'tortoise-crowd');
-    crowdButtons = examplePage.buttons(box, 'Friends round you', crowds.map(String), function (n) { gather(crowds[n]); player.draw(); });
-    box = html(left, 'div', 'tortoise-row');
-    number = html(box, 'b');
-    tally = html(box, 'p');
-    box = html(right, 'p', 'tortoise-legend');
+    results = [examplePage.panel(player.panels, 'var(--blue)', 'How often does nobody come?', count(data.testCalls) + ' test calls for each bar. Short is good: an empty bar means that somebody always came.'),
+      examplePage.panel(player.panels, 'var(--line)', 'How did they learn what pointing means?', 'One small neural network decides for each friend: come or stay. It learned only from its points, in ' + count(data.practiceCalls) + ' practice calls. Pointing changes no points, and nobody told the network what it means.')];
+    box = html(results[0], 'p', 'tortoise-legend');
     legend(box, 'var(--orange)', 'You call');
     legend(box, 'var(--green)', 'You point at one');
-    box = html(right, 'ul', 'tortoise-tests');
+    box = html(results[0], 'ul', 'tortoise-tests');
     rows = tests.map(function (test) {
       var row = html(box, 'li');
       html(row, 'span', 'tortoise-who', friendsText(test.friends));
@@ -457,9 +493,9 @@ var tortoiseView = (function () {
       bar(row, test.pointed, 'var(--green)');
       return row;
     });
-    setText(examplePage.lesson(right), lessonText());
-    html(right, 'p', 'tortoise-note', meaningText());
-    examplePage.reference(root, ['Whether to go or to leave it to the others is known as the volunteer’s dilemma: Diekmann (1985), ', ['Volunteer’s Dilemma', 'https://doi.org/10.1177/0022002785029004003'], '.']);
+    setText(examplePage.lesson(results[0]), lessonText());
+    html(results[1], 'p', 'tortoise-note', meaningText());
+    examplePage.reference(root, ['Whether to come or to leave it to the others is known as the volunteer’s dilemma: Diekmann (1985), ', ['Volunteer’s Dilemma', 'https://doi.org/10.1177/0022002785029004003'], '.']);
     gather(friends);
     player.draw();
   }
