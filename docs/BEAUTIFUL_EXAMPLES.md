@@ -18,7 +18,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [DodgingTheRain](../examples/DodgingTheRain): A mouse has to carry a burning match through heavy rain, but running and waiting both put the flame out. A network learned to dodge the drops; then you steer.
 - [DogWithoutAClock](../examples/DogWithoutAClock): Your dog wants to meet you at the door, but he has no clock. Find out what tells him the time, and fool him.
 - [DontWakeTheRhino](../examples/DontWakeTheRhino): A rhino sleeps on a wall of loose bricks. Many can go, but one wrong brick brings it down. Pull them out yourself, then watch a network that only looks at a picture of the wall.
-- [GiraffesToBed](../examples/GiraffesToBed): A small dog brings forty giraffes to bed, until he meets one that is not afraid of him.
+- [GiraffesToBed](../examples/GiraffesToBed): Forty giraffes run away from the dog who must bring them to bed. He learns how to run, until he meets one that follows him.
 - [GoodbyeAnHourAgo](../examples/GoodbyeAnHourAgo): A moth that learned to fly by the moon meets a lamp. You decide where it hangs.
 - [HiddenBear](../examples/HiddenBear): Hide a bear from a goose. With his paws over his eyes he is sure that nobody sees him.
 - [IteratedLearning](../examples/IteratedLearning): Arm signs pass from child to child until they follow a rule. Join in and guess one.

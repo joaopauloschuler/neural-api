@@ -1,4 +1,4 @@
-// Shows a dog that brings giraffes to bed: giraffeView.show(element, data) is the only entry.
+// Shows a dog that has to bring giraffes into a barn: giraffeView.show(element, data) is the only entry.
 // data is what GiraffesToBed.lpr writes. The dog, the giraffes and the walls move as in its function Play.
 var giraffeView = (function () {
   'use strict';
@@ -7,11 +7,18 @@ var giraffeView = (function () {
   var SEE = 32, ROOM = 4.5, CLOSE = 0.4, LONELY = 8, RUN = 5.5, STROLL = 0.5, LAG = 0.35;    // the giraffes: metres and seconds
   var APART = 2, TOGETHER = 1.05, AWAY = 1, ONWARD = 0.5, WOBBLE = 0.3, BODY = 0.85;
   var SPRINT = 9, DOG_LAG = 0.12;
-  var DOOR = 3, WIDE = 7, DEEP = 16, WING_X = 20, WING_Y = -17, INSIDE = 2;                  // the barn and its fences
+  var DOOR = 3, WIDE = 7, DEEP = 16, WING_X = 20, WING_Y = -17, INSIDE = 2, WAIT_Y = -1.5;   // the barn and its fences; where the dog waits
   var HERD = 40;
-  var ACTS = [{ count: HERD, isFriend: false, long: 120 }, { count: 1, isFriend: true, long: 60 }, { count: 1, isFriend: true, walksHome: true, long: 60 }];
-  var CHASE = 1, STORY_CHASE = 30;                                        // the act that would not end, and its seconds in the story
-  var WALK_TO_BED = 1.6, REST = 4;                                        // seconds
+  // The story. way: who moves the dog. from: the seconds until its result is told; long: the seconds until it stops.
+  var STRAIGHT = 0, WAIT = 1, HERDING = 2, CHASE = 3, CALLED = 4;
+  var ACTS = [
+    { way: 'straight', count: HERD, from: 9, long: 20, title: 'First idea: straight at them', name: 'Straight at them', rule: '40 giraffes', next: 'Next: he waits at the barn' },
+    { way: 'wait', count: HERD, from: 8, long: 15, title: 'Second idea: he waits at the barn', name: 'Waiting at the barn', rule: '40 giraffes', next: 'Next: a neural network moves him' },
+    { way: 'network', count: HERD, from: 45, long: 120, title: 'A small neural network moves the dog', name: 'The network moves him', rule: '40 giraffes', next: 'Next: a giraffe with a heart' },
+    { way: 'network', count: 1, hasHeart: true, from: 30, long: 30, title: 'The giraffe with the heart', name: 'The network moves him', rule: 'The giraffe with the heart', next: 'Call the dog to the barn' },
+    { way: 'home', count: 1, hasHeart: true, from: 90, long: 90, title: 'You call the dog to the barn', name: 'He is called to the barn', rule: 'The giraffe with the heart' }];
+  var FAR = 45, FAST = 3;                                                 // metres from the door: from here on she is far away, and the way back is shown faster
+  var WALK_TO_BED = 1.6;                                        // seconds
   var TRAIL_SEEN = 60;                                                    // steps of the trail that the camera keeps in the picture
 
   // ---- the evening --------------------------------------------------------------------------------------------------
@@ -55,7 +62,7 @@ var giraffeView = (function () {
       angle = 2 * Math.PI * random();
       giraffes.push({ place: place, before: place, speed: point(0, 0), look: point(Math.cos(angle), Math.sin(angle)), bedStep: -1 });
     }
-    return { act: act, random: random, step: 0, dog: dog, dogBefore: dog, dogSpeed: point(0, 0), giraffes: giraffes, outside: giraffes.slice(), bedsTaken: 0, trail: [dog] };
+    return { act: act, random: random, step: 0, stepsBehind: 0, end: RATE * act.long, dog: dog, dogBefore: dog, dogSpeed: point(0, 0), giraffes: giraffes, outside: giraffes.slice(), bedsTaken: 0, trail: [dog] };
   }
 
   // Keeps a round body off the fence from a to b.
@@ -103,18 +110,24 @@ var giraffeView = (function () {
     goal = point(goal[0], goal[1]);
     return times(SPRINT / Math.max(1, size(goal)), goal);
   }
+  function straightGoal(evening) { return times(SPRINT, unit(minus(middleOf(evening.outside), evening.dog))); }
+  function waitGoal(dog) {
+    var way = minus(point(0, WAIT_Y), dog);
+    return times(Math.min(SPRINT, 3 * size(way)), unit(way));
+  }
   function homeGoal(dog) { return times(0.35 * SPRINT, unit(minus(dog.y < -1 ? point(0, -0.5) : point(0, INSIDE + 6), dog))); }
 
   function moveDog(evening, network) {
-    var goal = evening.act.walksHome ? homeGoal(evening.dog) : networkGoal(evening, network);
+    var way = evening.act.way, goal = way === 'home' ? homeGoal(evening.dog) : way === 'wait' ? waitGoal(evening.dog) : way === 'straight' ? straightGoal(evening) : networkGoal(evening, network);
     evening.dogBefore = evening.dog;
     evening.dogSpeed = plus(evening.dogSpeed, times(1 - Math.exp(-DT / DOG_LAG), minus(goal, evening.dogSpeed)));
     evening.dog = plus(evening.dog, times(DT, evening.dogSpeed));
-    if (!evening.act.walksHome) evening.dog = offBarn(evening.dog, 0.5, false);
+    if (way !== 'home') evening.dog = offBarn(evening.dog, 0.5, false);
     evening.trail.push(evening.dog);
   }
 
-  function friendWish(evening, giraffe) {
+  // The giraffe with the heart comes to the dog, and stops when she is there.
+  function heartWish(evening, giraffe) {
     var way = minus(evening.dog, giraffe.place), distance = size(way);
     return times(RUN * limit((distance - 1.6) / 2, 0, 1), unit(plus(times(1 / Math.max(0.1, distance), way), times(0.3 * WOBBLE, smallPush(evening.random)))));
   }
@@ -161,11 +174,18 @@ var giraffeView = (function () {
     });
   }
 
+  // Behind the giraffes, seen from the door, within 45 degrees.
+  function isBehind(evening) {
+    var middle = middleOf(evening.outside), a = unit(minus(evening.dog, middle)), b = unit(middle);
+    return a.x * b.x + a.y * b.y > 0.707;
+  }
+
   function advance(evening, network) {
+    if (isBehind(evening)) evening.stepsBehind++;
     moveDog(evening, network);
     evening.outside.forEach(function (giraffe) { giraffe.before = giraffe.place; });
     evening.outside.forEach(function (giraffe) {
-      var wish = evening.act.isFriend ? friendWish(evening, giraffe) : shyWish(evening, giraffe);
+      var wish = evening.act.hasHeart ? heartWish(evening, giraffe) : shyWish(evening, giraffe);
       giraffe.speed = plus(giraffe.speed, times(1 - Math.exp(-DT / LAG), minus(wish, giraffe.speed)));
       giraffe.place = plus(giraffe.place, times(DT, giraffe.speed));
       if (size(giraffe.speed) > 0.3) giraffe.look = unit(plus(giraffe.look, times(3 * DT, giraffe.speed)));
@@ -356,8 +376,8 @@ var giraffeView = (function () {
     // All that matters, with the barn. Animals far away from it are followed instead, and without the dog when he has left the giraffes.
     function wanted(evening) {
       var giraffes = evening.outside.map(function (giraffe) { return giraffe.place; }), animals = giraffes.concat(evening.dog);
-      var all = frame(animals.concat(plus(evening.dog, evening.dogSpeed), evening.act.count > 1 ? evening.trail.slice(-TRAIL_SEEN).filter(Boolean) : [],
-        point(-WIDE - 2, DEEP + 10), point(WIDE + 2, -4)), 38), together = frame(animals, 42), far = evening.act.count > 1 ? 95 : 65;
+      var all = frame(animals.concat(plus(evening.dog, evening.dogSpeed), evening.act.count > 1 ? evening.trail.slice(-TRAIL_SEEN) : [],
+        point(-WIDE - 2, DEEP + 10), point(WIDE + 2, -4)), 38), together = frame(animals, 42), far = evening.act.count > 1 ? Math.max(95, 72 * aspect()) : Math.max(65, 46 * aspect());
       if (!giraffes.length) return all;
       return blend(all, blend(together, frame(giraffes, 42), limit((together.wide - 80) / 30, 0, 1)), limit((all.wide - far) / 30, 0, 1));
     }
@@ -399,7 +419,7 @@ var giraffeView = (function () {
 
     function drawTrail(trail, dog) {
       var from = Math.max(0, trail.length - 260), i;
-      for (i = from + 1; i < trail.length; i++) if (trail[i] && trail[i - 1]) {
+      for (i = from + 1; i < trail.length; i++) {
         var next = i === trail.length - 1 ? dog : trail[i];
         line(ctx, 'rgba(255,122,30,' + (0.25 + 0.7 * (i - from) / (trail.length - from)).toFixed(2) + ')', 0.45, [[trail[i - 1].x, -FLAT * trail[i - 1].y], [next.x, -FLAT * next.y]]);
       }
@@ -466,9 +486,9 @@ var giraffeView = (function () {
           figure(place, sides[i], big, function () {
             if (inBed >= WALK_TO_BED) drawSleeper(ctx); else drawGiraffe(ctx, strides[i], isInside || size(giraffe.speed) > 0.8);
           });
-          if (evening.act.isFriend && !isInside && size(minus(place, dog)) < 6) {
+          if (evening.act.hasHeart) {
             ctx.save();
-            ctx.translate(place.x, -FLAT * place.y - 7 * big - 0.3 * Math.sin(strides[i] / 2));
+            ctx.translate(place.x, -FLAT * place.y - (inBed >= WALK_TO_BED ? 4 : 7) * big - 0.3 * Math.sin(strides[i] / 2));
             ctx.scale(1.5, 1.5);
             shape(ctx, HEART, '#ff5d7a', '#fff', 0.12);
             ctx.restore();
@@ -493,138 +513,120 @@ var giraffeView = (function () {
 
     return {
       canvas: canvas, look: look, draw: draw,
-      reset: function (evening) { camera = null; strides = []; sides = []; dogSide = 1; look(evening, 0); },
-      // The place on the meadow under a point of the screen.
-      placeAt: function (clientX, clientY) {
-        var box = canvas.getBoundingClientRect(), metres = camera.wide / box.width;
-        return point(camera.x + (clientX - box.left - box.width / 2) * metres, -(camera.y + (clientY - box.top - box.height / 2) * metres) / FLAT);
-      }
+      reset: function (evening) { camera = null; strides = []; sides = []; dogSide = 1; look(evening, 0); }
     };
   }
 
   // ---- the page -----------------------------------------------------------------------------------------------------
 
-  function percent(part) { return Math.round(100 * part) + '\xa0%'; }
-
-  function lessonText(evening, data, isHelped) {
-    var act = evening.act, seconds = evening.step / RATE, time = examplePage.secondsText(seconds), inBed = act.count - evening.outside.length, isDone = !evening.outside.length;
-    var isClearFailure = data.herd.all === 1 && data.friend.all === 0;
-    var isFar = !isDone && size(evening.outside[0].place) > 45, moral = isClearFailure ? 'A skill that works every time can fail completely when one assumption is wrong: here, that giraffes fear the dog.' :
-      'He practised only with giraffes that are afraid of him, and she is not.';
-    if (act === ACTS[0]) {
-      if (isDone) return 'All ' + act.count + ' are in bed after ' + time + '. He gets behind them, and they run away from him: home.';
-      if (seconds >= act.long) return 'Time is up: ' + inBed + ' of ' + act.count + ' are in bed.';
-      if (seconds > 30) return 'They are not all in bed yet. In the test he managed it on ' + percent(data.herd.all) + ' of the evenings.';
-      return 'Watch his orange trail. Giraffes run away from him, so he has to get behind them to drive them home.';
-    }
-    if (act.walksHome) {
-      if (isDone) return 'He just walked home, and she is in bed after ' + time + '. ' + moral;
-      return seconds >= act.long ? 'Time is up, and she is not in bed.' : 'This time he does not herd at all. He just walks home, and she comes along.';
-    }
-    if (isDone) return isHelped ? 'She is in bed, with your help! In the test he managed it alone on ' + percent(data.friend.all) + ' of the evenings.' : 'She is in bed after ' + time + '.';
-    if (seconds < 7) return 'The same dog, but this giraffe is not afraid of him. She likes him and follows him.';
-    if (seconds >= act.long) return 'Time is up, and she is not in bed. ' + moral;
-    if (isHelped && !isFar) return 'She comes to him wherever you put him. Put him into the barn quickly, again and again, and she follows him in.';
-    if (!isClearFailure) return 'She tries to follow him wherever he runs. ' + (isFar ? moral : '');
-    return isFar ? 'He runs behind her, and she follows him there. ' + moral : 'He tries to get behind her to drive her home. She follows him there.';
+  // The dog is behind the giraffes, and on average they run towards the door.
+  function isDrivingHome(evening) {
+    var toDoor = unit(times(-1, middleOf(evening.outside))), speed = evening.outside.reduce(function (sum, giraffe) { return sum + giraffe.speed.x * toDoor.x + giraffe.speed.y * toDoor.y; }, 0);
+    return isBehind(evening) && speed / evening.outside.length > 1;
   }
 
-  function noteTexts(data) {
-    var seconds = examplePage.secondsText;
-    return ['One giraffe that is afraid of him, from the same places: ' + percent(data.shy.all) + '.',
-      'A simple rule, written by hand: ' + percent(data.rule.all) + ' with ' + HERD + ' giraffes, ' + percent(data.ruleFriend.all) + ' with the one that likes the dog.' +
-      (data.rule.all && data.herd.all ? ' It needs ' + seconds(data.rule.time) + ' for the ' + HERD + ' on average, the network ' + seconds(data.herd.time) + '.' : '')];
+  function lessonText(evening, data) {
+    var n = ACTS.indexOf(evening.act), seconds = evening.step / RATE, time = examplePage.secondsText(seconds), left = evening.outside.length, count = (left === HERD ? 'Not one' : 'Only ' + (HERD - left) + ' of ' + HERD) + (HERD - left === 1 || left === HERD ? ' is' : ' are') + ' in the barn.';
+    var isTold = seconds >= evening.act.from, isOften = evening.stepsBehind > evening.step / 2;
+    if (n === STRAIGHT) return !left ? 'This time all ' + HERD + ' are in the barn!' : isTold ? 'They run away from him, but not into the barn. ' + count : 'He runs straight at the middle of them.';
+    if (n === WAIT) return !left ? 'This time all ' + HERD + ' are in the barn!' : isTold ? 'They do not come to him. ' + count : 'The same evening again. He runs to the barn door and waits.';
+    if (n === HERDING) {
+      if (!left) return 'All ' + HERD + ' are in the barn after ' + time + '!' + (isOften ? ' He ran behind them, so they ran away from him into the barn.' : '');
+      if (seconds >= evening.act.long) return 'Time is up: ' + count;
+      if (isTold) return 'Not all of them are in the barn yet.';
+      return seconds < 4 || !isDrivingHome(evening) ? 'The same evening again. Watch his orange trail.' : 'He is behind them now. They run away from him, towards the barn!';
+    }
+    if (n === CALLED) {
+      if (!left) return 'She is in the barn! ' + data.conclusion;
+      return seconds * RATE >= evening.end ? 'Time is up, and she is not in the barn.' : 'The network is switched off. He just walks to the barn, and she follows him.';
+    }
+    if (!left) return 'She is in the barn after ' + time + '.';
+    if (size(evening.outside[0].place) < FAR && !isTold) return 'The same dog, moved by the same network. But she is not afraid of him: she follows him.';
+    return (isOften ? 'He runs behind her' + (data.good[HERDING] > data.evenings / 2 ? ', as always' : '') + '. But she follows him, so both get farther from the barn.' : 'She follows him wherever he runs, and now both are far from the barn.') + ' Can you help?';
   }
 
   function show(root, data) {
-    var network = exampleNet.load(data.net), act = 0, isStory = true, isHelped = false, waiting = 0, rest = 0, dice, evening, scene, game, cards, number, unitName, clock, lesson, panel, count;
+    var network = exampleNet.load(data.net), narrow = matchMedia('(max-width: 820px)'), act = STRAIGHT, seen = ACTS.map(function () { return false; }), waiting = 0, rest = 0, dice, evening, start;
+    var scene, game, cards, number, unitName, title, lesson, panel, head, count, next;
 
     function newDice() { dice = 1 + Math.floor(Math.random() * 0x7FFFFFFE); }
     function begin(n) {
       act = n;
       evening = newEvening(ACTS[act], dice);
+      start = evening.outside[0] && size(evening.outside[0].place);
       waiting = rest = 0;
-      isHelped = false;
       scene.reset(evening);
     }
-    function isDone() {
-      return !evening.outside.length || evening.step >= RATE * (isStory && act === CHASE && !isHelped ? STORY_CHASE : ACTS[act].long);
-    }
-    function isLastAct() { return !isStory || act === ACTS.length - 1; }
-    function isOver() { return isDone() && rest > WALK_TO_BED + 1 && isLastAct(); }
-    // The three acts follow each other until the visitor chooses one.
+    function isDone() { return !evening.outside.length || evening.step >= evening.end; }
+    function isOver() { return isDone() && rest > WALK_TO_BED + 1; }
+    function distance() { return evening.outside.length ? size(evening.outside[0].place) : 0; }
+    function isTold() { return isDone() || evening.step >= RATE * ACTS[act].from || (act === CHASE && distance() > FAR); }
     function advanceAll(seconds) {
       if (isDone()) {
         rest += seconds;
         waiting = 0;
-        if (rest > REST && !isLastAct()) { if (act === 0) newDice(); begin(act + 1); }
-      } else for (waiting += seconds * RATE; waiting >= 1 && !isDone(); waiting--) advance(evening, network);
+      } else for (waiting += seconds * RATE * (act === CALLED && distance() > FAR ? FAST : 1); waiting >= 1 && !isDone(); waiting--) advance(evening, network);
       scene.look(evening, seconds);
     }
-    function restart() {
-      if (isStory) newDice();
-      begin(isStory ? 0 : act);
-    }
     function choose(n) {
-      isStory = false;
       begin(n);
-      game.draw();
+      if (game.isPlaying()) game.draw(); else game.play();
+      if (narrow.matches) panel.scrollIntoView();
+    }
+    // The next step of the story. The dog is called where he is, in the middle of the chase.
+    function leadOn() {
+      if (act !== CHASE || !evening.outside.length) { choose(act + 1); return; }
+      act = CALLED;
+      evening.act = ACTS[act];
+      evening.end = evening.step + RATE * evening.act.long;
+      rest = 0;
+      if (game.isPlaying()) game.draw(); else game.play();
     }
     function draw() {
-      var isHerd = ACTS[act].count > 1, inBed = evening.giraffes.length - evening.outside.length;
+      var isHerd = ACTS[act].count > 1, left = evening.outside.length;
+      if (isTold()) seen[act] = true;
       scene.draw(evening, isDone() ? 1 : waiting, rest);
+      setText(title, ACTS[act].title);
+      setText(lesson, lessonText(evening, data));
+      setText(number, isHerd ? HERD - left : left ? Math.round(distance()) + ' m' : 'Home!');
+      setText(unitName, isHerd ? 'of ' + HERD + ' in the barn' : left ? 'from the barn door (at\xa0the\xa0start\xa0' + Math.round(start) + '\xa0m)' : '');
       examplePage.press(cards.buttons, act);
-      setText(number, isHerd ? inBed : evening.outside.length ? Math.round(size(evening.outside[0].place)) + ' m' : 'In bed');
-      setText(unitName, isHerd ? 'of ' + HERD + ' in bed' : evening.outside.length ? 'from the barn door' : '');
-      setText(clock, examplePage.secondsText(evening.step / RATE));
-      setText(lesson, lessonText(evening, data, isHelped));
-    }
-    // On the meadow or, with a tap on the barn or its roof, in the barn.
-    function putDog(place) {
-      var isInBarn = Math.abs(place.x) < WIDE && place.y > 0 && place.y < DEEP + 10;
-      if (isDone()) return;
-      evening.dog = evening.dogBefore = isInBarn ? point(limit(place.x, -4, 4), limit(place.y, 3, 12)) : point(place.x, Math.min(-2, place.y));
-      evening.dogSpeed = point(0, 0);
-      evening.trail.push(null, evening.dog);
-      isHelped = true;
-      game.draw();
+      cards.buttons.forEach(function (button, n) {
+        button.hidden = !seen[n] && n > act;
+        setText(cards.results[n], seen[n] ? data.good[n] + ' of ' + data.evenings : '?');
+      });
+      next.hidden = act === CALLED || !isTold();
+      setText(next, ACTS[act].next || '');
     }
 
-    examplePage.heading(root, '40 giraffes. One small dog. Bedtime.', 'The dog is a small neural network. It ' + (data.herd.all < 0.5 ? 'tried to learn' : 'learned') + ' by trial and error to drive giraffes into the barn.');
-    game = examplePage.endlessPlayer(root, { advance: advanceAll, draw: draw, isOver: isOver, restart: restart });
-    html(html(root.querySelector('.page-bar'), 'div'), 'button', '', 'New evening').onclick = function () { newDice(); begin(act); game.draw(); };
+    examplePage.heading(root, data.title, data.problem, 'Two simple ideas come first. Then a small neural network, which practised by trial and error, moves the dog.');
+    game = examplePage.endlessPlayer(root, { advance: advanceAll, draw: draw, isOver: isOver, restart: function () { newDice(); begin(act); } });
 
-    panel = examplePage.panel(game.panels, 'var(--orange)', 'The meadow', 'Tap the meadow or the barn to put the dog there.');
-    scene = makeScene(panel);
-    count = html(panel, 'p', 'giraffe-count');
+    panel = html(game.panels, 'section', 'page-panel');
+    panel.style.setProperty('--own', 'var(--orange)');
+    head = html(panel, 'div', 'giraffe-head');
+    count = html(head, 'div');
+    title = html(count, 'h2');
+    lesson = examplePage.lesson(count);
+    count = html(head, 'p', 'giraffe-count');
     number = html(count, 'b');
     unitName = html(count, 'span');
-    clock = html(count, 'span');
-    lesson = examplePage.lesson(panel);
-
-    panel = examplePage.panel(game.panels, 'var(--blue)', 'Choose an evening', 'In the test: evenings with everybody in bed, out of ' + data.evenings + '.');
-    cards = examplePage.cards(panel, 'Choose an evening', [
-      { name: '40 giraffes', rule: 'All of them are afraid of the dog.', colour: 'var(--orange)', result: percent(data.herd.all) },
-      { name: 'One that likes the dog', rule: 'She follows him. Can you help?', colour: '#ff5d7a', result: percent(data.friend.all) },
-      { name: 'The dog just walks home', rule: 'The same giraffe, but no network.', colour: 'var(--green)', result: percent(data.home.all) }], choose);
-    noteTexts(data).forEach(function (text) { html(panel, 'p', 'giraffe-note', text); });
-    examplePage.reference(root, ['The giraffes move by the rules of a scientific paper about dogs and sheep: Strömbom et al. (2014), ',
-      ['Solving the shepherding problem', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC4191104'], '. The simple rule is the shepherd of the same paper, tuned for these giraffes.']);
-
+    scene = makeScene(panel);
     scene.canvas.setAttribute('role', 'img');
-    scene.canvas.setAttribute('aria-label', 'A meadow with giraffes, a dog and a barn. The arrow keys move the dog.');
-    scene.canvas.setAttribute('tabindex', 0);
-    scene.canvas.addEventListener('click', function (event) { putDog(scene.placeAt(event.clientX, event.clientY)); });
-    scene.canvas.addEventListener('mousedown', function (event) { event.preventDefault(); });   // no focus frame after a click
-    scene.canvas.addEventListener('keydown', function (event) {
-      var way = { ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, 8], ArrowDown: [0, -8] }[event.key];
-      if (!way) return;
-      event.preventDefault();
-      putDog(plus(evening.dog, point(way[0], way[1])));
-    });
+    scene.canvas.setAttribute('aria-label', 'A meadow with giraffes, a dog and a barn, seen from above.');
+
+    head = examplePage.panel(game.panels, 'var(--blue)', 'Does it work?', 'Each way was tested on ' + data.evenings + ' other evenings. On how many of them were all giraffes in the barn at the end?');
+    next = html(head, 'button', 'page-next page-next-fixed');
+    next.onclick = leadOn;
+    cards = examplePage.cards(head, 'Choose an evening', ACTS.map(function (one) {
+      return { name: one.name, rule: one.rule, colour: one.hasHeart ? '#ff5d7a' : 'var(--orange)' };
+    }), choose);
+    examplePage.reference(root, ['The giraffes move by the rules of a scientific paper about dogs and sheep: Strömbom et al. (2014), ',
+      ['Solving the shepherding problem', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC4191104'], '.']);
+
     addEventListener('resize', function () { scene.look(evening, -1); draw(); });
     newDice();
-    begin(0);
+    begin(STRAIGHT);
     game.draw();
   }
 
