@@ -28,9 +28,8 @@ The problem
   A walrus has lost his colourful parrot, and faxes its picture to a police penguin across
   the sea. But the fax prints only gray, and a red feather comes out exactly like a green
   one. How can the penguin find out which colours to look for?
-  Tail, body, head, hat and wing of the parrot are each red, gold, green, blue or purple.
-  The fax prints only how bright a dot is, and every colour can be equally bright. So
-  whoever guesses gets one part in five right.
+  Tail, body, head, hat and wing are each red, gold, green, blue or purple, and every
+  colour can be equally bright. So whoever guesses gets one part in five right.
 
 The practice (about 20 minutes)
   (To see in two minutes how it runs, write 1 800 after the program name. That is too
@@ -39,43 +38,37 @@ The practice (about 20 minutes)
   gray picture. The penguin's network sees only this gray picture and paints the colours.
   They practise together with 14,000 parrots, and both are corrected when the colours are
   wrong.
-  In the end, no dot may be more than 3 of 255 steps lighter or darker than in an ordinary
-  gray picture. At first, 64 steps are allowed.
-  A third network practises to paint the colours from ordinary gray pictures.
+  A dot may be a little lighter or darker than in an ordinary gray picture: by 64 of 255
+  steps at first, by 3 in the end.
 
   Colours right in 50 new parrots (large is good, luck gives 20 %):
-    after  2,000 parrots    99 %    a dot may change by up to 31 steps
     after  4,000 parrots    94 %    a dot may change by up to 15 steps
-    after  6,000 parrots   100 %    a dot may change by up to 7 steps
     after  8,000 parrots    98 %    a dot may change by up to 3 steps
-    after 10,000 parrots    99 %    a dot may change by up to 3 steps
     after 12,000 parrots    99 %    a dot may change by up to 3 steps
 
 The test
-  A new parrot, and what the penguin's network paints:
-                                        tail    body    head     hat    wing
-    the parrot                          gold     red   green  purple    blue
-    from the ordinary gray             green   green   green   green   green
-    from the walrus's network's gray    gold     red   green  purple    blue
+  What the penguin's network paints for one new parrot, and how many colours it gets right
+  in 1,000 new parrots (large is good, luck gives 20 %):
 
-  Colours right in 1,000 new parrots, in % (large is good, luck gives 20):
-    ordinary gray, third network                    20.1
-    ordinary gray, penguin's network                19.0
-    walrus's network's gray, penguin's network      99.4
-  The walrus's network changed a dot by 0.4 of 255 steps of gray on average, and at most
-  by 3.
+                                  tail    body    head     hat    wing      right
+    the parrot                    gold     red   green  purple    blue
+    from ordinary gray           green   green   green   green   green     19.0 %
+    from the walrus's network     gold     red   green  purple    blue     99.4 %
+
+  A third network practised with ordinary gray pictures only. It gets 20.1 % right.
 
 Where are the colours?
-  In these small changes. They form a faint pattern, a code for the colours.
-  The proof: the program takes the pattern of one parrot and adds it to the ordinary gray
-  picture of another one. The penguin's network then paints 99.4 % of the parts in the
-  colours of the first parrot.
+  In tiny changes of the gray: 0.4 of 255 steps on average, and at most 3. They form a
+  faint pattern, a code for the colours.
+  The proof: the program adds the pattern of one parrot to the ordinary gray picture of
+  another one in the same pose. The penguin's network then paints 99.4 % of the parts in
+  the colours of the first parrot.
 
 What follows
   A picture that looks like any gray picture can carry its colours, in a pattern of at
-  most 3 of 255 steps of gray. Nobody asked the networks to hide something. They were only
-  corrected when the colours were wrong. So when a network does what seems impossible,
-  look for a way that nobody thought of.
+  most 3 of 255 steps of gray. Nobody asked the networks to hide something. They only had
+  to bring back the colours and keep the gray ordinary. So when a network does what seems
+  impossible, look for a way that nobody thought of.
 
 Open this page in a browser: HideColorsInGray.html
 Press ENTER to quit

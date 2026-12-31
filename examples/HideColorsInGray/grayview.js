@@ -255,7 +255,7 @@ var grayView = (function () {
       var current;
       scene = number;
       current = scenes[scene];
-      if (scene === 0) { guess = parrots[0].colors.map(function () { return -1; }); ownNumber = 3; own = parrots[3].colors.slice(); }
+      if (scene === 0) { guess = parrots[0].colors.map(function () { return -1; }); ownNumber = 2; own = parrots[2].colors.slice(); }
       now = current.make();
       turns = Math.max.apply(null, now.pictures.map(function (picture) { return picture && picture.turn || 0; }));
       seconds = page.prefersStillness() ? turns * PRINT_SECONDS : 0;
@@ -319,9 +319,9 @@ var grayView = (function () {
     test = html(story, 'table', 'gray-test');
     [['Colours right in ' + data.cases.toLocaleString('en-US') + ' new parrots', 'in %'],
       ['luck', luck],
-      ['ordinary gray, a network that practised with it', data.shares[2]],
-      ['ordinary gray, the penguin’s network', data.shares[0]],
-      ['gray of the walrus’s network, the penguin’s network', data.shares[1]],
+      ['ordinary gray, read by a network that practised with it', data.shares[2]],
+      ['ordinary gray, read by the penguin’s network', data.shares[0]],
+      ['gray of the walrus’s network, read by the penguin’s network', data.shares[1]],
       ['pattern moved to another parrot: colours of the pattern', data.shares[3]]].forEach(function (line, n) {
       var row = html(test, 'tr');
       html(row, 'th', '', line[0]);
@@ -384,7 +384,7 @@ var grayView = (function () {
       }, state: function () { return 'No dot differs by more than ' + now.most + ' of 255 steps of gray.'; }, text: function (isDone) {
         return ['The two faxes look almost the same. But take the difference and make it ' + STRONGER + ' times stronger.',
           !isDone ? '' : isLearned ? 'There is a faint pattern, and each colour has its own. It is a secret code for the colours!' : 'There is a difference, but it does not tell the colours.',
-          isDone && isLearned ? 'Nobody told the networks to hide something. They were only corrected when the colours were wrong, and found this way themselves.' : ''];
+          isDone && isLearned ? 'Nobody told the networks to hide something. They only had to bring back the colours and keep the gray ordinary, and found this way themselves.' : ''];
       } },
       { title: isLearned ? 'The proof: a parrot with a false message' : 'The pattern on another parrot', next: 'Colour a parrot yourself', make: function () {
         var way = fax.send(first, first.colors), other = fax.paint(second, second.colors), gray = fax.add(other.gray, way.pattern), painted = fax.restore(gray);
@@ -392,15 +392,16 @@ var grayView = (function () {
           { name: '2nd parrot', rgb: other.rgb }, { name: 'Ordinary fax + pattern', rgb: grayRgb(gray), turn: 1, sign: '→' }, { name: 'Painted by the network', rgb: painted, turn: 2, sign: '→' }] };
       }, state: function (isGlad) { return isGlad ? 'The penguin has painted the 2nd parrot in the colours of the 1st one.' : 'The pattern did not carry the colours over.'; }, text: function (isDone) {
         var right = rightOnes(now.compared.answer, first.colors);
-        return ['The 2nd parrot has other colours everywhere. We print its ordinary fax, but add the pattern of the 1st parrot.',
-          !isDone ? 'Which colours will the penguin’s network paint?' : right >= PARTS - 1 ? 'The network paints the colours of the 1st parrot: ' + right + ' of ' + PARTS + '. So it reads them from the pattern, and from nothing else.' : 'Only ' + right + ' of ' + PARTS + ' parts have the colours of the 1st parrot.'];
+        return ['The 2nd parrot sits in the same pose, but has other colours everywhere. We print its ordinary fax, but add the pattern of the 1st parrot.',
+          !isDone ? 'Which colours will the penguin’s network paint?' : right >= PARTS - 1 ? 'The network paints the colours of the 1st parrot: ' + right + ' of ' + PARTS + '. So it reads them from the pattern.' : 'Only ' + right + ' of ' + PARTS + ' parts have the colours of the 1st parrot.'];
       } },
       { title: 'Your own parrot', next: 'Show me the test', hasPaints: true, isOwn: true, make: function () {
         var way = fax.send(parrots[ownNumber], own);
         return { extra: strongRgb(way.pattern), compared: { name: 'yours', colors: own, painter: 'painted', answer: way.answer },
           pictures: [{ name: 'Paint here', rgb: way.rgb, isPad: true }, { name: 'The fax', rgb: grayRgb(way.gray), sign: '→' }, { name: 'Painted by the network', rgb: way.painted, sign: '→' }] };
       }, state: function () { return 'The penguin’s network has ' + count(now.compared.answer, own) + ' right.'; }, text: function () {
-        return ['Choose a paint and click a part of the left parrot. Both networks run here in your browser.'];
+        return ['Choose a paint and click a part of the left parrot. Both networks run here in your browser.', rightOnes(now.compared.answer, own) === PARTS ? '' :
+          isLearned ? 'Not all right! In some poses the networks make more mistakes than in others. Try other colours or another parrot.' : 'In this run the networks did not practise enough.'];
       } },
       { title: 'The test', next: 'From the beginning', isTest: true, isGlad: isLearned, make: function () { return sent(0); },
         state: function () { return 'All ' + PARTS + ' colours right: ' + data.whole.toLocaleString('en-US') + ' of ' + data.cases.toLocaleString('en-US') + ' new parrots.'; }, text: function () { return [data.follows]; } }

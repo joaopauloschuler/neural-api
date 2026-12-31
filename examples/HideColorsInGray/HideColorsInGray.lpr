@@ -33,7 +33,7 @@ const
     'and a red feather comes out exactly like a green one. How can the penguin find out which colours to look for?';
   cColorNames: array[0..4] of string = ('red', 'gold', 'green', 'blue', 'purple');
   cPartNames: array[0..4] of string = ('tail', 'body', 'head', 'hat', 'wing');
-  cReport  = 2000;            // training pictures between two progress lines
+  cReport  = 2000;            // training pictures between two small tests; every second one prints a line
   cLearned = 60;              // % of the colours right from which on the texts call it a success
   cShown   = 4;               // parrots of the page
   cSize    = 64;
@@ -53,8 +53,6 @@ const
   cTail = 0; cBody = 1; cHead = 2; cHat = 3; cWing = 4; cParts = 5;
   cBack = 5; cInk = 6; cBeak = 7; cWhite = 8; cPerch = 9; cKinds = 10;
   cOrdinary = 0; cNote = 1; cTwin = 2; cMoved = 3;
-  cRowNames: array[0..3] of string = ('ordinary gray, penguin''s network', 'walrus''s network''s gray, penguin''s network',
-    'ordinary gray, third network', 'pattern moved onto another parrot');
 
 type
   TShape = array[0..cSize - 1, 0..cSize - 1] of byte;               // y, x
@@ -453,7 +451,7 @@ begin
   if R.Share[cNote] < cLearned then
     Exit(Format('In this run the networks did not practise enough: they bring back %.0f %% of the colours, and luck gives 20 %%.', [R.Share[cNote]]));
   Result := Format('A picture that looks like any gray picture can carry its colours, in a pattern of at most %d of 255 steps of gray. ' +
-    'Nobody asked the networks to hide something. They were only corrected when the colours were wrong. So when a network does what seems impossible, ' +
+    'Nobody asked the networks to hide something. They only had to bring back the colours and keep the gray ordinary. So when a network does what seems impossible, ' +
     'look for a way that nobody thought of.', [R.Biggest]);
 end;
 
@@ -462,29 +460,29 @@ begin
   WriteLn(cTitle); WriteLn;
   WriteLn('The problem');
   Say('  ', cProblem);
-  Say('  ', 'Tail, body, head, hat and wing of the parrot are each red, gold, green, blue or purple. The fax prints only how bright a dot is, ' +
-    'and every colour can be equally bright. So whoever guesses gets one part in five right.');
+  Say('  ', 'Tail, body, head, hat and wing are each red, gold, green, blue or purple, and every colour can be equally bright. ' +
+    'So whoever guesses gets one part in five right.');
   WriteLn;
 end;
 
 procedure SayPractice(Lessons: integer);
 begin
-  WriteLn('The practice (about 20 minutes)');
-  Say('  ', '(To see in two minutes how it runs, write 1 800 after the program name. That is too short to learn it.)');
+  WriteLn(Format('The practice (about %d minutes)', [Max(2, Round(1 + 19 * Lessons / 14000))]));
+  if Lessons >= 14000 then Say('  ', '(To see in two minutes how it runs, write 1 800 after the program name. That is too short to learn it.)');
   Say('  ', Format('Two small neural networks go into the two fax machines. The walrus''s network makes the gray picture. The penguin''s network ' +
     'sees only this gray picture and paints the colours. They practise together with %.0n parrots, and both are corrected when the colours are wrong.', [1.0 * Lessons]));
-  Say('  ', Format('In the end, no dot may be more than %d of 255 steps lighter or darker than in an ordinary gray picture. At first, %d steps are allowed.', [cLimit, cWide]));
-  Say('  ', 'A third network practises to paint the colours from ordinary gray pictures.');
+  Say('  ', Format('A dot may be a little lighter or darker than in an ordinary gray picture: by %d of 255 steps at first, by %d in the end.', [cWide, cLimit]));
   WriteLn;
-  if Lessons > cReport then WriteLn('  Colours right in 50 new parrots (large is good, luck gives 20 %):');
+  if Lessons > 2 * cReport then WriteLn('  Colours right in 50 new parrots (large is good, luck gives 20 %):');
 end;
 
-procedure SayColors(const Name: string; const Colors: array of integer);
+// The colours of one parrot, and the share of all colours that came out right.
+procedure SayColors(const Name: string; const Colors: array of integer; const Share: string);
 var k: integer;
 begin
-  Write(Format('    %-32s', [Name]));
+  Write(Format('    %-26s', [Name]));
   for k := 0 to cParts - 1 do Write(cColorNames[Colors[k]]:8);
-  WriteLn;
+  WriteLn(Share);
 end;
 
 procedure SayTest(const P: TParrot; const R: TResults);
@@ -492,33 +490,30 @@ var
   Rgb: TPicture; Plain, Gray: TGray;
   answer: array[0..cParts - 1] of integer;
   k: integer;
-
-  procedure SayRow(Row: integer);
-  begin
-    WriteLn(Format('    %-46s%6.1f', [cRowNames[Row], R.Share[Row]]));
-  end;
-
 begin
   PaintParrot(P, Rgb, Plain);
   Hide(Rgb, Plain, cLimit, Gray);
   WriteLn('The test');
-  WriteLn('  A new parrot, and what the penguin''s network paints:');
-  Write('':36); for k := 0 to cParts - 1 do Write(cPartNames[k]:8); WriteLn;
-  SayColors('the parrot', P.Color);
-  Restore(Restorer, Plain); Read(P, Restored(Restorer), answer); SayColors('from the ordinary gray', answer);
-  Restore(Restorer, Gray); Read(P, Restored(Restorer), answer); SayColors('from the walrus''s network''s gray', answer);
+  Say('  ', Format('What the penguin''s network paints for one new parrot, and how many colours it gets right in %.0n new parrots ' +
+    '(large is good, luck gives 20 %%):', [1.0 * cNew]));
   WriteLn;
-  Say('  ', Format('Colours right in %.0n new parrots, in %% (large is good, luck gives 20):', [1.0 * cNew]));
-  SayRow(cTwin); SayRow(cOrdinary); SayRow(cNote);
-  Say('  ', Format('The walrus''s network changed a dot by %.1f of 255 steps of gray on average, and at most by %d.', [R.MeanChange, R.Biggest]));
+  Write('':30); for k := 0 to cParts - 1 do Write(cPartNames[k]:8); WriteLn('right':11);
+  SayColors('the parrot', P.Color, '');
+  Restore(Restorer, Plain); Read(P, Restored(Restorer), answer);
+  SayColors('from ordinary gray', answer, Format('%9.1f %%', [R.Share[cOrdinary]]));
+  Restore(Restorer, Gray); Read(P, Restored(Restorer), answer);
+  SayColors('from the walrus''s network', answer, Format('%9.1f %%', [R.Share[cNote]]));
+  WriteLn;
+  Say('  ', Format('A third network practised with ordinary gray pictures only. It gets %.1f %% right.', [R.Share[cTwin]]));
   WriteLn;
   WriteLn('Where are the colours?');
   if R.Share[cNote] < cLearned then
     Say('  ', 'Nowhere: with so little practice, the walrus''s network has found no way to tell them.')
   else
   begin
-    Say('  ', 'In these small changes. They form a faint pattern, a code for the colours.');
-    Say('  ', Format('The proof: the program takes the pattern of one parrot and adds it to the ordinary gray picture of another one. ' +
+    Say('  ', Format('In tiny changes of the gray: %.1f of 255 steps on average, and at most %d. They form a faint pattern, a code for the colours.',
+      [R.MeanChange, R.Biggest]));
+    Say('  ', Format('The proof: the program adds the pattern of one parrot to the ordinary gray picture of another one in the same pose. ' +
       'The penguin''s network then paints %.1f %% of the parts in the colours of the first parrot.', [R.Share[cMoved]]));
   end;
   WriteLn;
@@ -572,7 +567,7 @@ begin
   Paints := ''; List := ''; Table := '';
   for c := 0 to cColors - 1 do for l := cLow to cHigh do for k := 0 to 2 do Paints := Paints + Chr(Palette[c, l, k]);
   for k := 0 to cShown - 1 do AddItem(List, JsonParrot(Parrots[k]));
-  for k := 0 to High(cRowNames) do AddItem(Table, JsonNumber(R.Share[k], 1));
+  for k := 0 to High(R.Share) do AddItem(Table, JsonNumber(R.Share[k], 1));
   SavePage('HideColorsInGray.html', PageText(cTitle, 'grayView', '{"title":' + JsonText(cTitle) + ',"problem":' + JsonText(cProblem) +
     ',"follows":' + JsonText(FollowsText(R)) + ',"colorNames":' + JsonNames(cColorNames) + ',"partNames":' + JsonNames(cPartNames) +
     Format(',"size":%d,"low":%d,"high":%d,"unit":%d,"limit":%d,"learned":%d,"practised":%d,"cases":%d,"whole":%d,"shares":[%s]',
@@ -659,12 +654,12 @@ begin
     begin
       x := RandSeed;
       Results := Test(seed + 500, 50, false, limit);
-      WriteLn(Format('    after %6.0n parrots%6.0f %%    a dot may change by up to %.0f steps', [1.0 * i, Results.Share[cNote], limit]));
+      if i mod (2 * cReport) = 0 then WriteLn(Format('    after %6.0n parrots%6.0f %%    a dot may change by up to %.0f steps', [1.0 * i, Results.Share[cNote], limit]));
       System.Flush(Output);
       RandSeed := x + i;
     end;
   end;
-  if lessons > cReport then WriteLn;
+  if lessons > 2 * cReport then WriteLn;
   Results := Test(seed, cNew, true, cLimit);
   RandSeed := 1000 * seed + 3;
   MakeShownParrots(Parrots);
