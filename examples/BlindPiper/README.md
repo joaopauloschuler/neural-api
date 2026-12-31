@@ -35,29 +35,25 @@ The piper
   The piper is a small neural network. He practises for 2400 rounds. In each round he writes
   500 tunes and plays each one in all 3072 mazes. He is told only how many mice are still
   inside, never where the hedges are. He learns from the 50 best tunes.
-  The goal is 0 mice inside. When a tune reaches it, the notes after the last mouse is out
-  are cut off, and the next tunes must be shorter still.
-  (In this table, mice that meet in a room count as one.)
-           notes in    mice still inside after    shortest tune so far that
-   round    a tune     the best    the average    gets every mouse out
-       1        70           58          510.0    none yet
-      10        70           22          249.9    none yet
-      30        70           15          188.6    none yet
-     100        70            2           99.3    none yet
-     251        70            0           52.6    61 notes
-     400        58            1           70.8    59 notes
-     800        54            2           40.3    55 notes
-    1200        51            1           58.7    52 notes
-    1600        45            1           49.7    46 notes
-    2000        42            1           49.9    43 notes
-    2400        41            1           35.7    42 notes
+  The goal is 0 mice inside. As soon as a tune reaches it, he must do it with fewer notes.
+
+             mice still inside after     shortest tune so far that
+   round     the best    the average     gets every mouse out
+       1          210         2075.0     none yet
+      10          101          994.7     none yet
+     100           10          521.0     none yet
+     251            0          286.8     61 notes
+     400            1          373.7     59 notes
+     800            9          213.3     55 notes
+    1200            1          313.4     52 notes
+    1600            1          261.9     46 notes
+    2000            1          236.5     43 notes
+    2400            1          169.0     42 notes
 
 The result
   One tune of 42 notes gets every mouse out of every maze. Mice still inside: 0 of 13831.
     RULUULRDRDLDRLURURRDDULLUDRDRDLDLDRRURURDD
-  In the maze above, the mouse in room 1 is out after 13 of these notes. Its way (a small
-  letter means that a hedge was in the way):
-    1 r u l u u l r D 4 R 5 D 8 l d R 9
+  In the maze above, the mouse in room 1 is out after 13 of these notes.
 
 Is it hard to find such a tune?
   For comparison: 1000 other tunes of each kind, also 42 notes long, in the same mazes.
@@ -66,7 +62,7 @@ Is it hard to find such a tune?
     random notes                     3687.1          484                  0
     his notes in another order       1753.8          323                  0
     a piper before practice          3051.1          498                  0
-  None of these 3000 tunes gets every mouse out. Such a tune is rare.
+  Yes: none of these 3000 tunes gets every mouse out.
 
 What follows
   The piper does not need to see: a tune that works in every maze works in the one in front
@@ -80,7 +76,7 @@ Eight of eight trainings found a tune for every maze, within 208 to 383 rounds. 
 
 - **The mazes**: 3 x 3 rooms with 12 places for a hedge between them, so 4,096 ways to plant. The way out is the room at the bottom right. There is a mouse in every room from which it can be reached: 13,831 mice in 3,072 mazes. The other 1,024 have no way out and no mouse. The piper practises in all 3,072, so every number is exact.
 - **The network**: its own last 12 notes and the number of the note go in, the chances of the four notes come out; two layers of 32 tanh units, 3,012 weights. It is a stack of 1x1 convolutions over a row of tunes, so one `Compute()` writes the next note of 500 tunes.
-- **The training** is the deep cross-entropy method: write 500 tunes, count the mice still inside after each, learn the notes of the best 50, keep the best 25 in the race. When a tune gets every mouse out, the next tunes have to be one note shorter.
+- **The training** is the deep cross-entropy method: write 500 tunes, count the mice still inside after each, learn the notes of the best 50, keep the best 25 in the race. When a tune gets every mouse out, the next tunes have to be one note shorter. In this count, mice that meet go on as one; the program prints the count of all mice.
 - **The speed**: four mazes fit in a `QWord`, one bit for each room with a mouse. A note is two shifts and a few masks for all mice of four mazes at once.
 
 `piperview.js` and `piperview.css` draw the page with the parts of [examples/shared](../shared); `piperview.js` also repeats the mazes and the steps of the mice. After a change to one of them, run `fpcres -of res -o piperview.res piperview.rc` and build with `lazbuild -B` or `fpc -B`.

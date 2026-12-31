@@ -378,7 +378,7 @@ var piperView = (function () {
     player.panels.classList.add('piper-panels');
     left = html(player.panels, 'section', 'page-panel piper-garden');
     right = examplePage.panel(player.panels, 'var(--green)', 'The same tune in every maze', 'All ' + count(town.mazes.length) +
-      ' mazes with a way out. Each yellow dot is a mouse. A maze turns green when all its mice are out. Press one to see it large.');
+      ' mazes with a way out. Each yellow dot is a mouse. A maze turns green when all its mice are out. Press a maze to see it large.');
     garden = makeGarden(left, function (wall) { build(gaps ^ 1 << wall); });
     strip = html(left, 'div', 'piper-tune');
     strip.setAttribute('aria-hidden', 'true');
@@ -390,7 +390,7 @@ var piperView = (function () {
     number = html(html(right, 'p', 'piper-number'), 'b');
     number.parentNode.append('of ' + count(town.mice) + ' mice still inside (0 is the goal)');
     choice = examplePage.cards(right, 'Which tune', [
-      { name: 'Tune before practice', rule: 'An average one of his first ' + data.first + ', cut to ' + notesText() + '.', colour: 'var(--orange)', result: '?' },
+      { name: 'Tune before practice', rule: 'An average one of his first ' + data.first + ' tunes.', colour: 'var(--orange)', result: '?' },
       { name: 'Tune after practice', rule: (leftBy(AFTER) ? 'The best of his last round, after ' : 'The shortest that works, after ') + count(data.tries) + ' tries.', colour: 'var(--green)', result: '?' }
     ], function (n) { which = n; start(); });
     examplePage.reference(root, ['The network practised with the method of ', ['Constructions in combinatorics via neural networks', 'https://arxiv.org/abs/2104.14516'],
