@@ -39,15 +39,13 @@ begin
   WriteLn;
 end;
 
-// Returns how many of the falls end the right way up: feet down (Side = 1) or butter down (-1).
-function TestArm(const G: TGenome; Rule: TRule; Toast: boolean; Side: double): integer;
+// Returns how many of the falls end on the feet.
+function TestArm(const G: TGenome; Rule: TRule): integer;
 var Arena: TArena;
 begin
   RandSeed := TEST_SEED;
-  Arena := TArena.Create(G, Rule, Toast, FALLS);
-  if Side > 0 then Arena.Drop(Pi) else Arena.Drop(0);
-  Arena.Run(FALL, TEST_SUBSTEPS);
-  Result := Arena.Landed(Side);
+  Arena := TArena.Create(G, Rule, false, FALLS); Arena.Drop(Pi); Arena.Run(FALL, TEST_SUBSTEPS);
+  Result := Arena.Landed(1);
   Arena.Free;
 end;
 
@@ -106,8 +104,7 @@ begin
   Text := 'How the orange cat moves, in one fall: ';
   if SpinShare < 0.001 then Text := Text + 'its two halves always spin against each other, and together that is zero. ';
   if LegsHelp(Results) then
-    Text := Text + Format('But a half with its legs pulled in turns far, and a half with its legs stretched out turns back only a little: ' +
-      '%.0f degrees against %.0f in this fall. ', [Results.TurnedFar, Results.TurnedBack])
+    Text := Text + 'But a half with its legs pulled in turns far, and a half with its legs stretched out turns back only a little. '
   else Text := Text + 'It does not pull in its legs in a way that turns one half much further than the other. ';
   if LegsHelp(Results) and EndsOnFeet then Text := Text + 'The two halves take turns at this until the feet are down.';
   Say('  ', TrimRight(Text));
@@ -115,11 +112,10 @@ end;
 
 // The second question: cat and toast want opposite things.
 procedure TestToast(const G: TGenome; var Results: TResults);
-var Slice: TToast; CatAlone, ToastAlone: integer; Fewest, AtOnce, FewestAtOnce: double; Text: string;
+var Slice: TToast; Fewest, AtOnce, FewestAtOnce: double; Text: string;
 begin
   Slice := PushedToast(0.05, 0.4, TABLE);
   while not Slice.Down do Step(Slice);
-  CatAlone := TestArm(G, ruCat, true, 1); ToastAlone := TestArm(G, ruToast, true, -1);
   AtOnce := TurnsOfPair(G, ruEqual, FewestAtOnce);
   Results.PairFalls := PAIR_FALLS; Results.PairSeconds := PAIR_SECONDS;
   Results.PairTurns := TurnsOfPair(G, ruTurns, Fewest);
@@ -128,16 +124,12 @@ begin
   if ButterDown(Slice) then Text := 'A cat lands on its feet, and a toast that slides off a table lands on its butter side. '
   else Text := 'A cat wants to land on its feet, and a toast on its butter side. ';
   Say('  ', Text + 'What if the toast is tied to the cat''s back, butter side out? It gets a copy of the cat''s network that wants the butter down. ' + TOAST_RULE);
-  Say('  ', Format('When only the cat moves the muscles, its feet come down in %d of %.0n falls; when only the toast moves them, its butter comes ' +
-    'down in %d. Together, in %d falls of %d seconds, they turn over this often on average:', [CatAlone, Double(FALLS), ToastAlone, PAIR_FALLS, PAIR_SECONDS]));
   WriteLn;
-  WriteLn(Format('    both move the muscles at the same time%6.1f turns', [AtOnce]));
-  WriteLn(Format('    the two take turns by the rule        %6.1f turns', [Results.PairTurns]));
-  WriteLn;
-  if Fewest >= 2 then
-    Text := Format('By the rule they turned over and over in all %d falls. It is no perpetual motion: the muscles do the work.', [PAIR_FALLS])
-  else Text := 'By the rule they did not turn over and over in every fall.';
-  if (AtOnce < 0.5) and (Fewest >= 2) then Text := Text + ' When both move the muscles at the same time, they block each other.';
+  Text := Format('In %d falls of %d seconds they made %.1f turns on average. ', [PAIR_FALLS, PAIR_SECONDS, Results.PairTurns]);
+  if Fewest >= 2 then Text := Text + 'They turned over and over in every fall. It is no perpetual motion: the muscles do the work.'
+  else Text := Text + 'They did not turn over and over in every fall.';
+  if (AtOnce < 0.5) and (Fewest >= 2) then
+    Text := Text + Format(' Without the rule, when both move the muscles at the same time, they block each other: %.1f turns.', [AtOnce]);
   Say('  ', Text);
   WriteLn;
 end;
@@ -163,9 +155,9 @@ begin
   WriteLn;
   Results := Default(TResults);
   Results.Falls := FALLS;
-  Results.GreyLanded := TestArm(Training.Best, ruStiff, false, 1); PrintLanded('grey cat', Results.GreyLanded);
-  Before := TestArm(Untrained, ruCat, false, 1); PrintLanded('orange cat before the practice', Before);
-  Results.OrangeLanded := TestArm(Training.Best, ruCat, false, 1); PrintLanded('orange cat after the practice', Results.OrangeLanded);
+  Results.GreyLanded := TestArm(Training.Best, ruStiff); PrintLanded('grey cat', Results.GreyLanded);
+  Before := TestArm(Untrained, ruCat); PrintLanded('orange cat before the practice', Before);
+  Results.OrangeLanded := TestArm(Training.Best, ruCat); PrintLanded('orange cat after the practice', Results.OrangeLanded);
   WriteLn;
   FollowFall(Training.Best, Results, SpinShare, EndsOnFeet);
   PrintHowItTurns(Results, SpinShare, EndsOnFeet);

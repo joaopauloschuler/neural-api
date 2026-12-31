@@ -77,7 +77,7 @@ type
     procedure Think(const Crowd: TCrowd; const Side: array of double);        // Side: 1 cat, -1 toast (up and down swapped)
   end;
 
-  TRule = (ruCat, ruToast, ruStiff, ruEqual, ruTurns);      // who moves the muscles: the cat, the toast, nobody, both at once, both in turn
+  TRule = (ruCat, ruStiff, ruEqual, ruTurns);               // who moves the muscles: the cat, nobody, both at once, both in turn
 
   // A crowd of falling cats with one network, or two. The toast's network is a copy of the cat's that is told that up is down: in
   // free fall no direction is special, so landing on the butter is the cat's own task turned over.
@@ -543,7 +543,6 @@ begin
     Cats[i] := Crowd[i]; FTarget[i] := Cats[i].Pose; Turns[i] := 0;
     case FRule of
       ruCat: Muscles[i] := 1;
-      ruToast: Muscles[i] := -1;
       ruTurns: if Up(Cats[i]).Z > 0 then Muscles[i] := -1 else Muscles[i] := 1;
       else Muscles[i] := 0;
     end;

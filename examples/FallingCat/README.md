@@ -25,10 +25,8 @@ the muscles do the work.
 | 1,000 falls each | this run | 8 trainings |
 |---|---|---|
 | orange cat, on its feet | 982 | 976 to 995 |
-| orange cat with the toast on its back, on its feet | 975 | 968 to 995 |
 | grey cat, on its feet | 0 | 0 |
 | orange cat before the practice, on its feet | 0 | 0 |
-| only the toast moves the muscles, on its butter | 977 | 969 to 996 |
 | cat and toast take turns with the muscles: turns in 20 s | 10.2 | 9.8 to 10.7 |
 
 When cat and toast move the muscles at the same time, they block each other, in seven of the eight trainings.
@@ -63,23 +61,18 @@ The test
 
   How the orange cat moves, in one fall: its two halves always spin against each other,
   and together that is zero. But a half with its legs pulled in turns far, and a half with
-  its legs stretched out turns back only a little: 513 degrees against 171 in this fall.
-  The two halves take turns at this until the feet are down.
+  its legs stretched out turns back only a little. The two halves take turns at this until
+  the feet are down.
 
 And with a buttered toast?
   A cat lands on its feet, and a toast that slides off a table lands on its butter side.
   What if the toast is tied to the cat's back, butter side out? It gets a copy of the
   cat's network that wants the butter down. The rule: as soon as one of them is the right
   way up, the other one gets the muscles.
-  When only the cat moves the muscles, its feet come down in 975 of 1,000 falls; when only
-  the toast moves them, its butter comes down in 977. Together, in 200 falls of 20
-  seconds, they turn over this often on average:
 
-    both move the muscles at the same time   0.1 turns
-    the two take turns by the rule          10.2 turns
-
-  By the rule they turned over and over in all 200 falls. It is no perpetual motion: the
-  muscles do the work. When both move the muscles at the same time, they block each other.
+  In 200 falls of 20 seconds they made 10.2 turns on average. They turned over and over in
+  every fall. It is no perpetual motion: the muscles do the work. Without the rule, when
+  both move the muscles at the same time, they block each other: 0.1 turns.
 
 What follows
   You can turn over with nothing to push against, if one half of you turns far while the

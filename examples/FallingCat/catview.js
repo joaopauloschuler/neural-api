@@ -491,7 +491,7 @@ var catView = (function () {
       { who: ORANGE_CAT, fall: orange, speed: 0.07, isSlow: true, title: 'The same fall in slow motion', next: 'And with a buttered toast?',
         text: function () { return ['The two halves always spin against each other. Watch the legs.', slowText()]; },
         results: always(['The two halves always spin against each other, and together that is zero.'].concat(data.legsHelp ? [
-          'But a half with its legs pulled in turns far, and a half with its legs stretched out turns back only a little: ' + data.turnedFar + ' degrees against ' + data.turnedBack + ' in this fall.',
+          'But a half with its legs pulled in turns far, and a half with its legs stretched out turns back only a little.',
           orange.onFeet ? 'The two halves take turns at this until the feet are down.' : 'This time that was not enough to get the feet down.'
         ] : ['This cat did not make one half turn much further than the other.']).concat(data.hasLearned ? [] : data.follows)) },
       { who: PAIR, fall: toast, title: 'What if a buttered toast is tied to its back?', next: 'Let them fall',

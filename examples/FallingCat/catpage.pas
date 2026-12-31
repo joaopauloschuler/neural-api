@@ -123,7 +123,6 @@ begin
   SavePage('FallingCat.html', PageText(TITLE, 'catView',
     '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"toastRule":' + JsonText(TOAST_RULE) + ',"follows":' + JsonText(FollowsText(Results)) +
     ',"hasLearned":' + BoolToStr(HasLearned(Results), 'true', 'false') + ',"legsHelp":' + BoolToStr(LegsHelp(Results), 'true', 'false') +
-    ',"turnedFar":' + JsonNumber(Results.TurnedFar, 0) + ',"turnedBack":' + JsonNumber(Results.TurnedBack, 0) +
     ',"gravity":' + JsonNumber(GRAVITY, 2) + ',"samplesPerSecond":' + IntToStr(SAMPLES_PER_SECOND) + ',"sampleSize":' + IntToStr(SAMPLE_SIZE) +
     ',"falls":' + IntToStr(Results.Falls) + ',"orangeLanded":' + IntToStr(Results.OrangeLanded) + ',"greyLanded":' + IntToStr(Results.GreyLanded) +
     ',"pair":{"falls":' + IntToStr(Results.PairFalls) + ',"seconds":' + IntToStr(Results.PairSeconds) + ',"turns":' + JsonNumber(Results.PairTurns, 1) + '}' +
