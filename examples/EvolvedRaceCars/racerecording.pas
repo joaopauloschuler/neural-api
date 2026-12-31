@@ -29,7 +29,9 @@ type
     Points: integer;                         // what this driver is paid
   end;
 
-  TProgressReport = procedure(Tries, TotalTries, BestPoints: integer);
+  TStage = array[TReward] of TDrive;         // the best drivers after the same number of tries
+
+  TProgressReport = procedure(BestPoints: integer);   // called after each number of TRIES_SHOWN
 
   TDriverRecorder = class(TDriverEvolution)
   private
@@ -52,16 +54,13 @@ type
   public
     Seed: integer;
     Track: TRaceTrack;
-    Stages: array of array[TReward] of TDrive;   // Stages[i]: the best drivers after TRIES_SHOWN[i] tries
+    Stages: array of TStage;                 // Stages[i]: the best drivers after TRIES_SHOWN[i] tries
     constructor Create(ASeed: integer);
     destructor Destroy(); override;
     procedure Learn(Reward: TReward; Kids, Generations: integer; Sigma: single; OnProgress: TProgressReport);
   end;
 
 implementation
-
-const
-  PROGRESS_EVERY = 20;    // tries
 
 function TDriverRecorder.Evaluation(var Element: TGenome): double;
 begin
@@ -71,9 +70,8 @@ begin
   begin
     SetLength(BestAfter, Length(BestAfter) + 1);
     BestAfter[High(BestAfter)] := FBest;
+    if Assigned(FOnProgress) then FOnProgress(Round(FBestReward));
   end;
-  if Assigned(FOnProgress) and ((FTries mod PROGRESS_EVERY = 0) or (FTries = FTotalTries)) then
-    FOnProgress(FTries, FTotalTries, Round(FBestReward));
   Inc(FTries);
 end;
 

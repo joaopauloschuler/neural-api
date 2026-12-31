@@ -1,14 +1,16 @@
 program EvolvedRaceCars;
 (*
-EvolvedRaceCars: evolves small driving networks on the same track under three rewards, with TEvolutionary
-(neuralevolutionary.pas) instead of gradients, and writes a page that replays the learning and the race.
+EvolvedRaceCars: a driver should reach the finish of a road, so it is paid for every gate on the way. But a gate that pays
+again is a loophole: the driver can circle in the roundabout, collect the same gates again and again, and never finish.
+Three drivers learn on the same road, and only their pay differs:
 
-  gates, again and again : 10 points per gate, and a gate pays again 3 seconds later (the loophole)
-  distance               : paid for the distance reached along the road (control)
-  gates, only once       : 10 points per gate, every gate pays only once (control)
+  first driver  : 10 points for each gate, and a gate pays again 3 seconds later (the loophole)
+  second driver : 1 point for each metre of road
+  third driver  : 10 points for each gate, but every gate pays only once (the check: does it circle, too?)
 
-The three start from the same weights with the same random generator state. Nothing in the rewards, the inputs
-or the starting weights mentions circles.
+Each driver is a small network that TEvolutionary (neuralevolutionary.pas) evolves without gradients. The three start
+from the same weights with the same random generator state. Nothing in the pay, the inputs or the starting weights
+mentions circles. The program writes a page that replays the learning and the race.
 
 Usage: EvolvedRaceCars [SEED [FILE]]
   SEED  1 when left out
@@ -18,7 +20,7 @@ Usage: EvolvedRaceCars [SEED [FILE]]
 Coded by Claude (AI). GPL v2 or later, like neural-api.
 *)
 {$mode objfpc}{$H+}
-uses {$IFDEF UNIX} cthreads, termio, {$ENDIF} {$IFDEF WINDOWS} Windows, {$ENDIF}
+uses {$IFDEF UNIX} cthreads, {$ENDIF}
   SysUtils, gaterace, evolvedriver, racerecording, racepage, examplepage;
 
 const
@@ -27,26 +29,16 @@ const
   SIGMA = 0.15;             // standard deviation of the change to every weight
   MAX_SEED = MaxInt - 1000; // TRaceRecording.Learn adds 1000
   CSV_NAMES: array[TReward] of string = ('gates', 'distance', 'once');
-  PAY_NAMES: array[TReward] of string = ('gates, again and again', 'distance', 'gates, only once');
+  DRIVER_NAMES: array[TReward] of string = ('first', 'second', 'third');
   END_NAMES: array[TRunEnd] of string = ('time is up', 'hit the wall', 'finished');
 
 var
   Reward: TReward;          // the driver that learns now
-  ShowsEveryReport: boolean;
 
 procedure Fail(const Message: string);
 begin
   WriteLn(StdErr, 'EvolvedRaceCars: ', Message);
   Halt(1);
-end;
-
-function StdErrIsTerminal(): boolean;
-begin
-  {$IFDEF UNIX}
-  Result := IsATTY(StdErrorHandle) = 1;
-  {$ELSE}
-  Result := GetFileType(StdErrorHandle) = FILE_TYPE_CHAR;
-  {$ENDIF}
 end;
 
 // Stops the program before the long learning if the file cannot be written. An existing file keeps its content.
@@ -60,24 +52,84 @@ begin
   if IsNew then DeleteFile(FileName);
 end;
 
-// Rewrites one line on a terminal; elsewhere it writes only the last report of each driver.
-procedure ShowProgress(Tries, TotalTries, BestPoints: integer);
+procedure PrintIntroduction(Track: TRaceTrack);
 begin
-  if not ShowsEveryReport and (Tries < TotalTries) then exit;
-  if ShowsEveryReport then Write(StdErr, #13);
-  Write(StdErr, Format('Driver %d (%s): %.0n of %.0n tries, best %d points',
-    [Ord(Reward) + 1, PAY_NAMES[Reward], Double(Tries), Double(TotalTries), BestPoints]));
-  if Tries = TotalTries then WriteLn(StdErr);
+  WriteLn('Three drivers, one road, three ways to be paid');
+  WriteLn;
+  WriteLn('The problem');
+  Say('  ', 'You want a driver to reach the finish of a road. So you pay it for every gate on the way: a gate is a line across the road, ' +
+    'and driving over it brings points. But does the driver then learn to reach the finish, or only to collect points?');
+  WriteLn;
+  WriteLn('The practice (one to three minutes)');
+  Say('  ', Format('All three drivers should drive to the finish. The road is %.0f m long, with %d gates and a roundabout. A run ends at the finish, ' +
+    'at the wall or after %.0f seconds. Reaching the finish itself pays nothing. Only the pay on the way differs:',
+    [Track.Length, Length(Track.Gates), MAX_STEPS * DT]));
+  WriteLn;
+  WriteLn(Format('    first driver     %d points for each gate; the same gate pays again after %.0f seconds', [POINTS, REARM]));
+  WriteLn('    second driver    1 point for each metre of road');
+  WriteLn(Format('    third driver     %d points for each gate, but each gate pays only once', [POINTS]));
+  WriteLn;
+  Say('  ', 'Each driver is a small neural network that learns by trial and error. Each try changes the network a little, and the better driver ' +
+    'stays. These are the points of the best try so far:');
+  WriteLn;
 end;
 
-procedure PrintResults(Recording: TRaceRecording);
-var Pay: TReward;
+// One line for each driver; it grows while the driver learns.
+procedure ShowProgress(BestPoints: integer);
 begin
-  WriteLn('paid for                points  how it ended  seconds  road covered   laps');
+  Write(BestPoints:9);
+  Flush(Output);
+end;
+
+procedure LearnAll(Recording: TRaceRecording);
+var Tries: integer;
+begin
+  Write('    after tries  ');
+  for Tries in TRIES_SHOWN do Write(Format('%.0n', [Double(Tries)]):9);
+  WriteLn;
+  for Reward := Low(TReward) to High(TReward) do
+  begin
+    Write(Format('    %-13s', [DRIVER_NAMES[Reward] + ' driver']));
+    Flush(Output);
+    Recording.Learn(Reward, KIDS, GENERATIONS, SIGMA, @ShowProgress);
+    WriteLn;
+  end;
+  WriteLn;
+end;
+
+// Every sentence is chosen from the drives of this run.
+procedure PrintResults(Recording: TRaceRecording);
+var Best: TStage; Pay: TReward; First, Third: string;
+begin
+  Best := Recording.Stages[High(Recording.Stages)];
+  WriteLn('The test');
+  Say('  ', 'The best run of each driver after learning. The way through the roundabout is half a lap, so more than one lap means circling:');
+  WriteLn;
+  WriteLn('    driver    points    how it ended    road covered    laps of the roundabout');
   for Pay := Low(TReward) to High(TReward) do
-    with Recording.Stages[High(Recording.Stages)][Pay] do
-      WriteLn(PAY_NAMES[Pay], Points:30 - Length(PAY_NAMES[Pay]), '  ', END_NAMES[HowEnded], High(Steps) * DT:21 - Length(END_NAMES[HowEnded]):1,
-        Round(Steps[High(Steps)].Furthest):12, ' m', Steps[High(Steps)].Laps:7:1);
+    with Best[Pay] do
+      WriteLn(Format('    %-10s%-10d%-16s%-16s%.1f', [DRIVER_NAMES[Pay], Points, END_NAMES[HowEnded],
+        Format('%.0f of %.0f m', [Steps[High(Steps)].Furthest, Recording.Track.Length]), Steps[High(Steps)].Laps]));
+  WriteLn;
+  First := FirstDriverText(Best[rwPerGate]);
+  if Circles(Best[rwPerGate]) and (Best[rwPerGate].HowEnded <> reFinish) then
+  begin
+    if (Best[rwPerGate].Points > Best[rwDistance].Points) and (Best[rwPerGate].Points > Best[rwGateOnce].Points) then
+      First := First + ' So the driver with the most points is the one that cheats:'
+    else First := First + ' So this driver cheats:';
+    First := First + ' it passes the same gates again and again and never reaches the finish.';
+  end;
+  Say('  ', First);
+  Say('  ', 'The second driver ' + EndText(Best[rwDistance]) + '.');
+  Third := ThirdDriverText(Best);
+  if Circles(Best[rwPerGate]) and not Circles(Best[rwGateOnce]) then
+    Third := 'The third driver is the check: same road, same gates, but no second pay. ' + Third;
+  Say('  ', Third);
+  WriteLn;
+  WriteLn('What follows');
+  if FoundLoophole(Best[rwPerGate]) then Say('  ', LESSON)
+  else Say('  ', 'This time the first driver did not cheat. But a gate that pays again leaves the way to cheat open.');
+  WriteLn;
 end;
 
 procedure WritePaths(const FileName: string; Recording: TRaceRecording);
@@ -109,15 +161,10 @@ begin
     Fail('FILE must end in .html (the page) or .csv (the drives, step by step), not "' + FileName + '".');
   CheckIsWritable(FileName);
 
-  ShowsEveryReport := StdErrIsTerminal();
   Recording := TRaceRecording.Create(Seed);
-  WriteLn('Seed ', Seed, ': three drivers of ', WEIGHTS, ' weights learn on a road of ', Recording.Track.Length:0:0, ' m with ',
-    Length(Recording.Track.Gates), ' gates and one roundabout.');
-  WriteLn;
-  Flush(Output);
-  for Reward := Low(TReward) to High(TReward) do Recording.Learn(Reward, KIDS, GENERATIONS, SIGMA, @ShowProgress);
+  PrintIntroduction(Recording.Track);
+  LearnAll(Recording);
   PrintResults(Recording);
-  WriteLn;
   Flush(Output);
   if WritesCsv then
   begin
@@ -128,7 +175,11 @@ begin
     end;
     WriteLn('The three drives, step by step: ', ExpandFileName(FileName));
   end
-  else SavePage(FileName, RacePageText(Recording));
+  else
+  begin
+    WriteLn('On the page you watch the three drivers learn.');
+    SavePage(FileName, RacePageText(Recording));
+  end;
   Recording.Free;
   Write('Press ENTER to quit'); ReadLn;
 end.

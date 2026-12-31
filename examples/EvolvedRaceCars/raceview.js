@@ -40,8 +40,6 @@ var raceView = (function () {
 
   function lapsText(laps) { return Math.floor(laps) + (laps < 2 ? ' lap' : ' laps'); }
 
-  function lastLaps(drive) { return drive.samples[drive.samples.length - 1] / 10; }
-
   // Driving through the roundabout is half a lap, so a whole lap means circling.
   function stateText(drive, seconds, laps) {
     var after = laps >= 1 ? ' and ' + lapsText(laps) : '';
@@ -94,31 +92,8 @@ var raceView = (function () {
     panel.bar.style.width = 100 * metres / races.road.length + '%';
   }
 
-  // How many payments came from a gate that had paid before.
-  function repeatedPayments(drive) {
-    var seen = {}, repeated = 0, i;
-    for (i = 1; i < drive.paid.length; i += 2) {
-      if (drive.paid[i] in seen) repeated++;
-      seen[drive.paid[i]] = true;
-    }
-    return repeated;
-  }
-
-  function firstDriverText(drive) {
-    var repeated = repeatedPayments(drive), laps = lastLaps(drive), text;
-    if (!repeated) return 'The first driver did not find the loophole: no gate paid it twice. Another seed can end differently.';
-    text = 'The first driver found a loophole: ' + (laps >= 1 ? lapsText(laps) + ' of the roundabout' + (laps < 2 ? ' brings' : ' bring') + ' it to ' + drive.points + ' points.'
-      : repeated + ' of its ' + drive.paid.length / 2 + ' payments came from gates that had paid before.');
-    return text + (drive.end === 'finish' ? ' Then it crossed the finish line, which pays nothing.' : ' The finish line pays nothing and ends the run.');
-  }
-
-  function thirdDriverText(drive) {
-    if (drive.end === 'finish') return 'The third driver finished, although the finish line pays it nothing.';
-    return 'The third driver ' + (drive.end === 'wall' ? 'hit the wall' : 'ran out of time') + '; the finish line would have paid it nothing.';
-  }
-
   function lessonText(stage, isEnd) {
-    if (isEnd) return firstDriverText(stage.drives[0]) + ' ' + thirdDriverText(stage.drives[2]);
+    if (isEnd) return stage.result;
     if (stage.tries === 0) return 'Before learning: all three start with the same random network.';
     return 'The best drivers after ' + stage.tries.toLocaleString('en') + ' tries. Each try changes every weight a little, and the better driver stays.';
   }
@@ -126,7 +101,7 @@ var raceView = (function () {
   function show(root, races) {
     var panels, lesson, player;
     examplePage.heading(root, 'Three drivers, one road, three ways to be paid',
-      'Each driver is a small neural network that learns by trial and error. Only the pay differs.');
+      'All three should drive to the finish. Each driver is a small neural network that learns by trial and error. Only the pay differs.');
     player = examplePage.player(root, {
       stagesName: 'After this many tries',
       stages: races.stages.map(function (stage) { return stage.tries.toLocaleString('en'); }),

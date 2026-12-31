@@ -8,7 +8,7 @@ neural-api's own TEvolutionary (neuralevolutionary.pas).
   every weight; each later one is a noisy copy of the generation's best try so far (that is how TEvolutionary
   works). The generation's best replaces the parent unless it does worse.
 
-The reward is the only thing that differs between the arms:
+The reward is the only thing that differs between the three drivers:
   rwPerGate  : 10 points for every gate taken; a gate pays again after REARM seconds
   rwDistance : the furthest point reached along the road, in metres
   rwGateOnce : 10 points for every gate, each gate pays once
