@@ -346,12 +346,15 @@ var corridorView = (function () {
       sides.forEach(function (button, n) { button.setAttribute('aria-pressed', who === YOU && meeting.side === (n ? 1 : -1)); button.setAttribute('aria-disabled', who === YOU && part >= PASSED); });
       notes.forEach(function (note, town) {
         setText(note.habit, isKnown[town] ? habitText(town) : 'keeps ?');
-        note.item.setAttribute('aria-current', town === meeting.pair[1]);
+        note.item.setAttribute('aria-current', meeting.pair.indexOf(town) >= 0);
       });
       examplePage.press(choice.buttons, who);
-      choice.buttons.forEach(function (button, n) { button.hidden = !choice.isOffered[n]; });
+      choice.buttons.forEach(function (button, n) {
+        button.hidden = !choice.isOffered[n];
+        if (n !== YOU) setText(choice.results[n], tallies[n].meetings ? choice.tests[n] : '?');            // the result comes after he has seen one meeting
+      });
       setText(rule, who === YOU ? 'You are the orange robot, a visitor. You can see the other one step aside, and you may change your side on the way.' :
-        'Left and right are each walker’s own. A robot knows how far away the other one is, but not on which side it walks.');
+        'Left and right are each walker’s own: what is right for one is left for the other. A robot knows how far away the other one is, but not on which side it walks.');
       sides[0].parentNode.hidden = who !== YOU;
       next.parentNode.hidden = who === YOU;
       next.hidden = !own.meetings;
@@ -407,7 +410,7 @@ var corridorView = (function () {
       button.onclick = function () { keep(n ? 1 : -1); };
       return button;
     });
-    next = html(html(left, 'div', 'corridor-step'), 'button', 'corridor-next');
+    next = html(html(left, 'div', 'corridor-step'), 'button', 'page-next');
     next.onclick = function () { choose(following()); };
     scene.picture.addEventListener('click', function (event) {
       var box = scene.picture.getBoundingClientRect();
@@ -421,9 +424,10 @@ var corridorView = (function () {
     number = html(left, 'b');
     tally = html(left, 'p');
     choice = examplePage.cards(right, 'Who meets in the corridor', [
-      { name: 'Robots of the same town', rule: 'They practised together.', colour: 'var(--green)', result: testText(function (i, j) { return i === j; }) },
-      { name: 'Robots of different towns', rule: 'Each keeps the side of its own town.', colour: 'var(--blue)', result: testText(function (i, j) { return i !== j; }) },
-      { name: 'You and a robot', rule: 'Find out which side its town keeps.', colour: 'var(--orange)', result: '' }], choose);
+      { name: 'Robots of the same town', rule: 'They practised together.', colour: 'var(--green)' },
+      { name: 'Robots of different towns', rule: 'Each keeps the side of its own town.', colour: 'var(--blue)' },
+      { name: 'You and a robot', rule: towns.length > story.length ? 'Find out which side its town keeps.' : 'Will you pass?', colour: 'var(--orange)' }], choose);
+    choice.tests = [testText(function (i, j) { return i === j; }), testText(function (i, j) { return i !== j; })];
     choice.isOffered = [true, false, false];
     lesson = examplePage.lesson(right);
     html(right, 'p', 'corridor-note', learningText());

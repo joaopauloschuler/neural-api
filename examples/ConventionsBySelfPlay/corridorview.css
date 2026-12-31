@@ -4,16 +4,14 @@
 .corridor-scene .corridor-wall{transition:fill .8s}
 .corridor-words{font:700 29px system-ui,"Segoe UI",sans-serif;fill:#1c2126}
 .page-view .corridor-news{font-size:18px;font-weight:600;min-height:26px}
-.corridor-sides{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
-.page-view .corridor-sides button{min-height:58px;font-size:22px;font-weight:700;background:var(--soft);color:var(--page)}
+.corridor-sides{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}
+.page-view .corridor-sides button{min-height:52px;font-size:22px;font-weight:700;background:var(--soft);color:var(--page)}
 .page-view .corridor-sides button:hover{background:var(--ink)}
 .page-view .corridor-sides button[aria-pressed=true]{background:var(--orange);border-color:var(--orange);color:#fff}
 .page-view .corridor-sides button[aria-disabled=true]{opacity:.45;cursor:default}
-.corridor-step{min-height:58px;margin-top:10px}
-.page-view .corridor-next{width:100%;min-height:58px;font-size:20px;font-weight:700;background:#ffd23e;color:#23282d;border-color:#ffd23e}
-.page-view .corridor-next:hover{background:#ffe084}
-.page-view .corridor-sides[hidden],.page-view .corridor-step[hidden],.page-view .corridor-next[hidden],.page-view .page-cards button[hidden]{display:none}
-.corridor-row{display:flex;align-items:center;gap:16px;margin-top:10px}
+.corridor-step{min-height:60px}
+.corridor-sides[hidden],.corridor-step[hidden]{display:none}
+.corridor-row{display:flex;align-items:center;gap:16px;margin-top:16px}
 .corridor-row b{flex:none;font-size:30px;line-height:1.15;font-variant-numeric:tabular-nums}
 .page-view .page-lesson{font-weight:600;min-height:78px}
 .page-view .corridor-note{margin-top:8px;font-size:15px;color:var(--soft)}

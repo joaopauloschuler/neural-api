@@ -235,11 +235,14 @@ end;
 
 // What follows from the test, for the page and the terminal.
 function Conclusion(): string;
+var Side: integer;
 begin
+  Side := IfThen(MaxIntValue(Sides) > 0, 1, -1);
   if TownCount = 1 then Result := 'One town alone cannot show what happens between strangers. Run the program with two towns or more.'
   else if FixedTowns() < 2 then Result := 'This time fewer than two towns found a fixed side, so this run cannot show what happens when two habits meet.'
   else if OtherSide.meetings = 0 then
-    Result := 'This time all towns with a fixed side keep ' + SIDE_NAMES[IfThen(MaxIntValue(Sides) > 0, 1, -1)] + '. Nothing in the practice favours a side: another run can end differently.'
+    Result := Format('This time all towns%s keep %s, so no two habits meet. Nothing in the practice favours a side: other towns can end up keeping %s.',
+      [BoolToStr(FixedTowns() = TownCount, '', ' with a fixed side'), SIDE_NAMES[Side], SIDE_NAMES[-Side]])
   else if 2 * OtherSide.crashes > OtherSide.meetings then
     Result := 'A habit that works at home fails in a town with the other habit. ' +
       'A network that practises only with itself can ' + BoolToStr(FewestAtHome = 0, 'be perfect', 'do well') + ' there and still fail with a stranger.'
