@@ -7,7 +7,7 @@ var blindView = (function () {
   var SKIN = [1, 0.56, 0.21], COAT = [0.62, -0.62, -0.5], TRIM = [0.95, 0.85, 0.55], HAT = [0.5, -0.75, -0.3];
   var RADIUS = 11, HEAD_LOW = 6;                  // of the head; how far its middle is below that of the hole when it rests there
   var OWN_RADIUS = 7, OWN_LOW = 2;                // the same for the visitor's eye: small enough to fit into the hole of most people
-  var SLICE = 8;                                  // milliseconds that the network works before the page may move again
+  var SLICE = 8, LONG_SLICE = 40;                 // milliseconds that the network works before the page may move again: at the visitor's hand, otherwise
   var FINE = 2;                                   // so many places in a pixel, across and down, give its colour
   var FIRST_WALLS = [
     { kind: 1, a: [0.3, 0.8, 0.9], b: [-0.1, -0.3, 0.6], period: 16, share: 0.5, angle: 0, u: 0.5, v: 0 },
@@ -15,7 +15,7 @@ var blindView = (function () {
     { kind: 3, a: [-0.45, -0.5, 0.2], b: [0.95, 0.7, -0.3], period: 15, share: 0.3, angle: Math.PI / 4, u: 0.1, v: 0.3 }];
   var WALK = 3.2, REST = 5, PAUSE = 1;            // seconds on the way to the hole, in the hole, and back at the start
   var WALK_FROM = 34;
-  var WELL_PAINTED = 8, REPAINTED = 5;            // percent: the hole is painted well below the first; above the second it repaints what the eye sees
+  var CLOSE = 2;                                  // pixels: the report still fits when the doll has moved no farther than this
 
   // ---- the world ----
 
@@ -206,7 +206,7 @@ var blindView = (function () {
 
   // The network after one stage of its training. see(glance) returns what it reports, as the layers of TEye.Create do; think(glance)
   // does the same in short steps, a generator whose last value is the report.
-  // map: for every number of the picture how much of its own paint it takes there, instead of what the eye says.
+  // map: for every number of the picture how much it paints over what the eye sees there; 0 copies the eye.
   function makeNetwork(data, layers) {
     var ready = layers.map(function (layer) {
       var weights = Float64Array.from(exampleNet.fromSteps(layer));
@@ -327,18 +327,23 @@ var blindView = (function () {
     });
   }
 
-  function percentText(value) { return value > 0 && value < 0.5 ? '< 1 %' : value < 100 && value >= 99.5 ? '> 99 %' : Math.round(value) + ' %'; }
+  function shareText(value) { return value > 0 && value < 0.5 ? '< 1 %' : Math.round(value) + ' %'; }
+  // Keeps a number and its percent sign on one line.
+  function whole(text) { return text.replace(/ %/g, '\xa0%'); }
+  function percentText(value) { return value < 100 && value >= 99.5 ? '> 99 %' : shareText(value); }
 
   // ---- the page ----
 
   function show(root, data) {
     var side = data.side, hole = data.hole, isStill = examplePage.prefersStillness(), networks = [], last = data.stages.length - 1, stage = last;
-    var kind = 0, walls = FIRST_WALLS.slice(), wallOnly = makePicture(side, side), behind = makePicture(side, side), truth = makePicture(side, side);
-    var glance = makePicture(side, side), report = makePicture(side, side), headless = makePicture(side, side);
-    var rest = { x: hole.x, y: hole.y + HEAD_LOW }, doll = { x: WALK_FROM, y: rest.y }, clock = 0, aim = null, seen = {};
-    var thinking = null, isStale = false, asked = { behind: makePicture(side, side), truth: makePicture(side, side), glance: makePicture(side, side) };
-    var player, intoHole, wallButtons, frames, numbers, paintNote, lesson, wakeGlide, stageButtons, mapFrame, stageFrame, stageText, stageTest, eyeButtons, own;
+    var kind = 0, walls = FIRST_WALLS.slice(), wallOnly = makePicture(side, side), limits = data.limits;
+    var live = makeMoment(), asked = makeMoment(), report = makePicture(side, side), headless = makePicture(side, side);
+    var rest = { x: hole.x, y: hole.y + HEAD_LOW }, doll = { x: WALK_FROM, y: rest.y }, clock = 0, aim = null;
+    // shown: the moment of the first two pictures and how much of the head the eye sees then; told: the moment of the third one and what the report is worth.
+    var thinking = null, isStale = false, isByHand = false, shown = null, told = null;
+    var player, intoHole, wallButtons, frames, numbers, paintNote, lesson, next, wakeGlide, stageButtons, mapFrame, stageFrame, stageText, stageTest, eyeButtons, own;
 
+    function makeMoment() { return { x: 0, y: 0, behind: makePicture(side, side), truth: makePicture(side, side), glance: makePicture(side, side) }; }
     function network(n) { return networks[n] || (networks[n] = makeNetwork(data, data.stages[n].layers)); }
     function makeHole(from, to) {
       var x, y;
@@ -352,66 +357,94 @@ var blindView = (function () {
     // ---- the doll and the eye ----
 
     function paintDoll() {
-      behind.values.set(wallOnly.values);
-      dollBody(doll.x, doll.y, RADIUS).forEach(function (shape) { paintShape(shape, behind); });
-      truth.values.set(behind.values);
-      dollHead(doll.x, doll.y, RADIUS).forEach(function (shape) { paintShape(shape, truth); });
-      makeHole(truth, glance);
+      live.x = doll.x;
+      live.y = doll.y;
+      live.behind.values.set(wallOnly.values);
+      dollBody(doll.x, doll.y, RADIUS).forEach(function (shape) { paintShape(shape, live.behind); });
+      live.truth.values.set(live.behind.values);
+      dollHead(doll.x, doll.y, RADIUS).forEach(function (shape) { paintShape(shape, live.truth); });
+      makeHole(live.truth, live.glance);
     }
-    // seen: how much of the head there was for the eye and is in the report, and how good the painting is, in percent.
-    function judge(behind, truth) {
-      var p = 0, x, y, isHidden, change, head = 0, forEye = 0, told = 0, off = 0, offCount = 0, outside = 0, outsideCount = 0;
+    // How much of the head the eye sees, in percent. A pixel of the head counts more the more it differs from what is behind it.
+    function headSeen(moment) {
+      var p = 0, x, y, change, head = 0, seen = 0;
       for (y = 0; y < side; y++) for (x = 0; x < side; x++, p += 3) {
-        isHidden = inHole(hole, x, y);
-        change = difference(truth.values, behind.values, p);
-        if (change) {                             // a pixel of the head counts more the more it differs from what is behind it
-          head += change;
-          if (!isHidden) forEye += change;
-          if (difference(report.values, truth.values, p) < Math.min(0.15, change / 2)) told += change;
-        }
-        if (isHidden) { off += difference(report.values, behind.values, p) * 50; offCount++; }
-        else { outside += difference(report.values, truth.values, p) * 50; outsideCount++; }
+        change = difference(moment.truth.values, moment.behind.values, p);
+        head += change;
+        if (!inHole(hole, x, y)) seen += change;
       }
-      seen = { eye: 100 * (forEye / head), told: 100 * (told / head), off: off / offCount, outside: outside / outsideCount };
+      return 100 * (seen / head);
     }
+    // How much of the head is in the report, and how wrong the report is in the hole and elsewhere, in percent.
+    function judge(moment) {
+      var p = 0, x, y, change, head = 0, reported = 0, off = 0, offCount = 0, outside = 0, outsideCount = 0;
+      for (y = 0; y < side; y++) for (x = 0; x < side; x++, p += 3) {
+        change = difference(moment.truth.values, moment.behind.values, p);
+        head += change;
+        if (change && difference(report.values, moment.truth.values, p) < Math.min(0.15, change / 2)) reported += change;
+        if (inHole(hole, x, y)) { off += difference(report.values, moment.behind.values, p) * 50; offCount++; }
+        else { outside += difference(report.values, moment.truth.values, p) * 50; outsideCount++; }
+      }
+      return { x: moment.x, y: moment.y, eye: headSeen(moment), head: 100 * (reported / head), off: off / offCount, outside: outside / outsideCount };
+    }
+    function isReportLate() { return !told || Math.hypot(shown.x - told.x, shown.y - told.y) > CLOSE; }
     function lessonText() {
-      if (seen.outside > REPAINTED) return 'This network has not learned to trust its eye: it paints over what the eye sees well, too.';
-      if (seen.eye === 0 && seen.told < 5) return seen.off < WELL_PAINTED ?
-        'The head is gone, and the network reports wallpaper. It cannot know better: with the head and without it, the eye sends the same picture.' :
-        'The head is gone. The eye sends the same picture with it and without it. This network has not learned to paint this wall well.';
-      if (seen.eye === 0) return 'The eye sees nothing of the head. What looks a little like it in the report is only a guess of the network.';
-      if (seen.eye < 98) return 'A part of the head is in the hole. The network guesses what the hole hides from what the eye sees around it.';
-      return 'The eye sees the head, and so the network reports it. Now bring the head into the hole.';
+      if (told && told.outside > limits.repainted) return 'This network has not learned where the hole is: it also paints over what the eye sees well.';
+      if (shown.eye === 0) {
+        if (isReportLate() || told.eye) return 'The head is in the hole. The eye sends nothing of it.';
+        if (told.head >= limits.headGone) return 'The eye sends nothing of the head. What looks a little like it in the report is only a guess of the network.';
+        return told.off < limits.wellPainted ?
+          'The head is still there, but the network reports only wall. It cannot do better: with the head and without it, the eye sends the same picture.' :
+          'The head is still there, but the eye sends the same picture with it and without it. This network has not learned to paint this wall well.';
+      }
+      if (shown.eye < 98) return 'A part of the head is in the hole. The network paints the hole from what the eye sees around it.';
+      return 'The eye sees the head, and so the network reports it. Now put the head into the hole.';
+    }
+    function showTexts() {
+      var isLate = isReportLate();
+      setText(numbers[0], percentText(shown.eye));
+      setText(numbers[1], isLate ? '…' : told.eye ? percentText(told.head) : Math.round(told.head) + ' %');   // unseen, it is only a chance likeness
+      setText(paintNote, isLate || told.eye ? '' : whole('The wall in the hole is wrong by ' + told.off.toFixed(1) + ' %. 0 is perfect; one average colour is wrong by about ' +
+        Math.round(data.average[BUTTON_KINDS[kind]]) + ' %.'));
+      setText(lesson, lessonText());
+    }
+    // The first two pictures, always of the same moment.
+    function showEye(moment) {
+      drawPicture(frames[0].canvas, moment.truth);
+      drawPicture(frames[1].canvas, moment.glance);
+      shown = { x: moment.x, y: moment.y, eye: headSeen(moment) };
     }
     function isInHole() { return Math.abs(doll.x - rest.x) < 1 && Math.abs(doll.y - rest.y) < 1; }
+    // At the visitor's hand the first two pictures come at once and the report catches up. Otherwise all three wait for the report and change together.
     function draw() {
-      paintDoll();
-      drawPicture(frames[0].canvas, truth);
-      drawPicture(frames[1].canvas, glance);
-      setText(intoHole, isInHole() ? 'Head out of the hole' : 'Head into the hole');
+      setText(intoHole, isInHole() ? 'Take the head out of the hole' : 'Put the head into the hole');
+      if (isByHand) {
+        paintDoll();
+        showEye(live);
+        showTexts();
+      }
       if (thinking) isStale = true; else ask();
     }
-    // The network needs longer than a frame of the screen. It works in slices, so that the doll stays at the hand and the report catches up.
+    // The network needs longer than a frame of the screen. It works in slices, so that the page stays quick.
     function ask() {
-      asked.behind.values.set(behind.values);
-      asked.truth.values.set(truth.values);
-      asked.glance.values.set(glance.values);
+      if (!isByHand) paintDoll();
+      asked.x = live.x;
+      asked.y = live.y;
+      ['behind', 'truth', 'glance'].forEach(function (name) { asked[name].values.set(live[name].values); });
       thinking = network(last).think(asked.glance.values);
       isStale = false;
       setTimeout(goOn, 0);
     }
     function goOn() {
-      var end = performance.now() + SLICE, step;
+      var end = performance.now() + (isByHand ? SLICE : LONG_SLICE), step;
       do step = thinking.next(); while (!step.done && performance.now() < end);
       if (!step.done) { setTimeout(goOn, 0); return; }
       thinking = null;
       keep(step.value, report);
-      judge(asked.behind, asked.truth);
+      told = judge(asked);
+      if (!isByHand) showEye(asked);
       drawPicture(frames[2].canvas, report);
-      setText(numbers[0], percentText(seen.eye));
-      setText(numbers[1], seen.eye ? percentText(seen.told) : Math.round(seen.told) + ' %');   // unseen, it is only a chance likeness
-      setText(paintNote, seen.eye === 0 ? 'Its paint is ' + seen.off.toFixed(1) + ' % off from what is behind the head.' : '');
-      setText(lesson, lessonText());
+      showTexts();
       if (isStale) ask();
     }
     // The doll walks to the hole, rests there and walks back, again and again.
@@ -423,6 +456,7 @@ var blindView = (function () {
       doll.x = WALK_FROM + part * (rest.x - WALK_FROM);
       doll.y = rest.y - (part % 1 ? 1.2 * Math.abs(Math.sin(clock * 7)) * Math.min(1, 8 * part * (1 - part)) : 0);
       aim = null;
+      isByHand = false;
     }
     function moveTo(x, y) {
       doll.x = Math.max(RADIUS + 2, Math.min(side - RADIUS - 2, x));
@@ -430,6 +464,7 @@ var blindView = (function () {
     }
     function takeOver() {
       aim = null;
+      isByHand = false;
       if (player.isPlaying()) player.pause();
       clock = isInHole() ? WALK : 0;
     }
@@ -469,9 +504,10 @@ var blindView = (function () {
       };
       frame.box.onpointercancel = function () { from = null; };
     }
-    // However many movements arrive, there is one glance for each frame of the screen.
+    // However many movements arrive, there is one picture for each frame of the screen.
     var isRequested = false;
     function requestDraw() {
+      isByHand = true;
       if (isRequested) return;
       isRequested = true;
       requestAnimationFrame(function () { isRequested = false; player.draw(); });
@@ -482,6 +518,7 @@ var blindView = (function () {
     function chooseWall(n, isNew) {
       if (isNew) walls[n] = randomWall(BUTTON_KINDS[n]);
       kind = n;
+      isByHand = false;
       paintWall(walls[kind], wallOnly);
       examplePage.press(wallButtons, kind);
       drawStage();
@@ -491,7 +528,7 @@ var blindView = (function () {
 
     // ---- how it learned ----
 
-    // How much of its own paint the network takes in the hole and elsewhere, in percent.
+    // How much of the hole and of the rest the network paints over, in percent.
     function paintShares(map) {
       var inside = 0, insideCount = 0, outside = 0, outsideCount = 0, x, y, p, share;
       for (y = 0; y < side; y++) for (x = 0; x < side; x++) {
@@ -502,17 +539,18 @@ var blindView = (function () {
       return { inside: inside / insideCount, outside: outside / outsideCount };
     }
     function drawStage() {
-      var map = network(stage).map, shares = paintShares(map), picture = makePicture(side, side), isFound = shares.inside > 70 && shares.outside < 10;
+      var map = network(stage).map, shares = paintShares(map), picture = makePicture(side, side), errors = data.stages[stage].errors;
       picture.values.forEach(function (unused, i) { picture.values[i] = Math.max(-1, Math.min(1, 2 * map[i] - 1)); });
       drawPicture(mapFrame.canvas, picture);
       makeHole(wallOnly, headless);
       keep(network(stage).see(headless.values), picture);
       drawPicture(stageFrame.canvas, picture);
       examplePage.press(stageButtons, stage);
-      setText(stageText, (data.stages[stage].glances === 0 ? 'Before the training it paints everywhere. ' : isFound ? 'It has found its hole. ' : 'It is still looking for its hole. ') +
-        'Its own paint: ' + percentText(shares.inside) + ' in the hole, ' + percentText(shares.outside) + ' elsewhere.');
-      setText(stageTest, 'On ' + data.tests + ' new walls with ' + KINDS[BUTTON_KINDS[kind]] + ', its paint in the hole was ' + data.stages[stage].errors[BUTTON_KINDS[kind]].toFixed(1) +
-        ' % off on average. 0 % is perfect, 100 % is black instead of white.');
+      setText(stageText, whole((stage === 0 ? 'Before the training it paints over everything: ' :
+        (shares.inside > limits.found && shares.outside < limits.elsewhere ? 'It has found the hole: ' : 'It has not found the hole yet: ') + 'it paints over ') +
+        shareText(shares.inside) + ' of the hole and ' + shareText(shares.outside) + ' of the rest.'));
+      setText(stageTest, whole('On ' + data.tests + ' new walls with ' + KINDS[BUTTON_KINDS[kind]] + ', the wall in the hole was wrong by ' + errors[BUTTON_KINDS[kind]].toFixed(1) +
+        ' % on average' + (stage ? ' (before the training: ' + data.stages[0].errors[BUTTON_KINDS[kind]].toFixed(1) + ' %)' : '') + '. 0 is perfect.'));
     }
 
     // ---- the visitor's own eye ----
@@ -545,42 +583,45 @@ var blindView = (function () {
       return number;
     }
     function addFirstPart() {
-      var group, panels;
+      var group, panels, row;
       player = examplePage.endlessPlayer(root, { advance: walk, draw: draw });
       group = html(root.querySelector('.page-bar'), 'div');
-      intoHole = html(group, 'button', '', 'Head into the hole');
+      intoHole = html(group, 'button', '', 'Put the head into the hole');
       intoHole.onclick = function () { if (isInHole()) glideTo(WALK_FROM, rest.y); else glideTo(rest.x, rest.y); };
       wallButtons = examplePage.buttons(root.querySelector('.page-bar'), 'Wall', ['Stripes', 'Checks', 'Dots'], function (n) { chooseWall(n, false); });
       html(wallButtons[0].parentNode, 'button', '', '↻ New wall').onclick = function () { chooseWall(kind, true); };
       player.panels.classList.add('blind-three');
       panels = [examplePage.panel(player.panels, 'var(--green)', 'What is there', 'Drag the doll, or press ← →. The ring is the hole.'),
-        examplePage.panel(player.panels, 'var(--orange)', 'What the eye sees', 'Nothing comes from the hole.'),
-        examplePage.panel(player.panels, 'var(--blue)', 'What the network reports', 'It gets only the picture of the eye.')];
+        examplePage.panel(player.panels, 'var(--orange)', 'What the eye sees', 'The eye sends nothing from the hole.'),
+        examplePage.panel(player.panels, 'var(--blue)', 'What the network reports', 'It gets only what the eye sees.')];
       frames = panels.map(function (panel, n) { return addFrame(panel, side, ['A doll in front of a wall', 'The same, with a grey hole', 'The same, as the network paints it'][n]); });
       frames.forEach(addDragging);
       html(panels[0], 'p', 'blind-result', 'The head is always there.');
       numbers = [addResult(panels[1], 'of the head is seen'), addResult(panels[2], 'of the head is reported')];
-      paintNote = html(panels[2], 'p', 'blind-note');
+      paintNote = html(panels[2], 'p', 'blind-note blind-worth');
       markHole(frames[0], hole);
       setText(svg(frames[1].marks, 'text', { x: hole.x + 0.5, y: hole.y + 3 }), 'hole');
-      lesson = examplePage.lesson(root);
+      row = html(root, 'div', 'blind-next');
+      lesson = examplePage.lesson(row);
+      next = html(row, 'button', '', 'Next: find the hole in your own eye\xa0↓');
     }
     function addSecondPart() {
-      var row = html(root, 'div', 'page-panels blind-two'), isFirstTime = true, panel, pair, list, way;
+      var row = html(root, 'div', 'page-panels blind-two'), isFirstTime = true, panel, pair, list;
       // Nothing may move while the visitor stares at the cross.
       function standStill() { if (player.isPlaying()) player.pause(); }
-      panel = examplePage.panel(row, 'var(--blue)', 'Does it find its own hole?', 'Nobody told the network that there is a hole, or where.');
-      stageButtons = examplePage.buttons(html(panel, 'div', 'blind-choice'), 'After this many glances', data.stages.map(function (one) { return one.glances.toLocaleString('en-US'); }),
+      panel = examplePage.panel(row, 'var(--blue)', 'Does the network find the hole?',
+        'Nobody told it where the hole is. In training it got one picture and had to predict the next one, after a jump of the eye. ' +
+        'The hole jumps with the eye, so the next picture often shows what the hole had covered.');
+      stageButtons = examplePage.buttons(html(panel, 'div', 'blind-choice'), 'After this many jumps', data.stages.map(function (one) { return one.jumps.toLocaleString('en-US'); }),
         function (n) { stage = n; drawStage(); });
       pair = html(panel, 'div', 'blind-pair');
-      mapFrame = addFrame(html(pair, 'div'), side, 'White where the network paints, black where it believes the eye');
+      mapFrame = addFrame(html(pair, 'div'), side, 'White where the network paints over what the eye sees, black where it copies it');
       markHole(mapFrame, hole);
-      html(mapFrame.box.parentNode, 'p', 'blind-note', 'White: here it paints. Black: here it believes the eye. The ring is the hole.');
+      html(mapFrame.box.parentNode, 'p', 'blind-note', 'White: it paints over what the eye sees. Black: it copies what the eye sees.');
       stageFrame = addFrame(html(pair, 'div'), side, 'The wall as the network reports it');
-      html(stageFrame.box.parentNode, 'p', 'blind-note', 'What it reports of the wall above, without the doll.');
+      html(stageFrame.box.parentNode, 'p', 'blind-note', 'What it reports of the wall above without the doll.');
       stageText = html(panel, 'p', 'blind-found');
       stageTest = html(panel, 'p', 'blind-note');
-      html(panel, 'p', 'blind-note', 'Its lesson was always the next glance: the eye jumps, and what the hole covered can often be seen then. The training program left out the hole of the next glance, but did not tell the network.');
 
       panel = examplePage.panel(row, 'var(--orange)', 'Now find the hole in your own eye', 'Each of your eyes has one. Here it can swallow the head of the doll.');
       list = html(panel, 'ol', 'blind-steps');
@@ -592,11 +633,7 @@ var blindView = (function () {
         if (!isFirstTime && changes[changes.length - 1].isIntersecting) standStill();
         isFirstTime = false;
       }, { threshold: 0.8 }).observe(own.box);
-      way = html(root.querySelector('.page-intro'), 'a', '', 'Then find the hole in your own eye ↓');
-      way.href = '#own-eye';
-      panel.id = 'own-eye';
-      way.onclick = function (event) {
-        event.preventDefault();
+      next.onclick = function () {
         standStill();
         panel.scrollIntoView({ behavior: isStill ? 'auto' : 'smooth' });
         eyeButtons[own.eye].focus({ preventScroll: true });
@@ -609,13 +646,14 @@ var blindView = (function () {
       eyeButtons = examplePage.buttons(html(panel, 'div', 'blind-choice'), 'Test your', ['Right eye', 'Left eye'], function (n) { own.eye = n; standStill(); drawOwn(); });
       html(panel, 'p', 'blind-note blind-phone', 'On a phone, turn it sideways: a larger picture is easier.');
       html(panel, 'p', 'blind-note', 'The distance differs from person to person. Often it is three to four times the way from the cross to the head. If the head comes back, you are too close, or you have looked at the doll. If only a part of it vanishes, tilt your head a little.');
-      html(panel, 'p', 'blind-note', 'This is normal: where the nerve leaves the eye, there are no cells that sense light. With both eyes open, each eye sees what the other one misses. How the brain fills the hole is another question; this network does not answer it.');
+      html(panel, 'p', 'blind-note', 'This is normal: where the nerve leaves the eye, there are no cells that sense light. With both eyes open, each eye sees what the other one misses.');
     }
 
-    examplePage.heading(root, 'The hole that you never see', 'This eye has a hole in it, as yours has. A small neural network reports what is there, and nobody told it about the hole. Drag the doll’s head in. ');
+    examplePage.heading(root, data.title, data.problem,
+      'The eye below has such a hole, too. A small neural network had to learn to paint it over, and nobody told it where the hole is. Drag the doll’s head into the hole.');
     addFirstPart();
     addSecondPart();
-    examplePage.reference(root, ['Networks that work with waves, as this one does, but are told where the hole is: Suvorov et al. (2021), ',
+    examplePage.reference(root, ['Networks that also paint over holes, but are told where they are: Suvorov et al. (2021), ',
       ['Resolution-robust Large Mask Inpainting with Fourier Convolutions', 'https://arxiv.org/abs/2109.07161'],
       '. A paper about how the brain may fill its blind spot: Raman and Sarkar (2016), ',
       ['Predictive Coding: A Possible Explanation of Filling-In at the Blind Spot', 'https://doi.org/10.1371/journal.pone.0151194'], '.']);

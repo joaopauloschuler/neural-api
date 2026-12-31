@@ -8,7 +8,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [AfterYou](../examples/AfterYou): An open door freezes the hotel, a shut door freezes the guests. A dog learned when to hold it open, and then a snowman stands still in front of it.
 - [BicycleCountersteer](../examples/BicycleCountersteer): A bicycle must lean left to turn left, but this rider has only the handlebar. Order a turn and watch which way it steers first.
 - [BlindPiper](../examples/BlindPiper): A piper must lead mice out of a hedge maze, but his eyes are covered. Is there one tune for every maze? Try to build a maze that keeps a mouse in.
-- [BlindSpotWallpaper](../examples/BlindSpotWallpaper): Drag a doll's head into the hole of an eye, and it turns into wallpaper. Then find the hole in your own eye.
+- [BlindSpotWallpaper](../examples/BlindSpotWallpaper): Every eye has a hole in its picture. Put a doll's head into it, and a network that learned to paint the hole over reports only wall. Then find the hole in your own eye.
 - [CameraFeedbackLoop](../examples/CameraFeedbackLoop): Two streets have equally many raccoons, but one camera makes the network sure that they all live in one.
 - [CamouflageEvolution](../examples/CamouflageEvolution): You are the bird. Find the bugs on the bark before they evolve out of sight.
 - [CantTickleYourself](../examples/CantTickleYourself): Tickle a hippo. Its own hand cannot make it laugh, until a machine has tickled it for an hour.

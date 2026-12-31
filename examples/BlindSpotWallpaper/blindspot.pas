@@ -9,12 +9,12 @@ interface
 uses Classes, SysUtils, Math, neuralnetwork, neuralvolume;
 
 const
-  SIDE = 128;                                    // pixels of a glance, 0.163 degrees each
-  HOLE_X = 104.5; HOLE_Y = 62.5;                 // the blind spot always sits at this place of the glance ...
+  SIDE = 128;                                    // pixels of a picture of the eye, 0.163 degrees each
+  HOLE_X = 104.5; HOLE_Y = 62.5;                 // the blind spot always sits at this place of the picture ...
   HOLE_RX = 17; HOLE_RY = 23;                    // ... and is 5.6 degrees wide and 7.5 high
   STAR_X = 9.5; STAR_Y = 53.5;                   // the place the eye looks at, 15.5 degrees to the left of the hole
   NOTHING = 0;                                   // what the pixels of the hole say: the same grey, always
-  JUMP = 36;                                     // the gaze jumps at most that far, in x and in y
+  JUMP = 36;                                     // the eye jumps at most that far, in x and in y
 
   PATCH = 4;                                     // the network thinks in patches of 4 x 4 pixels, 48 numbers each
   WIDTH = 32;                                    // what it keeps of every patch
@@ -42,7 +42,7 @@ type
     Wall: TWall;
     Things: TShapes;
   end;
-  TWorldKind = (woWalls, woPlain, woDolls);      // what a network is raised on
+  TWorldKind = (woWalls, woPlain, woDolls);      // what a network is trained on
 
 const
   SKIN: TColor = (1, 0.56, 0.21);
@@ -60,7 +60,7 @@ procedure AddThing(var S: TShapes; X, Y, R: double);
 procedure AddDoll(var S: TShapes; X, Y, R: double; Body, Head: boolean);
 function RandomScene(World: TWorldKind; Kind: TWallKind): TScene;
 function RandomKind(World: TWorldKind): TWallKind;
-// Paints the scene as seen when the glance's left upper corner lies at (X, Y); V gives the size.
+// Paints the scene as seen when the picture's left upper corner lies at (X, Y); V gives the size.
 procedure Paint(const S: TScene; X, Y: integer; V: TNNetVolume; Fine: integer = 2);
 function InHole(X, Y: integer): boolean;
 procedure MakeHole(V: TNNetVolume);
@@ -77,7 +77,7 @@ type
     destructor Destroy(); override;
     procedure Train(World: TWorldKind; First, Last, All: integer);      // the batches from First to Last of a training with All batches
     procedure See(Glance, Picture: TNNetVolume);
-    function Distrust(): TNNetVolume;            // where it paints itself (white) and where it believes the eye (black)
+    function Distrust(): TNNetVolume;            // where it paints over what the eye sees (white) and where it copies it (black)
     property Net: TNNet read FNet;
   end;
 
@@ -199,7 +199,7 @@ end;
 function RandomScene(World: TWorldKind; Kind: TWallKind): TScene;
 var i: integer;
 
-  function Place(): double;                      // anywhere in this glance or the next one
+  function Place(): double;                      // anywhere in this picture or the next one
   begin
     Result := (SIDE + 2 * JUMP) * Random - JUMP;
   end;
@@ -363,7 +363,7 @@ begin
   FNet.AddLayer(TNNetConvolutionHardSwish.Create(3 * WIDTH, 1, 0, 1));
   FNet.AddLayer(TNNetPointwiseConvLinear.Create(PATCH * PATCH * BRUSHES));
   Map := FNet.AddLayer(TNNetDepthToSpace.Create(PATCH));
-  // Where a brush is surest of its place, it dips into the glance: a softmax over all pixels
+  // Where a brush is surest of its place, it dips into the picture of the eye: a softmax over all pixels
   FNet.AddLayer(TNNetReshape.Create(SIDE * SIDE, 1, BRUSHES));
   FNet.AddLayer(TNNetTransposeXD.Create());
   Dip := FNet.AddLayer(TNNetPointwiseSoftMax.Create());
@@ -390,7 +390,7 @@ begin
   inherited;
 end;
 
-// One jump of the gaze. What the next glance shows is the lesson; what falls into the hole of the next glance does not count.
+// One jump of the eye: the network predicts the next picture. What falls into the hole of the next picture does not count.
 procedure TEye.Learn(World: TWorldKind);
 var S: TScene; DX, DY, x, y, c, P, Q: integer; Seen: TNNetVolume;
 begin
