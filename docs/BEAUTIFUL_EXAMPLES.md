@@ -13,7 +13,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [CamouflageEvolution](../examples/CamouflageEvolution): Bugs cannot choose their colours, but a bird eats the ones it sees best. Hunt them yourself, and see whether you still find any after 60 generations.
 - [CantTickleYourself](../examples/CantTickleYourself): Tickle a hippo. Its own hand cannot make it laugh, until a robot has repeated what that hand does, a little late, for an hour.
 - [CatchThisFly](../examples/CatchThisFly): Drop a glass dome on a fly that has learned how long it may sit still.
-- [ConventionsBySelfPlay](../examples/ConventionsBySelfPlay): A robot comes towards you in a corridor. Does its town keep left or right?
+- [ConventionsBySelfPlay](../examples/ConventionsBySelfPlay): Two walkers in a narrow corridor pass if both keep right, or both keep left. Robots learned a side at home, and then they meet a stranger.
 - [CrackThisEgg](../examples/CrackThisEgg): Drive a crane and touch an egg with a wrecking ball of two tons, just hard enough to crack it.
 - [DodgingTheRain](../examples/DodgingTheRain): Carry a burning match between the drops of a cloudburst.
 - [DogWithoutAClock](../examples/DogWithoutAClock): Your dog tells by your fading smell when you come home. Fool him with a T-shirt.

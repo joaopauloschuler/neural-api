@@ -1,30 +1,36 @@
-# Conventions that self-play invents, and strangers do not share
+# Keep left or keep right?
 
-Robots pass each other in a corridor that is too narrow to ignore the other one. Each town of robots learns alone, by deep
-Q-learning and self-play: both robots run the same network, a clean pass earns 1, a crash costs 1, a step aside 0.02.
-A robot knows only its own place across the corridor and the distance to the other; it cannot see which way the other
-one dodges. "Right" always means its own right, so nothing favours a side.
+![Two robots of different towns have bumped into each other: "We keep left!" "We keep right!"](ConventionsBySelfPlay.png)
 
-Every town learns to pass, and each settles on a side. Then all towns meet, 1,000 starts per pair, 40 towns:
+Two people walk towards each other in a narrow corridor. Both keep right: they pass. Both keep left: they pass, too. One keeps right
+and the other one left: both walk along the same wall and crash. So neither side is better, but they must agree, and nobody can ask.
+
+Here towns of robots learn to pass, each town alone. At home it works. But when a robot of a town that keeps right meets a robot of a
+town that keeps left, they crash every time.
+
+All robots of a town share one small neural network, which learns by deep Q-learning and self-play: passing earns 1, a crash
+costs 1, a step aside 0.02. A robot knows only its own place across the corridor and the distance to the other one; it cannot see on
+which side the other one walks. "Right" always means the walker's own right, so nothing favours a side.
+
+With 40 towns and 1,000 meetings for each pair:
 
 | who meets | meetings | crashes |
 |---|---|---|
 | two robots of one town | 40,000 | 5 |
-| strangers whose towns keep the same side | 768,000 | 31 |
-| strangers whose towns keep different sides | 792,000 | 792,000 |
+| robots of different towns that keep the same side | 768,000 | 31 |
+| robots of different towns that keep different sides | 792,000 | 792,000 |
 
-22 of the 40 towns keep right, 18 keep left. A good score in self-play says nothing about playing with others.
+22 of the 40 towns keep right, 18 keep left. A network that practises only with
+itself can be perfect there and still fail with a stranger.
 
 If a robot can also see the other's place across the corridor (`SEEN = 3`, and `Result[2] := s.x[1 - k] / WALL` in
-`View`), strangers of towns 1 to 4 crash in only 833 of 12,000 meetings.
+`View`), robots of different towns crash in only 833 of 12,000 meetings with the default 4 towns.
 
 ## The page
 
-![Two robots of different towns have bumped into each other: "We keep left!" "We keep right!"](ConventionsBySelfPlay.png)
-
-The program then writes `ConventionsBySelfPlay.html` into the current folder. The visitor walks up the corridor, chooses a
-side and finds out the convention of each town, or watches neighbours and strangers meet. The page runs the trained networks
-in the browser; the numbers beside it come from the program's crash table.
+The program writes `ConventionsBySelfPlay.html` into the current folder. The visitor sees two robots of the same town pass, then robots of
+different towns crash. Then he is a visitor in a town himself and must find out which side it keeps. The page runs the trained networks in the
+browser; the numbers beside it come from the program's test.
 
 `corridorview.js` and `corridorview.css` draw the page with the parts of [examples/shared](../shared); `corridorview.js`
 also repeats `Start` and `Step`. After a change to one of them, run `fpcres -of res -o corridorview.res corridorview.rc` and
@@ -36,22 +42,54 @@ build with `lazbuild -B` or `fpc -B`.
 ConventionsBySelfPlay [TOWNS [FIRSTSEED]]
 ```
 
-A town trains in about half a minute to a minute on one CPU core. The default, towns 1 to 4, prints:
+A town trains in about half a minute to a minute on one CPU core. `FIRSTSEED` is the random seed of town 1; the next town has the next seed.
+The defaults, 4 and 1, print:
 
 ```
-Every town learns alone from 6000 meetings, then passes itself on 1000 new starts.
-town   1:  1405 crashes while learning; now keeps right 1000, keeps left    0, crashes    0
-town   2:  1205 crashes while learning; now keeps right    0, keeps left 1000, crashes    0
-town   3:  1307 crashes while learning; now keeps right 1000, keeps left    0, crashes    0
-town   4:  1539 crashes while learning; now keeps right    0, keeps left 1000, crashes    0
+Keep left or keep right?
 
-Crashes in 1000 meetings, town against town:
-             1     2     3     4
-town   1     0  1000     0  1000
-town   2  1000     0  1000     0
-town   3     0  1000     0  1000
-town   4  1000     0  1000     0
+The problem
+  Two people walk towards each other in a narrow corridor. Both keep right: they pass.
+  Both keep left: they pass, too. One keeps right and the other one left: both walk along
+  the same wall and crash. So neither side is better, but they must agree, and nobody can
+  ask.
+
+The robots
+  Robots have this problem, too. Each town of robots has one small neural network. It
+  learns to pass by trial and error, but only among robots of its own town.
+  A robot knows its own place in the corridor and how far away the other one is, but not
+  on which side the other one walks. Passing earns a reward, a crash brings a fine. Nobody
+  tells a town which side to keep. Right always means the walker's own right.
+
+Two robots of the same town meet
+  Each town practises 6000 meetings, then its robots meet 1000 times in a test. Each line
+  below appears when a town is ready.
+
+             practice   test: both    test: both   test:     the town
+              crashes   kept right    kept left    crashes   keeps
+    town 1       1405         1000            0          0   right
+    town 2       1205            0         1000          0   left
+    town 3       1307         1000            0          0   right
+    town 4       1539            0         1000          0   left
+
+  Every town has found a side that works at home.
+
+Two robots of different towns meet
+  Each pair of towns meets 1000 times. The table counts the crashes: 0 is best.
+
+                town 1    town 2    town 3    town 4
+    town 1           -      1000         0      1000
+    town 2        1000         -      1000         0
+    town 3           0      1000         -      1000
+    town 4        1000         0      1000         -
+
+    Both towns keep the same side:       0 crashes in 4000 meetings
+    The towns keep different sides:   8000 crashes in 8000 meetings
+
+What follows
+  A habit that works at home fails in a town with the other habit. A network that
+  practises only with itself can be perfect there and still fail with a stranger.
 ```
 
 [DeepQLearning](../DeepQLearning) is the single-agent version; [SelfPlayBluffing](../SelfPlayBluffing) shows self-play that
-has to find a mix of moves instead of a convention.
+has to find a mix of moves instead of one fixed habit.

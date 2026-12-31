@@ -1,19 +1,23 @@
-.page-view .corridor-panels{grid-auto-columns:auto;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)}
+.page-view .corridor-panels{grid-auto-columns:auto;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}
 .page-view .page-rule{min-height:0}
-.page-view .corridor-scene{border-radius:8px;cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+.page-view .corridor-scene{border-radius:8px;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 .corridor-scene .corridor-wall{transition:fill .8s}
 .corridor-words{font:700 29px system-ui,"Segoe UI",sans-serif;fill:#1c2126}
 .page-view .corridor-news{font-size:18px;font-weight:600;min-height:26px}
 .corridor-sides{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
-.page-view .corridor-sides button{min-height:64px;font-size:22px;font-weight:700;background:var(--soft);color:var(--page)}
+.page-view .corridor-sides button{min-height:58px;font-size:22px;font-weight:700;background:var(--soft);color:var(--page)}
 .page-view .corridor-sides button:hover{background:var(--ink)}
 .page-view .corridor-sides button[aria-pressed=true]{background:var(--orange);border-color:var(--orange);color:#fff}
 .page-view .corridor-sides button[aria-disabled=true]{opacity:.45;cursor:default}
+.corridor-step{min-height:58px;margin-top:10px}
+.page-view .corridor-next{width:100%;min-height:58px;font-size:20px;font-weight:700;background:#ffd23e;color:#23282d;border-color:#ffd23e}
+.page-view .corridor-next:hover{background:#ffe084}
+.page-view .corridor-sides[hidden],.page-view .corridor-step[hidden],.page-view .corridor-next[hidden],.page-view .page-cards button[hidden]{display:none}
 .corridor-row{display:flex;align-items:center;gap:16px;margin-top:10px}
-.corridor-row b{flex:none;font-size:46px;line-height:1.15;font-variant-numeric:tabular-nums}
-.page-view .page-lesson{font-weight:600}
+.corridor-row b{flex:none;font-size:30px;line-height:1.15;font-variant-numeric:tabular-nums}
+.page-view .page-lesson{font-weight:600;min-height:78px}
 .page-view .corridor-note{margin-top:8px;font-size:15px;color:var(--soft)}
-.page-view .corridor-towns{list-style:none;margin:14px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.page-view .corridor-towns{list-style:none;margin:14px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}
 .corridor-towns li{display:grid;grid-template-columns:46px 1fr;gap:0 10px;align-items:center;border:1px solid var(--edge);border-radius:8px;padding:6px 10px}
 .corridor-towns li[aria-current=true]{border-color:var(--ink)}
 .page-panel .corridor-towns svg{width:46px;margin:0;grid-row:span 2}

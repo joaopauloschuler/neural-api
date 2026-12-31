@@ -1,12 +1,14 @@
 program ConventionsBySelfPlay;
 (*
-ConventionsBySelfPlay: towns of robots learn to pass each other in a narrow corridor, each town alone, by trial and
-error; then robots of different towns meet. Deep Q-learning as in examples/DeepQLearning, with double Q-learning and
-self-play: both robots of a town run the same network, and each sees the corridor from its own side.
+ConventionsBySelfPlay: two walkers meet in a narrow corridor. If both keep right they pass, and if both keep left they pass, too, but if
+one keeps right and the other one left they crash. Neither side is better, but they must agree, and nobody can ask.
 
-Every town works out a side to pass on, and nothing in the rules favours one. Strangers crash when their sides differ.
+Towns of robots learn to pass, each town alone, by trial and error. Then robots of different towns meet: they crash when their towns
+keep different sides. Deep Q-learning as in examples/DeepQLearning, with double Q-learning and self-play: both robots of a
+town run the same network, and each sees the corridor from its own side. Right always means the walker's own right.
 
-The page: the program writes ConventionsBySelfPlay.html. There the visitor meets the towns, and their networks run in the browser.
+The page: the program writes ConventionsBySelfPlay.html. There the visitor watches the towns meet, then walks himself and finds out
+the side of a town. The networks run in the browser.
 
 Usage: ConventionsBySelfPlay [TOWNS [FIRSTSEED]]      (4 and 1; the seed drives weights, starts and moves of a town)
 
@@ -37,6 +39,13 @@ const
   TESTS = 1000;
   ACTIONS = 3;            // to its own left, straight on, to its own right
   SEEN = 2;
+  FIXED_SIDE = 0.95;      // a town keeps a side if its robots pass on it in this share of the test
+
+  TITLE = 'Keep left or keep right?';
+  PROBLEM = 'Two people walk towards each other in a narrow corridor. Both keep right: they pass. Both keep left: they pass, too. ' +
+    'One keeps right and the other one left: both walk along the same wall and crash. So neither side is better, but they must agree, and nobody can ask.';
+  SOLVER = 'Robots have this problem, too. Each town of robots has one small neural network. It learns to pass by trial and error, but only among robots of its own town.';
+  SIDE_NAMES: array[-1..1] of string = ('left', 'no fixed side', 'right');
 
 type
   TView = array[0..SEEN - 1] of TNeuralFloat;
@@ -188,49 +197,129 @@ begin
     ',"lane":' + JsonNumber(LANE, 2) + ',"near":' + JsonNumber(NEAR, 2) + ',"far":' + JsonNumber(FAR, 2) + '}';
 end;
 
+type
+  TCount = record crashes, meetings: integer; end;
+
 var
   JsonTowns, JsonRows, JsonRow: string;                 // for the page: the towns, and the crash table
   Towns: array of TNNet; T: array[0..TESTS - 1] of TState;
-  TownCount, FirstSeed, Crashes, i, j, k: integer; Passed: array[-1..1] of integer;
+  Sides: array of integer;                              // the side that a town keeps: 1 right, -1 left, 0 no fixed side
+  SameSide, OtherSide: TCount;                          // meetings of different towns that keep the same side, or different sides
+  TownCount, FirstSeed, Crashes, FewestAtHome, i, j, k: integer; Passed: array[-1..1] of integer;
+
+function FixedTowns(): integer;
+var Side: integer;
+begin
+  Result := 0;
+  for Side in Sides do Inc(Result, Abs(Side));
+end;
+
+procedure AddTo(var Count: TCount; Crashes: integer);
+begin
+  Inc(Count.crashes, Crashes); Inc(Count.meetings, TESTS);
+end;
+
+procedure WriteCount(const Name: string; const Count: TCount);
+begin
+  if Count.meetings > 0 then WriteLn('    ', Name, Count.crashes:6, ' crashes in ', Count.meetings, ' meetings');
+end;
+
+// How the meetings at home ended, for the page and the terminal.
+function HomeResult(): string;
+begin
+  if (TownCount = 1) and (FixedTowns() = 0) then Result := 'This time the town did not find a side that works at home.'
+  else if FixedTowns() < TownCount then Result := Format('This time %d of %d towns found a side that works at home.', [FixedTowns(), TownCount])
+  else if TownCount = 1 then Result := 'The town has found a side that works at home.'
+  else Result := 'Every town has found a side that works at home.';
+end;
+
+// What follows from the test, for the page and the terminal.
+function Conclusion(): string;
+begin
+  if TownCount = 1 then Result := 'One town alone cannot show what happens between strangers. Run the program with two towns or more.'
+  else if FixedTowns() < 2 then Result := 'This time fewer than two towns found a fixed side, so this run cannot show what happens when two habits meet.'
+  else if OtherSide.meetings = 0 then
+    Result := 'This time all towns with a fixed side keep ' + SIDE_NAMES[IfThen(MaxIntValue(Sides) > 0, 1, -1)] + '. Nothing in the practice favours a side: another run can end differently.'
+  else if 2 * OtherSide.crashes > OtherSide.meetings then
+    Result := 'A habit that works at home fails in a town with the other habit. ' +
+      'A network that practises only with itself can ' + BoolToStr(FewestAtHome = 0, 'be perfect', 'do well') + ' there and still fail with a stranger.'
+  else Result := 'This time most robots passed each other, although their towns keep different sides.';
+end;
+
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   TownCount := Max(1, StrToIntDef(ParamStr(1), 4));
   FirstSeed := StrToIntDef(ParamStr(2), 1);
+  WriteLn(TITLE); WriteLn;
+  WriteLn('The problem'); Say('  ', PROBLEM); WriteLn;
+  WriteLn('The robots'); Say('  ', SOLVER);
+  Say('  ', 'A robot knows its own place in the corridor and how far away the other one is, but not on which side the other one walks. ' +
+    'Passing earns a reward, a crash brings a fine. Nobody tells a town which side to keep. Right always means the walker''s own right.');
+  WriteLn;
+  WriteLn('Two robots of the same town meet');
+  Say('  ', Format('Each town practises %d meetings, then its robots meet %d times in a test. Each line below appears when a town is ready.', [EPISODES, TESTS]));
+  WriteLn;
+  WriteLn('             practice   test: both    test: both   test:     the town');
+  WriteLn('              crashes   kept right    kept left    crashes   keeps');
+  Flush(Output);
   Inp := TNNetVolume.Create(1, 1, SEEN); Tgt := TNNetVolume.Create(1, 1, ACTIONS);
-  SetLength(Towns, TownCount);
+  SetLength(Towns, TownCount); SetLength(Sides, TownCount);
   Starts(T);
-  WriteLn('Every town learns alone from ', EPISODES, ' meetings, then passes itself on ', TESTS, ' new starts.');
+  FewestAtHome := TESTS;
   for i := 0 to High(Towns) do
   begin
     Towns[i] := Train(FirstSeed + i, Crashes);
     Passed[-1] := 0; Passed[0] := 0; Passed[1] := 0;
     for k := 0 to TESTS - 1 do Inc(Passed[Meet(Towns[i], Towns[i], T[k])]);
-    WriteLn('town ', FirstSeed + i:3, ': ', Crashes:5, ' crashes while learning; now keeps right ', Passed[1]:4, ', keeps left ', Passed[-1]:4, ', crashes ', Passed[0]:4);
+    FewestAtHome := Min(FewestAtHome, Passed[0]);
+    Sides[i] := Ord(Passed[1] >= FIXED_SIDE * TESTS) - Ord(Passed[-1] >= FIXED_SIDE * TESTS);
+    WriteLn('    town ', i + 1, '':3 - Length(IntToStr(i + 1)), Crashes:9, Passed[1]:13, Passed[-1]:13, Passed[0]:11, '   ', SIDE_NAMES[Sides[i]]);
     Flush(Output);
-    AddItem(JsonTowns, Format('{"learningCrashes":%d,"right":%d,"left":%d,"net":%s}', [Crashes, Passed[1], Passed[-1], JsonNet(Towns[i])]));
+    AddItem(JsonTowns, Format('{"learningCrashes":%d,"side":%d,"net":%s}', [Crashes, Sides[i], JsonNet(Towns[i])]));
   end;
   WriteLn;
-  WriteLn('Crashes in ', TESTS, ' meetings, town against town:');
-  Write('        ');
-  for j := 0 to High(Towns) do Write(FirstSeed + j:6);
+  Say('  ', HomeResult());
+  if FixedTowns() < TownCount then Say('  ', Format('A town keeps a side if its robots pass on it in at least %.0f %% of the test.', [100 * FIXED_SIDE]));
   WriteLn;
+  if TownCount > 1 then
+  begin
+    WriteLn('Two robots of different towns meet');
+    Say('  ', Format('Each pair of towns meets %d times. The table counts the crashes: 0 is best.', [TESTS]));
+    WriteLn;
+    Write('':12);
+    for j := 0 to High(Towns) do Write('town ' + IntToStr(j + 1):10);
+    WriteLn;
+  end;
+  SameSide := Default(TCount); OtherSide := Default(TCount);
   for i := 0 to High(Towns) do
   begin
-    Write('town ', FirstSeed + i:3);
+    if TownCount > 1 then Write('    town ', i + 1, '':3 - Length(IntToStr(i + 1)));
     JsonRow := '';
     for j := 0 to High(Towns) do
     begin
       Crashes := 0;
       for k := 0 to TESTS - 1 do Inc(Crashes, Ord(Meet(Towns[i], Towns[j], T[k]) = 0));
-      Write(Crashes:6);
+      if i <> j then Write(Crashes:10) else if TownCount > 1 then Write('-':10);
       AddItem(JsonRow, IntToStr(Crashes));
+      if (i <> j) and (Sides[i] * Sides[j] > 0) then AddTo(SameSide, Crashes);
+      if Sides[i] * Sides[j] < 0 then AddTo(OtherSide, Crashes);
     end;
     AddItem(JsonRows, '[' + JsonRow + ']');
+    if TownCount > 1 then WriteLn;
+  end;
+  if TownCount > 1 then WriteLn;
+  WriteCount('Both towns keep the same side:  ', SameSide);
+  WriteCount('The towns keep different sides: ', OtherSide);
+  if SameSide.meetings + OtherSide.meetings > 0 then
+  begin
+    if FixedTowns() < TownCount then Say('    ', 'Towns with no fixed side are left out here.');
     WriteLn;
   end;
+  WriteLn('What follows'); Say('  ', Conclusion()); WriteLn;
   for i := 0 to High(Towns) do Towns[i].Free;
   Tgt.Free; Inp.Free;
-  SavePage('ConventionsBySelfPlay.html', PageText('Left or right?', 'corridorView', Format('{"lessons":%d,"tests":%d,"rules":%s,"towns":[%s],"crashes":[%s]}',
-    [EPISODES, TESTS, JsonRules(), JsonTowns, JsonRows]), 'exampleNet'));
+  SavePage('ConventionsBySelfPlay.html', PageText(TITLE, 'corridorView', Format('{"title":%s,"problem":%s,"solver":%s,"home":%s,"conclusion":%s,' +
+    '"lessons":%d,"tests":%d,"rules":%s,"towns":[%s],"crashes":[%s]}',
+    [JsonText(TITLE), JsonText(PROBLEM), JsonText(SOLVER), JsonText(HomeResult()), JsonText(Conclusion()), EPISODES, TESTS, JsonRules(), JsonTowns, JsonRows]), 'exampleNet'));
   Write('Press ENTER to quit'); ReadLn;
 end.

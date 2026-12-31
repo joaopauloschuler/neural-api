@@ -3,10 +3,10 @@
 var corridorView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
-  var YOU = 0, NEIGHBOUR = 1, STRANGER = 2;                                                               // who walks up the corridor
+  var SAME = 0, DIFFERENT = 1, YOU = 2;                                                               // who meets: two robots of a town, of two towns, or you and a robot
   var COMING = 0, WAITING = 1, WALKING = 2, PASSED = 3, CRASHED = 4;                                    // the parts of a meeting
   var DECISION = 0.36, COMES = 1.5, DIZZY = 2.3;                                                         // seconds: between two steps, to come near, after a crash
-  var APPEARS = 12, GONE = -3, TRIES = 3, FIRM = 0.95;                                                    // m; m; meetings in a town; share of the test that makes a custom
+  var APPEARS = 12, GONE = -3, TRIES = 3;                                                     // m; m; meetings in a town
 
   function limit(value, low, high) { return Math.max(low, Math.min(high, value)); }
   function ease(value, aim, most) { return value + limit(aim - value, -most, most); }
@@ -37,7 +37,7 @@ var corridorView = (function () {
 
   // ---- the picture: a camera behind the robot that walks up. Robots are drawn with 100 units for a metre
 
-  var WIDTH = 720, HEIGHT = 460, CAMERA = 5, FOCUS = 800, EYE = 2.7, HORIZON = 12, WALL = 1.2, NEAREST = -2.7, DARK = '#23282d', STEEL = '#cfd8e0';
+  var WIDTH = 720, HEIGHT = 460, TOP = 50, CAMERA = 5, FOCUS = 800, EYE = 2.7, HORIZON = 12, WALL = 1.2, NEAREST = -2.7, DARK = '#23282d', STEEL = '#cfd8e0';
   var COLOURS = [['#338ced', '#41597a', '#2f425e'], ['#00a888', '#3f6b62', '#2c4f48'], ['#b48af2', '#5f5482', '#463d63'], ['#eab925', '#7d6a3c', '#5d4e2a'], ['#ee76a5', '#7c4c63', '#5c3649'], ['#93bd3a', '#5b6e3b', '#43522a']];
   var HATS = [
     [['M-32 -1Q0 9 32 -1Q30 8 0 8Q-30 8 -32 -1ZM-20 2C-21 -28 21 -28 20 2Q0 8 -20 2Z', '#5b3f33'], ['M-20 2L-20.500 -5Q0 1 20.500 -5L20 2Q0 8 -20 2Z', '#e9c46a']],
@@ -182,7 +182,7 @@ var corridorView = (function () {
   function makeBubble(parent) {
     var bubble = svg(parent, 'g', {}), shape = path(bubble, '', '#fff'), says = svg(bubble, 'text', { 'text-anchor': 'middle', 'class': 'corridor-words' });
     return function (text, x, y, beside) {
-      var half = text.length * 8 + 20, middle = limit(x + beside * half, half + 8, WIDTH - half - 8), top = Math.max(8, y - 66), tail = limit(x, middle - half + 28, middle + half - 28);
+      var half = text.length * 8 + 20, middle = limit(x + beside * half, half + 8, WIDTH - half - 8), top = Math.max(TOP + 8, y - 66), tail = limit(x, middle - half + 28, middle + half - 28);
       bubble.setAttribute('visibility', text ? 'visible' : 'hidden');
       if (!text) return;
       setText(says, text);
@@ -192,7 +192,7 @@ var corridorView = (function () {
   }
 
   function makeScene(parent) {
-    var picture = svg(parent, 'svg', { 'class': 'corridor-scene', viewBox: '0 0 ' + WIDTH + ' ' + HEIGHT, role: 'img', 'aria-label': 'Two robots walk towards each other in a narrow corridor' });
+    var picture = svg(parent, 'svg', { 'class': 'corridor-scene', viewBox: '0 ' + TOP + ' ' + WIDTH + ' ' + (HEIGHT - TOP), role: 'img', 'aria-label': 'Two robots walk towards each other in a narrow corridor' });
     var corridor = makeCorridor(svg(picture, 'g', {})), arrows = svg(picture, 'g', { fill: '#fff', stroke: '#e76624', 'stroke-width': 4, 'stroke-linejoin': 'round' }), stage = svg(picture, 'g', {}), bubbles, robots = [];
     [-1, 1].forEach(function (side) { path(arrows, 'M' + point(side * 0.5, 0, 0.55) + 'L' + point(side * 0.75, 0, 0.55) + 'L' + point(side * 0.75, 0, 0.72) + 'L' + point(side * 1.08, 0, 0.35) + 'L' + point(side * 0.75, 0, -0.02) + 'L' + point(side * 0.75, 0, 0.15) + 'L' + point(side * 0.5, 0, 0.15) + 'Z', '#fff'); });
     bubbles = [makeBubble(picture), makeBubble(picture)];
@@ -224,16 +224,23 @@ var corridorView = (function () {
 
   function show(root, data) {
     var rules = data.rules, towns = data.towns, nets = towns.map(function (town) { return exampleNet.load(town.net); });
-    var customs = towns.map(function (town) { return town.right >= FIRM * data.tests ? 1 : town.left >= FIRM * data.tests ? -1 : 0; });   // 0: no firm custom
-    var who = YOU, meeting, tallies = [0, 1, 2].map(function () { return { meetings: 0, crashes: 0 }; }), isKnown = towns.map(function () { return false; });
-    var visited = 0, tries = 0, clock = 0, walk = 0, walked = 0, shown = { x: [0, 0], gap: APPEARS }, player, left, right, scene, news, sides, number, tally, choice, notes;
+    var habits = towns.map(function (town) { return town.side; });                                         // 1: right, -1: left, 0: no fixed side
+    var story = storyTowns(), watched = story.slice(), visits = towns.map(function (town, n) { return n; }).filter(function (n) { return story.indexOf(n) < 0; }).concat(story);
+    var who = SAME, meeting, tallies = [0, 1, 2].map(function () { return { meetings: 0, crashes: 0 }; }), isKnown = towns.map(function () { return false; });
+    var visited = 0, tries = 0, clock = 0, walk = 0, walked = 0, shown = { x: [0, 0], gap: APPEARS }, player, left, right, box, rule, scene, news, sides, next, number, tally, choice, lesson, notes;
 
+    // The towns that the visitor watches first: two that keep different sides, if there are such. The others are left for him to find out.
+    function storyTowns() {
+      var first, second = -1;
+      for (first = 0; first < towns.length && second < 0; first++) second = habits.findIndex(function (side) { return side * habits[first] < 0; });
+      return second < 0 ? [0, 1].slice(0, towns.length) : [first - 1, second];
+    }
     // Town numbers of [the one who walks up, the one who comes towards him]; -1 is the visitor.
     function pairOf(turn) {
-      var n = towns.length;
-      if (who === YOU) return [-1, visited % n];
-      if (who === NEIGHBOUR) return [turn % n, turn % n];
-      return [turn % n, (turn + 1 + Math.floor(turn / n) % (n - 1)) % n];
+      var n = watched.length;
+      if (who === YOU) return [-1, visits[visited % visits.length]];
+      if (who === SAME) return [watched[turn % n], watched[turn % n]];
+      return [watched[turn % n], watched[(turn + 1 + Math.floor(turn / n) % (n - 1)) % n]];
     }
     function begin() {
       meeting = { part: COMING, since: 0, side: 0, pair: pairOf(tallies[who].meetings), now: startOf(rules), next: null, from: shown.x[0] };
@@ -248,7 +255,10 @@ var corridorView = (function () {
     function finish(isCrash) {
       tallies[who].meetings++;
       if (isCrash) tallies[who].crashes++;
-      meeting.pair.forEach(function (town) { if (town >= 0) isKnown[town] = true; });
+      meeting.pair.forEach(function (town) { if (town < 0) return;
+        isKnown[town] = true;
+        if (watched.indexOf(town) < 0) watched.push(town);
+      });
       if (who === YOU && (++tries === TRIES || !isCrash)) { visited++; tries = 0; }
       enter(isCrash ? CRASHED : PASSED);
     }
@@ -296,7 +306,7 @@ var corridorView = (function () {
     }
 
     function saysAfterCrash(k) {
-      var pair = meeting.pair, own = customs[pair[k]], other = pair[1 - k] < 0 ? meeting.side : customs[pair[1 - k]];
+      var pair = meeting.pair, own = habits[pair[k]], other = pair[1 - k] < 0 ? meeting.side : habits[pair[1 - k]];
       return pair[k] >= 0 && own && own !== other ? 'We keep ' + sideName(own) + '!' : 'Oops!';
     }
     function asks() { return who === YOU && meeting.part <= WAITING && !meeting.side; }
@@ -304,14 +314,22 @@ var corridorView = (function () {
       if (meeting.part === CRASHED && meeting.since > 0.3 && meeting.since < DIZZY) return [saysAfterCrash(0), saysAfterCrash(1)];
       return [asks() && !tallies[YOU].meetings ? 'This is you' : '', meeting.part === PASSED && meeting.since < 1 ? 'Good day!' : ''];
     }
-    function customText(town) { return customs[town] ? 'keeps ' + sideName(customs[town]) : 'has no firm custom'; }
+    function habitText(town) { return habits[town] ? 'keeps ' + sideName(habits[town]) : 'has no fixed side'; }
+    function visitorNews(town) {
+      var result = 'Town ' + (town + 1) + ' ' + habitText(town);
+      if (meeting.part === PASSED) return 'You passed. ' + result + (habits[town] === meeting.side ? ', like you.' : '.');
+      if (meeting.part === CRASHED) return 'Crash! ' + result + '.' + (tries && habits[town] ? ' Now you know. Try again.' : '');
+      if (meeting.side) return 'You keep ' + sideName(meeting.side) + ' …';
+      return 'You are in town ' + (town + 1) + (isKnown[town] ? ', which ' + habitText(town) + '.' : '. Nobody has told you its side.') + ' Which side do you keep?';
+    }
     function newsText() {
-      var pair = meeting.pair, coming = 'Town ' + (pair[1] + 1), isOver = meeting.part >= PASSED, result = meeting.part === CRASHED ? 'Crash! ' : 'A clean pass. ';
-      if (who === YOU) return isOver ? result + coming + ' ' + customText(pair[1]) + '.' : meeting.side ? 'You keep ' + sideName(meeting.side) + ' …' : 'You are in ' + coming.toLowerCase() + '. Which side do you keep?';
-      if (who === NEIGHBOUR) return (isOver ? result : '') + 'Both are from ' + coming.toLowerCase() + (isOver ? ', which ' + customText(pair[1]) + '.' : ' …');
-      if (!isOver) return 'Town ' + (pair[0] + 1) + ' meets ' + coming.toLowerCase() + ' …';
-      if (customs[pair[0]] && customs[pair[0]] === customs[pair[1]]) return result + 'Both towns keep ' + sideName(customs[pair[0]]) + '.';
-      return result + 'Town ' + (pair[0] + 1) + ' ' + customText(pair[0]) + ', ' + coming.toLowerCase() + ' ' + customText(pair[1]) + '.';
+      var one = meeting.pair[0], other = meeting.pair[1], name = 'town ' + (one + 1), isOver = meeting.part >= PASSED, result = meeting.part === CRASHED ? 'Crash! ' : 'They pass. ';
+      if (who === YOU) return visitorNews(other);
+      if (!isOver) return who === SAME ? 'Two robots of ' + name + ' meet. Will they pass?' : 'A robot of ' + name + ' meets a robot of town ' + (other + 1) + ' …';
+      if (who === SAME) return result + 'Both are from ' + name + ', which ' + habitText(one) + '.';
+      if (habits[one] && habits[one] === habits[other]) return result + 'Both towns keep ' + sideName(habits[one]) + '.';
+      return result + 'Town ' + (one + 1) + ' ' + habitText(one) + ', town ' + (other + 1) + ' ' + habitText(other) +
+        (meeting.part === CRASHED && habits[one] && habits[other] ? ': the same wall.' : '.');
     }
     function draw() {
       var part = meeting.part, isDizzy = part === CRASHED && meeting.since < DIZZY, isMoving = part !== WAITING && !isDizzy, own = tallies[who];
@@ -327,20 +345,30 @@ var corridorView = (function () {
       setText(tally, (own.crashes === 1 ? 'crash' : 'crashes') + (own.meetings ? ' in ' + countOf(own.meetings, 'meeting', 'meetings') + (who === YOU ? ' of yours.' : ' that you watched.') : ' so far.'));
       sides.forEach(function (button, n) { button.setAttribute('aria-pressed', who === YOU && meeting.side === (n ? 1 : -1)); button.setAttribute('aria-disabled', who === YOU && part >= PASSED); });
       notes.forEach(function (note, town) {
-        setText(note.custom, isKnown[town] ? customs[town] ? 'keeps ' + sideName(customs[town]) : 'no firm custom' : '?');
+        setText(note.habit, isKnown[town] ? habitText(town) : 'keeps ?');
         note.item.setAttribute('aria-current', town === meeting.pair[1]);
       });
       examplePage.press(choice.buttons, who);
+      choice.buttons.forEach(function (button, n) { button.hidden = !choice.isOffered[n]; });
+      setText(rule, who === YOU ? 'You are the orange robot, a visitor. You can see the other one step aside, and you may change your side on the way.' :
+        'Left and right are each walker’s own. A robot knows how far away the other one is, but not on which side it walks.');
+      sides[0].parentNode.hidden = who !== YOU;
+      next.parentNode.hidden = who === YOU;
+      next.hidden = !own.meetings;
+      setText(next, following() === DIFFERENT ? 'Next: robots of different towns' : 'Next: you meet a robot');
+      scene.picture.style.cursor = who === YOU ? 'pointer' : '';
+      setText(lesson, lessonText());
     }
     function show() { if (player.isPlaying()) player.draw(); else player.play(); }
-    // The visitor may also change his mind on the way. A click while he only watches makes him take part.
+    // The visitor may also change his mind on the way.
     function keep(side) {
-      if (who !== YOU) { who = YOU; begin(); }
-      if (meeting.part >= PASSED) return;
+      if (who !== YOU || meeting.part >= PASSED) return;
       meeting.side = side;
       show();
     }
-    function choose(next) { who = next; begin(); show(); }
+    function choose(chosen) { who = chosen; choice.isOffered[who] = true; begin(); show(); }
+    // The next step of the story after robots that the visitor only watched.
+    function following() { return who === SAME && towns.length > 1 ? DIFFERENT : YOU; }
 
     // Crashes and meetings of the test, for the pairs of towns that belongs(i, j) picks.
     function tested(belongs) {
@@ -349,32 +377,38 @@ var corridorView = (function () {
       return sum;
     }
     function testText(belongs) { var sum = tested(belongs); return count(sum.crashes) + ' of ' + count(sum.meetings); }
-    function townsWith(custom) { return customs.filter(function (own) { return own === custom; }).length; }
+    function crashesText(name, sum) { return sum.meetings ? name + ': ' + countOf(sum.crashes, 'crash', 'crashes') + ' in ' + count(sum.meetings) + ' meetings. ' : ''; }
+    // The result of the test comes after the visitor has seen a meeting of that kind.
     function lessonText() {
-      var rights = townsWith(1), lefts = townsWith(-1), unlike = tested(function (i, j) { return customs[i] * customs[j] < 0; });
-      if (rights && lefts) return countOf(rights, 'town keeps', 'towns keep') + ' right, ' + count(lefts) + (lefts === 1 ? ' keeps' : ' keep') + ' left. Both customs work at home. When the two customs met in the test, ' + (unlike.crashes === unlike.meetings ? 'every meeting' : count(unlike.crashes) + ' of ' + count(unlike.meetings) + ' meetings') + ' ended in a crash.';
-      if (rights + lefts === 0) return 'No town found a firm custom in this run.';
-      if (towns.length === 1) return 'This town found a custom that works at home. A town with the other custom would work as well, until the two meet.';
-      return 'This time ' + (rights + lefts === towns.length ? (towns.length === 2 ? 'both' : 'all ' + count(towns.length)) + ' towns' : 'every town with a firm custom') + ' ended up keeping ' + sideName(rights ? 1 : -1) + '. The rules favour no side: another run can end differently.';
+      var unlike = tested(function (i, j) { return habits[i] * habits[j] < 0; }), alike = tested(function (i, j) { return i !== j && habits[i] * habits[j] > 0; });
+      if (who === SAME) return tallies[SAME].meetings ? data.home : 'They learned to pass at home. Does it work?';
+      if (who === YOU) return tallies[YOU].meetings ? data.conclusion : 'Now you are the stranger. No town has practised with you.';
+      if (!tallies[DIFFERENT].meetings) return 'Each of them has practised only at home.';
+      return crashesText('Towns with different sides', unlike) + crashesText('Towns with the same side', alike) +
+        (!unlike.meetings ? data.conclusion : 2 * unlike.crashes > unlike.meetings ? 'Practice at home did not prepare them for this.' : '');
     }
     function learningText() {
       var crashes = towns.map(function (town) { return town.learningCrashes; }), least = Math.min.apply(null, crashes), most = Math.max.apply(null, crashes);
-      return 'Nobody told a town which side to keep. Each one learned alone, from ' + count(data.lessons) + ' meetings and ' + count(least) + (least === most ? '' : ' to ' + count(most)) + ' crashes.';
+      return 'Nobody told a town which side to keep. ' + (towns.length > 1 ? 'Each town' : 'The town') + ' practised ' + count(data.lessons) + ' meetings and crashed ' + count(least) + (least === most ? '' : ' to ' + count(most)) + ' times on the way.';
     }
 
-    examplePage.heading(root, 'Left or right?', 'A robot comes towards you in a narrow corridor. Its town learned by itself how to pass. On which side? Take a guess!');
+    examplePage.heading(root, data.title, data.problem, data.solver);
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('corridor-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'The corridor', 'Left and right are each walker’s own. A robot cannot see which way the other one steps. You can, and you may change your mind in time.');
-    right = examplePage.panel(player.panels, 'var(--blue)', 'Who walks up the corridor?', 'The number: crashes in a test after the training, ' + count(data.tests) + ' meetings for each pair of towns.');
+    left = examplePage.panel(player.panels, 'var(--line)', 'The corridor', '');
+    rule = left.querySelector('.page-rule');
+    right = examplePage.panel(player.panels, 'var(--line)', 'Who meets in the corridor?', 'Crashes in a test after the practice. Fewer is better.');
     scene = makeScene(left);
     news = html(left, 'p', 'corridor-news');
     news.setAttribute('aria-live', 'polite');
+    box = html(left, 'div', 'corridor-sides');
     sides = ['◀ Keep left', 'Keep right ▶'].map(function (label, n) {
-      var button = html(n ? left.lastChild : html(left, 'div', 'corridor-sides'), 'button', '', label);
+      var button = html(box, 'button', '', label);
       button.onclick = function () { keep(n ? 1 : -1); };
       return button;
     });
+    next = html(html(left, 'div', 'corridor-step'), 'button', 'corridor-next');
+    next.onclick = function () { choose(following()); };
     scene.picture.addEventListener('click', function (event) {
       var box = scene.picture.getBoundingClientRect();
       keep(event.clientX < box.left + box.width / 2 ? -1 : 1);
@@ -386,14 +420,15 @@ var corridorView = (function () {
     left = html(left, 'div', 'corridor-row');
     number = html(left, 'b');
     tally = html(left, 'p');
-    choice = [{ name: 'You', rule: 'Guess the custom of every town.', colour: 'var(--orange)', result: '' },
-      { name: 'A neighbour', rule: 'From the same town.', colour: 'var(--green)', result: testText(function (i, j) { return i === j; }) }];
-    if (towns.length > 1) choice.push({ name: 'A stranger', rule: 'From another town, perhaps with the same custom.', colour: 'var(--blue)', result: testText(function (i, j) { return i !== j; }) });
-    choice = examplePage.cards(right, 'Who walks up the corridor', choice, choose);
-    setText(examplePage.lesson(right), lessonText());
+    choice = examplePage.cards(right, 'Who meets in the corridor', [
+      { name: 'Robots of the same town', rule: 'They practised together.', colour: 'var(--green)', result: testText(function (i, j) { return i === j; }) },
+      { name: 'Robots of different towns', rule: 'Each keeps the side of its own town.', colour: 'var(--blue)', result: testText(function (i, j) { return i !== j; }) },
+      { name: 'You and a robot', rule: 'Find out which side its town keeps.', colour: 'var(--orange)', result: '' }], choose);
+    choice.isOffered = [true, false, false];
+    lesson = examplePage.lesson(right);
     html(right, 'p', 'corridor-note', learningText());
     left = html(right, 'ul', 'corridor-towns');
-    left.setAttribute('aria-label', 'The customs you have seen');
+    left.setAttribute('aria-label', 'The side of each town, as far as you have seen it');
     notes = towns.map(function (town, n) {
       var item = html(left, 'li'), head = svg(item, 'svg', { viewBox: '-46 -166 92 94', 'aria-hidden': 'true' }), face;
       svg(head, 'rect', { x: -46, y: -166, width: 92, height: 94, rx: 14, fill: lookOf(n).colour });
@@ -403,7 +438,7 @@ var corridorView = (function () {
       face.mouth.setAttribute('d', 'M-8 -90Q0 -84 8 -90');
       drawHat(head, lookOf(n));
       html(item, 'b', '', 'Town ' + (n + 1));
-      return { item: item, custom: html(item, 'span') };
+      return { item: item, habit: html(item, 'span') };
     });
     begin();
     player.draw();
