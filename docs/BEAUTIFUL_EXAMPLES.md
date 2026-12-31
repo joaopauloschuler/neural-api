@@ -38,7 +38,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [TwoColdSleepers](../examples/TwoColdSleepers): A flamingo warms her ice-cold feet on the back of a bear. Should he stay or back away? Take his place.
 - [UnscrambleEgg](../examples/UnscrambleEgg): Nobody can unscramble an egg. But if it is as thick as honey, each turn of a whisk can be undone, if one knows the order. A network sees only the mess and tries it; then you stir.
 - [WhackTheMole](../examples/WhackTheMole): A mole shows himself for a moment, then the lawn in the picture moves. Did the camera shake, or did only the grass slide? You hit first, then two networks try the same mole.
-- [YouToo](../examples/YouToo): Why do we say "You too!" to "Enjoy your meal!"? Who waits for the last word leaves an awkward silence, who answers earlier must guess it. You are the waiter, and two moose answer you.
+- [YouToo](../examples/YouToo): Why do we say "You too!" to "Enjoy your meal!"? It is a mistake, because the waiter does not eat. Who waits for the last word leaves an awkward silence, who answers earlier must guess it. You are the waiter, and two moose answer you.
 
 ## You watch
 

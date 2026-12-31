@@ -2,7 +2,7 @@
 
 ![The page: a penguin has said "Enjoy your meal!" to two moose; the orange moose is red in the face because he said "You too!", and beside the picture stands why](YouToo.png)
 
-If you wait for the last word before you choose an answer, there is an awkward silence. If you choose earlier, you must guess the last word. That is how a guest says "You too!" to a waiter who wished him a good meal.
+Guests say this to waiters by mistake: the waiter does not eat. If you wait for the last word before you choose an answer, there is an awkward silence. If you choose earlier, you must guess the last word.
 
 Here two small neural networks are the guests. Silence costs the orange moose points, and he learns by himself to answer before the last word: right for "Enjoy your evening!", wrong for "Enjoy your meal!". The blue moose can wait for free. He hears every word and is right both times.
 
@@ -33,8 +33,9 @@ It prints:
 Why do we say "You too!" to "Enjoy your meal!"?
 
 The problem
-  If you wait for the last word before you choose an answer, there is an awkward silence.
-  If you choose earlier, you must guess the last word.
+  Guests say this to waiters by mistake: the waiter does not eat. If you wait for the last
+  word before you choose an answer, there is an awkward silence. If you choose earlier,
+  you must guess the last word.
 
 The practice (about two minutes)
   Two guests, an orange moose and a blue moose, learn to answer a waiter. Each is a small
@@ -56,17 +57,17 @@ The test
   blue moose 100 of 100.
 
   Two of the sentences. "Words heard" counts the words that he knew when he chose his
-  answer. "The end" is the end of the waiter's sentence.
+  answer. "The end" is the end of the waiter's sentence. The times are averages.
 
     the waiter says      moose    his answer            words heard   he begins to speak
-    Enjoy your evening   orange   You too       right   2.0 of 3      0.03 s before the end
-    Enjoy your evening   blue     You too       right   3.0 of 3      0.65 s after the end
-    Enjoy your meal      orange   You too       WRONG   2.0 of 3      0.08 s after the end
-    Enjoy your meal      blue     Thank you     right   3.0 of 3      1.45 s after the end
+    Enjoy your evening   orange   You too       right   2 of 3        at the end
+    Enjoy your evening   blue     You too       right   3 of 3        0.6 s after the end
+    Enjoy your meal      orange   You too       WRONG   2 of 3        0.1 s after the end
+    Enjoy your meal      blue     Thank you     right   3 of 3        1.4 s after the end
 
   The orange moose chooses before he hears "meal". "You too" is right for 88 of 100
-  sentences that begin with "Enjoy your", but a waiter does not eat. The blue moose waits
-  for "meal".
+  sentences that begin with "Enjoy your", but not for "Enjoy your meal". The blue moose
+  waits for "meal".
 
   A third moose is in a hurry like the orange one, but in his practice "You too" is right
   for only 60 of 100 sentences with "Enjoy your". He waits for "meal" and is right.

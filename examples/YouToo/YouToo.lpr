@@ -2,7 +2,7 @@ program YouToo;
 (*
 Why do we say "You too!" to "Enjoy your meal!"?
 
-If you wait for the last word before you choose an answer, there is an awkward silence. If you choose earlier, you must guess the last word.
+Guests say this to waiters by mistake: the waiter does not eat. If you wait for the last word before you choose an answer, there is an awkward silence. If you choose earlier, you must guess the last word.
 
 Two guests, an orange moose and a blue moose, learn to answer a waiter. Each is a small neural network that hears the sentence word by word. Ten times a second it waits
 or chooses one of seven answers. Then 0.6 seconds pass before the moose speaks, because that is how long people need for a single word. A right answer brings 1 point, and
@@ -24,7 +24,7 @@ uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, ne
 
 const
   TITLE = 'Why do we say "You too!" to "Enjoy your meal!"?';
-  PROBLEM = 'If you wait for the last word before you choose an answer, there is an awkward silence. If you choose earlier, you must guess the last word.';
+  PROBLEM = 'Guests say this to waiters by mistake: the waiter does not eat. If you wait for the last word before you choose an answer, there is an awkward silence. If you choose earlier, you must guess the last word.';
   TICK = 0.1;                                    // seconds between two decisions
   PLANNING = 0.6;                                // seconds from the decision until the mouth opens
   PATIENCE = 3.0;                                // so long the other one waits for an answer
@@ -235,9 +235,15 @@ begin
   if (Right > 99) and (Right < 99.95) then Result := Format('%.1f of 100', [Right]) else Result := Format('%.0f of 100', [Right]);
 end;
 
+// How many words he had heard, an average over all speeds: "2", or "2.4" if it was not always the same number
+function HeardText(Heard: double): string;
+begin
+  if Abs(Heard - Round(Heard)) < 0.05 then Result := IntToStr(Round(Heard)) else Result := Format('%.1f', [Heard]);
+end;
+
 function SaysToMeal(const Test: TTest): string;
 begin
-  if Test.Says[1] = WAIT then Result := 'gives no answer to "Enjoy your meal"' else Result := Format('says "%s" to "Enjoy your meal", after %.1f of %d words', [ANSWERS[Test.Says[1]], Test.Heard[1], COUNT_]);
+  if Test.Says[1] = WAIT then Result := 'gives no answer to "Enjoy your meal"' else Result := Format('says "%s" to "Enjoy your meal", after %s of %d words', [ANSWERS[Test.Says[1]], HeardText(Test.Heard[1]), COUNT_]);
 end;
 
 function WaitsForMeal(const Test: TTest): boolean; begin Result := (Test.Says[1] = THANK_YOU) and (Test.Share[1] > 0.5) and (Test.Heard[1] > COUNT_ - 0.5); end;
@@ -281,9 +287,9 @@ var i: integer;
   var Voice: string;
   begin
     if Test.Says[i] = WAIT then begin WriteLn(Format('    %-20s %-8s no answer', [SENTENCES[i], Colour])); Exit; end;
-    if Test.Gap[i] < 0 then Voice := 'before' else Voice := 'after';
-    WriteLn(Format('    %-20s %-8s %-13s %-7s %3.1f of %d      %4.2f s %s the end', [SENTENCES[i], Colour, ANSWERS[Test.Says[i]], BoolToStr(Test.Says[i] = RIGHTS[i], 'right', 'WRONG'),
-      Test.Heard[i], COUNT_, Abs(Test.Gap[i]), Voice]));
+    if Abs(Test.Gap[i]) < 0.05 then Voice := 'at the end' else Voice := Format('%.1f s %s the end', [Abs(Test.Gap[i]), BoolToStr(Test.Gap[i] < 0, 'before', 'after')]);
+    WriteLn(Format('    %-20s %-8s %-13s %-7s %-13s %s', [SENTENCES[i], Colour, ANSWERS[Test.Says[i]], BoolToStr(Test.Says[i] = RIGHTS[i], 'right', 'WRONG'),
+      HeardText(Test.Heard[i]) + Format(' of %d', [COUNT_]), Voice]));
   end;
 
 begin
@@ -291,14 +297,14 @@ begin
   Say('  ', Format('Each moose hears all %d sentences of his practice, at different speeds. A sentence that is common in the practice counts more. The orange moose answers %s right, the blue moose %s.',
     [Length(World_), OfHundred(Orange.Right), OfHundred(Blue.Right)]));
   WriteLn;
-  Say('  ', 'Two of the sentences. "Words heard" counts the words that he knew when he chose his answer. "The end" is the end of the waiter''s sentence.');
+  Say('  ', 'Two of the sentences. "Words heard" counts the words that he knew when he chose his answer. "The end" is the end of the waiter''s sentence. The times are averages.');
   WriteLn;
   WriteLn('    the waiter says      moose    his answer            words heard   he begins to speak');
   for i := 0 to 1 do begin TellAnswer('orange', Orange); TellAnswer('blue', Blue); end;
   WriteLn;
   if IsAsExpected(Orange, Blue) then
   begin
-    Say('  ', Format('The orange moose chooses before he hears "meal". "You too" is right for %.0f of 100 sentences that begin with "Enjoy your", but a waiter does not eat. ' +
+    Say('  ', Format('The orange moose chooses before he hears "meal". "You too" is right for %.0f of 100 sentences that begin with "Enjoy your", but not for "Enjoy your meal". ' +
       'The blue moose waits for "meal".', [100 * Share]));
     WriteLn;
   end;

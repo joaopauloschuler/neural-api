@@ -501,7 +501,7 @@ var dinnerView = (function () {
     scene = makeScene(left);
     stripBox = html(left, 'div');
     strip = makeStrip(stripBox);
-    html(left, 'p', 'dinner-note', 'After a moose has chosen his answer, ' + data.planning + ' s pass before he speaks. Orange words: what the orange moose had heard when he chose.');
+    html(left, 'p', 'dinner-note', 'A moose speaks ' + data.planning + ' s after he has chosen. Orange words: what the orange moose had heard when he chose.');
     left.appendChild(root.querySelector('.page-bar'));                                                   // pause and speed are less important than the story
 
     story = html(player.panels, 'section', 'page-panel dinner-story');
