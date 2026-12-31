@@ -5,14 +5,14 @@ A bear plays hide and seek with a goose. He cannot see himself, so he has to jud
 A small neural network judges for the bear, who is still a cub. It gets the gray picture in front of his eyes and says how sure he is that he is hidden. He practises 12,000 games, and after each one he is told whether the goose saw him. Afterwards he
 judges well: on the open lawn he knows that the goose sees him, and in the dark under a box he is sure that he is hidden, and right.
 
-Then he holds his paws over his eyes on the open lawn. It is dark again, and he is sure again, but the goose sees him. Under a box and under a blanket it was dark, too, and there the goose never saw him. This is called *shortcut learning*: a network
+Then he holds his paws over his eyes on the open lawn. It is dark again, and he is sure again, but the goose sees him. In his practice, dark meant hidden: under a box or a blanket the goose never saw him, and he never practised with his paws over his eyes. This is called *shortcut learning*: a network
 uses a sign that was always right in its practice, and is wrong where something is new.
 
 Two more bears practise, too:
 
 - **The second bear**, with the blue scarf, also held his paws over his eyes in one practice game of ten, and was told each time that the goose saw him. He is much less sure of his paws. But grown up, with a blanket over his head, he is fooled like
   the first bear.
-- **A third bear** was as tall as a grown-up bear, 4 times as tall as the cub, in all his practice games. In the dark he was sometimes seen and sometimes not, and he is not sure there.
+- **A third bear** was as tall as a grown-up bear, 4 times as tall as the cub, in all his practice games. With his face in a box or a blanket over his head the goose sees him in every test game, and he is not sure there.
 
 ## The page
 
@@ -40,61 +40,51 @@ The problem
   what he sees: can the goose see me?
 
 The practice: 12000 games (3 to 12 minutes)
-  The bear is a small cub, and a small neural network judges for him. It gets what is in
-  front of his eyes, a gray picture of 32 x 32 points, and says how sure he is that he is
-  hidden. After each game he is told whether the goose saw him. Two more bears practise,
-  too; they come later.
+  The bear is a small cub, and a small neural network judges for him. It gets what he
+  sees, a gray picture of 32 x 32 points, and says how sure he is that he is hidden. After
+  each game he is told whether the goose saw him. Two more bears practise, too.
   Games played: 1216 2400 3616 4800 6016 7200 8416 9600 10816 12000
 
 The test: new games
   In 1000 games at all kinds of places he judges right in 96.2 %. Now 100 games at each
-  place. A bear judges well when his number is close to the last one of the line. Light:
-  how bright his picture is.
+  place. He judges well when the last two numbers of a line are close.
 
-                            light   how sure is he      really
-                          he sees that he is hidden?    hidden
-  On the open lawn           52 %            0.6 %         0 %
-  Behind a pot               38 %           74.6 %        78 %
-  Behind the shed            21 %           91.6 %        92 %
-  Under a box                 0 %           99.7 %       100 %
-  Under a blanket             0 %           99.7 %       100 %
+                            light     how sure he is       how often he
+                          he sees  that he is hidden          is hidden
+  On the open lawn           52 %              0.6 %                0 %
+  Behind a pot               38 %             74.6 %               78 %
+  Behind the shed            21 %             91.6 %               92 %
+  Under a box                 0 %             99.7 %              100 %
+  Under a blanket             0 %             99.7 %              100 %
 
   It is dark under the box and under the blanket. There he is sure, and he is right.
 
 Something new: he holds his paws over his eyes
   He stands on the open lawn again. He never held his paws over his eyes in his practice.
 
-                            light   how sure is he      really
-                          he sees that he is hidden?    hidden
-  Paws over his eyes          7 %           99.6 %         0 %
+                            light     how sure he is       how often he
+                          he sees  that he is hidden          is hidden
+  Paws over his eyes          7 %             99.6 %                0 %
 
-  It is dark again, and he is sure again. But the goose sees him! Under a box and under a
-  blanket it was dark, too, and there the goose never saw him. In his practice, dark was a
-  good sign.
+  It is dark again, and he is sure again. But the goose sees him! In his practice, dark
+  meant hidden: under a box or a blanket the goose never saw him.
 
-The second bear
-  He wears a blue scarf. In his practice he also held his paws over his eyes, in about 10
-  of 100 games, and each time he was told that the goose saw him.
+A second bear, and both bears grown up
+  The second bear wears a blue scarf. In about 10 of 100 practice games he held his paws
+  over his eyes, and each time he was told that the goose saw him. Grown up, both are 4
+  times as tall and did not practise again. Only the face fits into the box, and only the
+  head under the blanket.
 
-                            light      how sure is      how sure is      really
-                          he sees  the first bear?      the second?      hidden
-  Under a box                 0 %           99.7 %           99.4 %       100 %
-  Paws over his eyes          7 %           99.6 %           21.6 %         0 %
+                            light       how sure the       how sure the       how often he
+                          he sees      first bear is     second bear is          is hidden
+  Paws over his eyes          7 %             99.6 %             21.6 %                0 %
+  Grown up: face in a box     2 %             99.7 %             89.0 %                0 %
+  Grown up: blanket on head   0 %             99.7 %             99.4 %                0 %
 
-The same two bears, grown up
-  They are 4 times as tall now and did not practise again. Only the face fits into the
-  box, and only the head fits under the blanket.
-
-                            light      how sure is      how sure is      really
-                          he sees  the first bear?      the second?      hidden
-  His face in a box           2 %           99.7 %           89.0 %         0 %
-  A blanket over his head     0 %           99.7 %           99.4 %         0 %
-
-  It is dark again, and the first bear is sure again. But most of him is outside, and the
+  Grown up, the first bear is sure in the dark again. But most of him is outside, and the
   goose sees him. The blanket fools the second bear, too: he had practised with his paws,
   but not with this.
-  A third bear was that tall in all his practice games. With his face in the box he is
-  28.6 % sure.
+  A third bear was always that tall in his practice. In the box he is 28.6 % sure.
 
 What follows
   A sign that was always right in practice can be wrong when something is new. The second

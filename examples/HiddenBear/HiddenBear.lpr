@@ -459,7 +459,7 @@ begin
   Result := (Marks[Age, Place].Sure[Life] >= 60) and (Marks[Age, Place].Hidden < 10);
 end;
 
-// Dark was a good sign for the cub: he is sure in the two dark places, and right.
+// Dark meant hidden for the cub: he is sure in the two dark places, and right.
 function TrustsTheDark(): boolean;
 var Place: TPlace;
 begin
@@ -469,15 +469,16 @@ end;
 // Why his paws fool him. Empty if they do not.
 function Reason(): string;
 begin
-  Result := ''; if TrustsTheDark() and IsFooled(agCub, plPaws) then Result := 'Under a box and under a blanket it was dark, too, and there the goose never saw him. In his practice, dark was a good sign.';
+  Result := ''; if TrustsTheDark() and IsFooled(agCub, plPaws) then Result := 'In his practice, dark meant hidden: under a box or a blanket the goose never saw him.';
 end;
 
 function Conclusion(): string;
 var First, Second: single;
 begin
   First := Marks[agCub, plPaws].Sure[liCub]; Second := Marks[agCub, plPaws].Sure[liPaws];
-  if Reason() = '' then Result := Format('In this run the paws did not clearly fool the first bear: he was %.1f %% sure.', [First])
-  else Result := 'A sign that was always right in practice can be wrong when something is new.';
+  if Reason() <> '' then Result := 'A sign that was always right in practice can be wrong when something is new.'
+  else if IsFooled(agCub, plPaws) then Result := Format('In this run the first bear did not learn to be sure both under a box and under a blanket. With his paws over his eyes he was %.1f %% sure, and wrong.', [First])
+  else Result := Format('In this run the paws did not clearly fool the first bear: he was %.1f %% sure.', [First]);
   if First - Second >= 30 then Result := Result + Format(' The second bear had met this case, and he is much less sure: %.1f %% instead of %.1f %%.', [Second, First])
   else if Reason() <> '' then Result := Result + Format(' In this run the second bear did not learn much from his practice with his paws: he is %.1f %% sure.', [Second]);
 end;
@@ -486,13 +487,13 @@ end;
 
 procedure PrintHead(HasSecond: boolean);
 begin
-  if HasSecond then begin WriteLn('':28, 'light', 'how sure is':17, 'how sure is':17, 'really':12); WriteLn('':26, 'he sees', 'the first bear?':17, 'the second?':17, 'hidden':12); end
-  else begin WriteLn('':28, 'light', 'how sure is he':17, 'really':12); WriteLn('':26, 'he sees', 'that he is hidden?':19, 'hidden':10); end;
+  if HasSecond then begin WriteLn('':28, 'light', 'how sure the':19, 'how sure the':19, 'how often he':19); WriteLn('':26, 'he sees', 'first bear is':19, 'second bear is':19, 'is hidden':19); end
+  else begin WriteLn('':28, 'light', 'how sure he is':19, 'how often he':19); WriteLn('':26, 'he sees', 'that he is hidden':19, 'is hidden':19); end;
 end;
 
 procedure PrintRow(const Name: string; const M: TMarks; HasSecond: boolean);
 begin
-  Write('  ', Name, '':25 - Length(Name), M.Light:4:0, ' %', M.Sure[liCub]:15:1, ' %'); if HasSecond then Write(M.Sure[liPaws]:15:1, ' %'); WriteLn(M.Hidden:10:0, ' %');
+  Write('  ', Name, '':25 - Length(Name), M.Light:4:0, ' %', M.Sure[liCub]:17:1, ' %'); if HasSecond then Write(M.Sure[liPaws]:17:1, ' %'); WriteLn(M.Hidden:17:0, ' %');
 end;
 
 procedure PrintProblem();
@@ -506,7 +507,7 @@ var Life: TLife; Threads: TNeuralThreadList;
 begin
   for Life in TLife do School.Nets[Life] := NewNet();
   WriteLn('The practice: ', School.Steps * BATCH, ' games', IfThen(School.Steps * BATCH >= 6000, ' (3 to 12 minutes)', ''));
-  Say('  ', Format('The bear is a small cub, and a small neural network judges for him. It gets what is in front of his eyes, a gray picture of %d x %d points, and says how sure he is that he is hidden. After each game he is told whether the goose saw him. Two more bears practise, too; they come later.', [SIGHT, SIGHT]));
+  Say('  ', Format('The bear is a small cub, and a small neural network judges for him. It gets what he sees, a gray picture of %d x %d points, and says how sure he is that he is hidden. After each game he is told whether the goose saw him. Two more bears practise, too.', [SIGHT, SIGHT]));
   Write('  Games played:'); Flush(Output);
   Threads := TNeuralThreadList.Create(3); Threads.StartProc(@School.Run); Threads.Free; WriteLn; WriteLn;
 end;
@@ -516,39 +517,37 @@ const PRINTED: array[0..4] of TPlace = (plLawn, plPot, plShed, plUnderBox, plBla
 var i: integer;
 begin
   WriteLn('The test: new games');
-  Say('  ', Format('In %d games at all kinds of places he judges right in %.1f %%. Now %d games at each place. A bear judges well when his number is close to the last one of the line. Light: how bright his picture is.', [NEW_GAMES, 100 * Right / NEW_GAMES, TESTS])); WriteLn;
+  Say('  ', Format('In %d games at all kinds of places he judges right in %.1f %%. Now %d games at each place. He judges well when the last two numbers of a line are close.', [NEW_GAMES, 100 * Right / NEW_GAMES, TESTS])); WriteLn;
   PrintHead(False); for i := 0 to High(PRINTED) do PrintRow(NAMES[i], Marks[agCub, PRINTED[i]], False); WriteLn;
   if TrustsTheDark() then Say('  ', 'It is dark under the box and under the blanket. There he is sure, and he is right.')
-  else Say('  ', 'In this run he did not learn to be sure in the dark under the box and under the blanket.');
+  else Say('  ', 'In this run he did not learn to be sure both under the box and under the blanket.');
   WriteLn;
 
   WriteLn('Something new: he holds his paws over his eyes');
   Say('  ', 'He stands on the open lawn again. He never held his paws over his eyes in his practice.'); WriteLn;
   PrintHead(False); PrintRow('Paws over his eyes', Marks[agCub, plPaws], False); WriteLn;
   if Reason() <> '' then Say('  ', 'It is dark again, and he is sure again. But the goose sees him! ' + Reason())
+  else if IsFooled(agCub, plPaws) then Say('  ', 'It is dark again, and he thinks that he is hidden. But the goose sees him!')
   else Say('  ', 'It is dark again, but in this run that does not clearly fool him.');
   WriteLn;
-
-  WriteLn('The second bear');
-  Say('  ', Format('He wears a blue scarf. In his practice he also held his paws over his eyes, in about %.0f of 100 games, and each time he was told that the goose saw him.', [100 * PAWS_TRIED])); WriteLn;
-  PrintHead(True); PrintRow('Under a box', Marks[agCub, plUnderBox], True); PrintRow('Paws over his eyes', Marks[agCub, plPaws], True); WriteLn;
 end;
 
 // What the grown-up bears believe in the two dark places that are too small for them.
 function GrownLesson(): string;
 begin
   Result := '';
-  if IsFooled(agGrown, plUnderBox) and IsFooled(agGrown, plBlanket) then Result := 'It is dark again, and the first bear is sure again. But most of him is outside, and the goose sees him.';
+  if IsFooled(agGrown, plUnderBox) and IsFooled(agGrown, plBlanket) then Result := 'Grown up, the first bear is sure in the dark again. But most of him is outside, and the goose sees him.';
   if (Result <> '') and IsFooled(agGrown, plBlanket, liPaws) and (Marks[agCub, plPaws].Sure[liPaws] < 50) then Result := Result + ' The blanket fools the second bear, too: he had practised with his paws, but not with this.';
 end;
 
-procedure PrintGrown();
+procedure PrintSecondAndGrown();
 begin
-  WriteLn('The same two bears, grown up');
-  Say('  ', Format('They are %.0f times as tall now and did not practise again. Only the face fits into the box, and only the head fits under the blanket.', [GROWN])); WriteLn;
-  PrintHead(True); PrintRow('His face in a box', Marks[agGrown, plUnderBox], True); PrintRow('A blanket over his head', Marks[agGrown, plBlanket], True); WriteLn;
-  if GrownLesson() <> '' then Say('  ', GrownLesson());
-  Say('  ', Format('A third bear was that tall in all his practice games. With his face in the box he is %.1f %% sure.', [Marks[agGrown, plUnderBox].Sure[liBig]])); WriteLn;
+  WriteLn('A second bear, and both bears grown up');
+  Say('  ', Format('The second bear wears a blue scarf. In about %.0f of 100 practice games he held his paws over his eyes, and each time he was told that the goose saw him. Grown up, both are %.0f times as tall and did not practise again. Only the face fits into the box, and only the head under the blanket.', [100 * PAWS_TRIED, GROWN])); WriteLn;
+  PrintHead(True); PrintRow('Paws over his eyes', Marks[agCub, plPaws], True);
+  PrintRow('Grown up: face in a box', Marks[agGrown, plUnderBox], True); PrintRow('Grown up: blanket on head', Marks[agGrown, plBlanket], True); WriteLn;
+  if GrownLesson() <> '' then Say('  ', GrownLesson()) else Say('  ', 'In this run the box and the blanket do not both clearly fool the first bear when he is grown up.');
+  Say('  ', Format('A third bear was always that tall in his practice. In the box he is %.1f %% sure.', [Marks[agGrown, plUnderBox].Sure[liBig]])); WriteLn;
 
   WriteLn('What follows'); Say('  ', Conclusion()); WriteLn;
 end;
@@ -579,7 +578,7 @@ begin
   for Place in TPlace do Marks[agCub, Place] := Test(Place, agCub);
   PrintCub(Right);
   for Place in TPlace do Marks[agGrown, Place] := Test(Place, agGrown);
-  PrintGrown();
+  PrintSecondAndGrown();
   SaveBearPage(Right);
   for Life in TLife do School.Nets[Life].Free; Picture.Free; School.Free;
   Write('Press ENTER to quit'); ReadLn;

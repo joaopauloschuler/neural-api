@@ -274,7 +274,7 @@ var bearView = (function () {
     function startText() {
       if (act === LAWN) return 'He stands on the open lawn, and the goose counts to three. Does he think that he is hidden?';
       if (act === IN_BOX) return 'The same bear under a box. It is dark there.';
-      if (act === FOOLED) return 'No box this time. He stands on the open lawn and holds his paws over his eyes.';
+      if (act === FOOLED) return 'No box this time. He stands on the open lawn and holds his paws over his eyes. He never practised that.';
       if (act === SECOND) return 'The second bear wears a blue scarf. In about ' + Math.round(100 * data.pawsTried) + ' of 100 practice games he also held his paws over his eyes.';
       if (act === GROWN && !hasChosen) return 'The first bear has grown up. He is ' + data.grown + ' times as tall and did not practise again. Only his face fits into the box.';
       return 'Does he judge right here?';
@@ -283,10 +283,10 @@ var bearView = (function () {
       var now = game(), text = gameText(now, sureness(), PLACES[place].cover !== '');
       if (act === CHOOSE && !hasChosen) return 'Choose a place for him. Where does he judge right? Press the same place again for another garden.';
       if (act === LAWN && now.isSeen && now.sure < 50) return 'It is bright, and he sees the garden. He thinks that the goose can see him, and he is right.';
-      if (act === IN_BOX && !now.isSeen && now.sure >= 50) return 'It is dark under the box. He is sure that he is hidden, and he is right.';
-      if (act === FOOLED && data.reason) return 'It is dark again, and he is sure again. But the goose sees him! ' + data.reason;
+      if (act === IN_BOX && !now.isSeen && now.sure >= 75) return 'It is dark under the box. He is sure that he is hidden, and he is right.';
+      if (act === FOOLED && data.reason && now.isSeen && now.sure >= 60) return 'It is dark again, and he is sure again. But the goose sees him! ' + data.reason + ' He never practised with his paws.';
       if (act === SECOND) return now.second < 50 ? 'It is dark, but he thinks that the goose sees him, and he is right. He had practised this, and each time he was told that the goose saw him.' : 'It is dark, and here his paws fool him, too, although he had practised this.';
-      if (act === GROWN && data.grownLesson && (place === BOX || place === BLANKET)) return data.grownLesson;
+      if (act === GROWN && data.grownLesson && now.isSeen && now.sure >= 60 && (place === BOX || place === BLANKET)) return data.grownLesson;
       return text;
     }
 
@@ -354,7 +354,7 @@ var bearView = (function () {
     drawSeeker = makeSeekerScene(box, data);
 
     panels = html(root, 'div', 'page-panels bear-more');
-    tests = examplePage.panel(panels, 'var(--line)', '', 'Averages. A bear judges well when his number is close to the last one.');
+    tests = examplePage.panel(panels, 'var(--line)', '', 'Averages. A bear judges well when his bar is about as long as the last one.');
     testsTitle = tests.querySelector('h2');
     rows = [makeRow(tests, 'var(--orange)'), makeRow(tests, 'var(--blue)'), makeRow(tests, 'var(--green)')];
     follows = examplePage.panel(panels, 'var(--green)', 'What follows', '');
