@@ -25,46 +25,39 @@ The practice (some seconds)
   pulls, eats, looks around or dozes. It sees only the peg, the rope and its foot.
   It learns after every day: a pull costs 1 point, reaching the pond brings 20. While the
   rope holds, it can only lose points.
-  The number of calves is 10. The same calves grow up 5 times: never tied, or tied for 10,
-  30, 100 or 300 days.
+  10 calves grow up 5 times: never tied, or tied for 10, 30, 100 or 300 days.
 
 The test: the rope is cut
   The elephant sees that the rope is cut. Now 3 pulls on one day take it to the pond. How
   many of the 10 go there by themselves?
 
     days on    chance that it pulls,     went to the pond
-    the rope   at each moment            by themselves
-               before      after         within     within
-               the cut     the cut       7 days     1000 days
-        0      23.90 %     23.76 %         10         10
-       10       8.59 %     10.43 %          8          9
-       30       3.78 %      5.54 %          5          7
-      100       1.24 %      2.17 %          0          2
-      300       0.43 %      0.92 %          0          0
+    the rope   at each moment            by themselves within
+               after the cut             7 days     1000 days
+        0      23.76 %                  10          10
+       10      10.43 %                   8           9
+       30       5.54 %                   5           7
+      100       2.17 %                   0           2
+      300       0.92 %                   0           0
 
   Pulling works now: 10 of 10 that were never tied were at the pond within 7 days.
 
+  Does it help that they see the cut rope? After 300 days on the rope, the chance that
+  they pull was 0.43 % before the cut and 0.92 % after it.
+
 Help for the elephants that stayed
-  Each elephant that stayed for 1000 days is led to the pond on one day and learns from
-  it. Then it has a day alone, and so on, until it goes by itself. On how many days was it
-  led? One number for each elephant:
-
-    tied for 10 days:    2
-    tied for 30 days:    2 3 2
-    tied for 100 days:   2 2 2 3 2 3 1 2
-    tied for 300 days:   3 3 2 3 3 2 3 2 3 2
-
-  After at most 3 such days each of them went by itself.
+  Those that stayed for 1000 days were then led to the pond, every second day, and learned
+  from it. After at most 3 such days each of them went by itself.
 
 What follows
   The longer they were tied, the fewer found out that they were free: 10 of 10 went there
-  when they were never tied, 0 of 10 after 300 days on the rope. Who hardly pulls any more
-  hardly finds out that pulling would now help.
+  when they were never tied, 0 of 10 after 300 days on the rope. An elephant that hardly
+  pulls any more rarely finds out that pulling would now help.
 
 On the page you decide when the rope is cut.
 ```
 
-The elephants see the cut rope, and after 300 days that raises the chance that they pull to twice its value. It is not enough.
+The elephants see the cut rope, and after 300 days that raises the chance that they pull to twice its value. It is not enough. Of the 22 elephants that stayed, 12 went by themselves after they had been led on two days, nine needed three days and one needed only one.
 
 An elephant that learns more slowly also gives up more slowly: with `TiedElephant 10 0.0003`, 9 of the 10 elephants tied for 300 days go within 1,000 days, and it takes more days on the rope to hold them. If one step were enough, all would go.
 

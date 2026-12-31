@@ -132,6 +132,7 @@ begin
 end;
 
 procedure TellProblem(Elephants: integer);
+var Who: string;
 begin
   WriteLn(TITLE);
   WriteLn(LineEnding, 'The problem');
@@ -139,14 +140,14 @@ begin
   WriteLn(LineEnding, 'The practice (some seconds)');
   Say('  ', Format('A small neural network decides what the elephant does. At %d moments of every day it pulls, eats, looks around or dozes. It sees only the peg, the rope and its foot.', [MOMENTS]));
   Say('  ', Format('It learns after every day: a pull costs 1 point, reaching the pond brings %d. While the rope holds, it can only lose points.', [PRIZE]));
-  Say('  ', Format('The number of calves is %d. The same calves grow up %d times: never tied, or tied for 10, 30, 100 or 300 days.', [Elephants, Length(CHILDHOODS)]));
+  if Elephants = 1 then Who := 'One calf grows up' else Who := Format('%d calves grow up', [Elephants]);
+  Say('  ', Format('%s %d times: never tied, or tied for 10, 30, 100 or 300 days.', [Who, Length(CHILDHOODS)]));
   WriteLn(LineEnding, 'The test: the rope is cut');
   Say('  ', Format('The elephant sees that the rope is cut. Now %d pulls on one day take it to the pond. How many of the %d go there by themselves?', [STEPS, Elephants]));
   WriteLn;
   WriteLn('    days on    chance that it pulls,     went to the pond');
-  WriteLn('    the rope   at each moment            by themselves');
-  WriteLn('               before      after         within     within');
-  WriteLn('               the cut     the cut       7 days     ', WAIT, ' days');
+  WriteLn('    the rope   at each moment            by themselves within');
+  WriteLn('               after the cut             7 days     ', WAIT, ' days');
 end;
 
 // Left: how many of the elephants went to the pond by themselves, for each of the CHILDHOODS
@@ -159,7 +160,7 @@ begin
   else if IsFalling then Result := 'The longer they were tied, the fewer found out that they were free'
   else Result := 'In this test the days on the rope kept some of the elephants from the pond';
   Result := Result + Format(': %d of %d went there when they were never tied, %d of %d after %d days on the rope.', [First, Elephants, Last, Elephants, CHILDHOODS[High(CHILDHOODS)]]);
-  if Last < First then Result := Result + ' Who hardly pulls any more hardly finds out that pulling would now help.';
+  if Last < First then Result := Result + ' An elephant that hardly pulls any more rarely finds out that pulling would now help.';
 end;
 
 // Helped: how many of those that stayed went by themselves after days on which they were led, Most at most
@@ -169,7 +170,7 @@ begin
   else if Helped = 0 then Result := Format('After %d such days they still did not go by themselves.', [MOST_LED])
   else begin
     if Most = 1 then Result := 'After 1 such day ' else Result := Format('After at most %d such days ', [Most]);
-    if Failed = 0 then Result := Result + 'each of them went by itself.' else Result := Result + Format('%d of these %d went by themselves; the others did not.', [Helped, Helped + Failed]);
+    if Failed = 0 then Result := Result + 'each of them went by itself.' else Result := Result + Format('%d of these %d went by themselves; the others did not, even after %d.', [Helped, Helped + Failed, MOST_LED]);
   end;
 end;
 
@@ -190,7 +191,7 @@ begin
 end;
 
 var
-  Elephants, Child, Seed, d, k, Week, FirstWeek, Helped, Failed, Most: integer; E: TElephant; Tied, Cut: double; Left: TCounts; LedDays: array[0..High(CHILDHOODS)] of string; Lesson, Help: string; Walks: boolean;
+  Elephants, Child, Seed, d, k, Week, FirstWeek, Helped, Failed, Most: integer; E: TElephant; Tied, Cut: double; Left: TCounts; Lesson, Help: string; Walks: boolean;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   Elephants := StrToIntDef(ParamStr(1), 10);
@@ -200,7 +201,7 @@ begin
   Helped := 0; Failed := 0; Most := 0;
   for Child := 0 to High(CHILDHOODS) do
   begin
-    Tied := 0; Cut := 0; Week := 0; Left[Child] := 0; LedDays[Child] := '';
+    Tied := 0; Cut := 0; Week := 0; Left[Child] := 0;
     for Seed := 1 to Elephants do
     begin
       E := Newborn(Seed);
@@ -213,29 +214,25 @@ begin
       else begin                                        // led to the pond, then a day alone, until it goes by itself
         k := 0;
         repeat Inc(k); Live(E, True, True); Walks := Live(E, True, False); until Walks or (k = MOST_LED);
-        if Walks then begin Inc(Helped); Most := Max(Most, k); LedDays[Child] := LedDays[Child] + ' ' + IntToStr(k); end
-        else begin Inc(Failed); LedDays[Child] := LedDays[Child] + ' -'; end;
+        if Walks then begin Inc(Helped); Most := Max(Most, k); end else Inc(Failed);
       end;
       E.Net.Free;
     end;
     if Child = 0 then FirstWeek := Week;
-    WriteLn(CHILDHOODS[Child]:9, 100 * Tied:11:2, ' %', 100 * Cut:10:2, ' %', Week:11, Left[Child]:11);
+    WriteLn(CHILDHOODS[Child]:9, 100 * Cut:11:2, ' %', Week:20, Left[Child]:12);
   end;
   if 2 * FirstWeek > Elephants then
   begin
     WriteLn;
     Say('  ', Format('Pulling works now: %d of %d that were never tied were at the pond within 7 days.', [FirstWeek, Elephants]));
   end;
+  WriteLn;
+  Say('  ', Format('Does it help that they see the cut rope? After %d days on the rope, the chance that they pull was %.2f %% before the cut and %.2f %% after it.', [CHILDHOODS[High(CHILDHOODS)], 100 * Tied, 100 * Cut]));
   Lesson := LessonText(Elephants, Left); Help := HelpText(Helped, Failed, Most);
   if Help <> '' then
   begin
     WriteLn(LineEnding, 'Help for the elephants that stayed');
-    Say('  ', Format('Each elephant that stayed for %d days is led to the pond on one day and learns from it. Then it has a day alone, and so on, until it goes by itself. On how many days was it led? One number for each elephant:', [WAIT]));
-    WriteLn;
-    for Child := 0 to High(CHILDHOODS) do if LedDays[Child] <> '' then WriteLn(Format('    %-20s', [Format('tied for %d days:', [CHILDHOODS[Child]])]), LedDays[Child]);
-    if Failed > 0 then WriteLn('    -: still did not go by itself after ', MOST_LED, ' such days');
-    WriteLn;
-    Say('  ', Help);
+    Say('  ', Format('Those that stayed for %d days were then led to the pond, every second day, and learned from it. ', [WAIT]) + Help);
   end;
   WriteLn(LineEnding, 'What follows');
   Say('  ', Lesson);
