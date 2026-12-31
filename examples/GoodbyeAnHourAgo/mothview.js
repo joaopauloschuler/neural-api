@@ -1,4 +1,4 @@
-// Shows two moths that fly home on the same night, past a lamp: mothView.show(element, data) is the only entry.
+// Tells step by step how a moth flies home by the moon, what a lamp does to her, and how another moth passes it: mothView.show(element, data) is the only entry.
 // data is what GoodbyeAnHourAgo.lpr writes. The moths and the lights are those of its functions Night and Fly_.
 var mothView = (function () {
   'use strict';
@@ -29,11 +29,11 @@ var mothView = (function () {
     return { moon: [Math.cos(height) * Math.cos(side), Math.cos(height) * Math.sin(side), Math.sin(height)], weight: 1 + 0.05 * random.bell(), lamp: null, homeLamp: false };
   }
 
-  function newMoth(network, isTwin, random) {
+  function newMoth(network, isBlue, random) {
     var angle = Math.PI / 3 * (2 * random.flat() - 1), nose = [Math.cos(angle), Math.sin(angle), 0];
     var left = unit([-Math.sin(angle), Math.cos(angle), 0.5 * random.bell()]);
     nose = unit(cross(left, [0, 0, 1]));
-    return { network: network, isTwin: isTwin, inputs: new Float32Array(16), place: START, speed: [Math.cos(angle), Math.sin(angle), 0],
+    return { network: network, isBlue: isBlue, inputs: new Float32Array(16), place: START, speed: [Math.cos(angle), Math.sin(angle), 0],
       nose: nose, left: left, back: cross(nose, left), turn: [0, 0, 0], gust: [0, 0, 0], light: [0, 0, 1], isDown: false, homeStep: -1, steps: 0 };
   }
 
@@ -59,7 +59,7 @@ var mothView = (function () {
       inputs[3 + i] = turn[i] / 3;
       inputs[6 + i] = wind[i];
     });
-    if (moth.isTwin) [f[2], l[2], u[2], f[0], l[0], u[0]].forEach(function (part, i) { inputs[9 + i] = part; });
+    if (moth.isBlue) [f[2], l[2], u[2], f[0], l[0], u[0]].forEach(function (part, i) { inputs[9 + i] = part; });
     inputs[15] = 4 * v[2];
     orders = moth.network(inputs);
     turn = [0, 1].map(function (i) { return turn[i] + (TURN * Math.tanh(orders[i]) - turn[i]) * DT / LAG + SHAKE * random.bell() * 0.3; });
@@ -341,15 +341,17 @@ var mothView = (function () {
   // ---- the page -----------------------------------------------------------------------------------------------------
 
   var PACE = 2;                                                           // the page runs faster than the flight
-  var MOON_NIGHT = 28, LOST = 60, STORY_OFF = 45, TRAIL_EVERY = 4, TRAIL_LONG = 500, LIGHTS_LONG = 40, REST = 4;
+  var MOON_NIGHT = 28, LAMP_NIGHT = 45, LOST = 60, TRAIL_EVERY = 4, TRAIL_LONG = 500, LIGHTS_LONG = 40, REST = 4;
+  var MOON = 0, LAMP = 1, OFF = 2, BOTH = 3, FREE = 4;                    // the steps of the story; in the last one the visitor hangs up the lamps
+  var TITLES = ['A night with only the moon', 'A lamp hangs on her way', 'The lamp is off', 'The blue moth comes, too', 'Now you hang up the lamp'];
 
   function show(root, data) {
-    var networks = [exampleNet.load(data.moth.net), exampleNet.load(data.twin.net)], isStory = true, isMoonOnly = data.moth.moon >= 0.9 * data.nights && data.moth.past <= 0.1 * data.nights;
-    var night, moths, waiting, scene, game, clock, lesson, lampButton, pair, cards, panel, rest;
+    var networks = [exampleNet.load(data.orange.net), exampleNet.load(data.blue.net)], act = MOON, isTold = false, moonSide = '', offStep = 0;
+    var night, moths, waiting, rest, scene, game, title, lesson, next, free, lampButton, pair, cards, panel;
 
     function begin(lamp) {
       night = newNight(chance);
-      moths = networks.map(function (network, n) {
+      moths = networks.slice(0, act < BOTH ? 1 : 2).map(function (network, n) {
         var moth = newMoth(network, n === 1, chance);
         moth.trail = [];
         moth.lights = [];
@@ -376,6 +378,7 @@ var mothView = (function () {
       var away = distance(moth.place, HOME_LAMP);
       return night.homeLamp && moth.homeStep > 0 && !isDone(moth) && away < AT_LAMP && !(night.lamp && distance(moth.place, night.lamp) < away);
     }
+    function sideOf(moth) { return Math.abs(moth.steadyLeft) > 0.2 ? (moth.steadyLeft > 0 ? 'left' : 'right') : ''; }
 
     function fly(moth) {
       var wasAt = night.lamp && minus(moth.place, night.lamp), isAt;
@@ -384,38 +387,63 @@ var mothView = (function () {
       isAt = night.lamp && minus(moth.place, night.lamp);
       if (isAtLamp(moth)) moth.angle += Math.atan2(wasAt[0] * isAt[1] - wasAt[1] * isAt[0], wasAt[0] * isAt[0] + wasAt[1] * isAt[1]);
       moth.steadyLeft += (moth.light[1] - moth.steadyLeft) / (2 * RATE);
-      // The twin goes in. So does the moth, when no light at home keeps her outside.
-      moth.isHome = moth.homeStep > 0 && (moth.isTwin || !night.homeLamp);
+      // The blue moth goes in. So does the orange one, when no light at home keeps her outside.
+      moth.isHome = moth.homeStep > 0 && (moth.isBlue || !night.homeLamp);
       if (moth.steps % TRAIL_EVERY) return;
       moth.trail.push(moth.place);
       moth.lights.push(moth.light);
       if (moth.trail.length > TRAIL_LONG) moth.trail.shift();
       if (moth.lights.length > LIGHTS_LONG) moth.lights.shift();
     }
-    // Until the visitor does something, a night with only the moon is followed by one with a lamp, as in the test.
-    function isBeforeLamp() { return isStory && !night.post; }
-    function isOver() { return moths.every(isDone) && rest > REST && !isBeforeLamp(); }
+    function isOver() { return moths.every(isDone) && rest > REST; }
     function testedLamp() { return [12, 1.5 * chance.bell()]; }
     function advance(seconds) {
-      for (waiting += PACE * seconds * RATE; waiting >= 1; waiting--) {
-        moths.forEach(fly);
-        if (isStory && night.lamp && moths[0].steps >= STORY_OFF * RATE) night.lamp = null;
-      }
+      for (waiting += PACE * seconds * RATE; waiting >= 1; waiting--) moths.forEach(fly);
       moths.forEach(function (moth) { if (isDone(moth)) moth.rest += seconds; });
-      if (moths.every(isDone) || isBeforeLamp() && moths[0].steps > MOON_NIGHT * RATE) rest += seconds;
-      if (rest > REST && isBeforeLamp()) begin(testedLamp());
+      if (moths.every(isDone)) rest += seconds;
       scene.look(moths, seconds);
     }
 
-    // Hangs the lamp where the visitor wants it. If she is home already, the next night begins with it.
+    // The visitor has seen what this step of the story shows, or it does not come this time.
+    function isShown() {
+      var orange = moths[0], seconds = orange.steps / RATE;
+      if (act === BOTH) return isDone(moths[1]) || seconds > LAMP_NIGHT;
+      if (isDone(orange)) return true;
+      if (act === MOON) return seconds > MOON_NIGHT;
+      if (isAtHomeLamp(orange) && orange.steps - orange.homeStep > 4 * RATE) return true;
+      return act === LAMP ? roundsOf(orange) >= 3 || seconds > LAMP_NIGHT : orange.steps - offStep > LAMP_NIGHT * RATE;
+    }
+    // She fell or got lost before she could show what a lamp usually does to her.
+    function isAccident() { return act === LAMP && (moths[0].isDown || isLost(moths[0])) && roundsOf(moths[0]) < 2 && data.orange.caught > data.nights / 2; }
+    function nextText() {
+      if (act === MOON) return 'Hang up a lamp on her way';
+      if (isAccident()) return 'Try another night';
+      if (act === LAMP && isAtLamp(moths[0])) return 'Turn the lamp off';
+      return act === BOTH ? 'Now hang up a lamp yourself' : 'Let another moth try';
+    }
+    function leadOn() {
+      if (act === LAMP && isAtLamp(moths[0])) {
+        act = OFF;
+        offStep = moths[0].steps;
+        night.lamp = null;
+      } else {
+        if (act === MOON) moonSide = moths[0].isHome ? sideOf(moths[0]) : '';
+        if (!isAccident()) act = act === LAMP ? BOTH : act + 1;
+        begin(act === FREE ? null : testedLamp());
+      }
+      isTold = false;
+      game.play();
+      if (matchMedia('(max-width: 820px)').matches) panel.scrollIntoView();
+    }
+
+    // Hangs the lamp where the visitor wants it. If the orange moth is home already, the next night begins with it.
     function placeLamp(place) {
-      isStory = false;
+      if (act !== FREE) return;
       if (isDone(moths[0])) begin(place); else hang(place);
       game.draw();
     }
     function switchLamp() {
       var place = moths[0].place, isNear = night.post && distance(place, night.post) < 2 * AT_LAMP;
-      isStory = false;
       if (night.lamp && !isDone(moths[0])) night.lamp = null;
       else if (isDone(moths[0]) || place[0] > 20) begin(testedLamp());
       else hang(isNear ? night.post : [Math.max(12, place[0] + 5), 0.7 * place[1]]);
@@ -426,77 +454,111 @@ var mothView = (function () {
     function roundsText(rounds) { return rounds + (rounds === 1 ? ' round' : ' rounds'); }
 
     function lessonText() {
-      var moth = moths[0], rounds = roundsOf(moth), side = Math.abs(moth.steadyLeft) > 0.2 ? (moth.steadyLeft > 0 ? 'left' : 'right') : '';
-      if (moth.isDown) return 'She came down in the grass. ' + (moths[1].isHome ? 'Her twin is home.' : '');
-      if (isLost(moth)) return 'She flew away and does not find home.';
-      if (!night.post) {
-        if (moths[0].isHome && moths[1].isHome) return 'Only the moon, and both are home. Now hang up a lamp.';
-        return 'Only the moon shines. Hang up a lamp, and see who still gets home.';
+      var moth = moths[0], blue = moths[1], side = sideOf(moth), name = act < BOTH ? 'She' : 'The orange moth', isCircling = isAtLamp(moth) && roundsOf(moth) >= 2;
+      if (act === BOTH) {
+        if (blue.isHome) return 'The blue moth is home. ' + data.conclusion;
+        if (isDone(blue)) return 'This time the blue moth does not get home.';
+        return isCircling ? 'The orange moth circles the lamp again. And the blue one?' : 'The same night and the same lamp for both. Who gets home?';
       }
-      if (isAtHomeLamp(moth)) return 'She is home, but she does not go in: now she flies around the light at home. Her mum has left it on.';
-      if (!night.lamp) return 'The lamp is off. The next light is the one at home.' +
-        (data.moth.caught ? ' In the test, after 45 s at a lamp, she flew on to it on ' + data.moth.atHomeLamp + ' of ' + data.moth.caught + ' nights.' : '');
-      if (!isAtLamp(moth)) return moth.place[0] > night.lamp[0] + AT_LAMP ? 'This lamp is behind her. Does she turn back? If not, hang it nearer to her.' : 'A lamp! Watch the orange moth.';
-      if (rounds < 2) return 'She has reached the lamp.';
-      if (rounds < 7 && side) return 'She keeps the light on her ' + side + '. ' + (isMoonOnly ? 'With the far moon, that takes her straight home. ' : '') + 'The lamp is near, so she has to turn all the time to keep it there.';
-      return (isMoonOnly ? 'A rule that always worked under the moon fails near a lamp. ' : '') + 'Tap beside the lamp to move it: does she come along? Or turn it off.';
+      if (moth.isDown) return name + ' came down in the grass.' + (blue && blue.isHome ? ' The blue moth is home.' : '');
+      if (isLost(moth)) return name + ' flew away and does not find home.';
+      if (act === FREE && !night.post) {
+        return moth.isHome && blue.isHome ? 'Both are home. Tap in the garden to hang up a lamp for the next night.' : 'Tap in the garden, and a lamp hangs there. Can you stop the orange moth? And the blue one?';
+      }
+      if (act === MOON) {
+        if (moth.isHome) return 'She is home! ' + (side ? 'She kept the moon on her ' + side + '. It is so far away that it stays on that side when she flies straight on.' : '');
+        if (moth.steps > MOON_NIGHT * RATE) return 'She is not home yet.';
+        return side && moth.steps > 5 * RATE ? 'She keeps the moon on her ' + side + '.' : 'On which side does she have the moon?';
+      }
+      if (isAtHomeLamp(moth)) {
+        if (act === OFF) return 'She has come home. But a lamp hangs here, too, and now she flies around this one! In the test she ended here on ' + data.orange.atHomeLamp + ' of ' + data.orange.caught + ' nights.';
+        return name + (night.lamp ? ' passed the lamp and came home. But now she' : ' is home, but she') + ' flies around the lamp at the door.';
+      }
+      if (!night.lamp) return 'The lamp is off. Now the brightest light is the lamp at home.';
+      if (!isAtLamp(moth)) {
+        if (moth.place[0] > night.lamp[0] + AT_LAMP) return 'This lamp is behind ' + (act === FREE ? 'the orange moth. Does she turn back? If not, hang it nearer to her.' : 'her. Does she turn back?');
+        return act === FREE ? 'A lamp! Watch the orange moth.' : 'The same moth on a new night. Close to the lamp, its light is much brighter than the moon.';
+      }
+      if (!isCircling) return name + ' has reached the lamp.';
+      if (act === FREE) return 'The orange moth flies round and round the lamp. Tap beside it to move it: does she come along? Or turn it off.';
+      return side ? 'She keeps the light on her ' + side + (side === moonSide ? ', as before' : '') + '. The moon is far away and stayed there. The lamp is near: to keep it there she has to turn all the time.' : 'She flies round and round the lamp.';
     }
     function wayText(moth) {
       var rounds = roundsOf(moth);
       if (moth.isDown) return ['Down', 'in the grass' + (rounds ? ', after ' + roundsText(rounds) : '')];
       if (isLost(moth)) return ['Lost', 'far from home'];
       if (moth.isHome) return ['Home', 'after ' + examplePage.secondsText(moth.homeStep / RATE)];
-      if (isAtHomeLamp(moth) && !moth.isTwin) return ['Outside', 'around the light at home'];
+      if (isAtHomeLamp(moth) && !moth.isBlue) return ['Outside', 'around the lamp at home'];
       if (rounds && isAtLamp(moth)) return [rounds, rounds === 1 ? 'round around the lamp' : 'rounds around the lamp'];
       return [Math.round(distance(moth.place, HOME)) + ' m', 'to home'];
     }
+    // The results of the test, as soon as the visitor has seen the same in the garden.
+    function testText(n) {
+      var test = n ? data.blue : data.orange, hasMoon = act > (n ? BOTH : MOON) || isTold, hasLamp = act > (n ? BOTH : LAMP) || isTold && act !== MOON;
+      if (!hasMoon) return '';
+      return 'Test: she got home on ' + test.moon + ' of ' + data.nights + ' nights with only the moon' + (hasLamp ? ', on ' + test.past + ' of ' + data.nights + ' with a lamp close to her way.' : '.');
+    }
     function draw() {
-      var rounds = roundsOf(moths[0]);
+      isTold = isTold || isShown();
       scene.draw(night, moths);
       cards.forEach(function (card, n) {
-        var words = wayText(moths[n]);
+        var words;
+        card.box.hidden = !moths[n];
+        if (!moths[n]) return;
+        words = wayText(moths[n]);
         card.dial(moths[n]);
         setText(card.number, words[0]);
         setText(card.unit, words[1]);
+        setText(card.test, testText(n));
       });
-      setText(clock, 'She said goodbye ' + Math.floor(moths[0].steps / RATE) + ' s ' + (rounds && isAtLamp(moths[0]) ? 'and ' + roundsText(rounds) + ' ago.' : 'ago.'));
-      setText(lampButton, night.lamp && !isDone(moths[0]) ? 'Turn off the lamp' : 'Hang up a lamp');
+      setText(title, TITLES[act]);
       setText(lesson, lessonText());
+      setText(next, nextText());
+      next.hidden = act === FREE || !isTold;
+      free.hidden = act !== FREE;
+      scene.canvas.classList.toggle('moth-free', act === FREE);
+      scene.canvas.tabIndex = act === FREE ? 0 : -1;
+      setText(lampButton, night.lamp && !isDone(moths[0]) ? 'Turn off the lamp' : 'Hang up a lamp');
     }
 
-    function addCard(colour, title, rule, test) {
-      var box = examplePage.panel(pair, 'rgb(' + colour + ')', title, rule), row = html(box, 'div', 'moth-row'), sight = html(row, 'div', 'moth-sight'), dial = makeDial(sight, cards.length), words = html(row, 'p');
-      html(sight, 'span', '', 'Where she sees the light');
-      cards.push({ dial: dial, number: html(words, 'b'), unit: html(words, 'span') });
-      html(box, 'p', 'moth-test', 'In the test she got home on ' + test.moon + ' of ' + data.nights + ' nights with only the moon, and on ' + test.past + ' of ' + data.nights + ' while a lamp hung on the way.');
+    function addCard(colour, name, rule) {
+      var box = examplePage.panel(pair, 'rgb(' + colour + ')', name, rule), row = html(box, 'div', 'moth-row'), dial = makeDial(row, cards.length), words = html(row, 'p');
+      cards.push({ box: box, dial: dial, number: html(words, 'b'), unit: html(words, 'span'), test: html(box, 'p', 'moth-test') });
+      html(words, 'small', '', 'The yellow dot: where she sees the light. Her head is at the top.');
     }
 
-    examplePage.heading(root, 'She said goodbye an hour ago', 'Two moths fly home at night. A small neural network steers each of them. Hang up a lamp.');
-    game = examplePage.endlessPlayer(root, { advance: advance, draw: draw, isOver: isOver, restart: function () { begin(isStory ? null : night.post); } });
-    lampButton = html(html(root.querySelector('.page-bar'), 'div'), 'button', 'moth-switch');
+    examplePage.heading(root, data.title, data.problem, 'A small neural network steers her. It practised by trial and error, on many nights with only the moon.');
+    game = examplePage.endlessPlayer(root, { advance: advance, draw: draw, isOver: isOver, restart: function () {
+      if (act === OFF) act = LAMP;
+      isTold = false;
+      begin(night.post);
+    } });
+    free = html(root.querySelector('.page-bar'), 'div');
+    lampButton = html(free, 'button', 'moth-switch');
     lampButton.onclick = switchLamp;
-    html(lampButton.parentNode, 'button', '', 'New night').onclick = function () { isStory = false; begin(null); game.draw(); };
-    root.querySelector('.page-bar').insertBefore(lampButton.parentNode, root.querySelector('.page-bar').children[1]);
+    html(free, 'button', '', 'New night, no lamp').onclick = function () { begin(null); game.draw(); };
 
-    panel = examplePage.panel(game.panels, '#ffd66e', 'The garden', 'Tap where the lamp should hang.');
-    scene = makeScene(panel);
-    clock = html(panel, 'p', 'moth-clock');
+    panel = examplePage.panel(game.panels, '#ffd66e', '', '');
+    title = panel.querySelector('h2');
+    panel.querySelector('p').remove();
     lesson = examplePage.lesson(panel);
+    scene = makeScene(panel);
     pair = html(game.panels, 'div', 'moth-pair');
     cards = [];
-    addCard(COLOURS[0], 'The moth', 'She practised under the moon and never met a lamp.', data.moth);
-    addCard(COLOURS[1], 'Her twin', 'She practised with the light somewhere else every night, so it could not show her the way. She feels where home is, and which way is down.', data.twin);
-    examplePage.reference(root, ['Real insects near a lamp turn their backs to the light, and so they circle it, though not all of them do: ',
-      ['Fabian et al., Nature Communications, 2024', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC10827719'], '. This page does not explain why real moths come to lamps. The moths are drawn far too large, the moon lower and closer to the house than it is, and the page runs at twice their speed.']);
+    addCard(COLOURS[0], 'The orange moth', 'She practised only under the moon, always on the same side of the way home. She never met a lamp.');
+    addCard(COLOURS[1], 'The blue moth', 'She practised with the moon in a different place every night, and often with a lamp: no light showed her the way. But she can feel in which direction home is.');
+    next = html(pair, 'button', 'page-next page-next-fixed');
+    next.onclick = leadOn;
+    examplePage.reference(root, ['These moths are a model. Why real moths come to lamps is another question: near a lamp, many real insects turn their backs to the light, and so they circle it (',
+      ['Fabian et al., Nature Communications, 2024', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC10827719'], '). The moths are drawn far too large, the moon lower and closer to the house than it is, and the page runs at twice their speed.']);
 
     scene.canvas.setAttribute('role', 'img');
-    scene.canvas.setAttribute('aria-label', 'A garden at night with two moths and a house. The arrow keys move the lamp.');
-    scene.canvas.setAttribute('tabindex', 0);
+    scene.canvas.setAttribute('aria-label', 'A garden at night with a house. At the end of the story the arrow keys move the lamp.');
     scene.canvas.addEventListener('click', function (event) { placeLamp(scene.lampAt(event.clientX, event.clientY)); });
     scene.canvas.addEventListener('mousedown', function (event) { event.preventDefault(); });   // no focus frame after a click
     scene.canvas.addEventListener('keydown', function (event) {
       var way = { ArrowLeft: [0, 2], ArrowRight: [0, -2], ArrowUp: [2, 0], ArrowDown: [-2, 0] }[event.key];
-      if (!way) return;
+      if (!way || act !== FREE) return;
       event.preventDefault();
       if (night.lamp) placeLamp([night.lamp[0] + way[0], night.lamp[1] + way[1]]); else switchLamp();
     });
