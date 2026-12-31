@@ -205,8 +205,9 @@ end;
 procedure SayBirds(Weights: integer);
 begin
   WriteLn('Two birds look for the bugs. Each is a neural network with ', Weights, ' weights:');
-  WriteLn('  the blue bird    learns on generation 1, then stops learning');
   WriteLn('  the green bird   eats the bugs, and goes on learning in every generation');
+  WriteLn('  the blue bird    eats none; it learns on generation 1, then stops learning. It shows');
+  WriteLn('                   how well the bugs are hidden from a bird that knows only the first ones');
   WriteLn;
   WriteLn('How many bugs does each bird find?');
   Say('  ', Format('In a picture with %d bugs it pecks %d times. The numbers are the bugs it finds, of %d, average of %d pictures. ' +
@@ -220,11 +221,10 @@ procedure SayWhatFollows(const Searches: TSearches; FoundByLuck: double);
 begin
   WriteLn; WriteLn('What follows');
   Say('  ', Lesson(Searches, FoundByLuck));
-  Say('  ', 'And where chance picked? ' + ControlText(Searches, FoundByLuck));
+  if IsCamouflaged(Searches, FoundByLuck) then Say('  ', 'Where chance picked, the blue bird finds clearly more of them. ' + CHOICE);
   with Searches[High(Searches)] do
     if (Generation > 1) and (FoundByGreen >= FoundByBlue + 1) then
-      Say('  ', Format('The green bird went on learning: in generation %d it finds %s of %d, the blue bird only %s.',
-        [Generation, JsonNumber(FoundByGreen, 1), NINE, JsonNumber(FoundByBlue, 1)]));
+      Say('  ', Format('In generation %d the green bird, which went on learning, finds more bugs than the blue bird.', [Generation]));
   WriteLn;
 end;
 
@@ -262,8 +262,12 @@ begin
   end;
   for g := 1 to Generations - 1 do begin Eat(nil, Dead); Breed(Luck[g].People, Dead, Luck[g + 1]); end;
   Draw(Luck[High(Luck)].People, Stamps); if Folder <> '' then FileName := Folder + PathDelim + 'chance.ppm';
-  WriteLn; WriteLn('The same again, but chance picks the ', EATEN, ' that are eaten. The blue bird finds:');
-  Report(High(Luck), Luck[High(Luck)].People, BlueBird, nil, FileName, LuckSearch);
+  LuckSearch := Default(TSearch);
+  if Generations > 1 then
+  begin
+    WriteLn; WriteLn('The same again, but chance picks the ', EATEN, ' that are eaten. The blue bird finds:');
+    Report(High(Luck), Luck[High(Luck)].People, BlueBird, nil, FileName, LuckSearch);
+  end;
   if Searches <> nil then SayWhatFollows(Searches, LuckSearch.FoundByBlue);
   WriteLn('Time: ', (Now() - T0) * 86400:0:0, ' s');
   if Searches <> nil then SaveBugPage(Bark[SHEETS], Searches, LuckSearch.FoundByBlue, FamilyOf(Tribe), FamilyOf(Luck), BUGS, EATEN);

@@ -5,13 +5,14 @@
 A bright bug on brown bark is soon eaten. But a bug cannot choose its colours, and it cannot see its own back. So how does it get
 the colours of the bark?
 
-Here 80 bugs start with random colours. In every generation a bird eats the 50 that it is surest of. The other 30 live on and have
+Here 80 bugs start with random colours. In every generation a green bird eats the 50 that it is surest of. The other 30 live on and have
 young, a mix of both parents with small random changes. After some dozens of generations the bugs are brown, flat and hard to
 find, for people too. If chance picks the 50 that are eaten, the bugs stay gaudy.
 
 Two birds look for the bugs. Both are the same small convolutional network, trained to tell *a bug on bark* from *bare bark*:
 
-- **The blue bird**, with the graduate's hat, learns on generation 1 and then stops learning.
+- **The blue bird**, with the graduate's hat, eats none. It learns on generation 1 and then stops learning, so it shows how well the bugs are
+  hidden from a bird that knows only the first ones.
 - **The green bird**, with the yellow crest, eats the bugs and goes on learning in every generation.
 
 ## Details
@@ -58,13 +59,14 @@ How do bugs get the colours of bark, if nobody paints them?
 A bright bug on brown bark is soon eaten. But a bug cannot choose its colours, and it
 cannot see its own back.
 
-Here 80 bugs start with random colours. A bird eats the 50 that it sees best, the others
-have young, and so on for 60 generations. The young look like their parents, with small
-changes by chance.
+Here 80 bugs start with random colours. A green bird eats the 50 that it sees best, the
+others have young, and so on for 60 generations. The young look like their parents, with
+small changes by chance.
 
 Two birds look for the bugs. Each is a neural network with 31172 weights:
-  the blue bird    learns on generation 1, then stops learning
   the green bird   eats the bugs, and goes on learning in every generation
+  the blue bird    eats none; it learns on generation 1, then stops learning. It shows
+                   how well the bugs are hidden from a bird that knows only the first ones
 
 How many bugs does each bird find?
   In a picture with 9 bugs it pecks 9 times. The numbers are the bugs it finds, of 9,
@@ -85,10 +87,10 @@ The same again, but chance picks the 50 that are eaten. The blue bird finds:
 What follows
   Nobody chose these colours. The green bird ate the bugs that it saw best, and the others
   had young like themselves. So the bugs became harder to find.
-  And where chance picked? There the blue bird still finds 8.8 of 9. So it is the choice
-  of the bird that makes the camouflage.
-  The green bird went on learning: in generation 60 it finds 7.6 of 9, the blue bird only
-  0.8.
+  Where chance picked, the blue bird finds clearly more of them. So it is the choice of
+  the bird that makes the camouflage.
+  In generation 60 the green bird, which went on learning, finds more bugs than the blue
+  bird.
 ```
 
 It also writes `CamouflageEvolution.html` into the current folder. On this page you hunt the bugs of up to four generations

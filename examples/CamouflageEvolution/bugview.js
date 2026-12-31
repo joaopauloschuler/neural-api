@@ -122,6 +122,7 @@ var bugView = (function () {
 
   function show(root, data) {
     var rounds = data.rounds, last = rounds.length - 1, lastRound = rounds[last], bark = examplePage.picture(data.bark);
+    var hasFamilies = data.families[0].length > 1;             // not after a run of one generation: nobody has eaten yet
     var round = 0, copy = 0, hunter = YOU, clock = 0, ended = null, idle = 0, hasTouched = false, marks = [], aim = null, scores;
     var game, bar, generationButtons, left, right, title, count, note, time, box, tree, message, next, cards, lesson, families;
 
@@ -153,7 +154,7 @@ var bugView = (function () {
     function end() {
       ended = clock;
       if (hunter === YOU) scene().yours = found(marks);
-      if (round === last) families.hidden = false;           // not before the visitor has seen the last bugs
+      if (round === last) families.hidden = !hasFamilies;           // not before the visitor has seen the last bugs
       scores = [scene().yours].concat(scene().pecks.map(function (pecks) { return pecks.filter(function (one) { return one[2] >= 0; }).length; }));
     }
     function tap(place) {
@@ -223,12 +224,12 @@ var bugView = (function () {
     function lessonText() {
       var isOverNow = ended !== null, text;
       if (round === 0) {
-        text = isOverNow ? 'Now the green bird eats the ' + data.eaten + ' that it sees best. The other ' + (data.alive - data.eaten) + ' live on and have young, which look like their parents, with small changes by chance.'
+        text = isOverNow && last === 0 ? '' : isOverNow ? 'Now the green bird eats the ' + data.eaten + ' that it sees best. The other ' + (data.alive - data.eaten) + ' live on and have young, which look like their parents, with small changes by chance.'
           : data.alive + ' bugs live in each generation; nine of them are shown. These first ones have random colours.';
-      } else if (!isOverNow) text = 'The green bird has already eaten ' + (rounds[round].generation - 1) + ' times. These bugs come from the ones that it left.';
+      } else if (!isOverNow) text = 'The green bird has eaten ' + data.eaten + ' bugs in each generation before this one. These bugs come from the ones that it left.';
       else if (scores[GREEN] > scores[BLUE]) text = 'The blue bird found ' + scores[BLUE] + ': it knows only the bugs of generation 1. The green bird found ' + scores[GREEN] + ': it went on learning.';
       else text = 'Here the green bird found no more than the blue bird, although it went on learning.';
-      return isOverNow && round === last ? text + '\n\n' + data.lesson : text;
+      return isOverNow && round === last ? (text && text + '\n\n') + data.lesson : text;
     }
     function draw() {
       var hits = found(marks), used = ended === null ? clock : ended;
@@ -241,7 +242,7 @@ var bugView = (function () {
       time.style.width = 100 * (1 - used / SECONDS) + '%';
       setText(message, messageText());
       message.hidden = !messageText();
-      next.hidden = message.hidden === false;
+      next.hidden = !message.hidden || (round === last && !hasFamilies);
       setText(next, round < last ? 'Next: generation ' + rounds[round + 1].generation + ' →' : 'What if chance picks who is eaten? ↓');
       box.classList.toggle('is-covered', !game.isPlaying() && hunter === YOU && !isWaiting() && ended === null);
       cards.results.forEach(function (result, n) { setText(result, scores && scores[n] !== undefined ? scores[n] + ' of 9' : '–'); });
@@ -256,7 +257,7 @@ var bugView = (function () {
       game.draw();
     }
 
-    examplePage.heading(root, data.title, data.problem, data.story + ' Can you still find the last ones?');
+    examplePage.heading(root, data.title, data.problem, data.story + (last > 0 ? ' Can you find the last ones?' : ''));
     game = examplePage.endlessPlayer(root, { advance: advance, draw: draw, isOver: isOver, restart: function () { begin(isWatching() ? 0 : round, hunter); } });
     bar = root.querySelector('.page-bar');
     generationButtons = examplePage.buttons(bar, 'Generation', rounds.map(function (one) { return String(one.generation); }), function (n) { choose(n, hunter); });
@@ -284,7 +285,7 @@ var bugView = (function () {
     right = examplePage.panel(game.panels, 'var(--blue)', 'Who finds more?', 'Bugs found in this picture. Press a bird (a neural network) to see it hunt.');
     cards = examplePage.cards(right, 'Who hunts', [
       { name: 'You', rule: 'With your own eyes.', colour: 'var(--orange)' },
-      { name: BIRDS[BLUE].name, rule: 'Stopped learning after generation 1.', colour: 'var(--blue)' },
+      { name: BIRDS[BLUE].name, rule: 'Eats none. Stopped learning after generation 1.', colour: 'var(--blue)' },
       { name: BIRDS[GREEN].name, rule: 'Eats the bugs, and goes on learning.', colour: 'var(--green)' }
     ], function (choice) { choose(round, choice); });
     cards.buttons.forEach(drawFace);

@@ -17,6 +17,7 @@ const
   PAGE_SCENES = 2;               // pictures of one generation in the page
   TITLE = 'How do bugs get the colours of bark, if nobody paints them?';
   PROBLEM = 'A bright bug on brown bark is soon eaten. But a bug cannot choose its colours, and it cannot see its own back.';
+  CHOICE = 'So it is the choice of the bird that makes the camouflage.';
 
 type
   TSearch = record
@@ -31,8 +32,8 @@ type
 function Story(BugsAlive, BugsEaten, Generations: integer): string;
 // What the run shows about the bugs. FoundByLuck: FoundByBlue where chance picks who is eaten.
 function Lesson(const Searches: TSearches; FoundByLuck: double): string;
-// What the blue bird finds where chance picks who is eaten, and what this shows.
-function ControlText(const Searches: TSearches; FoundByLuck: double): string;
+// The blue bird finds clearly fewer bugs than at the start, and clearly fewer than where chance picks who is eaten.
+function IsCamouflaged(const Searches: TSearches; FoundByLuck: double): boolean;
 // LuckFamily: bugs of the breeding where chance picks who is eaten.
 procedure SaveBugPage(const Bark: TSheet; const Searches: TSearches; FoundByLuck: double; const Family, LuckFamily: TFamily; BugsAlive, BugsEaten: integer);
 
@@ -49,8 +50,10 @@ const
 
 function Story(BugsAlive, BugsEaten, Generations: integer): string;
 begin
-  Result := Format('Here %d bugs start with random colours. A bird eats the %d that it sees best, the others have young, and so on ' +
-    'for %d generations.', [BugsAlive, BugsEaten, Generations]);
+  Result := Format('Here %d bugs start with random colours. A green bird eats the %d that it sees best, the others have young, and so on',
+    [BugsAlive, BugsEaten]);
+  if Generations > 1 then Result := Result + Format(' for %d generations.', [Generations])
+  else Result := Result + '. This run stops at generation 1, before the first meal.';
 end;
 
 function HasFallen(const Searches: TSearches): boolean;
@@ -58,7 +61,6 @@ begin
   Result := Searches[High(Searches)].FoundByBlue <= Searches[0].FoundByBlue - 1;
 end;
 
-// The blue bird finds clearly fewer bugs than at the start, and clearly fewer than where chance picks who is eaten.
 function IsCamouflaged(const Searches: TSearches; FoundByLuck: double): boolean;
 begin
   Result := HasFallen(Searches) and (Searches[High(Searches)].FoundByBlue <= FoundByLuck - 1);
@@ -72,17 +74,17 @@ begin
     Result := 'Nobody chose these colours. The green bird ate the bugs that it saw best, and the others had young like ' +
       'themselves. So the bugs became harder to find.'
   else if HasFallen(Searches) then
-    Result := 'In this run the bugs became harder to find, but not clearly more than where chance picked who is eaten.'
+    Result := 'In this run the bugs became harder to find, but not clearly harder than where chance picked who is eaten.'
   else
     Result := 'In this run the bugs have not become much harder to find.';
 end;
 
+// What the blue bird finds where chance picks who is eaten, and what this shows.
 function ControlText(const Searches: TSearches; FoundByLuck: double): string;
 begin
+  Result := Format('There the blue bird finds %s of %d.', [JsonNumber(FoundByLuck, 1), NINE]);
   if IsCamouflaged(Searches, FoundByLuck) then
-    Result := Format('There the blue bird still finds %s of %d. So it is the choice of the bird that makes the camouflage.', [JsonNumber(FoundByLuck, 1), NINE])
-  else
-    Result := Format('There the blue bird finds %s of %d.', [JsonNumber(FoundByLuck, 1), NINE]);
+    Result := Result + ' ' + CHOICE;
 end;
 
 function BarkData(const Bark: TSheet): string;
