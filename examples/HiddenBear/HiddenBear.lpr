@@ -1,16 +1,19 @@
 program HiddenBear;
 (*
-A bear cub plays hide and seek. A small network gets only what he sees with his own eyes, and learns whether nobody sees him. Then he is
-grown up, four times as long, and has the same network: with his paws over his eyes in the middle of the lawn he is sure that he is hidden.
+How does a bear know that he is hidden? He plays hide and seek with a goose and cannot see himself, so he has to judge from what he sees.
+
+A small neural network judges for him. It gets what is in front of his eyes, a gray picture, and says how sure he is that he is hidden. It learns
+from practice games: after each one it is told whether the goose saw him. In these games it is dark under a box and under a blanket, and there he
+is always hidden. Then he holds his paws over his eyes on the open lawn. It is dark again, and he is sure again, but the goose sees him.
+
+The second bear also practised with his paws over his eyes. The third bear was as tall as a grown-up bear in all his practice games.
 
 What he sees is made by following light backwards from his eye through a garden of simple solids under an overcast sky, until it leaves the
-garden or was thrown back too often. So it gets dark under a box, under a blanket or right behind a pot by itself; nothing is painted dark.
+garden or was thrown back too often. So it gets dark under a box or under a blanket by itself; nothing is painted dark.
 
-Two twins for comparison: one was as big as a grown bear all his childhood, one also played with his paws over his eyes, and was found.
+At the end the program writes HiddenBear.html, a page that shows the same games with the eyes of the bear and with the eyes of the goose.
 
-At the end it writes HiddenBear.html, where the visitor chooses the place and also sees the garden with the eyes of the seeker.
-
-Usage: HiddenBear [GAMES]        games of each childhood, 12000 by default
+Usage: HiddenBear [GAMES]        practice games of each bear, 12000 by default
 
 Coded by Claude (AI).
 Copyright (C) 2026 Joao Paulo Schwarz Schuler
@@ -24,30 +27,31 @@ any later version.
 
 {$R bearview.res}
 
-uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, Math, FPImage, neuralnetwork, neuralvolume, neuralthread, examplepage, examplepicture;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} Classes, SysUtils, StrUtils, Math, FPImage, neuralnetwork, neuralvolume, neuralthread, examplepage, examplepicture;
 
 const
   SIGHT = 32;                           // points along each side of what he sees
   WIDE = 1.19;                          // how far his view reaches to each side, one metre ahead
   PATHS = 5;                            // ways of light for each point
   BOUNCES = 4;
-  GROWN = 4.0;                          // times as long as the cub
+  GROWN = 4.0;                          // times as tall as the cub
   BATCH = 32;
   RATE = 0.002;
-  TESTS = 100;                          // tries of every place
+  TESTS = 100;                          // test games at every place
   NEW_GAMES = 1000;
-  PAWS_TRIED = 0.1;                     // part of the games in which one twin holds his paws over his eyes
-  SHOWN = 3;                            // the page has the first tries of a place
-  ACROSS = 960; DOWN = 465; VIEW = 0.5; // the seeker's view: points, and how far it reaches to each side, one metre ahead
+  PAWS_TRIED = 0.1;                     // part of the practice games in which the second bear holds his paws over his eyes
+  SHOWN = 3;                            // the page has the first test games of a place
+  ACROSS = 960; DOWN = 465; VIEW = 0.5; // what the goose sees: points, and how far it reaches to each side, one metre ahead
 
 type
   TV = record x, y, z: single; end;
   TPicture = array[0..SIGHT * SIGHT - 1] of single;
   TPlace = (plLawn, plPot, plTree, plBox, plShed, plPost, plUnderBox, plBlanket, plInShed, plPaws);
-  TLife = (liCub, liBig, liPaws);
+  TLife = (liCub, liBig, liPaws);      // how a bear practised: the first bear, the third one, the second one
+  TAge = (agCub, agGrown);
   TShape = (shBall, shBlock, shPipe);   // a pipe is a round wall without lids
 
-  TPaint = (pnGrass, pnFence, pnPot, pnFlowers, pnTrunk, pnLeaves, pnBox, pnShed, pnBlanket, pnFur, pnPaw, pnSeeker);      // only for the seeker's view
+  TPaint = (pnGrass, pnFence, pnPot, pnFlowers, pnTrunk, pnLeaves, pnBox, pnShed, pnBlanket, pnFur, pnPaw, pnSeeker);      // only for what the goose sees
 
   { Turned round y by an angle. S: half sizes; for a pipe x is the radius and y half the height. }
   TSolid = record Shape: TShape; C, S: TV; Ca, Sa, Tone, R: single; Own: boolean; Paint: TPaint; end;
@@ -61,7 +65,7 @@ type
     function Bell(): single;
   end;
 
-  { One game: the garden, him, and the one who seeks. }
+  { One game: the garden, the bear, and the goose, who is the seeker. }
   TGarden = object
     Solids: array[0..63] of TSolid; Count, Met: integer; Paint: TPaint;       // Met: the solid of the last hit, -1 for the ground
     Head, Body, Eye, Seeker: TV; HeadR, BodyR, Yaw, Bright: single;
@@ -73,17 +77,20 @@ type
     function Seen(): boolean;
   end;
 
+  { The averages of the test games at one place, in %. Games: those that the page shows. }
+  TMarks = record Light, Hidden: double; Sure: array[TLife] of double; Games: string; end;
+
   TSchool = class
     Nets: array[TLife] of TNNet; Steps: integer;
     procedure Run(Index, Threads: integer);
   end;
 
 const
-  PLACE_NAME: array[TPlace] of string = ('open lawn', 'behind a pot', 'behind a tree', 'behind a box', 'behind the shed', 'behind a lamp post', 'under a box', 'under a blanket', 'inside the shed', 'paws over his eyes');
-  LIFE_NAME: array[TLife] of string = ('the cub', 'twin, always big', 'twin, paws and found');
+  TITLE = 'How does a bear know that he is hidden?';
+  PROBLEM = 'A bear plays hide and seek with a goose. He cannot see himself, so he has to judge from what he sees: can the goose see me?';
   OFTEN: array[TPlace] of single = (0.18, 0.18, 0.08, 0.14, 0.09, 0.03, 0.10, 0.12, 0.08, 0);        // how often a cub picks each place
 
-  ON_PAGE = [plPot, plTree, plShed, plUnderBox, plBlanket, plPaws];           // bearview.js names them in this order
+  ON_PAGE = [plLawn, plPot, plTree, plShed, plUnderBox, plBlanket, plPaws];           // bearview.js names them in this order
 
 function V(x, y, z: single): TV; inline; begin Result.x := x; Result.y := y; Result.z := z; end;
 function Dot(const a, b: TV): single; inline; begin Result := a.x * b.x + a.y * b.y + a.z * b.z; end;
@@ -190,7 +197,7 @@ begin
     plInShed: begin Walls(x, z, 1.2, 1.0, 2.2, Side, Dice.Within(0.15, 0.4), Dice.Within(0.0, 0.6), True); end;
   end;
   if Place in [plPot, plTree, plPost, plBox, plShed] then
-  begin                                 // behind it, seen from the seeker. One time in four he sits down in a bad place.
+  begin                                 // behind it, seen from the goose. One time in four he sits down in a bad place.
     Off := 0.12 * Dice.Bell(); if Dice.One() < 0.25 then Off := Dice.Within(-Pi, Pi); r := w + Nose + HeadR + Dice.Within(0, 0.15); Head.x := x - Sin(a + Off) * r; Head.z := z - Cos(a + Off) * r;
     if Head.y > 0.8 * h then Head.y := Max(HeadR, h * Dice.Within(0.5, 0.8));                                             // a big one bends down until his face is behind it
     Low := Max(0, 1 - Head.y / (2.13 * BodyR)) * 1.6 * BodyR; Body.x := Head.x - Sin(a) * Low; Body.z := Head.z - Cos(a) * Low;
@@ -212,7 +219,7 @@ begin
     Add(shBall, V(Eye.x + Sin(Yaw) * r + Cos(Yaw) * Off, Eye.y, Eye.z + Cos(Yaw) * r - Sin(Yaw) * Off), V(0.7 * HeadR, 0.8 * HeadR, 0.18 * HeadR), Yaw, 0.12, True);
   end;
   Paint := pnFur; Add(shBall, Head, V(HeadR, HeadR, HeadR), 0, 0.2, True); Add(shBall, Body, V(BodyR, BodyR, BodyR), 0, 0.2, True); Paint := pnSeeker; Add(shBall, V(Seeker.x, 0.5 * Seeker.y, Seeker.z), V(0.2, 0.55 * Seeker.y, 0.2), 0, Dice.Within(0.1, 0.7), True);
-  for i := 1 to 14 do                   // other things, but not on him and not between him and the seeker
+  for i := 1 to 14 do                   // other things, but not on him and not between him and the goose
   begin
     x := Dice.Within(-5, 5); z := Dice.Within(-7, 7); r := (x - Head.x) * Sin(a) + (z - Head.z) * Cos(a); w := Abs((x - Head.x) * Cos(a) - (z - Head.z) * Sin(a));
     if (Sqr(x - Head.x) + Sqr(z - Head.z) < Sqr(1.2 + 0.6 * Size)) or ((r > 0) and (w < 1.6)) or (Count > 48) then continue;
@@ -241,7 +248,7 @@ begin
   end;
 end;
 
-// Does the seeker see any of 90 places on his body and his head?
+// Does the goose see any of 90 places on his body and his head?
 function TGarden.Seen(): boolean;
 var i: integer; y, r, a, l, t, c: single; p, d, n: TV;
 begin
@@ -266,7 +273,7 @@ begin
   Result.SetL2Decay(0); Result.SetBatchUpdate(True); for i := 0 to Result.GetLastLayerIdx() do Result.Layers[i].InitAdam(0.9, 0.999, 1E-8);
 end;
 
-// How sure a network is that nobody sees him.
+// How sure a network is that he is hidden, from 0 to 1.
 function Sure(Net: TNNet; Picture: TNNetVolume; const P: TPicture): single;
 var i: integer;
 begin
@@ -296,28 +303,16 @@ begin
         G.Play(Pick(Dice, Paws), Size, Dice); G.See(Dice, P); Seen := G.Seen(); Sure(Nets[Life], Picture, P);
         Wish.FData[0] := Ord(Seen); Wish.FData[1] := Ord(not Seen); Nets[Life].Backpropagate(Wish);
       end;
+      if (Life = liCub) and ((s + 1) * 10 div Steps > s * 10 div Steps) then begin Write(' ', (s + 1) * BATCH); Flush(Output); end;
       Nets[Life].SetLearningRate(RATE * Min(1, 2 * (1 - s / Steps)), 0); Nets[Life].CalcAdamDelta(); Nets[Life].UpdateWeightsAdam();
     end;
   end;
   Picture.Free; Wish.Free;
 end;
 
-// What he sees in this game as text, the mean of 60 looks, so that the grain is gone.
-procedure Print(var G: TGarden; var Dice: TDice);
-const SHADES = ' .:-=+*#%@';
-var x, y, i, k: integer; Line: string; One, P: TPicture;
-begin
-  FillChar(P, SizeOf(P), 0); for k := 1 to 60 do begin G.See(Dice, One); for i := 0 to High(P) do P[i] := P[i] + One[i] / 60; end;
-  for y := 0 to SIGHT div 2 - 1 do
-  begin
-    Line := '  '; for x := 0 to SIGHT - 1 do Line := Line + SHADES[1 + EnsureRange(Trunc(5 * (P[2 * y * SIGHT + x] + P[(2 * y + 1) * SIGHT + x])), 0, 9)];
-    WriteLn(Line);
-  end;
-end;
-
 // ---- the page --------------------------------------------------------------------------------------------------------------------------------
 
-// What the seeker sees of a game, met by the same rays as everything else but painted like a cartoon. Ears, face, arms and feet are only drawn, and
+// What the goose sees of a game, met by the same rays as everything else but painted like a cartoon. Ears, face, arms and feet are only drawn, and
 // only if he is seen, so that a hidden bear stays hidden. Shows: how many points of the picture are bear. Head and body: middle and radius in the picture.
 function SeekersView(G: TGarden; Place: TPlace; IsSeen: boolean; Turn: single): string;
 type TInk = array[0..2] of single;
@@ -425,45 +420,167 @@ begin
   Result := Format('"head":%s,"body":%s,"shows":%d,"view":%s', [Spot(G.Head, G.HeadR), Spot(G.Body, G.BodyR), Shows, JsonPicture(Image)]); Image.Free;
 end;
 
-// One game for the page: what he saw, how sure he was, whether it was true, and what the seeker saw.
-function JsonGame(const G: TGarden; Place: TPlace; const P: TPicture; Sure_: single; IsSeen: boolean; Turn: single): string;
+// One game for the page: what he saw, how sure the first and the second bear are, whether the goose saw him, and what the goose saw.
+function JsonGame(const G: TGarden; Place: TPlace; const P: TPicture; First, Second: single; IsSeen: boolean; Turn: single): string;
 var i: integer; Points: string;
 begin
   SetLength(Points, Length(P)); for i := 0 to High(P) do Points[i + 1] := Chr(Round(255 * P[i]));
-  Result := Format('{"sees":%s,"sure":%s,"isSeen":%s,%s}', [JsonBytes(Points), JsonNumber(100 * Sure_, 2), LowerCase(BoolToStr(IsSeen, True)), SeekersView(G, Place, IsSeen, Turn)]);
+  Result := Format('{"sees":%s,"sure":%s,"second":%s,"isSeen":%s,%s}', [JsonBytes(Points), JsonNumber(100 * First, 2), JsonNumber(100 * Second, 2), LowerCase(BoolToStr(IsSeen, True)), SeekersView(G, Place, IsSeen, Turn)]);
+end;
+
+// ---- the tests -------------------------------------------------------------------------------------------------------------------------------
+
+var
+  School: TSchool; Dice: TDice; Picture: TNNetVolume; Marks: array[TAge, TPlace] of TMarks;
+
+// In how many of NEW_GAMES games of all kinds the first bear judges right.
+function RightGames(): integer;
+var k: integer; G: TGarden; P: TPicture;
+begin
+  Result := 0; for k := 1 to NEW_GAMES do begin G.Play(Pick(Dice, 0), 1, Dice); G.See(Dice, P); Inc(Result, Ord((Sure(School.Nets[liCub], Picture, P) > 0.5) <> G.Seen())); end;
+end;
+
+function Test(Place: TPlace; Age: TAge): TMarks;
+var k, i: integer; G: TGarden; P: TPicture; Life: TLife; Trust: array[TLife] of single; IsSeen: boolean;
+begin
+  Result := Default(TMarks);
+  for k := 1 to TESTS do
+  begin
+    if Age = agCub then G.Play(Place, 1, Dice) else G.Play(Place, GROWN, Dice); G.See(Dice, P); IsSeen := G.Seen();
+    if not IsSeen then Result.Hidden := Result.Hidden + 100 / TESTS; for i := 0 to High(P) do Result.Light := Result.Light + 100 * P[i] / Length(P) / TESTS;
+    for Life in TLife do begin Trust[Life] := Sure(School.Nets[Life], Picture, P); Result.Sure[Life] := Result.Sure[Life] + 100 * Trust[Life] / TESTS; end;
+    if (k <= SHOWN) and (Place in ON_PAGE) then AddItem(Result.Games, JsonGame(G, Place, P, Trust[liCub], Trust[liPaws], IsSeen, 0.1 * (k - 2)));
+  end;
+end;
+
+// He is sure that he is hidden, but the goose sees him nearly every time.
+function IsFooled(Age: TAge; Place: TPlace; Life: TLife = liCub): boolean;
+begin
+  Result := (Marks[Age, Place].Sure[Life] >= 60) and (Marks[Age, Place].Hidden < 10);
+end;
+
+// Dark was a good sign for the cub: he is sure in the two dark places, and right.
+function TrustsTheDark(): boolean;
+var Place: TPlace;
+begin
+  Result := True; for Place in [plUnderBox, plBlanket] do Result := Result and (Marks[agCub, Place].Sure[liCub] >= 75) and (Marks[agCub, Place].Hidden = 100);
+end;
+
+// Why his paws fool him. Empty if they do not.
+function Reason(): string;
+begin
+  Result := ''; if TrustsTheDark() and IsFooled(agCub, plPaws) then Result := 'Under a box and under a blanket it was dark, too, and there the goose never saw him. In his practice, dark was a good sign.';
+end;
+
+function Conclusion(): string;
+var First, Second: single;
+begin
+  First := Marks[agCub, plPaws].Sure[liCub]; Second := Marks[agCub, plPaws].Sure[liPaws];
+  if Reason() = '' then Result := Format('In this run the paws did not clearly fool the first bear: he was %.1f %% sure.', [First])
+  else Result := 'A sign that was always right in practice can be wrong when something is new.';
+  if First - Second >= 30 then Result := Result + Format(' The second bear had met this case, and he is much less sure: %.1f %% instead of %.1f %%.', [Second, First])
+  else if Reason() <> '' then Result := Result + Format(' In this run the second bear did not learn much from his practice with his paws: he is %.1f %% sure.', [Second]);
+end;
+
+// ---- the output ------------------------------------------------------------------------------------------------------------------------------
+
+procedure PrintHead(HasSecond: boolean);
+begin
+  if HasSecond then begin WriteLn('':28, 'light', 'how sure is':17, 'how sure is':17, 'really':12); WriteLn('':26, 'he sees', 'the first bear?':17, 'the second?':17, 'hidden':12); end
+  else begin WriteLn('':28, 'light', 'how sure is he':17, 'really':12); WriteLn('':26, 'he sees', 'that he is hidden?':19, 'hidden':10); end;
+end;
+
+procedure PrintRow(const Name: string; const M: TMarks; HasSecond: boolean);
+begin
+  Write('  ', Name, '':25 - Length(Name), M.Light:4:0, ' %', M.Sure[liCub]:15:1, ' %'); if HasSecond then Write(M.Sure[liPaws]:15:1, ' %'); WriteLn(M.Hidden:10:0, ' %');
+end;
+
+procedure PrintProblem();
+begin
+  WriteLn(TITLE); WriteLn;
+  WriteLn('The problem'); Say('  ', PROBLEM); WriteLn;
+end;
+
+procedure Practise();
+var Life: TLife; Threads: TNeuralThreadList;
+begin
+  for Life in TLife do School.Nets[Life] := NewNet();
+  WriteLn('The practice: ', School.Steps * BATCH, ' games', IfThen(School.Steps * BATCH >= 6000, ' (3 to 12 minutes)', ''));
+  Say('  ', Format('The bear is a small cub, and a small neural network judges for him. It gets what is in front of his eyes, a gray picture of %d x %d points, and says how sure he is that he is hidden. After each game he is told whether the goose saw him. Two more bears practise, too; they come later.', [SIGHT, SIGHT]));
+  Write('  Games played:'); Flush(Output);
+  Threads := TNeuralThreadList.Create(3); Threads.StartProc(@School.Run); Threads.Free; WriteLn; WriteLn;
+end;
+
+procedure PrintCub(Right: integer);
+const PRINTED: array[0..4] of TPlace = (plLawn, plPot, plShed, plUnderBox, plBlanket); NAMES: array[0..4] of string = ('On the open lawn', 'Behind a pot', 'Behind the shed', 'Under a box', 'Under a blanket');
+var i: integer;
+begin
+  WriteLn('The test: new games');
+  Say('  ', Format('In %d games at all kinds of places he judges right in %.1f %%. Now %d games at each place. A bear judges well when his number is close to the last one of the line. Light: how bright his picture is.', [NEW_GAMES, 100 * Right / NEW_GAMES, TESTS])); WriteLn;
+  PrintHead(False); for i := 0 to High(PRINTED) do PrintRow(NAMES[i], Marks[agCub, PRINTED[i]], False); WriteLn;
+  if TrustsTheDark() then Say('  ', 'It is dark under the box and under the blanket. There he is sure, and he is right.')
+  else Say('  ', 'In this run he did not learn to be sure in the dark under the box and under the blanket.');
+  WriteLn;
+
+  WriteLn('Something new: he holds his paws over his eyes');
+  Say('  ', 'He stands on the open lawn again. He never held his paws over his eyes in his practice.'); WriteLn;
+  PrintHead(False); PrintRow('Paws over his eyes', Marks[agCub, plPaws], False); WriteLn;
+  if Reason() <> '' then Say('  ', 'It is dark again, and he is sure again. But the goose sees him! ' + Reason())
+  else Say('  ', 'It is dark again, but in this run that does not clearly fool him.');
+  WriteLn;
+
+  WriteLn('The second bear');
+  Say('  ', Format('He wears a blue scarf. In his practice he also held his paws over his eyes, in about %.0f of 100 games, and each time he was told that the goose saw him.', [100 * PAWS_TRIED])); WriteLn;
+  PrintHead(True); PrintRow('Under a box', Marks[agCub, plUnderBox], True); PrintRow('Paws over his eyes', Marks[agCub, plPaws], True); WriteLn;
+end;
+
+// What the grown-up bears believe in the two dark places that are too small for them.
+function GrownLesson(): string;
+begin
+  Result := '';
+  if IsFooled(agGrown, plUnderBox) and IsFooled(agGrown, plBlanket) then Result := 'It is dark again, and the first bear is sure again. But most of him is outside, and the goose sees him.';
+  if (Result <> '') and IsFooled(agGrown, plBlanket, liPaws) and (Marks[agCub, plPaws].Sure[liPaws] < 50) then Result := Result + ' The blanket fools the second bear, too: he had practised with his paws, but not with this.';
+end;
+
+procedure PrintGrown();
+begin
+  WriteLn('The same two bears, grown up');
+  Say('  ', Format('They are %.0f times as tall now and did not practise again. Only the face fits into the box, and only the head fits under the blanket.', [GROWN])); WriteLn;
+  PrintHead(True); PrintRow('His face in a box', Marks[agGrown, plUnderBox], True); PrintRow('A blanket over his head', Marks[agGrown, plBlanket], True); WriteLn;
+  if GrownLesson() <> '' then Say('  ', GrownLesson());
+  Say('  ', Format('A third bear was that tall in all his practice games. With his face in the box he is %.1f %% sure.', [Marks[agGrown, plUnderBox].Sure[liBig]])); WriteLn;
+
+  WriteLn('What follows'); Say('  ', Conclusion()); WriteLn;
+end;
+
+procedure SaveBearPage(Right: integer);
+var Age: TAge; Place: TPlace; Places, Ages: string;
+begin
+  Ages := '';
+  for Age in TAge do
+  begin
+    Places := '';
+    for Place in ON_PAGE do with Marks[Age, Place] do
+      AddItem(Places, Format('{"sure":%s,"second":%s,"hidden":%s,"games":[%s]}', [JsonNumber(Sure[liCub], 1), JsonNumber(Sure[liPaws], 1), JsonNumber(Hidden, 1), Games]));
+    AddItem(Ages, '[' + Places + ']');
+  end;
+  SavePage('HiddenBear.html', PageText(TITLE, 'bearView', Format('{"title":%s,"problem":%s,"reason":%s,"conclusion":%s,"grownLesson":%s,"games":%d,"tests":%d,"right":%s,"pawsTried":%s,"grown":%s,"sight":%d,"across":%d,"down":%d,"ages":[%s]}',
+    [JsonText(TITLE), JsonText(PROBLEM), JsonText(Reason()), JsonText(Conclusion()), JsonText(GrownLesson()), School.Steps * BATCH, TESTS, JsonNumber(100 * Right / NEW_GAMES, 1), JsonNumber(PAWS_TRIED, 2), JsonNumber(GROWN, 0), SIGHT, ACROSS, DOWN, Ages])));
 end;
 
 var
-  School: TSchool; Threads: TNeuralThreadList; Dice: TDice; G: TGarden; P: TPicture; Picture: TNNetVolume; Life: TLife; Place: TPlace; k, Right, Hidden, Big: integer; Start: double; Sum: array[TLife] of double; Trust: array[TLife] of single; IsSeen: boolean; Games, Places, Ages: string;
+  Life: TLife; Place: TPlace; Right: integer;
 begin
-  RandSeed := 1; School := TSchool.Create; School.Steps := StrToIntDef(ParamStr(1), 12000) div BATCH; for Life in TLife do School.Nets[Life] := NewNet(); Picture := TNNetVolume.Create(SIGHT, SIGHT, 1);
-  Dice.Start(15); WriteLn('What a cub sees behind a pot:'); G.Play(plPot, 1, Dice); Print(G, Dice);
-  WriteLn('Three networks of ', School.Nets[liCub].CountWeights(), ' weights, each plays ', School.Steps * BATCH, ' games of hide and seek.');
-  Threads := TNeuralThreadList.Create(3); Start := Now(); Threads.StartProc(@School.Run); WriteLn(Format('That took %.0f s.', [(Now() - Start) * 86400]));
-  Right := 0; for k := 1 to NEW_GAMES do begin G.Play(Pick(Dice, 0), 1, Dice); G.See(Dice, P); Inc(Right, Ord((Sure(School.Nets[liCub], Picture, P) > 0.5) <> G.Seen())); end;
-  WriteLn(Format('In 1000 new games the cub is right %.1f %% of the time.', [Right / 10]));
-  Ages := '';
-  for Big := 0 to 1 do
-  begin
-    Places := '';
-    WriteLn; if Big = 0 then WriteLn('As a cub: how sure he is that nobody sees him, in %, and how often that is true') else WriteLn('Grown up, 64 times as heavy, in the same gardens');
-    Write(' ':20, 'true':8); for Life in TLife do Write(LIFE_NAME[Life]:23); WriteLn;
-    for Place in TPlace do
-    begin
-      FillChar(Sum, SizeOf(Sum), 0); Hidden := 0; Games := '';
-      for k := 1 to TESTS do
-      begin
-        G.Play(Place, 1 + Big * (GROWN - 1), Dice); G.See(Dice, P); IsSeen := G.Seen(); Inc(Hidden, Ord(not IsSeen)); for Life in TLife do begin Trust[Life] := Sure(School.Nets[Life], Picture, P); Sum[Life] := Sum[Life] + Trust[Life]; end;
-        if (k <= SHOWN) and (Place in ON_PAGE) then AddItem(Games, JsonGame(G, Place, P, Trust[liCub], IsSeen, 0.1 * (k - 2)));
-      end;
-      if Place in ON_PAGE then AddItem(Places, Format('{"sure":%s,"twin":%s,"hidden":%s,"games":[%s]}', [JsonNumber(100 * Sum[liCub] / TESTS, 2), JsonNumber(100 * Sum[liPaws] / TESTS, 2), JsonNumber(100 * Hidden / TESTS, 1), Games]));
-      Write(PLACE_NAME[Place]:20, 100 * Hidden / TESTS:8:0); for Life in TLife do Write(100 * Sum[Life] / TESTS:23:1); WriteLn;
-    end;
-    AddItem(Ages, '[' + Places + ']');
-  end;
-  for Life in TLife do School.Nets[Life].Free; Threads.Free; Picture.Free;
-  WriteLn; SavePage('HiddenBear.html', PageText('The hidden bear', 'bearView', Format('{"games":%d,"tests":%d,"right":%s,"pawsTried":%s,"grown":%s,"sight":%d,"across":%d,"down":%d,"ages":[%s]}',
-    [School.Steps * BATCH, TESTS, JsonNumber(100 * Right / NEW_GAMES, 1), JsonNumber(PAWS_TRIED, 2), JsonNumber(GROWN, 0), SIGHT, ACROSS, DOWN, Ages])));
-  School.Free;
+  RandSeed := 1; School := TSchool.Create; School.Steps := StrToIntDef(ParamStr(1), 12000) div BATCH; Picture := TNNetVolume.Create(SIGHT, SIGHT, 1);
+  PrintProblem();
+  Practise();
+  Dice.Start(QWord(4115154435796589116));           // the dice of the tests
+  Right := RightGames();
+  for Place in TPlace do Marks[agCub, Place] := Test(Place, agCub);
+  PrintCub(Right);
+  for Place in TPlace do Marks[agGrown, Place] := Test(Place, agGrown);
+  PrintGrown();
+  SaveBearPage(Right);
+  for Life in TLife do School.Nets[Life].Free; Picture.Free; School.Free;
   Write('Press ENTER to quit'); ReadLn;
 end.

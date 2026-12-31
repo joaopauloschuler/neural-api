@@ -1,16 +1,19 @@
-// A bear plays hide and seek, and the visitor chooses the place: bearView.show(element, data) is the only entry.
-// data is what HiddenBear.lpr writes: recorded games with the bear's view, his answer and the seeker's view.
+// A bear plays hide and seek with a goose, first in the steps of a story, then where the visitor wants: bearView.show(element, data) is the only entry.
+// data is what HiddenBear.lpr writes: recorded games with what the bear sees, how sure he is that he is hidden, and what the goose sees.
 var bearView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
-  var COUNT = 2.1, SWEEP = 2.4, SETTLED = COUNT + SWEEP + 0.6;               // seconds: the seeker counts to three, looks round, and the picture is clear
-  var FUR = '#8c5a34', DARK_FUR = '#6f4526', TAN = '#e3bb88', INK = '#2a1c17', TALE = '#fffdf5';
-  // In the order of the program. short is for the button; a grown bear does not fit under a box or a blanket.
+  var COUNT = 2.1, SWEEP = 2.4, SETTLED = COUNT + SWEEP + 0.6;               // seconds: the goose counts to three, looks round, and the picture is clear
+  var FUR = '#8c5a34', DARK_FUR = '#6f4526', TAN = '#e3bb88', INK = '#2a1c17', TALE = '#fffdf5', SCARF = '#338ced';
+  // In the order of the program. A grown-up bear does not fit under a box or a blanket.
   var PLACES = [
-    { short: 'A pot', name: 'behind a pot', cover: '' }, { short: 'A tree', name: 'behind a tree', cover: '' }, { short: 'The shed', name: 'behind the shed', cover: '' },
-    { short: 'A box', name: 'under a box', grownName: 'his face in a box', cover: 'box' }, { short: 'A blanket', name: 'under a blanket', grownName: 'a blanket over his head', cover: 'blanket' }, { short: 'His paws', name: 'paws over his eyes', cover: 'paws' }
+    { name: 'Open lawn', cover: '' }, { name: 'Behind a pot', cover: '' }, { name: 'Behind a tree', cover: '' }, { name: 'Behind the shed', cover: '' },
+    { name: 'Under a box', grownName: 'His face in a box', cover: 'box' }, { name: 'Under a blanket', grownName: 'Blanket on his head', cover: 'blanket' }, { name: 'Paws over his eyes', cover: 'paws' }
   ];
-  var BOX = 3, BLANKET = 4, PAWS = 5;
+  var OPEN_LAWN = 0, BOX = 4, BLANKET = 5, PAWS = 6;
+  // The steps of the story. In CHOOSE and GROWN the visitor chooses the place.
+  var LAWN = 0, IN_BOX = 1, FOOLED = 2, CHOOSE = 3, SECOND = 4, GROWN = 5;
+  var NEXT = ['Put him under a box', 'Now he covers his eyes', 'Choose other places for him', 'Meet the second bear', 'Let the bears grow up', ''];
 
   function limit(value, low, high) { return Math.max(low, Math.min(high, value)); }
   function path(parent, d, fill, attributes) { return svg(parent, 'path', Object.assign({ d: d, fill: fill }, attributes)); }
@@ -34,16 +37,16 @@ var bearView = (function () {
   }
 
   function thought(sure) {
-    if (sure >= 90) return ['Nobody can', 'see me!'];
+    if (sure >= 90) return ['The goose', 'can’t see me!'];
     if (sure >= 60) return ['I think I am', 'hidden.'];
-    if (sure >= 40) return ['Can they', 'see me?'];
-    if (sure >= 10) return ['I think they', 'can see me.'];
-    return ['Oh no, they', 'can see me!'];
+    if (sure >= 40) return ['Can the goose', 'see me?'];
+    if (sure >= 10) return ['I think that', 'it sees me.'];
+    return ['Oh no, it', 'sees me!'];
   }
 
-  // The bear with his feet at 0, 0. Returns draw(clock, sure or null, what covers him, is he grown up).
+  // The bear with his feet at 0, 0. Returns draw(clock, sure or null, what covers him, is he grown up, has he a scarf).
   function makeBear(parent) {
-    var bear = svg(parent, 'g', {}), body, head, eyes, mouth, brows, arms, raised, covers = {};
+    var bear = svg(parent, 'g', {}), body, head, eyes, mouth, brows, arms, raised, scarf, covers = {};
     oval(bear, 0, 0, 84, 9, 'rgba(0,0,0,.25)');
     body = svg(bear, 'g', {});
     oval(body, 0, -66, 66, 66, FUR);
@@ -60,6 +63,9 @@ var bearView = (function () {
     eyes = svg(head, 'g', {});
     [-1, 1].forEach(function (side) { circle(eyes, 20 * side, 0, 6.5, INK); circle(eyes, 20 * side + 2, -2, 2, '#fff'); });
     brows = [-1, 1].map(function () { return line(head, 'M-9 0H9', INK, 4); });
+    scarf = svg(bear, 'g', {});
+    path(scarf, 'M18 -108L40 -62L20 -56L6 -104Z', SCARF);
+    line(scarf, 'M-38 -118Q0 -96 38 -118', SCARF, 17);
     raised = svg(bear, 'g', {});
     [-1, 1].forEach(function (side) {
       line(raised, 'M' + 52 * side + ' -92Q' + 84 * side + ' -124 ' + 26 * side + ' -164', DARK_FUR, 24);
@@ -78,7 +84,7 @@ var bearView = (function () {
     path(covers.blanket[1], 'M-60 -112Q-62 -214 0 -214Q62 -214 60 -112Q45 -122 30 -112Q15 -122 0 -112Q-15 -122 -30 -112Q-45 -122 -60 -112Z', '#5c80d1', { stroke: '#3c5ca6', 'stroke-width': 4 });
     line(covers.blanket[1], 'M-30 -204Q-40 -160 -32 -120M30 -204Q40 -160 32 -120M0 -212V-120M-54 -160Q0 -146 54 -160', '#c5d3f2', 6);
 
-    return function (clock, sure, cover, isGrown) {
+    return function (clock, sure, cover, isGrown, hasScarf) {
       var mood = sure === null ? 0 : sure >= 60 ? 1 : sure >= 40 ? 0 : -1, size = isGrown ? 1 : 0.56, breath = Math.sin(clock * 2);
       var shiver = mood < 0 ? 1.6 * Math.sin(clock * 34) : 0;
       bear.setAttribute('transform', 'translate(' + (300 + shiver * size).toFixed(2) + ' 350) scale(' + size + ')');
@@ -87,6 +93,7 @@ var bearView = (function () {
       eyes.setAttribute('transform', 'translate(0 -170) scale(1 ' + (clock % 3.7 > 3.55 ? 0.12 : mood < 0 ? 1.25 : 1) + ')');
       mouth.setAttribute('d', mood > 0 ? 'M-15 -138Q0 -120 15 -138' : mood < 0 ? 'M-11 -129Q-5 -136 0 -130Q5 -124 11 -131' : 'M-8 -132H8');
       brows.forEach(function (brow, n) { brow.setAttribute('transform', 'translate(' + (n ? 20 : -20) + ' ' + (mood > 0 ? -187 : -184) + ') rotate(' + (n ? 1 : -1) * (mood < 0 ? 18 : mood > 0 ? -8 : 0) + ')'); });
+      showIf(scarf, hasScarf);
       showIf(arms, cover !== 'paws');
       brows.forEach(function (brow) { showIf(brow, cover !== 'paws'); });
       showIf(covers.paws, cover === 'paws');
@@ -110,13 +117,13 @@ var bearView = (function () {
     return function (view) {
       if (before !== view.game) { before = view.game; sees.setAttribute('href', greyPicture(view.game.sees, side)); }
       sees.setAttribute('opacity', limit((view.time - 0.3) / 0.6, 0, 1).toFixed(3));
-      drawBear(view.clock, view.isAnswered ? view.game.sure : null, PLACES[view.place].cover, view.isGrown);
+      drawBear(view.clock, view.isAnswered ? view.sure : null, PLACES[view.place].cover, view.isGrown, view.isSecond);
       showIf(bubble, view.isAnswered);
-      thought(view.game.sure).forEach(function (text, n) { setText(lines[n], text); });
+      thought(view.sure).forEach(function (text, n) { setText(lines[n], text); });
     };
   }
 
-  // ---- the seeker, a goose, and what it sees
+  // ---- the goose and what it sees
 
   // Returns draw(clock, mood, turn): mood is count, look, found or puzzled; turn is from -1, looking to the left, to 1.
   function makeGoose(parent) {
@@ -145,11 +152,11 @@ var bearView = (function () {
     };
   }
 
-  // Returns draw(view) for what the seeker sees: dark while it counts, then a round look that travels, then the whole garden.
+  // Returns draw(view) for what the goose sees: dark while it counts, then a round look that travels, then the whole garden.
   function makeSeekerScene(parent, data) {
     var wide = data.across, high = data.down, whole = 'M0 0H' + wide + 'V' + high + 'H0Z';
-    var picture = svg(parent, 'svg', { 'class': 'bear-scene', viewBox: '0 0 ' + wide + ' ' + high, role: 'img', 'aria-label': 'The garden, as the goose who seeks him sees it' });
-    var garden = svg(picture, 'image', { width: wide, height: high }), dark, edge, hint, ring, spots, label, number, bubble, says, drawGoose, before = null;
+    var picture = svg(parent, 'svg', { 'class': 'bear-scene', viewBox: '0 0 ' + wide + ' ' + high, role: 'img', 'aria-label': 'The garden, as the goose sees it' });
+    var garden = svg(picture, 'image', { width: wide, height: high }), scarf = line(picture, '', SCARF, 1), dark, edge, hint, ring, spots, label, number, bubble, says, drawGoose, before = null;
     dark = path(picture, whole, '#0d1420', { 'fill-rule': 'evenodd' });
     edge = svg(picture, 'circle', { fill: 'none', stroke: TALE, 'stroke-width': 7 });
     ring = svg(picture, 'circle', { fill: 'none', stroke: '#ffd23e', 'stroke-width': 7 });
@@ -171,6 +178,14 @@ var bearView = (function () {
       var game = view.game, target = aim(game), part = limit((view.time - COUNT) / SWEEP, 0, 1), isCounting = view.time < COUNT, isOver = part === 1;
       var clear = limit((view.time - COUNT - SWEEP) / 0.5, 0, 1), swing = 0.37 * wide * Math.sin(part * 2.5 * Math.PI) * (1 - part * part), x, y, size;
       if (before !== game) { before = game; garden.setAttribute('href', game.address || (game.address = examplePage.picture(game.view))); }
+      showIf(scarf, view.isSecond && game.isSeen);
+      if (view.isSecond) {
+        size = game.head[2];
+        x = game.head[0];
+        y = game.head[1] + 0.92 * size;
+        scarf.setAttribute('d', 'M' + (x - 0.72 * size) + ' ' + (y - 0.12 * size) + 'Q' + x + ' ' + (y + 0.3 * size) + ' ' + (x + 0.72 * size) + ' ' + (y - 0.12 * size) + 'M' + (x + 0.3 * size) + ' ' + (y + 0.1 * size) + 'l' + 0.2 * size + ' ' + 0.7 * size);
+        scarf.setAttribute('stroke-width', 0.3 * size);
+      }
       // A look that finds nobody ends somewhere else and does not betray the place.
       x = (game.isSeen ? target.x : wide * 0.62) + swing;
       y = (game.isSeen ? target.y : high * 0.5) * part + high * 0.55 * (1 - part);
@@ -198,7 +213,8 @@ var bearView = (function () {
   // A small drawing of a place for its button.
   function drawIcon(parent, place) {
     var icon = svg(parent, 'svg', { viewBox: '0 0 64 48', 'aria-hidden': 'true' });
-    [function () { path(icon, 'M18 22H46L43 46H21Z', '#cc6b42'); path(icon, 'M16 22Q18 6 32 6Q46 6 48 22Z', '#4d944a'); [[24, 16, '#fad14d'], [33, 11, '#f27390'], [41, 17, '#fff']].forEach(function (dot) { circle(icon, dot[0], dot[1], 2.6, dot[2]); }); },
+    [function () { svg(icon, 'rect', { x: 4, y: 30, width: 56, height: 16, rx: 3, fill: '#72b34d' }); line(icon, 'M10 10V30M21 10V30M32 10V30M43 10V30M54 10V30', '#ede6d1', 7); },
+      function () { path(icon, 'M18 22H46L43 46H21Z', '#cc6b42'); path(icon, 'M16 22Q18 6 32 6Q46 6 48 22Z', '#4d944a'); [[24, 16, '#fad14d'], [33, 11, '#f27390'], [41, 17, '#fff']].forEach(function (dot) { circle(icon, dot[0], dot[1], 2.6, dot[2]); }); },
       function () { path(icon, 'M28 22H36V47H28Z', '#80593d'); oval(icon, 32, 15, 23, 14, '#4a9452'); },
       function () { path(icon, 'M8 14L32 3L56 14V46H8Z', '#b24f45'); path(icon, 'M25 20H39V46H25Z', '#5c80d1', { stroke: '#ede6d1', 'stroke-width': 2 }); },
       function () { path(icon, 'M12 14H52V46H12Z', '#d4a66b'); path(icon, 'M29 14H35V46H29Z', '#f0d6ae'); },
@@ -207,35 +223,37 @@ var bearView = (function () {
     ][place]();
   }
 
-  function verdictText(game) {
-    var isSure = game.sure >= 50;
-    if (!game.isSeen) return (isSure ? 'He is right' : 'He worries for nothing') + (game.shows ? ': the goose misses the little bit of him that shows.' : ': the goose cannot see him.');
-    return isSure ? 'He is wrong: the goose sees him.' : 'He is right to worry: the goose sees him.';
+  // What one game shows, in one or two sentences.
+  function gameText(game, sure, isDark) {
+    if (!game.isSeen) return (game.shows ? 'The goose misses the little bit of him that shows' : 'The goose cannot see him') + (sure >= 50 ? ', and he is right to feel hidden.' : ', but he thinks that it can.');
+    if (sure < 50) return 'The goose sees him, and that is what he thinks, too.';
+    return isDark ? 'It is dark for him, and he thinks that he is hidden. But the goose sees him.' : 'He thinks that he is hidden, but the goose sees him.';
   }
 
-  // What this run taught him, from the averages of its tests.
-  function lessonText(data) {
-    var cub = data.ages[0], grown = data.ages[1], dark = [cub[BOX], cub[BLANKET]], text;
-    var isTaught = dark.every(function (place) { return place.sure >= 75 && place.hidden >= 75; });
-    if (!isTaught) return 'In this run he did not clearly learn that dark means hidden. In new games as a cub he was right ' + Math.round(data.right) + ' times in 100.';
-    text = 'As a cub he was ' + (dark.every(function (place) { return place.hidden === 100; }) ? 'always' : 'nearly always') + ' hidden when it was dark under a box or a blanket. ';
-    if (cub[PAWS].sure < 60 || grown[PAWS].sure < 60) return text + 'He trusts that dark, but in this run his own paws do not convince him.';
-    text += 'So he learned: dark means hidden. With his paws over his eyes it is dark, too.';
-    return text + (grown[BOX].sure >= 60 && grown[BOX].hidden < 10 ? ' Grown up, he gets only his face into a box, and still feels hidden.' : '');
+  // The first game of a place to show: of those in which the bear is about as sure as on average, the one that shows most of him.
+  function typicalGame(place, bear) {
+    var away = place.games.map(function (game) { return Math.abs(game[bear] - place[bear]); }), least = Math.min.apply(null, away), best = away.indexOf(least);
+    place.games.forEach(function (game, n) { if (away[n] < least + 5 && game.shows > place.games[best].shows) best = n; });
+    return best;
   }
 
   function show(root, data) {
-    var isStill = examplePage.prefersStillness(), place = 0, age = 0, turns = data.ages.map(function (places) { return places.map(function () { return 0; }); });
-    var time = 0, clock = 0, bar, box, placeButtons, ageButtons, sure, verdict, verdictWords, panels, drawBear, drawSeeker, rows, twin, about, right, wake;
+    var isStill = examplePage.prefersStillness(), act = LAWN, place = OPEN_LAWN, age = 0, turns, isTold = false, hasChosen = false, time = 0, clock = 0;
+    var bar, story, lesson, next, box, placeButtons, ageButtons, sure, verdict, verdictWords, panels, bearTitle, gooseRule, drawBear, drawSeeker, tests, testsTitle, rows, follows, wake;
 
+    turns = data.ages.map(function (places) { return places.map(function (one, n) { return typicalGame(one, n === PAWS ? 'second' : 'sure'); }); });
+    function isFree() { return act === CHOOSE || act === GROWN; }
     function game() { var games = data.ages[age][place].games; return games[turns[age][place] % games.length]; }
+    function sureness() { return act === SECOND ? game().second : game().sure; }
+    function placeName(n) { return age && PLACES[n].grownName || PLACES[n].name; }
     function play() {
-      time = 0;
+      time = isStill ? SETTLED : 0;
       draw();
     }
     function choosePlace(n) {
       if (n === place) turns[age][place]++;
       place = n;
+      hasChosen = true;
       play();
     }
     function chooseAge(n) {
@@ -243,69 +261,108 @@ var bearView = (function () {
       age = n;
       play();
     }
+    function leadOn() {
+      act++;
+      isTold = hasChosen = false;
+      place = [OPEN_LAWN, BOX, PAWS, PAWS, PAWS, BOX][act];
+      age = act === GROWN ? 1 : 0;
+      if (act === SECOND) turns[0][PAWS] = typicalGame(data.ages[0][PAWS], 'second');
+      if (act === CHOOSE) draw(); else play();
+      if (matchMedia('(max-width: 820px)').matches) (isFree() ? bar : story).scrollIntoView();
+    }
+
+    function startText() {
+      if (act === LAWN) return 'He stands on the open lawn, and the goose counts to three. Does he think that he is hidden?';
+      if (act === IN_BOX) return 'The same bear under a box. It is dark there.';
+      if (act === FOOLED) return 'No box this time. He stands on the open lawn and holds his paws over his eyes.';
+      if (act === SECOND) return 'The second bear wears a blue scarf. In about ' + Math.round(100 * data.pawsTried) + ' of 100 practice games he also held his paws over his eyes.';
+      if (act === GROWN && !hasChosen) return 'The first bear has grown up. He is ' + data.grown + ' times as tall and did not practise again. Only his face fits into the box.';
+      return 'Does he judge right here?';
+    }
+    function resultText() {
+      var now = game(), text = gameText(now, sureness(), PLACES[place].cover !== '');
+      if (act === CHOOSE && !hasChosen) return 'Choose a place for him. Where does he judge right? Press the same place again for another garden.';
+      if (act === LAWN && now.isSeen && now.sure < 50) return 'It is bright, and he sees the garden. He thinks that the goose can see him, and he is right.';
+      if (act === IN_BOX && !now.isSeen && now.sure >= 50) return 'It is dark under the box. He is sure that he is hidden, and he is right.';
+      if (act === FOOLED && data.reason) return 'It is dark again, and he is sure again. But the goose sees him! ' + data.reason;
+      if (act === SECOND) return now.second < 50 ? 'It is dark, but he thinks that the goose sees him, and he is right. He had practised this, and each time he was told that the goose saw him.' : 'It is dark, and here his paws fool him, too, although he had practised this.';
+      if (act === GROWN && data.grownLesson && (place === BOX || place === BLANKET)) return data.grownLesson;
+      return text;
+    }
 
     function draw() {
-      var now = game(), averages = data.ages[age][place], isAnswered = time >= 1.2, isOver = time >= COUNT + SWEEP;
-      var view = { game: now, place: place, isGrown: age === 1, time: time, clock: clock, isAnswered: isAnswered };
+      var now = game(), averages = data.ages[age][place], isAnswered = time >= 1.2, isOver = time >= COUNT + SWEEP, isRight = now.isSeen === sureness() < 50, isSecond = act === SECOND;
+      isTold = isTold || time >= SETTLED && (act !== CHOOSE || hasChosen);
+      bar.hidden = !isFree();
+      ageButtons[0].parentNode.hidden = act !== GROWN;
+      placeButtons.forEach(function (button, n) { setText(button.lastChild, placeName(n)); });
       examplePage.press(placeButtons, place);
       examplePage.press(ageButtons, age);
-      drawBear(view);
-      drawSeeker(view);
-      setText(sure, isAnswered ? percentText(now.sure) : '…');
+      setText(lesson, isOver ? resultText() : startText());
+      next.classList.toggle('bear-waits', !isTold);
+      next.disabled = !isTold;
+      next.hidden = act === GROWN;
+      setText(next, NEXT[act]);
+      setText(bearTitle, act < SECOND ? 'What the bear sees' : isSecond ? 'What the second bear sees' : 'What the first bear sees');
+      setText(gooseRule, isFree() ? 'At the same moment. Press a place again for another garden.' : 'At the same moment.');
+      drawBear({ game: now, sure: sureness(), place: place, isGrown: age === 1, time: time, clock: clock, isAnswered: isAnswered, isSecond: isSecond });
+      drawSeeker({ game: now, time: time, clock: clock, isSecond: isSecond });
+      setText(sure, isAnswered ? percentText(sureness()) : '…');
       setText(verdict, isOver ? (now.isSeen ? 'Seen!' : 'Hidden!') : '…');
       verdict.className = isOver ? (now.isSeen ? 'seen' : 'hidden') : '';
-      setText(verdictWords, isOver ? verdictText(now) : 'Does the goose see him?');
-      setText(about, 'Averages for “' + (age && PLACES[place].grownName || PLACES[place].name) + '”, ' + (age ? 'grown up' : 'as a cub') + '.');
-      rows[0](averages.sure, percentText(averages.sure));
-      rows[1](averages.hidden, Math.round(averages.hidden) + ' %');
-      rows[2](averages.twin, percentText(averages.twin));
-      twin.hidden = place !== PAWS;
+      setText(verdictWords, isOver ? (isRight ? 'He is right.' : 'He is wrong.') : 'Does the goose see him?');
+      tests.hidden = act === LAWN && !isTold;
+      setText(testsTitle, data.tests + ' test games: ' + placeName(place).toLowerCase());
+      rows[0](averages.sure, act < SECOND ? 'How sure the bear is' : 'How sure the first bear is');
+      rows[1](averages.second, 'How sure the second bear is', act < SECOND);
+      rows[2](averages.hidden, 'How often he is really hidden');
+      follows.hidden = act < SECOND || isSecond && !isTold;
       wake();
     }
-    function makeRow(parent, name, colour) {
-      var row = html(parent, 'div', 'bear-row'), bar, value;
+    function makeRow(parent, colour) {
+      var row = html(parent, 'div', 'bear-row'), name = html(row, 'span'), bar, value;
       row.style.setProperty('--own', colour);
-      html(row, 'span', '', name);
       bar = html(html(row, 'div'), 'i');
       value = html(row, 'b');
-      return function (percent, text) { bar.style.width = percent + '%'; setText(value, text); };
+      return function (percent, words, isHidden) { row.hidden = !!isHidden; setText(name, words); bar.style.width = percent + '%'; setText(value, percent.toFixed(1) + ' %'); };
     }
 
-    examplePage.heading(root, 'The hidden bear', 'A bear hides from a goose, and you choose the place. He can only go by what he sees himself. Try a box, then his paws.');
+    examplePage.heading(root, data.title, data.problem, 'A small neural network judges for him. In ' + data.games.toLocaleString('en-US') + ' practice games he was told each time whether the goose saw him. Now he judges right in ' + Math.round(data.right) + ' of 100 new games.');
+    story = html(root, 'div', 'bear-story');
+    lesson = examplePage.lesson(story);
+    next = html(story, 'button', 'page-next page-next-fixed');
+    next.onclick = leadOn;
     bar = html(root, 'div', 'page-bar bear-bar');
     placeButtons = examplePage.buttons(html(bar, 'div', 'bear-places'), 'Hide him', PLACES.map(function () { return ''; }), choosePlace);
-    placeButtons.forEach(function (button, n) { drawIcon(button, n); html(button, 'span', '', PLACES[n].short); button.setAttribute('aria-label', PLACES[n].name); });
+    placeButtons.forEach(function (button, n) { drawIcon(button, n); html(button, 'span'); });
     ageButtons = examplePage.buttons(bar, 'He is', ['a cub', 'grown up'], chooseAge);
 
     box = html(root, 'div', 'bear-score');
-    right = html(box, 'div');
-    sure = html(right, 'b');
-    html(right, 'span', '', 'sure that nobody sees him');
-    right = html(box, 'div');
-    right.setAttribute('aria-live', 'polite');
-    verdict = html(right, 'b');
-    verdictWords = html(right, 'span');
+    panels = html(box, 'div');
+    sure = html(panels, 'b');
+    html(panels, 'span', '', 'sure that he is hidden');
+    panels = html(box, 'div');
+    verdict = html(panels, 'b');
+    verdictWords = html(panels, 'span');
 
     panels = html(root, 'div', 'page-panels bear-panels');
-    drawBear = makeBearScene(examplePage.panel(panels, 'var(--orange)', 'What the bear sees', 'All that he knows: ' + data.sight + ' × ' + data.sight + ' gray points.'), data.sight);
-    drawSeeker = makeSeekerScene(examplePage.panel(panels, 'var(--blue)', 'What the goose sees', 'The same moment. Tap a place again for another garden.'), data);
+    box = examplePage.panel(panels, 'var(--orange)', '', 'From this gray picture alone he judges.');
+    bearTitle = box.querySelector('h2');
+    drawBear = makeBearScene(box, data.sight);
+    box = examplePage.panel(panels, 'var(--line)', 'What the goose sees', '');
+    gooseRule = box.querySelector('p');
+    drawSeeker = makeSeekerScene(box, data);
 
     panels = html(root, 'div', 'page-panels bear-more');
-    right = html(panels, 'section', 'page-panel');
-    right.style.setProperty('--own', 'var(--green)');
-    setText(examplePage.lesson(right), lessonText(data));
-    html(right, 'p', 'bear-note', 'He is a neural network. As a cub he played ' + data.games.toLocaleString('en-US') + ' games and was told after each whether he was seen. He never tried his paws. Then he grew ' + data.grown + ' times as tall and kept the same network; the pots and boxes did not grow.');
-    html(right, 'p', 'bear-note', 'His gray picture is calculated by following light through the garden. Hidden means: none of 90 spots on his head and body can be seen from where the goose stands. His ears, face, arms and feet are only drawn.');
-    right = examplePage.panel(panels, 'var(--line)', data.tests + ' games at this place', '');
-    about = right.lastChild;
-    rows = [makeRow(right, 'He is sure', 'var(--orange)'), makeRow(right, 'Really hidden', 'var(--green)')];
-    twin = html(right, 'div');                                               // only for the paws, where the twin learned something else
-    rows.push(makeRow(twin, 'His twin is sure', 'var(--blue)'));
-    html(twin, 'p', 'bear-note', 'The twin also learned as a cub, but in about ' + Math.round(100 * data.pawsTried) + ' of 100 games he held his paws over his eyes, and was seen every time.');
+    tests = examplePage.panel(panels, 'var(--line)', '', 'Averages. A bear judges well when his number is close to the last one.');
+    testsTitle = tests.querySelector('h2');
+    rows = [makeRow(tests, 'var(--orange)'), makeRow(tests, 'var(--blue)'), makeRow(tests, 'var(--green)')];
+    follows = examplePage.panel(panels, 'var(--green)', 'What follows', '');
+    follows.querySelector('p').remove();
+    html(follows, 'p', 'bear-follows', data.conclusion);
 
     wake = examplePage.frameLoop(function () { return !isStill || time < SETTLED; }, function (seconds) { time += seconds; clock += seconds; draw(); });
-    if (isStill) time = SETTLED;
-    draw();
+    play();
   }
 
   return { show: show };
