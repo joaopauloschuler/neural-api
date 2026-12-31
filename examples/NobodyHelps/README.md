@@ -68,20 +68,20 @@ The test: the tortoise only calls
   friends, in 68.6 %.
 
 The test: the tortoise points at one friend
-  Does this friend come, also when others are near? In all 4 networks this friend comes in
-  at least 99.9 % of the test calls.
+  Does this friend come, also when others are near? In all 4 networks, this friend nearly
+  always comes, in at least 99.9 % of the test calls.
 
 How did they learn what pointing means?
   4 other networks practise in the same way, but never with only one friend ... done.
-  Again the tortoise points at one friend. In 3 of 4 networks this friend stays in at
-  least 99.9 % of the test calls, and in 1 of 4 networks this friend comes in at least
-  99.9 % of the test calls.
-  So the calls with only one friend teach the meaning: there the tortoise can only point
-  at this one, and if this one stays, nobody comes.
+  Again the tortoise points at one friend. In 3 of the 4 networks, this friend nearly
+  always stays; in 1 of them it nearly always comes.
+  So without calls to only one friend, a network may learn the opposite. Those calls make
+  the meaning clear: there the tortoise can only point at this one, and if this one stays,
+  nobody comes.
 
 What follows
-  The more friends are near, the less help comes: each leaves it to the others. So if you
-  need help, point at one friend.
+  The more friends are near, the less help comes: each leaves it to the others. So with
+  friends like these, point at one.
 ```
 
 See also [ConventionsBySelfPlay](../ConventionsBySelfPlay), where whole towns settle on a side of the corridor, and [SelfPlayBluffing](../SelfPlayBluffing), where the answer is a probability as well.

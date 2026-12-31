@@ -218,17 +218,6 @@ end;
 
 // ---- the words ----------------------------------------------------------------------------------------------------
 
-function CallsText(Share: double): string;       // Share: % of the test calls, at least
-begin
-  if Share > 99.9999 then Result := 'every test call' else Result := Format('at least %.1f %% of the test calls', [Floor(10 * Share) / 10]);
-end;
-
-function NetworksText(Count, Total: integer): string;
-begin
-  if Total = 1 then Result := 'in this network'
-  else if Count = Total then Result := Format('in all %d networks', [Total]) else Result := Format('in %d of %d networks', [Count, Total]);
-end;
-
 function CountOf(const All: array of TNetTests; Habit: THabit): integer;
 var Tests: TNetTests;
 begin
@@ -237,27 +226,29 @@ end;
 
 // What the friend does that the tortoise points at, and in how many networks
 function HabitText(const All: array of TNetTests): string;
-var h: THabit; Low, High, Least: double; Tests: TNetTests; Part: string;
+const DOES: array[THabit] of string = ('nearly always stays', 'sometimes comes and sometimes stays', 'nearly always comes');
+var h: THabit; Count: integer;
 begin
   Result := '';
-  for h in THabit do if CountOf(All, h) > 0 then
+  for h in THabit do
   begin
-    Least := 100;
-    for Tests in All do if HabitOf(Tests) = h then
-    begin
-      ThatOneRange(Tests, 2, Low, High);
-      if h = hStays then Least := Min(Least, 100 - High) else Least := Min(Least, Low);
-    end;
-    Part := NetworksText(CountOf(All, h), Length(All)) + ' this friend ';
-    case h of
-      hStays: Part := Part + 'stays in ' + CallsText(Least);
-      hComes: Part := Part + 'comes in ' + CallsText(Least);
-      hUnclear: Part := Part + 'sometimes comes and sometimes stays';
-    end;
-    if Result <> '' then Result := Result + ', and ';
-    Result := Result + Part;
+    Count := CountOf(All, h);
+    if Count = 0 then continue;
+    if Result <> '' then Result := Result + Format('; in %d of them it ', [Count])
+    else if Length(All) = 1 then Result := 'In this network, this friend '
+    else if Count = Length(All) then Result := Format('In all %d networks, this friend ', [Count])
+    else Result := Format('In %d of the %d networks, this friend ', [Count, Length(All)]);
+    Result := Result + DOES[h];
   end;
-  Result := UpCase(Result[1]) + Copy(Result, 2, Length(Result)) + '.';
+end;
+
+// The smallest share of the test calls in which this friend comes, in % and rounded down
+function LeastText(const All: array of TNetTests): string;
+var Low, High, Least: double; Tests: TNetTests;
+begin
+  Least := 100;
+  for Tests in All do begin ThatOneRange(Tests, 2, Low, High); Least := Min(Least, Low); end;
+  Result := Format('%.1f %%', [Floor(10 * Least + 1e-6) / 10]);
 end;
 
 // Is there less help, on average, with each larger number of friends?
@@ -273,7 +264,7 @@ begin
   if IsRising(Average) then Result := 'The more friends are near, the less help comes: each leaves it to the others.'
   else Result := 'In this run, more friends did not simply mean less help.';
   if not AllCome then Result := Result + ' And pointing at one friend is not reliable here.'
-  else if Average[High(Average)].NobodyPointed < Average[High(Average)].Nobody - 10 then Result := Result + ' So if you need help, point at one friend.'
+  else if Average[High(Average)].NobodyPointed < Average[High(Average)].Nobody - 10 then Result := Result + ' So with friends like these, point at one.'
   else Result := Result + ' But if the tortoise points at one friend, that friend comes.';
 end;
 
@@ -321,14 +312,15 @@ begin
   Say('  ', Format('With only one friend near, the tortoise gets no help in %.1f %% of its calls; with %d friends, in %.1f %%.', [Average[0].Nobody, CROWD, Average[High(Average)].Nobody]));
   WriteLn;
   WriteLn('The test: the tortoise points at one friend');
-  Say('  ', 'Does this friend come, also when others are near? ' + HabitText(Mixed));
+  Say('  ', 'Does this friend come, also when others are near? ' + HabitText(Mixed) + BoolToStr(AllCome, ', in at least ' + LeastText(Mixed) + ' of the test calls.', '.'));
   WriteLn;
   WriteLn('How did they learn what pointing means?');
   Write(Format('  %s in the same way, but never with only one friend ... ', [BoolToStr(Networks > 1, IntToStr(Networks) + ' other networks practise', 'Another network practises')]));
   NeverAloneJson := PracticeAndTest(Networks, 2, Steps, NeverAlone, Ignored); WriteLn('done.');
-  Say('  ', 'Again the tortoise points at one friend. ' + HabitText(NeverAlone));
+  Say('  ', 'Again the tortoise points at one friend. ' + HabitText(NeverAlone) + '.');
   if AllCome and (CountOf(NeverAlone, hStays) > 0) then
-    Say('  ', 'So the calls with only one friend teach the meaning: there the tortoise can only point at this one, and if this one stays, nobody comes.');
+    Say('  ', 'So without calls to only one friend, a network may learn the opposite. Those calls make the meaning clear: ' +
+      'there the tortoise can only point at this one, and if this one stays, nobody comes.');
   WriteLn;
   WriteLn('What follows'); Say('  ', Conclusion(Average, AllCome)); WriteLn;
   WriteLn('Be the tortoise yourself.');

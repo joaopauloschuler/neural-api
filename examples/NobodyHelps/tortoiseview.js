@@ -405,15 +405,17 @@ var tortoiseView = (function () {
     }
     // In the story: why this happened and what the test says. Later: how often it happened to the visitor.
     function moreText() {
-      var own = tallyOf();
+      var own = tallyOf(), inTest;
       if (!hasCalled && !isFree) return 'If the ' + FRIENDS[0].name + ' stays, nobody comes. Will it come?';
       if (!hasCalled || (!isAnswered && !isFree)) return '';
       if (isFree) return !own.calls ? '' : (isPointing ? 'Times that you pointed at ' + (friends === 1 ? 'your only friend' : 'one of ' + friends + ' friends') : 'Your calls to ' + friendsText(friends)) + ': ' + own.calls + '. Nobody came: ' + own.alone + (own.alone === 1 ? ' time' : ' times') +
         '. In the test, nobody came in ' + percentText(tests[crowds.indexOf(friends)][isPointing ? 'pointed' : 'called']) + '.';
-      if (isPointing) return (habit > 0 ? 'Now each friend knew who should come. ' : '') + 'In the test, the friend you point at came in ' + percentText(many.thatOne) + ' of the calls.' + (isPointingBetter() ? ' So if you need help, point at one friend.' : '');
+      if (isPointing) return (habit > 0 ? 'Now each friend knew who should come. ' : '') + 'In the test, the friend you point at came in ' + percentText(many.thatOne) + ' of the calls.' + (isPointingBetter() ? ' So with friends like these, point at one.' : '');
       if (friends === 1) return 'In the test, a single friend came in ' + percentText(100 - few.called) + ' of the calls. Will ten friends be even better?';
-      return (!isRising() ? '' : comes.indexOf(true) < 0 ? 'Coming is work, so each friend left it to the others. And they could not ask each other who would come. ' : 'But coming is work, so each friend would rather leave it to the others. ') +
-        'In the test, nobody came in ' + percentText(many.called) + ' of the calls to ten friends.';
+      inTest = 'In the test, nobody came in ' + percentText(many.called) + ' of the calls to ten friends';
+      if (!isRising()) return inTest + '.';
+      return comes.indexOf(true) < 0 ? 'Coming is work, so each friend left it to the others. And they could not ask each other who would come. ' + inTest + '.' :
+        'You were lucky! ' + inTest + ': coming is work, so each friend would rather leave it to the others.';
     }
     function isPointingBetter() { return habit > 0 && many.pointed < many.called - 10; }
     function draw() {
@@ -443,10 +445,12 @@ var tortoiseView = (function () {
     function networksWith(practice, habit) { return practice.filter(function (tests) { return habitOf(tests) === habit; }).length; }
     function meaningText() {
       var others = data.neverAlone.length, stays = networksWith(data.neverAlone, -1);
-      var parts = [[stays, 'the friend you point at stays'], [networksWith(data.neverAlone, 1), 'the friend you point at comes'], [networksWith(data.neverAlone, 0), 'pointing has no clear meaning']];
-      return (networksWith(data.mixed, 1) === data.mixed.length && stays ? 'It learned the meaning from calls with only one friend near: if you pointed, you pointed at that one, and if it stayed, nobody came. ' : '') +
+      var parts = [[stays, 'stays'], [networksWith(data.neverAlone, 1), 'comes'], [networksWith(data.neverAlone, 0), 'sometimes comes and sometimes stays']];
+      var isClear = networksWith(data.mixed, 1) === data.mixed.length && stays;
+      return (isClear ? 'It learned the meaning from calls with only one friend near: if you pointed, you pointed at that one, and if it stayed, nobody came. ' : '') +
         (others === 1 ? 'Another network' : others + ' other networks') + ' never practised with only one friend: ' +
-        parts.filter(function (part) { return part[0]; }).map(function (part) { return (others === 1 ? 'there ' : 'in ' + part[0] + ' of them ') + part[1]; }).join(', ') + '.';
+        parts.filter(function (part) { return part[0]; }).map(function (part, k) { return (others === 1 ? 'there ' : 'in ' + part[0] + ' of them ') + (k ? 'it ' : 'the friend you point at ') + part[1]; }).join(', ') + '.' +
+        (isClear ? ' So without such calls, a network may learn the opposite.' : '');
     }
 
     function bar(parent, share, colour) {
