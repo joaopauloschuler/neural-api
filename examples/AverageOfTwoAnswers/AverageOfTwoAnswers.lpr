@@ -306,13 +306,17 @@ begin
   if IsAsExpected(Green, Orange, Blue) and (Gap(FIXED_SLOPE, Average) <= 0) and (Gap(FIXED_SLOPE, Orange.Practised) <= 0) then
   begin
     WriteLn;
-    Say('  ', Format('Why the orange skier crashes: he can give only one path, and he learned the average of left and right. ' +
-      '%d of the skiers whom he saw went down the same slope. The average of their tracks goes %.1f m beside the middle of the tree, and his own path there %.1f m. To pass, he needs %.2f m.',
-      [SHOWN, Abs(BesideTree(FIXED_SLOPE, Average)), Abs(BesideTree(FIXED_SLOPE, Orange.Practised)), FIXED_SLOPE.r + BODY]));
+    Say('  ', Format('Why the orange skier crashes: he can give only one path, so he learned the average of the tracks that he saw. ' +
+      'About half of them go left, the others right, and their average goes into the tree. On the slope that the page shows, his path goes %.1f m beside the middle of a tree that is %.1f m wide.',
+      [Abs(BesideTree(FIXED_SLOPE, Orange.Practised)), 2 * FIXED_SLOPE.r]));
     WriteLn;
     Say('  ', 'The green skier can give only one path, too. But all the skiers whom he saw went left, so their average also goes left.');
     WriteLn;
-    Say('  ', Format('The blue skier has room for left and for right. The path that he does not take would crash on %d of the %d slopes.', [Blue.OtherCrashes, TESTS]));
+    if Blue.Crashes + Blue.OtherCrashes = 0 then
+      Say('  ', Format('The blue skier has room for two paths, so he does not have to mix left and right. Both of his paths pass the tree on all %d slopes.', [TESTS]))
+    else
+      Say('  ', Format('The blue skier has room for two paths, so he does not have to mix left and right. Of the %d slopes, the path that he takes hits the tree on %d, and his other path on %d.',
+        [TESTS, Blue.Crashes, Blue.OtherCrashes]));
   end;
   WriteLn(LineEnding, 'What follows');
   Say('  ', FollowsText(Green, Orange, Blue));

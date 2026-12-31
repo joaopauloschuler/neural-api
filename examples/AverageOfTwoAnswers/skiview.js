@@ -364,7 +364,9 @@ var skiView = (function () {
 
     function learnedText() {
       var blue = skiers[BLUE].answers[learned].runs;
-      if (trainingSteps[learned] > 0) return 'After ' + count(trainingSteps[learned]) + ' training steps. In each step a skier looks at ' + data.batch + ' tracks and corrects his path a little.';
+      var orangeAlwaysFalls = skiers[ORANGE].answers.every(function (answer) { return answer.run.crashY < Infinity; });
+      if (trainingSteps[learned] > 0) return 'After ' + count(trainingSteps[learned]) + ' training steps. In each step a skier looks at ' + data.batch + ' tracks and corrects his path a little.' +
+        (data.isAsExpected && orangeAlwaysFalls ? ' The orange skier hits the tree at each of these stages: more training does not help him.' : '');
       return 'Before the first training step. Their paths mean nothing yet.' + (blue[0].side !== blue[1].side ? ' The blue skier is given one path on each side to start with.' : '');
     }
 
@@ -412,7 +414,7 @@ var skiView = (function () {
     next = html(story, 'button', 'page-next');
     again = html(story, 'button', 'ski-again', '↺ Once more');
     choice = html(story, 'div', 'ski-choice');
-    choiceButtons = examplePage.buttons(choice, 'If you like: how they skied after so many training steps', trainingSteps.map(count).concat('Test'), function (n) {
+    choiceButtons = examplePage.buttons(choice, 'If you like: go back into their training. How did they ski after this many steps?', trainingSteps.map(count).concat('The test'), function (n) {
       goTo(steps.length - 1, n < trainingSteps.length ? n : null);
     });
 

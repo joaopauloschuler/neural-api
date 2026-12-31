@@ -65,16 +65,16 @@ The test
     orange      1000
     blue           0
 
-  Why the orange skier crashes: he can give only one path, and he learned the average of
-  left and right. 100 of the skiers whom he saw went down the same slope. The average of
-  their tracks goes 0.2 m beside the middle of the tree, and his own path there 0.2 m. To
-  pass, he needs 2.05 m.
+  Why the orange skier crashes: he can give only one path, so he learned the average of
+  the tracks that he saw. About half of them go left, the others right, and their average
+  goes into the tree. On the slope that the page shows, his path goes 0.2 m beside the
+  middle of a tree that is 3.4 m wide.
 
   The green skier can give only one path, too. But all the skiers whom he saw went left,
   so their average also goes left.
 
-  The blue skier has room for left and for right. The path that he does not take would
-  crash on 0 of the 1000 slopes.
+  The blue skier has room for two paths, so he does not have to mix left and right. Both
+  of his paths pass the tree on all 1000 slopes.
 
 What follows
   When two answers are right, their average can be wrong. A network that learns from both
