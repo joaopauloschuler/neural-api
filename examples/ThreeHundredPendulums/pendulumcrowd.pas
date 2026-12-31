@@ -28,14 +28,15 @@ const
 
   CHECKS = 300; CHECK_TIME = 15;                 // pendulums and seconds on which the best of the late networks is chosen
 
-  FANS = 10; FAN = 300;
-  SECONDS = 40;                                  // so long the network has every fan of the test
+  GROUPS = 10; GROUP_SIZE = 300;                 // of the test
+  FREE_SECONDS = 12; SECONDS = 40;               // so long a group swings with the motors off, and then under the network
 
 type
   TPendulum = record A, B, VA, VB: double; end;  // angles of the upper and the lower arm from the upright, and their speeds
   TCrowd = array of TPendulum;
   TGenome = array[0..WEIGHTS - 1] of single;
-  TStanding = record Trained, Untrained, MotorsOff: integer; end;      // of FANS * FAN pendulums, at the end of the test
+  // Pendulums of the test that stand upright at its end, and the seconds after which the last of the trained ones stood
+  TStanding = record Trained, Untrained, MotorsOff: integer; LastSeconds: double; end;
 
   // The network, for Count pendulums at once
   TBrain = class
@@ -70,23 +71,20 @@ type
     function UprightTime(): double;
   public
     Best: TGenome;
-    MeanScore: double;                           // of the last generation's tries
-    Tries: int64;
     constructor Create(Seed: integer);
     destructor Destroy(); override;
     procedure Generation(Level, LearningRate: double);
-    // All of it. AfterGeneration (or nil) is called with the number of the generation.
+    // All of it, with a line of 50 dots. AfterGeneration (or nil) is called with the number of the generation.
     procedure Run(Generations: integer; AfterGeneration: TAfterGeneration);
   end;
 
 procedure Swing(var S: TPendulum; ShoulderPart, ElbowPart: double; Substeps: integer); overload;      // 1/60 s, torques -1 to 1
 procedure Swing(var Crowd: TCrowd; Brain: TBrain; Substeps: integer); overload;                       // Brain = nil: motors off
-function Energy(const S: TPendulum): double;                                                          // joule
 function Upright(const S: TPendulum): boolean;
 // Level 0: near the top, almost at rest. Level 1: free chaos, and some that hang. In between, wider and wider.
 procedure RandomStart(out S: TPendulum; Level: double);
-procedure FreeFan(out Crowd: TCrowd; Tilt: double; out Drift: double);
-// The same FANS fans for every seed and every arm; none of them was used in training.
+// Tests the network before (Untrained) and after its practice, and prints the table. The same GROUPS groups for every seed and
+// every row; none of them was used in training.
 function Test(const Untrained, Trained: TGenome): TStanding;
 // Copies the weights into the three layers after the input layer.
 procedure LoadWeights(Net: TNNet; const G: TGenome);
@@ -131,11 +129,6 @@ begin
     Brain.Think(Crowd);
     for i := 0 to High(Crowd) do Swing(Crowd[i], Brain.Torque.FData[2 * i], Brain.Torque.FData[2 * i + 1], Substeps);
   end;
-end;
-
-function Energy(const S: TPendulum): double;
-begin
-  Result := S.VA * S.VA + 0.5 * S.VB * S.VB + S.VA * S.VB * Cos(S.A - S.B) + GRAVITY * (2 * Cos(S.A) + Cos(S.B));
 end;
 
 // 0 for a pendulum that stands still and upright, large for one that hangs or rushes by
@@ -307,8 +300,6 @@ begin
   FSteps := Round(HZ * (3 + 6 * Level));
   for p := 0 to PAIRS - 1 do for i := 0 to WEIGHTS - 1 do FChange[p][i] := RandG(0, 1);
   FThreads.StartProc(@Attempt);
-  Inc(Tries, 2 * PAIRS * CLASS_SIZE);
-  MeanScore := Mean(FScore);
   for i := 0 to High(Rank) do begin Rank[i] := 0; for j := 0 to High(Rank) do if FScore[j] < FScore[i] then Rank[i] := Rank[i] + 1; end;
   for i := 0 to WEIGHTS - 1 do Gradient[i] := -DECAY * Best[i];
   for p := 0 to PAIRS - 1 do
@@ -342,10 +333,10 @@ begin
 end;
 
 procedure TTraining.Run(Generations: integer; AfterGeneration: TAfterGeneration);
-var g: integer; Level, LearningRate, Time, BestTime: double; Champion: TGenome; T0: QWord;
+const DOTS = 50;
+var g: integer; Level, LearningRate, Time, BestTime: double; Champion: TGenome;
 begin
-  T0 := GetTickCount64();
-  LearningRate := RATE; Time := 0; BestTime := -1; Champion := Best;
+  LearningRate := RATE; BestTime := -1; Champion := Best;
   for g := 1 to Generations do
   begin
     Level := EnsureRange((g / Generations - 0.05) / 0.45, 0, 1);
@@ -358,29 +349,23 @@ begin
     end;
     if (g = Generations) and (BestTime >= 0) then Best := Champion;
     if AfterGeneration <> nil then AfterGeneration(g, Level);
-    if g mod Max(1, Generations div 10) = 0 then
-    begin
-      Write('generation', g:5, Tries:10, ' tries  level', Level:5:2, '  score', MeanScore:6:3, (GetTickCount64() - T0) / 1000:7:0, ' s');
-      if BestTime >= 0 then WriteLn('  upright in the check', 100 * Time:6:1, ' %, best', 100 * BestTime:6:1, ' %') else WriteLn;
-      Flush(Output);
-    end;
+    Write(StringOfChar('.', g * DOTS div Generations - (g - 1) * DOTS div Generations));
+    Flush(Output);
   end;
 end;
 
-// FAN pendulums at rest, half a degree from the first to the last, let go and left alone for 12 s
-procedure FreeFan(out Crowd: TCrowd; Tilt: double; out Drift: double);
-var i, s: integer; E: double;
+// GROUP_SIZE pendulums at rest, half a degree from the first to the last, let go and left alone for FREE_SECONDS
+procedure FreeGroup(out Crowd: TCrowd; Tilt: double);
+var i, s: integer;
 begin
-  SetLength(Crowd, FAN);
-  for i := 0 to FAN - 1 do with Crowd[i] do begin A := Tilt + (i / (FAN - 1) - 0.5) * 0.5 * Pi / 180; B := A; VA := 0; VB := 0; end;
-  E := Energy(Crowd[0]);
-  for s := 1 to 12 * HZ do Swing(Crowd, nil, TEST_SUBSTEPS);
-  Drift := Abs(Energy(Crowd[0]) - E);
+  SetLength(Crowd, GROUP_SIZE);
+  for i := 0 to GROUP_SIZE - 1 do with Crowd[i] do begin A := Tilt + (i / (GROUP_SIZE - 1) - 0.5) * 0.5 * Pi / 180; B := A; VA := 0; VB := 0; end;
+  for s := 1 to FREE_SECONDS * HZ do Swing(Crowd, nil, TEST_SUBSTEPS);
 end;
 
 // Since when each pendulum stands (in decisions, -1: it does not) after SECONDS seconds with this network
-procedure Watch(Crowd: TCrowd; Brain: TBrain; out Since: array of integer; out Spread: double);
-var i, s, Up: integer; MeanA, MeanB: double;
+procedure Watch(Crowd: TCrowd; Brain: TBrain; out Since: array of integer);
+var i, s: integer;
 begin
   for i := 0 to High(Crowd) do Since[i] := -1;
   for s := 1 to SECONDS * HZ do
@@ -388,47 +373,41 @@ begin
     Swing(Crowd, Brain, TEST_SUBSTEPS);
     for i := 0 to High(Crowd) do if not Upright(Crowd[i]) then Since[i] := -1 else if Since[i] < 0 then Since[i] := s;
   end;
-  Up := 0; MeanA := 0; MeanB := 0; Spread := 0;
-  for i := 0 to High(Crowd) do if Since[i] >= 0 then with Crowd[i] do
-  begin
-    A := A - 2 * Pi * Round(A / (2 * Pi)); B := B - 2 * Pi * Round(B / (2 * Pi));
-    Inc(Up); MeanA := MeanA + A; MeanB := MeanB + B;
-  end;
-  if Up > 0 then for i := 0 to High(Crowd) do if Since[i] >= 0 then
-    Spread := Max(Spread, Max(Abs(Crowd[i].A - MeanA / Up), Abs(Crowd[i].B - MeanB / Up)) * 180 / Pi);
 end;
 
-// Returns how many stand at the end.
-function TestArm(const Name: string; const G: TGenome; Motors: boolean): integer;
-const AT: array[0..4] of integer = (5, 10, 15, 20, SECONDS);
-var Brain: TBrain; f, i, k, Full: integer; Crowd: TCrowd; Since: array[0..FAN - 1] of integer; Up: array[0..4] of integer;
-  Spread, Widest, Drift, Last: double;
+const TABLE_TIMES: array[0..4] of integer = (5, 10, 15, 20, SECONDS);
+
+// Prints one row of the table. Returns how many stand at the end; LastSeconds: when the last of them stood.
+function TestRow(const Name: string; const G: TGenome; Motors: boolean; out LastSeconds: double): integer;
+var Brain: TBrain; f, i, k: integer; Crowd: TCrowd; Since: array[0..GROUP_SIZE - 1] of integer; Up: array[0..High(TABLE_TIMES)] of integer;
 begin
   Brain := nil;
-  if Motors then begin Brain := TBrain.Create(FAN); Brain.Load(G); end;
-  FillChar(Up, SizeOf(Up), 0); Full := 0; Widest := 0; Last := 0;
-  for f := 0 to FANS - 1 do
+  if Motors then begin Brain := TBrain.Create(GROUP_SIZE); Brain.Load(G); end;
+  FillChar(Up, SizeOf(Up), 0); LastSeconds := 0;
+  for f := 0 to GROUPS - 1 do
   begin
-    FreeFan(Crowd, (3 + f) * Pi / 180, Drift);
-    Watch(Crowd, Brain, Since, Spread);
-    for k := 0 to High(AT) do for i := 0 to FAN - 1 do if (Since[i] >= 0) and (Since[i] <= AT[k] * HZ) then Inc(Up[k]);
-    k := 0; for i := 0 to FAN - 1 do begin Inc(k, Ord(Since[i] >= 0)); Last := Max(Last, Since[i] / HZ); end;
-    Inc(Full, Ord(k = FAN)); Widest := Max(Widest, Spread);
+    FreeGroup(Crowd, (3 + f) * Pi / 180);
+    Watch(Crowd, Brain, Since);
+    for k := 0 to High(TABLE_TIMES) do for i := 0 to GROUP_SIZE - 1 do if (Since[i] >= 0) and (Since[i] <= TABLE_TIMES[k] * HZ) then Inc(Up[k]);
+    for i := 0 to GROUP_SIZE - 1 do LastSeconds := Max(LastSeconds, Since[i] / HZ);
   end;
-  Write(Name:12);
-  for k := 0 to High(AT) do Write(100 * Up[k] / (FANS * FAN):8:1, ' %');
-  WriteLn(Up[High(AT)]:8, ' of ', FANS * FAN, Full:7, ' of ', FANS, Last:9:1, ' s', Widest:12:5);
+  Write(Format('  %-28s', [Name]));
+  for k := 0 to High(TABLE_TIMES) do Write(100 * Up[k] / (GROUPS * GROUP_SIZE):7:1, ' %');
+  WriteLn;
   Flush(Output);
   Brain.Free;
-  Result := Up[High(AT)];
+  Result := Up[High(TABLE_TIMES)];
 end;
 
 function Test(const Untrained, Trained: TGenome): TStanding;
+var k: integer; Unused: double;
 begin
-  WriteLn('standing after     5 s      10 s      15 s      20 s      ', SECONDS, ' s            in all  full fans     last  spread, degrees');
-  Result.Trained := TestArm('trained', Trained, true);
-  Result.Untrained := TestArm('untrained', Untrained, true);
-  Result.MotorsOff := TestArm('motors off', Untrained, false);
+  Write(Format('  %-28s', ['after']));
+  for k := 0 to High(TABLE_TIMES) do Write(TABLE_TIMES[k]:7, ' s');
+  WriteLn;
+  Result.MotorsOff := TestRow('motors off', Untrained, false, Unused);
+  Result.Untrained := TestRow('network before its practice', Untrained, true, Unused);
+  Result.Trained := TestRow('network after its practice', Trained, true, Result.LastSeconds);
 end;
 
 end.
