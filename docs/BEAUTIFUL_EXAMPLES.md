@@ -24,6 +24,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [GiraffesToBed](../examples/GiraffesToBed): Forty giraffes run away from the dog who must bring them to bed. He learns how to run, until he meets one that follows him.
 - [GoodbyeAnHourAgo](../examples/GoodbyeAnHourAgo): A moth cannot feel where home is, but she has learned to fly there by the moon. Hang a lamp on her way, and see what the same rule does to her.
 - [HiddenBear](../examples/HiddenBear): A bear plays hide and seek with a goose, but he cannot see himself. He learned to judge from what he sees whether he is hidden. Then he holds his paws over his eyes.
+- [HideColorsInGray](../examples/HideColorsInGray): A walrus faxes a picture of his lost parrot to a police penguin, but the fax prints only gray, and red comes out exactly like green. Guess the colours, then watch two networks that get them all, and find out how.
 - [IteratedLearning](../examples/IteratedLearning): A child must make a sign that nobody showed it. Be that child, then watch what twenty children do to the signs, and guess again.
 - [JellyReservoir](../examples/JellyReservoir): A pen without a memory draws a cat, because the jelly that it feels still wobbles. With a block of wood it scribbles.
 - [LateHandBalance](../examples/LateHandBalance): Is a pencil or a tree easier to balance on a fingertip? Watch somebody try both who sees everything 0.4 seconds late, then choose the rods yourself.
