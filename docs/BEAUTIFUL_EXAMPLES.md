@@ -10,7 +10,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [BlindPiper](../examples/BlindPiper): A piper must lead mice out of a hedge maze, but his eyes are covered. Is there one tune for every maze? Try to build a maze that keeps a mouse in.
 - [BlindSpotWallpaper](../examples/BlindSpotWallpaper): Every eye has a hole in its picture. Put a doll's head into it, and a network that learned to paint the hole over reports only wall. Then find the hole in your own eye.
 - [CameraFeedbackLoop](../examples/CameraFeedbackLoop): Raccoons raid two streets, but there is only one camera. Why does it soon believe that one street is almost empty?
-- [CamouflageEvolution](../examples/CamouflageEvolution): You are the bird. Find the bugs on the bark before they evolve out of sight.
+- [CamouflageEvolution](../examples/CamouflageEvolution): Bugs cannot choose their colours, but a bird eats the ones it sees best. Hunt them yourself, and see whether you still find any after 60 generations.
 - [CantTickleYourself](../examples/CantTickleYourself): Tickle a hippo. Its own hand cannot make it laugh, until a machine has tickled it for an hour.
 - [CatchThisFly](../examples/CatchThisFly): Drop a glass dome on a fly that has learned how long it may sit still.
 - [ConventionsBySelfPlay](../examples/ConventionsBySelfPlay): A robot comes towards you in a corridor. Does its town keep left or right?

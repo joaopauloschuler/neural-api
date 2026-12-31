@@ -36,7 +36,7 @@ type
   TPecks = array[0..NINE - 1] of TPeck;
   TScene = record                                 // a picture that both birds have searched
     bugs: array[0..NINE - 1] of TSeenBug;
-    first, bird: TPecks;                          // the pecks of the bird that only knows generation 1; of the other one
+    blue, green: TPecks;                          // the pecks of the blue bird, which only knows generation 1; of the green one
   end;
 
 procedure GrowBark(Seed: integer; out S: TSheet);

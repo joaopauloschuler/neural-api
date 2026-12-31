@@ -15,17 +15,25 @@ uses bugworld;
 
 const
   PAGE_SCENES = 2;               // pictures of one generation in the page
+  TITLE = 'How do bugs get the colours of bark, if nobody paints them?';
+  PROBLEM = 'A bright bug on brown bark is soon eaten. But a bug cannot choose its colours, and it cannot see its own back.';
 
 type
   TSearch = record
     Generation: integer;
-    FoundByFirst: double;        // bugs found by the bird that only knows generation 1, mean of all pictures
+    FoundByBlue, FoundByGreen: double;     // bugs found by each bird, mean of all pictures
     Scenes: array[0..PAGE_SCENES - 1] of TScene;
   end;
   TSearches = array of TSearch;
   TFamily = array of TBug;       // one bug of each generation, from 1 on
 
-// FoundByLuck: FoundByFirst among the bugs of LuckFamily, where chance picks who is eaten.
+// What happens in this example, for the terminal and for the page.
+function Story(BugsAlive, BugsEaten, Generations: integer): string;
+// What the run shows about the bugs. FoundByLuck: FoundByBlue where chance picks who is eaten.
+function Lesson(const Searches: TSearches; FoundByLuck: double): string;
+// What the blue bird finds where chance picks who is eaten, and what this shows.
+function ControlText(const Searches: TSearches; FoundByLuck: double): string;
+// LuckFamily: bugs of the breeding where chance picks who is eaten.
 procedure SaveBugPage(const Bark: TSheet; const Searches: TSearches; FoundByLuck: double; const Family, LuckFamily: TFamily; BugsAlive, BugsEaten: integer);
 
 implementation
@@ -38,6 +46,44 @@ const
   HALF = 2;                      // sheet pixels for one pixel of the page's pictures, in both directions
   ROUNDS = 4;                    // generations to search, at most
   PORTRAITS = 7;                 // bugs of a family, at most
+
+function Story(BugsAlive, BugsEaten, Generations: integer): string;
+begin
+  Result := Format('Here %d bugs start with random colours. A bird eats the %d that it sees best, the others have young, and so on ' +
+    'for %d generations.', [BugsAlive, BugsEaten, Generations]);
+end;
+
+function HasFallen(const Searches: TSearches): boolean;
+begin
+  Result := Searches[High(Searches)].FoundByBlue <= Searches[0].FoundByBlue - 1;
+end;
+
+// The blue bird finds clearly fewer bugs than at the start, and clearly fewer than where chance picks who is eaten.
+function IsCamouflaged(const Searches: TSearches; FoundByLuck: double): boolean;
+begin
+  Result := HasFallen(Searches) and (Searches[High(Searches)].FoundByBlue <= FoundByLuck - 1);
+end;
+
+function Lesson(const Searches: TSearches; FoundByLuck: double): string;
+begin
+  if Length(Searches) = 1 then
+    Result := 'This run tested only generation 1, so it cannot show whether the bugs become harder to find.'
+  else if IsCamouflaged(Searches, FoundByLuck) then
+    Result := 'Nobody chose these colours. The green bird ate the bugs that it saw best, and the others had young like ' +
+      'themselves. So the bugs became harder to find.'
+  else if HasFallen(Searches) then
+    Result := 'In this run the bugs became harder to find, but not clearly more than where chance picked who is eaten.'
+  else
+    Result := 'In this run the bugs have not become much harder to find.';
+end;
+
+function ControlText(const Searches: TSearches; FoundByLuck: double): string;
+begin
+  if IsCamouflaged(Searches, FoundByLuck) then
+    Result := Format('There the blue bird still finds %s of %d. So it is the choice of the bird that makes the camouflage.', [JsonNumber(FoundByLuck, 1), NINE])
+  else
+    Result := Format('There the blue bird finds %s of %d.', [JsonNumber(FoundByLuck, 1), NINE]);
+end;
 
 function BarkData(const Bark: TSheet): string;
 var Image: TFPMemoryImage; x, y, i, j, k: integer; Sum: array[0..2] of integer;
@@ -89,7 +135,7 @@ var i: integer; Bugs: string;
 begin
   Bugs := '';
   for i := 0 to NINE - 1 do with Scene.bugs[i] do AddItem(Bugs, Format('{"x":%d,"y":%d,"picture":%s}', [place.x, place.y, BugData(bug, place.lean)]));
-  Result := '{"bugs":[' + Bugs + '],"pecks":[' + PecksData(Scene.first) + ',' + PecksData(Scene.bird) + ']}';
+  Result := '{"bugs":[' + Bugs + '],"pecks":[' + PecksData(Scene.blue) + ',' + PecksData(Scene.green) + ']}';
 end;
 
 // Item number i of Count items that are spread evenly from First to Last.
@@ -121,13 +167,14 @@ begin
     if n = Shown then continue;
     SceneList := '';
     for k := 0 to PAGE_SCENES - 1 do AddItem(SceneList, SceneData(Searches[n].Scenes[k]));
-    AddItem(RoundList, Format('{"generation":%d,"foundByFirst":%s,"scenes":[%s]}', [Searches[n].Generation, JsonNumber(Searches[n].FoundByFirst, 1), SceneList]));
+    AddItem(RoundList, Format('{"generation":%d,"foundByBlue":%s,"scenes":[%s]}', [Searches[n].Generation, JsonNumber(Searches[n].FoundByBlue, 1), SceneList]));
     Shown := n;
   end;
-  SavePage('CamouflageEvolution.html', PageText('Camouflage that nobody designed', 'bugView',
-    '{"width":' + IntToStr(WIDE) + ',"height":' + IntToStr(TALL) + ',"box":' + IntToStr(BOX) + ',"alive":' + IntToStr(BugsAlive) + ',"eaten":' + IntToStr(BugsEaten) +
-    ',"bark":' + BarkData(Bark) + ',"rounds":[' + RoundList + '],"foundByLuck":' + JsonNumber(FoundByLuck, 1) +
-    ',"families":[' + FamilyData(Family) + ',' + FamilyData(LuckFamily) + ']}'));
+  SavePage('CamouflageEvolution.html', PageText(TITLE, 'bugView',
+    '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"story":' + JsonText(Story(BugsAlive, BugsEaten, High(Family))) +
+    ',"lesson":' + JsonText(Lesson(Searches, FoundByLuck)) + ',"control":' + JsonText(ControlText(Searches, FoundByLuck)) +
+    ',"width":' + IntToStr(WIDE) + ',"height":' + IntToStr(TALL) + ',"box":' + IntToStr(BOX) + ',"alive":' + IntToStr(BugsAlive) + ',"eaten":' + IntToStr(BugsEaten) +
+    ',"bark":' + BarkData(Bark) + ',"rounds":[' + RoundList + '],"families":[' + FamilyData(Family) + ',' + FamilyData(LuckFamily) + ']}'));
 end;
 
 end.

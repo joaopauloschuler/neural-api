@@ -7,26 +7,34 @@ var bugView = (function () {
   var BIRD_PECK = 0.95, BEAK_DOWN = 0.7;                    // seconds from peck to peck; the part of them before the beak hits
   var AFTER = 1.6, NEXT_AFTER = 4, WATCH_AFTER = 7;         // seconds: movement after the end; the next round of a bird; until a bird begins
   var ON_BUG = 70, FINGER = 24;                             // a tap this near to a bug's middle gets it: pixels of the bark; of the screen
-  var YOU = 0, FIRST = 1, BIRD = 2;
+  var YOU = 0, BLUE = 1, GREEN = 2;                         // who hunts
+  var BIRDS = { 1: { name: 'The blue bird', body: '#3d7fc9', tail: '#2c5f9e', edge: '#244f86' }, 2: { name: 'The green bird', body: '#35a56f', tail: '#217a50', edge: '#175c3b' } };
   var STEP = { ArrowLeft: [-40, 0], ArrowRight: [40, 0], ArrowUp: [0, -40], ArrowDown: [0, 40] };
 
   function limit(value, low, high) { return Math.max(low, Math.min(high, value)); }
   function pecksText(number) { return number + (number === 1 ? ' peck' : ' pecks'); }
   function found(marks) { return marks.filter(function (mark) { return mark.got >= 0; }).length; }
 
-  // A bird whose beak is at 0, 0. Returns draw(place, flap): flap from -1 to 1 moves the wing, null folds it.
-  function makeBird(parent) {
-    var bird = svg(parent, 'g', {}), wing;
-    svg(bird, 'path', { d: 'M150 -112L262 -196L276 -168L172 -72Z', fill: '#2c5f9e' });
+  // A bird whose beak is at 0, 0: the blue one has a graduate's hat, the green one a yellow crest.
+  // Returns draw(place, flap): flap from -1 to 1 moves the wing, null folds it.
+  function makeBird(parent, who) {
+    var look = BIRDS[who], bird = svg(parent, 'g', {}), wing;
+    svg(bird, 'path', { d: 'M150 -112L262 -196L276 -168L172 -72Z', fill: look.tail });
     svg(bird, 'path', { d: 'M96 -52L92 -8M118 -50L122 -8', stroke: '#33383d', 'stroke-width': 6, 'stroke-linecap': 'round' });
     svg(bird, 'ellipse', { cx: 112, cy: -84, rx: 74, ry: 43, transform: 'rotate(-32 112 -84)', fill: '#e8edf2' });
     svg(bird, 'path', { d: 'M52 -74Q70 -116 108 -96L84 -58Z', fill: '#2a3036' });
-    svg(bird, 'path', { d: 'M40 -78Q70 -140 118 -124Q92 -106 84 -72Z', fill: '#3d7fc9' });
+    svg(bird, 'path', { d: 'M40 -78Q70 -140 118 -124Q92 -106 84 -72Z', fill: look.body });
     svg(bird, 'circle', { cx: 54, cy: -52, r: 31, fill: '#f4f6f8' });
-    svg(bird, 'path', { d: 'M26 -64Q44 -92 84 -64Q62 -70 26 -64Z', fill: '#3d7fc9' });
+    svg(bird, 'path', { d: 'M26 -64Q44 -92 84 -64Q62 -70 26 -64Z', fill: look.body });
     svg(bird, 'path', { d: 'M0 0L26 -36L38 -26Z', fill: '#33383d' });
     svg(bird, 'circle', { cx: 46, cy: -56, r: 5, fill: '#14171a' });
-    wing = svg(bird, 'path', { d: 'M0 0Q60 -46 136 -34Q92 24 14 26Z', fill: '#3d7fc9', stroke: '#244f86', 'stroke-width': 4 });
+    if (who === GREEN) svg(bird, 'path', { d: 'M34 -74L18 -112L44 -94L48 -132L64 -96L86 -124L82 -72Q58 -90 34 -74Z', fill: '#f6c445', stroke: '#8a6410', 'stroke-width': 3 });
+    else {
+      svg(bird, 'path', { d: 'M30 -92L78 -92L78 -68Q54 -80 30 -68Z', fill: '#14171a' });
+      svg(bird, 'path', { d: 'M54 -118L112 -98L54 -78L-4 -98Z', fill: '#23282d', stroke: '#e8edf2', 'stroke-width': 3 });
+      svg(bird, 'path', { d: 'M54 -98L6 -92L4 -66', fill: 'none', stroke: '#f6c445', 'stroke-width': 6, 'stroke-linecap': 'round' });
+    }
+    wing = svg(bird, 'path', { d: 'M0 0Q60 -46 136 -34Q92 24 14 26Z', fill: look.body, stroke: look.edge, 'stroke-width': 4 });
     return function (place, flap) {
       bird.setAttribute('visibility', place ? 'visible' : 'hidden');
       if (!place) return;
@@ -45,7 +53,8 @@ var bugView = (function () {
     signs = svg(picture, 'g', {});
     aim = svg(picture, 'path', { 'class': 'bug-aim', d: 'M-46 0H-16M16 0H46M0 -46V-16M0 16V46', visibility: 'hidden' });
     tree.picture = picture;
-    tree.drawBird = makeBird(picture);
+    var birds = [BLUE, GREEN].map(function (who) { return makeBird(picture, who); });
+    tree.drawBird = function (who, bird) { birds.forEach(function (draw, n) { draw(n === who - BLUE && bird ? bird.at : null, bird && bird.flap); }); };
 
     tree.layOut = function () {
       isWide = window.innerWidth > 820;
@@ -91,6 +100,15 @@ var bugView = (function () {
     return tree;
   }
 
+  // The head of a bird, or an eye for the visitor, in the place of a card's dot.
+  function drawFace(card, who) {
+    var face = svg(card.querySelector('i'), 'svg', { viewBox: '-24 -140 150 150', 'aria-hidden': 'true' });
+    if (who !== YOU) { makeBird(face, who)([0, 0], null); return; }
+    svg(face, 'path', { d: 'M-8 -65Q51 -140 110 -65Q51 10 -8 -65Z', fill: '#f4f6f8' });
+    svg(face, 'circle', { cx: 51, cy: -65, r: 25, fill: '#e76624' });
+    svg(face, 'circle', { cx: 51, cy: -65, r: 11, fill: '#14171a' });
+  }
+
   // One family as a row of portraits, all on the same piece of bark.
   function drawFamily(parent, family, bark, data) {
     var row = html(parent, 'div', 'bug-row'), x = data.width / 2, y = data.height / 2;
@@ -110,7 +128,8 @@ var bugView = (function () {
     function scene() { return rounds[round].scenes[copy]; }
     function isWaiting() { return hunter === YOU && !hasTouched; }      // the clock starts with the first tap
     function isWatching() { return hunter !== YOU && !hasTouched; }     // nobody has touched the page: the bird goes on by itself
-    function isOver() { return ended !== null && clock - ended >= AFTER && !(isWatching() && round < last); }
+    function isOver() { return ended !== null && clock - ended >= AFTER && !comesNext(); }
+    function comesNext() { return isWatching() && round < last; }
     // A visitor who hunts again gets another picture; a bird gets the one that is there, so that both can be compared.
     function begin(newRound, newHunter) {
       if (newRound === round && newHunter === YOU) copy = (copy + 1) % rounds[round].scenes.length;
@@ -134,6 +153,7 @@ var bugView = (function () {
     function end() {
       ended = clock;
       if (hunter === YOU) scene().yours = found(marks);
+      if (round === last) families.hidden = false;           // not before the visitor has seen the last bugs
       scores = [scene().yours].concat(scene().pecks.map(function (pecks) { return pecks.filter(function (one) { return one[2] >= 0; }).length; }));
     }
     function tap(place) {
@@ -155,22 +175,22 @@ var bugView = (function () {
       var pecks;
       if (isWaiting()) {
         idle += seconds;
-        if (idle > WATCH_AFTER) begin(0, FIRST);
+        if (idle > WATCH_AFTER) begin(0, BLUE);
         return;
       }
       clock += seconds;
       if (ended !== null) {
-        if (isWatching() && round < last && clock - ended > NEXT_AFTER) begin(round + 1, hunter);
+        if (comesNext() && clock - ended > NEXT_AFTER) begin(round + 1, hunter);
       } else if (hunter === YOU) {
         if (clock >= SECONDS) { clock = SECONDS; end(); }
       } else {
-        pecks = scene().pecks[hunter - FIRST];
+        pecks = scene().pecks[hunter - BLUE];
         while (ended === null && clock >= (marks.length + BEAK_DOWN) * BIRD_PECK) peck.apply(null, pecks[marks.length]);
       }
     }
     // The beak flies from peck to peck, stays there for a moment, and leaves at the end.
     function birdPlace() {
-      var n = Math.floor(clock / BIRD_PECK), part = clock / BIRD_PECK - n, pecks = scene().pecks[hunter - FIRST], away = [tree.width + 300, -200], from, to, way;
+      var n = Math.floor(clock / BIRD_PECK), part = clock / BIRD_PECK - n, pecks = scene().pecks[hunter - BLUE], away = [tree.width + 300, -200], from, to, way;
       function place(i) { return i < 0 || i >= PECKS ? away : tree.shown(pecks[i][0], pecks[i][1]); }
       if (n > PECKS) return null;
       from = place(n - 1);
@@ -189,36 +209,40 @@ var bugView = (function () {
         if (isMissed) tree.sign('bug' + n, 'bug-missed', bug.x, bug.y);
       });
       marks.forEach(function (mark, n) { if (mark.got < 0) tree.sign('peck' + n, 'bug-bare', mark.x, mark.y); });
-      tree.drawBird(bird && bird.at, bird && bird.flap);
+      tree.drawBird(hunter, bird);
       tree.drawAim(ended === null && aim);
     }
+    // Empty after a hunt: the big button for the next step is there.
     function messageText() {
-      if (!game.isPlaying()) return 'Press Play';
-      if (isWaiting()) return 'Tap a bug to start the clock';
-      if (hunter !== YOU && ended === null) return 'A bird hunts. Tap the bark to take over.';
-      if (ended === null) return 'Tap the bugs you see. Bare bark costs a peck.';
-      if (round < last && !isWatching()) return '';                      // the button Next is there
-      return found(marks) === scene().bugs.length ? 'All of them found.' : 'Dashed rings: the bugs that got away.';
+      if (ended !== null) return comesNext() ? 'Generation ' + rounds[round + 1].generation + ' comes next. Tap the bark to hunt yourself.' : '';
+      if (isWaiting()) return 'Nine bugs sit here. ' + (game.isPlaying() ? 'Tap' : 'Press Play and tap') + ' them: ' + PECKS + ' pecks, ' + SECONDS + ' seconds from your first tap.';
+      if (!game.isPlaying()) return 'Press Play to go on.';
+      if (hunter !== YOU) return BIRDS[hunter].name + ' hunts. Tap the bark to hunt yourself.';
+      return 'Tap the bugs you see. Bare bark costs a peck.';
     }
     function lessonText() {
-      var isHarder = lastRound.foundByFirst <= rounds[0].foundByFirst - 1 && lastRound.foundByFirst <= data.foundByLuck - 1;
-      if (round === 0) return 'These bugs have random colours. The bird eats ' + data.eaten + ' of ' + data.alive + ', the ones it is surest of. The others have young, which differ a little by chance.';
-      if (isHarder) return 'Nobody designed this camouflage. Being eaten did: only the bugs that the bird was less sure of had young.';
-      return 'In this run the bugs have not become much harder to find' + (round < last ? ' by the end.' : '.') + ' Each generation has only small changes by chance to choose from.';
+      var isOverNow = ended !== null, text;
+      if (round === 0) {
+        text = isOverNow ? 'Now the green bird eats the ' + data.eaten + ' that it sees best. The other ' + (data.alive - data.eaten) + ' live on and have young, which look like their parents, with small changes by chance.'
+          : data.alive + ' bugs live in each generation; nine of them are shown. These first ones have random colours.';
+      } else if (!isOverNow) text = 'The green bird has already eaten ' + (rounds[round].generation - 1) + ' times. These bugs come from the ones that it left.';
+      else if (scores[GREEN] > scores[BLUE]) text = 'The blue bird found ' + scores[BLUE] + ': it knows only the bugs of generation 1. The green bird found ' + scores[GREEN] + ': it went on learning.';
+      else text = 'Here the green bird found no more than the blue bird, although it went on learning.';
+      return isOverNow && round === last ? text + '\n\n' + data.lesson : text;
     }
     function draw() {
       var hits = found(marks), used = ended === null ? clock : ended;
       drawTree();
       setText(title, 'Generation ' + rounds[round].generation);
       setText(count, hits + ' of ' + scene().bugs.length);
-      if (ended !== null) setText(note, hits < scene().bugs.length ? scene().bugs.length - hits + ' got away' : 'none got away');
+      if (ended !== null) setText(note, hits < scene().bugs.length ? scene().bugs.length - hits + ' got away (dashed rings)' : 'none got away');
       else setText(note, (hunter === YOU ? Math.ceil(SECONDS - used) + ' s, ' : '') + pecksText(PECKS - marks.length) + ' left');
       time.parentNode.style.visibility = hunter === YOU ? '' : 'hidden';
       time.style.width = 100 * (1 - used / SECONDS) + '%';
       setText(message, messageText());
       message.hidden = !messageText();
       next.hidden = message.hidden === false;
-      if (round < last) setText(next, 'Next: generation ' + rounds[round + 1].generation + ' →');
+      setText(next, round < last ? 'Next: generation ' + rounds[round + 1].generation + ' →' : 'What if chance picks who is eaten? ↓');
       box.classList.toggle('is-covered', !game.isPlaying() && hunter === YOU && !isWaiting() && ended === null);
       cards.results.forEach(function (result, n) { setText(result, scores && scores[n] !== undefined ? scores[n] + ' of 9' : '–'); });
       examplePage.press(cards.buttons, hunter);
@@ -232,7 +256,7 @@ var bugView = (function () {
       game.draw();
     }
 
-    examplePage.heading(root, 'Camouflage that nobody designed', 'You are the bird. Nine bugs sit on this bark: tap the ones you see. You have ' + PECKS + ' pecks and ' + SECONDS + ' seconds.');
+    examplePage.heading(root, data.title, data.problem, data.story + ' Can you still find the last ones?');
     game = examplePage.endlessPlayer(root, { advance: advance, draw: draw, isOver: isOver, restart: function () { begin(isWatching() ? 0 : round, hunter); } });
     bar = root.querySelector('.page-bar');
     generationButtons = examplePage.buttons(bar, 'Generation', rounds.map(function (one) { return String(one.generation); }), function (n) { choose(n, hunter); });
@@ -250,19 +274,27 @@ var bugView = (function () {
     time = html(html(left, 'div', 'bug-time'), 'i');
     box = html(left, 'div', 'bug-tree');
     tree = makeTree(box, data, bark);
-    next.onclick = function () { choose(round + 1, hunter); tree.picture.focus({ preventScroll: true }); };
+    next.onclick = function () {
+      if (round === last) { families.scrollIntoView({ behavior: examplePage.prefersStillness() ? 'auto' : 'smooth' }); return; }
+      choose(round + 1, hunter);
+      game.play();
+      tree.picture.focus({ preventScroll: true });
+    };
 
-    right = examplePage.panel(game.panels, 'var(--blue)', 'Who finds more?', 'Bugs found in this picture. The birds are neural networks and must peck a little closer to a bug than you.');
+    right = examplePage.panel(game.panels, 'var(--blue)', 'Who finds more?', 'Bugs found in this picture. Press a bird (a neural network) to see it hunt.');
     cards = examplePage.cards(right, 'Who hunts', [
       { name: 'You', rule: 'With your own eyes.', colour: 'var(--orange)' },
-      { name: 'A bird that learned once', rule: 'It has only seen generation 1.', colour: 'var(--blue)' },
-      { name: 'The bird that eats them', rule: 'It practises in every generation.', colour: 'var(--green)' }
+      { name: BIRDS[BLUE].name, rule: 'Stopped learning after generation 1.', colour: 'var(--blue)' },
+      { name: BIRDS[GREEN].name, rule: 'Eats the bugs, and goes on learning.', colour: 'var(--green)' }
     ], function (choice) { choose(round, choice); });
+    cards.buttons.forEach(drawFace);
     lesson = examplePage.lesson(right);
 
     families = html(root, 'div', 'page-panels bug-families');
-    [['var(--orange)', 'One family, if the bird picks who is eaten', lastRound.generation, lastRound.foundByFirst], ['var(--blue)', 'One family, if chance picks who is eaten', data.families[1][data.families[1].length - 1].generation, data.foundByLuck]].forEach(function (one, n) {
-      drawFamily(examplePage.panel(families, one[0], one[1], 'From parent to child. In generation ' + one[2] + ' the bird that learned once found ' + one[3].toFixed(1) + ' of 9 on average.'), data.families[n], bark, data);
+    families.hidden = true;
+    [['var(--green)', 'The green bird picks who is eaten', 'One bug of generation ' + data.families[0][data.families[0].length - 1].generation + ' and its ancestors. In generation ' + lastRound.generation + ' the blue bird finds ' + lastRound.foundByBlue.toFixed(1) + ' of 9 on average.'],
+      ['var(--soft)', 'Chance picks who is eaten', 'The same small changes, but the ' + data.eaten + ' are drawn by lot. ' + data.control]].forEach(function (one, n) {
+      drawFamily(examplePage.panel(families, one[0], one[1], one[2]), data.families[n], bark, data);
     });
     examplePage.reference(root, ['The same has been tried with real birds: blue jays hunted digital moths on a screen, and the moths became harder to find. A. B. Bond and A. C. Kamil (2002), ',
       ['Visual predators select for crypticity and polymorphism in virtual prey', 'https://doi.org/10.1038/415609a'], ', Nature 415.']);

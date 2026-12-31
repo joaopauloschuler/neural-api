@@ -1,33 +1,44 @@
-# Camouflage that nobody designed
+# How do bugs get the colours of bark, if nobody paints them?
 
-![The page: nine bugs of generation 60 on bark, dashed rings around those that were missed, and two families of bugs](CamouflageEvolution.png)
+![The page: nine bugs of generation 60 on bark, dashed rings around the six that were missed, and below them two rows of bugs](CamouflageEvolution.png)
 
-Bugs with random, gaudy colours sit on tree bark. A "bird", a small convolutional network, learns to tell *a bug on bark*
-from *bare bark*. In every generation the 50 of 80 bugs that it is surest of are eaten; the others have babies, a mix of both
-parents with small random changes. No bug is ever told what bark looks like, but after some dozens of generations they are
-brown, flat, striped along the grain and hard to find, for people too.
+A bright bug on brown bark is soon eaten. But a bug cannot choose its colours, and it cannot see its own back. So how does it get
+the colours of the bark?
+
+Here 80 bugs start with random colours. In every generation a bird eats the 50 that it is surest of. The other 30 live on and have
+young, a mix of both parents with small random changes. After some dozens of generations the bugs are brown, flat and hard to
+find, for people too. If chance picks the 50 that are eaten, the bugs stay gaudy.
+
+Two birds look for the bugs. Both are the same small convolutional network, trained to tell *a bug on bark* from *bare bark*:
+
+- **The blue bird**, with the graduate's hat, learns on generation 1 and then stops learning.
+- **The green bird**, with the yellow crest, eats the bugs and goes on learning in every generation.
+
+## Details
 
 - **A bug** is drawn from 21 genes between 0 and 1: three colours, the pattern's size, stretch, direction, sharpness and
   balance, spots, cracks, grain, relief, how high it stands (with its gloss, legs and shadow), a ragged outline, bold eyes.
   The two halves of a back differ, unlike a real beetle's, and every back has some fine grain.
 - **The bark** is procedural noise: wavy ridges, cracks, lichen, one light from the top left (`bugworld.pas`).
-- **The bird** sees squares of 32x32 pixels in colour: two convolutions and 32 units, 31,172 weights. It practises in every
-  generation, on the bugs of the day, on memories of all generations and on random bugs.
-- **The test**: nine bugs on bark that no bird has practised on. The bird searches the whole picture and pecks nine times.
+- **A bird** sees squares of 32x32 pixels in colour: two convolutions and 32 units, 31,172 weights. The green bird practises on
+  the bugs of the day, on memories of all generations and on random bugs.
+- **The test**: nine bugs on bark that no bird has practised on. A bird searches the whole picture and pecks nine times. It must peck a
+  little closer to a bug than the visitor of the page.
 
-Bugs found with nine pecks (mean of 5 pictures, 60 generations):
+Bugs found, of 9 (mean of 5 pictures). A small number means that the bugs are well hidden from this bird:
 
-| seed | generation | 1 | 10 | 20 | 30 | 40 | 50 | 60 | 60, if chance picks who is eaten |
+| run | generation | 1 | 10 | 20 | 30 | 40 | 50 | 60 | 60, if chance picks who is eaten |
 |---|---|---|---|---|---|---|---|---|---|
-| 1 | a bird that only knows generation 1 | 8.8 | 6.4 | 0.6 | 1.8 | 0.6 | 1.2 | 0.8 | 8.8 |
-| 1 | the bird that has practised all along | 9.0 | 9.0 | 7.8 | 8.0 | 8.0 | 7.6 | 7.6 | |
-| 2 | a bird that only knows generation 1 | 9.0 | 7.6 | 2.0 | 0.4 | 0.4 | 0.0 | 0.6 | 9.0 |
-| 2 | the bird that has practised all along | 9.0 | 9.0 | 9.0 | 8.4 | 9.0 | 8.0 | 8.4 | |
+| first | blue bird (learned only generation 1) | 8.8 | 6.4 | 0.6 | 1.8 | 0.6 | 1.2 | 0.8 | 8.8 |
+| first | green bird (goes on learning) | 9.0 | 9.0 | 7.8 | 8.0 | 8.0 | 7.6 | 7.6 | |
+| second | blue bird (learned only generation 1) | 9.0 | 7.6 | 2.0 | 0.4 | 0.4 | 0.0 | 0.6 | 9.0 |
+| second | green bird (goes on learning) | 9.0 | 9.0 | 9.0 | 8.4 | 9.0 | 8.0 | 8.4 | |
 
-**Why.** Only the bugs that the bird is less sure of leave babies, and what they share is a likeness to the bark. With the
-same changes but luck in place of the bird, the bugs stay gaudy. The bird that keeps practising keeps up with most of them.
+**Why.** Only the bugs that the green bird is less sure of have young, and what they share is a likeness to the bark. Where chance
+picks who is eaten, the same small changes give no camouflage: it is the choice of the bird that makes it. The blue bird knows only
+the bugs of generation 1; the green bird goes on learning and still finds most of the new ones.
 
-Two details matter. The bird learns with the logistic loss, so "surer" has no ceiling and even bugs that are all found can
+Two details matter. The green bird learns with the logistic loss, so "surer" has no ceiling and even bugs that are all found can
 be ranked. And it remembers old generations: otherwise an odd new colour is enough to escape for a while.
 
 ## Run
@@ -39,16 +50,56 @@ CamouflageEvolution [SEED [GENERATIONS [FOLDER]]]
 60 generations take about 5 minutes on one CPU core. With a `FOLDER` that exists, the pictures are saved there
 (PPM, 1080x1920).
 
-The program also writes `CamouflageEvolution.html` into the current folder. On this page you are the bird: nine pecks and 20
-seconds for the bugs of up to four generations, on the same pictures that the two birds of the program have searched. Below, one
-family of bugs shows how its look changed, and another one what happened where chance picked who was eaten: a bug that was
-alive at the end, and its forebears.
+The program prints:
+
+```
+How do bugs get the colours of bark, if nobody paints them?
+
+A bright bug on brown bark is soon eaten. But a bug cannot choose its colours, and it
+cannot see its own back.
+
+Here 80 bugs start with random colours. A bird eats the 50 that it sees best, the others
+have young, and so on for 60 generations. The young look like their parents, with small
+changes by chance.
+
+Two birds look for the bugs. Each is a neural network with 31172 weights:
+  the blue bird    learns on generation 1, then stops learning
+  the green bird   eats the bugs, and goes on learning in every generation
+
+How many bugs does each bird find?
+  In a picture with 9 bugs it pecks 9 times. The numbers are the bugs it finds, of 9,
+  average of 5 pictures. A small number means: the bugs are well hidden from this bird.
+
+  generation   blue bird   green bird
+           1         8.8          9.0
+          10         6.4          9.0
+          20         0.6          7.8
+          30         1.8          8.0
+          40         0.6          8.0
+          50         1.2          7.6
+          60         0.8          7.6
+
+The same again, but chance picks the 50 that are eaten. The blue bird finds:
+          60         8.8
+
+What follows
+  Nobody chose these colours. The green bird ate the bugs that it saw best, and the others
+  had young like themselves. So the bugs became harder to find.
+  And where chance picked? There the blue bird still finds 8.8 of 9. So it is the choice
+  of the bird that makes the camouflage.
+  The green bird went on learning: in generation 60 it finds 7.6 of 9, the blue bird only
+  0.8.
+```
+
+It also writes `CamouflageEvolution.html` into the current folder. On this page you hunt the bugs of up to four generations
+yourself, with nine pecks and 20 seconds, on the same pictures that both birds have searched. After the last generation the page
+shows one bug and its ancestors, where the green bird picked who is eaten and where chance did.
 
 ## Files
 
-- `CamouflageEvolution.lpr`: the bird, the breeding and the test.
+- `CamouflageEvolution.lpr`: the birds, the breeding and the test.
 - `bugworld.pas`: draws bark and bugs.
-- `bugpage.pas`: puts the bark, the bugs and the pecks of both birds into the page.
+- `bugpage.pas`: puts the bark, the bugs and the pecks of both birds into the page, and chooses the sentences about the result.
 - `bugview.js`, `bugview.css`: draw the page with the parts of [examples/shared](../shared). After a change to one of them, run
   `fpcres -of res -o bugview.res bugview.rc` and build with `lazbuild -B` or `fpc -B`.
 
