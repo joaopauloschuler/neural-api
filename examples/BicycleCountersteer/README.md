@@ -1,11 +1,11 @@
 # How does a bicycle turn left without falling over?
 
-A bicycle must lean into a curve. If it steers left while it stands upright, the curve throws it over to the right. So it has to
-lean left first. But the rider here is a robot that cannot move its body: it has only the handlebar. How can it make the bicycle
-lean left?
+A bicycle must lean into a curve. If it steers left while it stands upright, it falls over to the right, just as a car that turns
+left pushes you to the right. So it has to lean left first. But the rider here is a robot that cannot move its body: it has only
+the handlebar. How can it make the bicycle lean left?
 
 A small neural network moves the handlebar. It practised by trial and error, and nobody told it how to turn. To turn left, it
-steers right first, by about 8 degrees for 0.4 seconds. That makes the bicycle lean left, and then it can steer left without
+steers right first, by about 8 degrees for 0.4 seconds. That tips the bicycle to the left, and then it can steer left without
 falling. Cyclists do the same and hardly ever notice it; it is called countersteering. When this first move is blocked, the
 network completes only 110 of 200 turns, instead of 198.
 
@@ -20,10 +20,10 @@ browser. The visitor orders a left turn and sees its start in slow motion, then 
 
 ```
 The problem
-  A bicycle must lean into a curve. If it steers left while it stands upright, the curve
-  throws it over to the right. So it has to lean left first. But the rider here is a robot
-  that cannot move its body: it has only the handlebar. How can it make the bicycle lean
-  left?
+  A bicycle must lean into a curve. If it steers left while it stands upright, it falls
+  over to the right, just as a car that turns left pushes you to the right. So it has to
+  lean left first. But the rider here is a robot that cannot move its body: it has only
+  the handlebar. How can it make the bicycle lean left?
 
 The rider
   A small neural network moves the handlebar. It feels how far the bicycle leans, how fast
@@ -31,7 +31,6 @@ The rider
   It learns by trial and error. In each of 100 rounds it gets 12 copies with small changes,
   and the best copy goes on. Points are given for staying up, facing the ordered way and
   steering gently. Nobody tells it how to turn.
-
     after round    falls so far    completed, of 40 trial turns
              20            1175            22
              40            1575            38
@@ -47,7 +46,6 @@ The rider
 One left turn, moment by moment
   The order comes at 0.0 seconds. Angles are in degrees: plus is left, minus is right. In
   the picture, O shows where the handlebar points, and | is straight on.
-
  seconds  handlebar    lean  direction   left                                 right
      0.0       -0.3     0.0        2.0                      O
      0.1       -3.4     0.2        1.4                      | O
@@ -56,48 +54,30 @@ One left turn, moment by moment
      0.4       -2.1     5.0       -4.0                      |O
      0.5        3.1     7.0       -3.8                    O |
      0.6        8.1     8.8       -2.0                  O   |
-     0.7       11.6    10.1        1.1                O     |
-     0.8       12.7    11.1        4.9                O     |
      1.0       14.5    12.9       13.1               O      |
      1.5       15.8    14.8       37.1              O       |
      2.0       18.3    12.8       65.0             O        |
      2.5        7.7     6.6       83.0                  O   |
 
-  The handlebar goes right first, by 8 degrees for 0.4 seconds. That makes the bicycle lean
-  left, and then it can steer left without falling.
-
-Does every turn begin like this?
-  Which way does the handlebar move first, in the 200 test turns?
-    away from the turn:    200   (on average by 7.7 degrees, for 0.4 seconds)
-    into the turn:           0
-  The same rides without an order: 102 times to the one side, 97 times to the other. So
-  the order makes the difference, not the bumps in the road.
+  The handlebar goes right first, by 8 degrees for 0.4 seconds. That tips the bicycle to
+  the left, and then it can steer left without falling.
+  200 of the 200 test turns begin with a move away from the turn (mean: 7.7 degrees).
 
 Is this first move needed?
   Now the first move is blocked: until half of the turn is done, the handlebar cannot point
   away from the turn.
     completed with a free handlebar:          198 of 200
     completed with the first move blocked:    110 of 200
+  With the block, it helped if the bicycle happened to lean into the turn already when the
+  order came: 91 of these 108 turns were completed, and 19 of the 92 others.
 
-  Bumps can make the bicycle lean, too. In the blocked turns, when the order came:
-    it already leaned into the turn:   108 turns,  91 of them completed
-    it did not:                         92 turns,  19 of them completed
-
-  Does practice help? A second network learns with the first move blocked from the beginning.
-
-    after round    falls so far    completed, of 40 trial turns
-             20            2464             0
-             40            4186             2
-             60            5699             1
-             80            7333             2
-            100            8876             7
-
+  A second network practises with this move blocked: 20 ... 40 ... 60 ... 80 ... 100 rounds.
     completed by the second network:           13 of 200   Practice did not help.
 
 What follows
-  To turn left, a bicycle must lean left, and steering right for a moment makes it lean
-  left. Nobody told the network: it found this first move by itself. Without the first move
-  it completed only 110 of 200 turns, instead of 198.
+  Steering right tips a bicycle to the left. So, to turn left, steer right for a moment
+  first. Nobody told the network: it found this first move by itself. With the first move
+  blocked, it completed only 110 of 200 turns, instead of 198.
 ```
 
 ## How it works

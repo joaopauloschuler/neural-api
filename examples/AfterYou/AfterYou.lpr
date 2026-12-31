@@ -39,8 +39,6 @@ var
   Right: array[boolean] of integer; HoldsAllWinter: array[boolean] of boolean; HeldSeconds: array[boolean] of double;    // the results of the orange (false) and the blue dog
   Page, Doorman: string;                                // JSON for the page: both dogs, and the one who is tested now
 
-procedure Say(const Indent, Text: string);               // short lines
-begin WriteLn(Indent, StringReplace(WrapText(Text, LineEnding + Indent, [' '], 88 - Length(Indent)), ' ' + LineEnding, LineEnding, [rfReplaceAll])); end;
 function Count(n: integer): string; begin Result := FormatFloat('#,##0', n); end;
 function DogName(Blue: boolean): string; begin Result := BoolToStr(Blue, 'the blue dog', 'the orange dog'); end;
 function HeldText(Seconds: double): string;

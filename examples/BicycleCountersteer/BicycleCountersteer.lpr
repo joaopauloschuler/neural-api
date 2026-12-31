@@ -2,14 +2,14 @@ program BicycleCountersteer;
 (*
 How does a bicycle turn left without falling over?
 
-- The problem: a bicycle must lean into a curve. If it steers left while it stands upright, the curve throws it over to the right.
+- The problem: a bicycle must lean into a curve. If it steers left while it stands upright, the bicycle falls over to the right.
   The rider is a robot that cannot move its body. It has only the handlebar to make the bicycle lean.
 - The rider: a small network. Lean, lean rate, handlebar and the way still to turn -> 8 tanh units -> how fast the handlebar turns.
 - The training: TEvolutionary (neuralevolutionary.pas) copies the network, changes every weight a little and keeps the best
   copy if it is no worse. The score: stay up, face the ordered way, steer gently. It says nothing about how to turn.
-- The answer that the network finds: to turn left, it steers right first, away from the turn. That makes the bicycle lean left.
-- The comparisons: the same rides without an order, a network that learned nothing, and a block that keeps the handlebar from
-  pointing away from the turn, for the trained network and for one that practised with the block.
+- The answer that the network finds: to turn left, it steers right first, away from the turn. That tips the bicycle to the left.
+- The comparisons: a network that learned nothing, and a block that keeps the handlebar from pointing away from the
+  turn, for the trained network and for one that practised with the block.
 - The bicycle: the simple second-order model of Astrom, Klein and Lennartsson (2005), "Bicycle dynamics and control": an
   inverted pendulum on two wheels at constant speed. The road shakes the bicycle a little.
 
@@ -56,9 +56,9 @@ const
   TESTS = 200;
   CHECK_SEED = 800000000; TEST_SEED = 900000000;
   WELL = TESTS * 4 div 5;          // so many test turns are well learned
-  PROBLEM = 'A bicycle must lean into a curve. If it steers left while it stands upright, the curve throws it over to the right. ' +
-    'So it has to lean left first. But the rider here is a robot that cannot move its body: it has only the handlebar. ' +
-    'How can it make the bicycle lean left?';
+  PROBLEM = 'A bicycle must lean into a curve. If it steers left while it stands upright, it falls over to the right, ' +
+    'just as a car that turns left pushes you to the right. So it has to lean left first. ' +
+    'But the rider here is a robot that cannot move its body: it has only the handlebar. How can it make the bicycle lean left?';
 
 type
   TGenome = record W: array[0..WEIGHTS - 1] of single; end;
@@ -75,10 +75,10 @@ type
   TBike = object
     Heading, Lean, LeanRate, Bar, BarRate: double;
     Time, OrderAt, Turn: double;   // Turn: wanted change of the heading
-    Blocked, Told, Down: boolean;
+    Blocked, Down: boolean;
     Noise: TNoise;
     Reward: double;
-    procedure Start(Seed: QWord; ATurn: double; ABlocked, ATold: boolean);
+    procedure Start(Seed: QWord; ATurn: double; ABlocked: boolean);
     function ToTurn(): double;
     procedure Step(Wish: double);
   end;
@@ -91,10 +91,10 @@ type
     Reward: double;
   end;
 
-  // Of TESTS turns: completed; begun away from the turn and into it; leaning into the turn at the order, and completed of these.
+  // Of TESTS turns: completed; begun away from the turn; leaning into the turn at the order, and completed of these.
   TTestCounts = record
-    Done, Away, Into, LeansIn, LeansInDone: integer;
-    AwayAngle, AwayTime: double;   // the means of the turns that began away from the turn, in degrees and seconds
+    Done, Away, LeansIn, LeansInDone: integer;
+    AwayAngle: double;             // the mean of the turns that began away from the turn, in degrees
   end;
 
   TRider = class
@@ -144,18 +144,18 @@ begin
   Result := Sqrt(-2 * Ln(1 - Uniform())) * Cos(2 * Pi * Uniform());
 end;
 
-procedure TBike.Start(Seed: QWord; ATurn: double; ABlocked, ATold: boolean);
+procedure TBike.Start(Seed: QWord; ATurn: double; ABlocked: boolean);
 begin
   Noise.Seed(Seed);
   Heading := 0; Bar := 0; BarRate := 0; Time := 0; Reward := 0; Down := false;
   Lean := 0.02 * Noise.Gauss(); LeanRate := 0.05 * Noise.Gauss();
   OrderAt := 1.5 + Noise.Uniform();
-  Turn := ATurn; Blocked := ABlocked; Told := ATold;
+  Turn := ATurn; Blocked := ABlocked;
 end;
 
 function TBike.ToTurn(): double;
 begin
-  if Told and (Time >= OrderAt) then Result := Turn - Heading else Result := -Heading;
+  if Time >= OrderAt then Result := Turn - Heading else Result := -Heading;
 end;
 
 // The lean (Astrom et al., equation 1, without small angles): gravity pulls the bicycle over, the curve throws it outwards,
@@ -237,7 +237,7 @@ begin
   Result := 0;
   for s := 0 to SCENES - 1 do
   begin
-    Bike.Start(Seeds[s], Turns[s], Blocked, true);
+    Bike.Start(Seeds[s], Turns[s], Blocked);
     while (Bike.Time < RIDE) and not Bike.Down do Bike.Step(Rider.Wish(Bike));
     Inc(Falls, Ord(Bike.Down));
     Result := Result + Bike.Reward / SCENES;
@@ -255,10 +255,10 @@ begin
 end;
 
 // A ride of the loaded rider, judged by its turn. With Print, moments after the order are lines of text.
-function OneRide(Seed: QWord; Turn: double; Blocked, Told: boolean; Print: boolean = false): TRideResult;
+function OneRide(Seed: QWord; Turn: double; Blocked: boolean; Print: boolean = false): TRideResult;
 var Bike: TBike; Side, AtOrder, Moved, Away: double; Ordered, Faces: boolean; n, Tenths: integer;
 begin
-  Bike.Start(Seed, Turn, Blocked, Told);
+  Bike.Start(Seed, Turn, Blocked);
   FillChar(Result, SizeOf(Result), 0);
   Side := Sign(Turn); Ordered := false; Faces := true; AtOrder := 0; n := 0;
   while (Bike.Time < Bike.OrderAt + AFTER) and not Bike.Down do
@@ -270,7 +270,7 @@ begin
     if Print and Ordered then
     begin
       Tenths := n div 10;
-      if (n mod 10 = 0) and ((Tenths <= 8) or ((Tenths <= 25) and (Tenths mod 5 = 0))) then PrintMoment(Bike);
+      if (n mod 10 = 0) and ((Tenths <= 6) or ((Tenths <= 25) and (Tenths mod 5 = 0))) then PrintMoment(Bike);
       Inc(n);
     end;
     Bike.Step(Rider.Wish(Bike));
@@ -305,12 +305,12 @@ begin
   Result := 0; Ok := 0;
   for k := 0 to CHECKS - 1 do
   begin
-    R := OneRide(CHECK_SEED + k, (60 + 60 * (k div 2) / (CHECKS div 2 - 1)) * Pi / 180 * IfThen(Odd(k), -1.0, 1.0), Blocked, true);
+    R := OneRide(CHECK_SEED + k, (60 + 60 * (k div 2) / (CHECKS div 2 - 1)) * Pi / 180 * IfThen(Odd(k), -1.0, 1.0), Blocked);
     Result := Result + R.Reward / CHECKS; Inc(Ok, Ord(R.Ok));
   end;
 end;
 
-// Prints a line of a table after every 20 rounds; a round is a generation of TEvolutionary.
+// Prints how far it is after every 20 rounds, as a table if the handlebar is free. A round is a generation of TEvolutionary.
 function Train(Seed: integer; Blocked: boolean): TGenome;
 var Evolution: TRideEvolution; Round, Rounds, s, Ok: integer; Father: TGenome; Score, Top: double; Noise: TNoise;
 begin
@@ -318,7 +318,8 @@ begin
   Father := RandomRider(); Result := Father;
   Evolution := TRideEvolution.Create(False, KIDS);
   Evolution.Blocked := Blocked;
-  WriteLn('    after round    falls so far    completed, of ', CHECKS, ' trial turns');
+  if Blocked then Write('  A second network practises with this move blocked:')
+  else WriteLn('    after round    falls so far    completed, of ', CHECKS, ' trial turns');
   Top := -1e9; Rounds := GENERATIONS div FRESH;
   for Round := 0 to Rounds - 1 do
   begin
@@ -334,38 +335,40 @@ begin
     if Score > Top then begin Top := Score; Result := Father; end;
     if (Round + 1) * FRESH mod 20 = 0 then
     begin
-      WriteLn((Round + 1) * FRESH:15, Evolution.Falls:16, Ok:14); Flush(Output);
+      if not Blocked then WriteLn((Round + 1) * FRESH:15, Evolution.Falls:16, Ok:14)
+      else Write(BoolToStr((Round + 1) * FRESH > 20, ' ...', ''), ' ', (Round + 1) * FRESH);
+      Flush(Output);
     end;
   end;
-  WriteLn;
+  WriteLn(BoolToStr(Blocked, ' rounds.', ''));
   Evolution.Free;
 end;
 
 // TESTS turns of 90 degrees, half of them to the left, with bumps that no rider has met.
-function Test(const G: TGenome; Blocked, Told: boolean): TTestCounts;
+function Test(const G: TGenome; Blocked: boolean): TTestCounts;
 var k: integer; R: TRideResult;
 begin
   Rider.Load(G);
   Result := Default(TTestCounts);
   for k := 0 to TESTS - 1 do
   begin
-    R := OneRide(TEST_SEED + k, IfThen(Odd(k), -1.0, 1.0) * Pi / 2, Blocked, Told);
-    Inc(Result.Done, Ord(R.Ok)); Inc(Result.Away, Ord(R.First < 0)); Inc(Result.Into, Ord(R.First > 0));
+    R := OneRide(TEST_SEED + k, IfThen(Odd(k), -1.0, 1.0) * Pi / 2, Blocked);
+    Inc(Result.Done, Ord(R.Ok)); Inc(Result.Away, Ord(R.First < 0));
     Inc(Result.LeansIn, Ord(R.LeansIn)); Inc(Result.LeansInDone, Ord(R.LeansIn and R.Ok));
     if R.First >= 0 then continue;
-    Result.AwayAngle := Result.AwayAngle + R.AwayAngle * 180 / Pi; Result.AwayTime := Result.AwayTime + R.AwayTime;
+    Result.AwayAngle := Result.AwayAngle + R.AwayAngle * 180 / Pi;
   end;
   if Result.Away = 0 then exit;
-  Result.AwayAngle := Result.AwayAngle / Result.Away; Result.AwayTime := Result.AwayTime / Result.Away;
+  Result.AwayAngle := Result.AwayAngle / Result.Away;
 end;
 
 // What the printed left turn shows.
 function TurnText(const R: TRideResult): string;
 begin
   if not R.Ok then Result := 'This turn was not completed.'
-  else if R.First >= 0 then Result := 'This turn was completed, without a clear move to the right first.'
+  else if (R.First >= 0) or (R.AwayAngle < BEGIN_MOVE) then Result := 'This turn was completed, without a clear move to the right first.'
   else
-    Result := Format('The handlebar goes right first, by %.0f degrees for %.1f seconds. That makes the bicycle lean left, ' +
+    Result := Format('The handlebar goes right first, by %.0f degrees for %.1f seconds. That tips the bicycle to the left, ' +
       'and then it can steer left without falling.', [R.AwayAngle * 180 / Pi, R.AwayTime]);
 end;
 
@@ -378,12 +381,12 @@ begin
     Result := Format('In this run the network turned well, but only %d of %d turns began with a move away from the turn.', [Free.Away, TESTS])
   else
   begin
-    Result := 'To turn left, a bicycle must lean left, and steering right for a moment makes it lean left. ' +
+    Result := 'Steering right tips a bicycle to the left. So, to turn left, steer right for a moment first. ' +
       'Nobody told the network: it found this first move by itself. ';
     if Blocked.Done < Free.Done - TESTS div 10 then
-      Result := Result + Format('Without the first move it completed only %d of %d turns, instead of %d.', [Blocked.Done, TESTS, Free.Done])
+      Result := Result + Format('With the first move blocked, it completed only %d of %d turns, instead of %d.', [Blocked.Done, TESTS, Free.Done])
     else
-      Result := Result + Format('But in this run it also turned well without it: %d of %d turns.', [Blocked.Done, TESTS]);
+      Result := Result + Format('But in this run it did about as well with the first move blocked: %d of %d turns.', [Blocked.Done, TESTS]);
   end;
 end;
 
@@ -398,7 +401,7 @@ end;
 var
   Seed: integer;
   Untrained, Trained, Practised: TGenome;
-  Free, NoOrder, Blocked, PractisedBlocked: TTestCounts;
+  Free, Blocked, PractisedBlocked: TTestCounts;
   LeftTurn: TRideResult;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
@@ -415,46 +418,37 @@ begin
     'where the handlebar points, and how far it still has to turn.');
   Say('  ', Format('It learns by trial and error. In each of %d rounds it gets %d copies with small changes, and the best copy goes on. ' +
     'Points are given for staying up, facing the ordered way and steering gently. Nobody tells it how to turn.', [GENERATIONS, KIDS]));
-  WriteLn;
   Trained := Train(Seed, false);
-  Free := Test(Trained, false, true);
+  Free := Test(Trained, false);
   Say('  ', Format('The test: %d new turns of 90 degrees, half to the left, half to the right. A turn is completed if the bicycle ' +
     'is still up after %.0f seconds and rides the ordered way.', [TESTS, AFTER]));
   WriteLn('    completed after the training:    ', Free.Done:4, ' of ', TESTS);
-  WriteLn('    completed before the training:   ', Test(Untrained, false, true).Done:4, ' of ', TESTS); WriteLn;
+  WriteLn('    completed before the training:   ', Test(Untrained, false).Done:4, ' of ', TESTS); WriteLn;
 
   WriteLn('One left turn, moment by moment');
   Say('  ', 'The order comes at 0.0 seconds. Angles are in degrees: plus is left, minus is right. ' +
     'In the picture, O shows where the handlebar points, and | is straight on.');
-  WriteLn;
   WriteLn(' seconds  handlebar    lean  direction   left                                 right');
   Rider.Load(Trained);
-  LeftTurn := OneRide(TEST_SEED, Pi / 2, false, true, true);
-  WriteLn; Say('  ', TurnText(LeftTurn)); WriteLn;
-
-  WriteLn('Does every turn begin like this?');
-  Say('  ', Format('Which way does the handlebar move first, in the %d test turns?', [TESTS]));
-  Write('    away from the turn:   ', Free.Away:4);
-  if Free.Away > 0 then Write(Format('   (on average by %.1f degrees, for %.1f seconds)', [Free.AwayAngle, Free.AwayTime]));
-  WriteLn; WriteLn('    into the turn:        ', Free.Into:4);
-  NoOrder := Test(Trained, false, false);
-  Say('  ', Format('The same rides without an order: %d times to the one side, %d times to the other.', [NoOrder.Away, NoOrder.Into]) +
-    BoolToStr(Free.Away > 1.5 * NoOrder.Away, ' So the order makes the difference, not the bumps in the road.', ''));
+  LeftTurn := OneRide(TEST_SEED, Pi / 2, false, true);
+  WriteLn; Say('  ', TurnText(LeftTurn));
+  Say('  ', Format('%d of the %d test turns begin with a move away from the turn', [Free.Away, TESTS]) +
+    BoolToStr((Free.Away > 0) and (Free.Done >= WELL), Format(' (mean: %.1f degrees).', [Free.AwayAngle]), '.'));
   WriteLn;
 
   WriteLn('Is this first move needed?');
   Say('  ', 'Now the first move is blocked: until half of the turn is done, the handlebar cannot point away from the turn.');
-  Blocked := Test(Trained, true, true);
+  Blocked := Test(Trained, true);
   WriteLn('    completed with a free handlebar:         ', Free.Done:4, ' of ', TESTS);
   WriteLn('    completed with the first move blocked:   ', Blocked.Done:4, ' of ', TESTS);
+  // Only if a lean into the turn made the difference.
+  if Blocked.LeansInDone * (TESTS - Blocked.LeansIn) > 1.5 * (Blocked.Done - Blocked.LeansInDone) * Blocked.LeansIn then
+    Say('  ', Format('With the block, it helped if the bicycle happened to lean into the turn already when the order came: ' +
+      '%d of these %d turns were completed, and %d of the %d others.',
+      [Blocked.LeansInDone, Blocked.LeansIn, Blocked.Done - Blocked.LeansInDone, TESTS - Blocked.LeansIn]));
   WriteLn;
-  Say('  ', 'Bumps can make the bicycle lean, too. In the blocked turns, when the order came:');
-  WriteLn(Format('    it already leaned into the turn:   %3d turns, %3d of them completed', [Blocked.LeansIn, Blocked.LeansInDone]));
-  WriteLn(Format('    it did not:                        %3d turns, %3d of them completed', [TESTS - Blocked.LeansIn, Blocked.Done - Blocked.LeansInDone]));
-  WriteLn;
-  Say('  ', 'Does practice help? A second network learns with the first move blocked from the beginning.'); WriteLn;
   Practised := Train(Seed, true);
-  PractisedBlocked := Test(Practised, true, true);
+  PractisedBlocked := Test(Practised, true);
   Write('    completed by the second network:         ', PractisedBlocked.Done:4, ' of ', TESTS, '   ');
   if Abs(PractisedBlocked.Done - Blocked.Done) <= TESTS div 10 then WriteLn('Practice made little difference.')
   else WriteLn(BoolToStr(PractisedBlocked.Done > Blocked.Done, 'Practice helped.', 'Practice did not help.'));

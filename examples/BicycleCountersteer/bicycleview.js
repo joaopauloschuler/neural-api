@@ -80,6 +80,11 @@ var bicycleView = (function () {
     function follow(turn, isAway, side) {
       turn.seconds += DT;
       if (!turn.first && Math.abs(bike.bar - turn.bar) > CLEAR_MOVE) turn.first = (bike.bar - turn.bar) * side < 0 ? AWAY : TOWARDS;
+      // Remembered, so that a rider who wobbles does not switch the text back and forth.
+      if (!turn.isTurningIn && turn.first === AWAY && side * bike.bar >= RAD) {
+        turn.isTurningIn = true;
+        turn.isLeaningIn = side * bike.lean > 0;
+      }
       if (isAway) {
         turn.awaySeconds += DT;
         turn.away = Math.max(turn.away, -side * bike.bar);
@@ -368,17 +373,17 @@ var bicycleView = (function () {
     if (!turn.result) {
       if (turn.isBlocked) return 'The order is ' + side + ', but the handlebar cannot go ' + other + ' first.';
       if (!isAwayFirst) return 'The order is ' + side + '. Watch the handlebar.';
-      if (ride.bike.isFirstHalf() && turn.side * ride.bike.bar < RAD) return 'The order is ' + side + ', but the handlebar goes ' + other + ' first. That makes the bicycle lean ' + side + '.';
-      return turn.side * ride.bike.lean > 0 ? 'Now the bicycle leans ' + side + ', and the handlebar can go ' + side + '.' : 'Now the handlebar goes ' + side + '.';
+      if (!turn.isTurningIn) return 'The order is ' + side + ', but the handlebar goes ' + other + ' first. That tips the bicycle to the ' + side + '.';
+      return turn.isLeaningIn ? 'Now the bicycle leans ' + side + ', and the handlebar can go ' + side + '.' : 'Now the handlebar goes ' + side + '.';
     }
     if (turn.isBlocked) {
       if (turn.result === 'done') return turn.lean > CLEAR_LEAN ? 'It got round: the bicycle already leaned a little to the ' + side + ' when the order came.' : 'It got round this time, without the first move.';
       if (turn.result === 'fell' && !turn.fellOut) return 'It fell over to the ' + side + ', to the inside of the turn. The first move was blocked.';
-      return (turn.result === 'fell' ? 'It fell over to the ' + other : 'It did not get round') + '. The handlebar could not go ' + other + ' first, so it could not make the bicycle lean ' + side + '.';
+      return (turn.result === 'fell' ? 'It fell over to the ' + other : 'It did not get round') + '. The handlebar could not go ' + other + ' first, so it could not tip the bicycle to the ' + side + '.';
     }
     if (turn.result !== 'done') return turn.result === 'fell' ? 'It fell. That happens to this rider too.' : 'It did not get round this time.';
     if (!isAwayFirst) return 'It turned ' + side + '. This time it did not clearly steer ' + other + ' first.';
-    return 'To turn ' + side + ', it steered ' + other + ' first: by ' + Math.round(turn.away / RAD) + '° for ' + turn.awaySeconds.toFixed(1) + ' s. Then it could lean ' + side + ' and get round without falling.';
+    return 'To turn ' + side + ', it steered ' + other + ' first: by ' + Math.round(turn.away / RAD) + '° for ' + turn.awaySeconds.toFixed(1) + ' s. That tipped the bicycle to the ' + side + ', so it could turn ' + side + ' without falling.';
   }
 
   function show(root, data) {
@@ -449,7 +454,7 @@ var bicycleView = (function () {
     html(question, 'p', 'page-rule', data.tests + ' test turns each. Completed: still up, riding the ordered way.');
     choice = examplePage.cards(question, 'The handlebar', [
       { name: 'Free handlebar', rule: 'It can always point both ways.', colour: 'var(--blue)' },
-      { name: 'First move blocked', rule: 'It cannot point away from the turn in the first half of the turn.', colour: '#e73c3c' }
+      { name: 'First move blocked', rule: 'At first it cannot point away from the turn.', colour: '#e73c3c' }
     ], choose);
     lesson = examplePage.lesson(question);
     note = html(question, 'p', 'bicycle-note', 'With the free handlebar, ' + data.away + ' of the ' + data.tests + ' test turns began with a move away from the turn. The network practised for ' +
