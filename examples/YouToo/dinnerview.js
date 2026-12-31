@@ -3,8 +3,8 @@
 var dinnerView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
-  var HURRIED = 0, PATIENT = 1, YOU_TOO = 1;                                    // the guests; the number of an answer
-  var NAMES = ['The hurried guest', 'The patient guest'], COLOURS = ['#c9500f', '#1f6fc4'];
+  var ORANGE = 0, BLUE = 1, YOU_TOO = 1, THANK_YOU = 2, EVENING = 0, MEAL = 1;           // the guests; numbers of answers; numbers of sentences
+  var NAMES = ['The orange moose', 'The blue moose'], COLOURS = ['#c9500f', '#1f6fc4'];
 
   function limit(value, low, high) { return Math.max(low, Math.min(high, value)); }
   function mix(from, to, part) { return from + (to - from) * part; }
@@ -335,9 +335,9 @@ var dinnerView = (function () {
     function draw(talk, seconds, marks) {
       if (!talk) return;
       words.forEach(function (word, k) {
-        var isKnown = seconds >= word.end && k < talk.replies[HURRIED].heard;
+        var isKnown = seconds >= word.end && k < talk.replies[ORANGE].heard;
         word.fill.setAttribute('width', limit(place(seconds) - word.from - 2, 0, word.to - word.from - 2).toFixed(1));
-        word.fill.setAttribute('fill', isKnown ? COLOURS[HURRIED] : '#6c757d');
+        word.fill.setAttribute('fill', isKnown ? COLOURS[ORANGE] : '#6c757d');
         show(word.text, place(seconds) > (word.from + word.to) / 2);
       });
       rows.forEach(function (row, k) {
@@ -361,27 +361,13 @@ var dinnerView = (function () {
   // ---- the page
 
   function quoted(text) { return '“' + text + '”'; }
-  function wordsText(sentence, heard) { return quoted(sentence.words.slice(0, heard).join(' ') + (heard < sentence.words.length ? ' …' : sentence.sign)); }
-  function rightText(right) { return (right > 99 && right < 99.95 ? right.toFixed(1) : Math.round(right)) + ' of 100 right'; }
-
-  // What the test says about "Enjoy your meal". Each guest: says, the answer he gives most; share, how often in %; heard, how many words
-  function lessonText(data) {
-    var meal = data.sentences[0], count = meal.words.length, first = judge(HURRIED), second = judge(PATIENT), text;
-    function judge(who) {
-      var test = data.guests[who].meal, isFirm = test.share > 50;
-      return { isFirm: isFirm, isRight: isFirm && test.says === meal.right, says: test.says, waits: isFirm && test.heard > count - 0.5 };
-    }
-    if (!first.isFirm) text = 'In this run the hurried guest gives no firm answer to “Enjoy your meal!”.';
-    else if (first.isRight) text = first.waits ? 'In this run the hurried guest waits for the word “meal”, although silence costs him points.' : 'In this run the hurried guest is right about the meal, but he chooses before he knows.';
-    else if (first.waits) text = 'In this run the hurried guest hears all of “Enjoy your meal!” and still gives the wrong answer.';
-    else text = 'The hurried guest does not misunderstand you: he chooses before he knows.' + (first.says === YOU_TOO ? ' “You too!” is right for ' + data.share + ' of 100 sentences that begin with “Enjoy your”.' : '');
-    if (second.isRight && second.waits) return text + (first.isRight && first.waits ? ' The patient guest waits too, and both are right.' : ' The patient guest waits for “meal” and is right.');
-    return text + (second.isRight ? ' The patient guest is right about the meal.' : ' The patient guest does not get the meal right in this run.');
-  }
+  function curly(text) { return text.replace(/"([^"]*)"/g, '“$1”'); }                       // the program writes straight quotes
+  function sentenceText(sentence) { return sentence.words.join(' ') + sentence.sign; }
+  function rightText(right) { return (right > 99 && right < 99.95 ? right.toFixed(1) : Math.round(right)) + ' of 100 answers right'; }
 
   function showPage(root, data) {
-    var networks = data.guests.map(function (guest) { return exampleNet.load(guest.net); }), talk = null, hasSaidMeal = false, seconds = 0, clock = 2, walk = examplePage.prefersStillness() ? 1 : 0, lift = 0;
-    var left, right, scene, strip, say, number, heardLine, verdict, lesson, player, part;
+    var networks = data.guests.map(function (guest) { return exampleNet.load(guest.net); }), talk = null, step = 'start', isByKey = false, seconds = 0, clock = 2, walk = examplePage.prefersStillness() ? 1 : 0, lift = 0;
+    var left, story, tests, scene, strip, stripBox, say, name, lesson, reason, choices, next, player, part;
     data.sentences.forEach(function (sentence) { sentence.sign = sentence.words[0] === 'How' ? '?' : '!'; });
 
     function begin(n) {
@@ -392,17 +378,19 @@ var dinnerView = (function () {
       talk.knows = replies.map(function (reply) { return reply.answer ? Math.max(ended, reply.voice) + 0.5 : ended + data.patience; });
       talk.isOver = Math.max.apply(null, replies.map(function (reply) { return reply.answer ? Math.max(ended, reply.voice) : ended + data.patience; }));
       seconds = 0; walk = 1;
-      setText(verdict, '');
+      tell('You say ' + quoted(sentenceText(sentence)), '', '');
       strip.begin(talk);
       strip.name(sentence.words.join(' ') + '. ' + replies.map(function (reply, k) {
         return NAMES[k] + (reply.answer ? ' chooses ' + quoted(talk.says[k]) + ' after ' + reply.start.toFixed(1) + ' s and speaks after ' + reply.voice.toFixed(1) + ' s.' : ' does not answer.');
       }).join(' '));
       if (player.isPlaying()) player.draw(); else player.play();
+      stripBox.scrollIntoView({ block: 'nearest' });                                                    // on a small screen it may be below the edge
     }
+    function tell(title, text, why) { setText(name, title); setText(lesson, text); setText(reason, why); }
     function advance(passed, realSeconds) {
       clock += realSeconds;
       walk = Math.min(1, walk + realSeconds / 1.8);
-      lift = limit(lift + (talk && talk.number === 0 && seconds > talk.sentence.ends[1] * talk.tempo ? 3 : -3) * realSeconds, 0, 1);
+      lift = limit(lift + (talk && talk.number === MEAL && seconds > talk.sentence.ends[1] * talk.tempo ? 3 : -3) * realSeconds, 0, 1);
       if (talk) seconds += seconds < talk.isOver + 0.7 ? passed : realSeconds;                           // slow motion is for the talk only
     }
 
@@ -418,11 +406,11 @@ var dinnerView = (function () {
     function guestView(k, shames) {
       var reply = talk && talk.replies[k], toWaiter = k ? -1 : 1, shame = shames[k], since = talk ? seconds - talk.knows[k] : -1, isGlad = since > 0 && since < 3 && !shame, isShy = isGlad && hasNoRightAnswer();
       var isStarting = !!reply && !!reply.answer && seconds >= reply.start && seconds < reply.voice, speaks = !!reply && seconds >= reply.voice && seconds < reply.voice + 0.7, isListening = !!talk && since < 0;
-      var look = [0.75 * toWaiter, -0.35], fidget = k === HURRIED && !isListening && !shame;
+      var look = [0.75 * toWaiter, -0.35], fidget = k === ORANGE && !isListening && !shame;
       if (shame) look = since < 0.9 ? [0, 0] : [-0.9 * toWaiter * Math.cos((since - 0.9) * 1.1), 0.55];
       else if (shames[1 - k] > 0.3) look = [toWaiter, 0.1];
       else if (fidget && clock % 6 > 4.4) look = [0.2, 0.9];
-      return { x: PLACES[k] + (isListening && k === HURRIED ? 5 : 0), y: 205 + 16 * shame + 1.5 * Math.sin(clock * 2 + k) - (isGlad ? 5 * Math.abs(Math.sin(since * 6)) : 0), tilt: isStarting ? 4 * toWaiter : speaks ? 5 * Math.sin(seconds * 14) : shame ? -5 * toWaiter * shame : 1.5 * Math.sin(clock * 1.3 + 2 * k),
+      return { x: PLACES[k] + (isListening && k === ORANGE ? 5 : 0), y: 205 + 16 * shame + 1.5 * Math.sin(clock * 2 + k) - (isGlad ? 5 * Math.abs(Math.sin(since * 6)) : 0), tilt: isStarting ? 4 * toWaiter : speaks ? 5 * Math.sin(seconds * 14) : shame ? -5 * toWaiter * shame : 1.5 * Math.sin(clock * 1.3 + 2 * k),
         look: look, blinks: !shame && (clock + k * 1.7) % 3.9 < 0.13, wide: shame ? mix(1.35, 1.1, smooth(since - 1)) : isStarting ? 1.12 : 1, blush: Math.max(shame, isShy ? 0.6 * smooth(since * 2) : 0), droop: shame,
         joy: shame ? -1 : isGlad ? 1.4 : speaks || isStarting ? 1 : 0.5, open: speaks ? 0.4 + 0.6 * Math.abs(Math.sin((seconds - reply.voice) * 13)) : isStarting ? 0.5 * (seconds - reply.start) / data.planning : 0,
         hat: talk && talk.sentence.words[talk.sentence.words.length - 1] === 'hat' && since > 0 && since < 2 ? 14 * Math.abs(Math.sin(since * 5)) : 0, sweats: shame > 0.5,
@@ -435,7 +423,7 @@ var dinnerView = (function () {
       }).filter(Boolean).join(' ') + (seconds >= talk.ended ? talk.sentence.sign : '');
     }
     function waiterView(shames) {
-      var isWalking = walk < 1, isSpeaking = !!talk && seconds < talk.ended, worst = shames[HURRIED] >= shames[PATIENT] ? HURRIED : PATIENT, isStunned = shames[worst] > 0.3, since = talk ? seconds - talk.isOver - 0.5 : -1, bubble = ['', 0];
+      var isWalking = walk < 1, isSpeaking = !!talk && seconds < talk.ended, worst = shames[ORANGE] >= shames[BLUE] ? ORANGE : BLUE, isStunned = shames[worst] > 0.3, since = talk ? seconds - talk.isOver - 0.5 : -1, bubble = ['', 0];
       if (talk && seconds < talk.isOver + 0.9) bubble = [spokenText(), 1, talk.sentence.words.join(' ') + talk.sentence.sign];
       else if (isStunned && since < 5) bubble = ['.'.repeat(1 + Math.floor(limit((since - 0.4) * 2, 0, 2))), 1, '...'];
       return { x: mix(-90, WAITER, walk), hop: isWalking ? 7 * Math.abs(Math.sin(walk * 20)) : 0, stride: isWalking ? walk * 20 : 0, tilt: isWalking ? 5 * Math.sin(walk * 20) : 1.2 * Math.sin(clock * 1.7), clock: clock,
@@ -444,60 +432,104 @@ var dinnerView = (function () {
         hasCake: !!talk && talk.sentence.words[1] === 'birthday', bubble: bubble };
     }
 
-    function numberText() {
-      var reply = talk.replies[HURRIED], heard = talk.sentence.ends.filter(function (end) { return end * talk.tempo <= seconds + 1e-6; }).length;
-      return Math.min(reply.heard, heard) + ' of ' + talk.sentence.words.length;
-    }
-    function heardText() {
-      var reply = talk.replies[HURRIED], count = talk.sentence.words.length;
-      if (!reply.answer) return seconds < talk.isOver ? 'words heard so far.' : 'words heard, and the hurried guest gave no answer.';
-      if (seconds < reply.start) return 'words heard so far.';
-      if (!reply.heard) return 'words heard when the hurried guest chose his answer.';
-      return 'words heard when the hurried guest chose his answer: ' + wordsText(talk.sentence, reply.heard);
-    }
+    function isTalking() { return !!talk && seconds < Math.max(talk.knows[0], talk.knows[1]); }
+    function heardAll(k) { return !!talk.replies[k].answer && talk.replies[k].heard === talk.sentence.words.length; }
+    function lastWord() { return quoted(talk.sentence.words[talk.sentence.words.length - 1]); }
+
+    // What the guests said, and whether it was right
     function verdictText() {
-      var first = talk.replies[HURRIED], second = talk.replies[PATIENT], quicker = second.voice - first.voice;
-      if (hasNoRightAnswer()) return 'They never heard ' + wordsText(talk.sentence, 9) + ' while they learned.' + (first.answer && first.answer === second.answer ? ' Both say the same.' : '');
-      if (isRight(HURRIED) && isRight(PATIENT)) return 'Both are right.' + (quicker > 0.05 ? ' The hurried guest spoke ' + quicker.toFixed(1) + ' s sooner.' : '');
-      if (isRight(HURRIED)) return 'The hurried guest is right, the patient guest is not.';
-      return isRight(PATIENT) ? 'The hurried guest ' + (first.answer ? 'is wrong' : 'says nothing') + '. The patient guest had heard ' + (second.heard === talk.sentence.words.length ? 'every word' : second.heard + ' of ' + talk.sentence.words.length + ' words') + ' and is right.' : 'Neither gives the right answer.';
+      var first = talk.replies[ORANGE], second = talk.replies[BLUE], later = second.voice - first.voice;
+      function said(k) {
+        var isAboutFood = talk.number === MEAL && talk.replies[k].answer === YOU_TOO;
+        if (!talk.replies[k].answer) return NAMES[k] + ' does not answer.';
+        return NAMES[k] + ' says ' + quoted(talk.says[k]) + (hasNoRightAnswer() ? '.' : isRight(k) ? ' and is right.' : ' and is wrong' + (isAboutFood ? ': you are the waiter, you do not eat.' : '.'));
+      }
+      if (first.answer && first.answer === second.answer && (hasNoRightAnswer() || isRight(ORANGE)))
+        return 'Both say ' + quoted(talk.says[0]) + (hasNoRightAnswer() ? '.' : ', and that is right.') + (later > 0.05 ? ' The orange moose speaks ' + later.toFixed(1) + ' s earlier.' : '');
+      return said(ORANGE) + ' ' + said(BLUE) + (first.answer && second.answer && later > 0.05 ? ' He speaks ' + later.toFixed(1) + ' s later.' : '');
     }
-    function draw() {
-      var shames = [shameOf(HURRIED), shameOf(PATIENT)], isAnybody = Math.max(shames[0], shames[1]) > 0.3, isKnown = talk && seconds >= Math.max(talk.knows[0], talk.knows[1]), wanted = talk && talk.sentence.words.join(' ');
-      scene({ clock: clock, guests: [guestView(HURRIED, shames), guestView(PATIENT, shames)], waiter: waiterView(shames), lift: smooth(lift), portraits: isAnybody ? [shames[0] >= shames[1] ? -1 : 1, 0.7] : [0.7 * Math.sin(clock * 0.6), 0],
-        hearts: wanted === 'I love you' && seconds > talk.sentence.ends[0] ? seconds - talk.sentence.ends[0] : -1, confetti: wanted === 'Happy birthday' ? seconds : -1 });
-      strip.draw(talk, seconds, [HURRIED, PATIENT].map(function (k) { return !talk || hasNoRightAnswer() || seconds < talk.knows[k] ? '' : isRight(k) ? ' ✓' : ' ✗'; }));
-      examplePage.press(say, talk ? talk.number : -1);
-      number.hidden = !talk;
-      setText(number, talk ? numberText() : '');
-      setText(heardLine, talk ? heardText() : 'Pick a sentence. How many of its words will the hurried guest wait for?');
-      setText(verdict, isKnown ? verdictText() : '');
-      hasSaidMeal = hasSaidMeal || (isKnown && talk.number === 0);
-      setText(lesson, hasSaidMeal ? lessonText(data) : 'What will they answer to “Enjoy your meal!”?');   // the lesson waits until the visitor has seen it happen
+    // Why: what the orange moose had heard when he chose, and what the blue moose did instead
+    function reasonText() {
+      var first = talk.replies[ORANGE], words = talk.sentence.words, isGuess = talk.number === MEAL && first.answer === YOU_TOO && !heardAll(ORANGE), text;
+      if (hasNoRightAnswer()) return 'Neither moose ever heard ' + quoted(sentenceText(talk.sentence)) + ' in his practice, so no answer counts as right.' +
+        (first.answer === THANK_YOU && talk.replies[BLUE].answer === THANK_YOU ? ' For every sentence with “I love” that they know, “Thank you!” was right.' : '') +
+        (heardAll(BLUE) ? ' Waiting for the last word does not help here.' : '');
+      if (!first.answer) return '';
+      if (heardAll(ORANGE)) return heardAll(BLUE) ? 'Both heard the whole sentence before they chose an answer.' : 'The orange moose heard the whole sentence before he chose his answer.';
+      text = (isGuess ? 'Silence costs the orange moose points, so he' : 'The orange moose') + ' chose his answer ' + (first.heard ? 'after ' + quoted(words.slice(0, first.heard).join(' ') + ' …') + ', ' : '') +
+        'before he heard ' + quoted(words.slice(first.heard).join(' ')) + '.';
+      if (isGuess) text += ' “You too!” is right for ' + data.share + ' of 100 sentences that begin with “Enjoy your”.';
+      if (heardAll(BLUE) && isRight(BLUE) && !isRight(ORANGE)) text += isGuess ? ' The blue moose can wait for free, so he waited for ' + lastWord() + '.' : ' The blue moose waited for ' + lastWord() + '.';
+      return text;
     }
 
-    examplePage.heading(root, '“Enjoy your meal!” “You too!”', 'You are the waiter. Each guest is a small neural network that hears you word by word. Say something to them!');
+    // The yellow button: the next step of the story
+    function nextText() {
+      return { start: 'Say “Enjoy your evening!”', evening: 'Now say “Enjoy your meal!”', meal: 'Say something else', choice: 'How often are they right?', test: '' }[step];
+    }
+    function goOn(event) {
+      isByKey = event.detail === 0;
+      if (step === 'start') { step = 'evening'; begin(EVENING); }
+      else if (step === 'evening') { step = 'meal'; begin(MEAL); }
+      else if (step === 'meal') { step = 'choice'; tell('What do you say?', 'Choose a sentence.', ''); choices.hidden = false; player.draw(); }
+      else {
+        step = 'test';
+        tell('What do you say?', 'The other box shows the result of a test. You can go on talking to them.', '');
+        tests.hidden = false;
+        player.draw();
+        tests.scrollIntoView({ block: 'nearest' });
+      }
+    }
+    function draw() {
+      var shames = [shameOf(ORANGE), shameOf(BLUE)], isAnybody = Math.max(shames[0], shames[1]) > 0.3, wasHidden = next.style.visibility === 'hidden', wanted = talk && talk.sentence.words.join(' ');
+      scene({ clock: clock, guests: [guestView(ORANGE, shames), guestView(BLUE, shames)], waiter: waiterView(shames), lift: smooth(lift), portraits: isAnybody ? [shames[0] >= shames[1] ? -1 : 1, 0.7] : [0.7 * Math.sin(clock * 0.6), 0],
+        hearts: wanted === 'I love you' && seconds > talk.sentence.ends[0] ? seconds - talk.sentence.ends[0] : -1, confetti: wanted === 'Happy birthday' ? seconds : -1 });
+      strip.draw(talk, seconds, [ORANGE, BLUE].map(function (k) { return !talk || hasNoRightAnswer() || seconds < talk.knows[k] ? '' : isRight(k) ? ' ✓' : ' ✗'; }));
+      examplePage.press(say, talk ? talk.number : -1);
+      if (talk && !talk.isTold && !isTalking()) { talk.isTold = true; tell('You said ' + quoted(sentenceText(talk.sentence)), verdictText(), reasonText()); }
+      setText(next, nextText());
+      next.hidden = step === 'test';
+      next.style.visibility = isTalking() ? 'hidden' : '';
+      if (wasHidden && !isTalking() && isByKey) { isByKey = false; next.focus({ preventScroll: true }); }
+    }
+
+    examplePage.heading(root, curly(data.title), data.problem, 'You are the waiter. Your guests are an orange moose and a blue moose, each a small neural network that hears you word by word.');
     player = examplePage.endlessPlayer(root, { speeds: [1, 0.25], speedNames: ['Real time', 'Slow motion'], speed: 1, advance: advance, draw: draw });
     player.panels.classList.add('dinner-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'Your guests', 'Both hear you at the same moment. A chosen answer needs ' + data.planning + ' s to reach the mouth.');
-    right = examplePage.panel(player.panels, 'var(--blue)', 'What do you say?', '');
+    left = html(player.panels, 'section', 'page-panel dinner-room');
+    left.style.setProperty('--own', 'var(--orange)');
     scene = makeScene(left);
-    strip = makeStrip(left);
-    say = examplePage.buttons(html(right, 'div', 'dinner-say'), 'What do you say?', data.sentences.map(function (sentence) { return sentence.words.join(' ') + sentence.sign; }), begin);
-    part = html(right, 'div', 'dinner-row');
-    number = html(part, 'b');
-    heardLine = html(part, 'p');
-    verdict = html(right, 'p', 'dinner-verdict');
-    verdict.setAttribute('aria-live', 'polite');
-    lesson = examplePage.lesson(right);
-    part = html(right, 'div', 'dinner-tests');
-    ['A right answer brings him 1 point. A second of silence costs him ' + data.silence + '.', 'A right answer brings him 1 point. Silence costs him nothing.'].map(function (rule, k) {
+    stripBox = html(left, 'div');
+    strip = makeStrip(stripBox);
+    html(left, 'p', 'dinner-note', 'After a moose has chosen his answer, ' + data.planning + ' s pass before he speaks. Orange words: what the orange moose had heard when he chose.');
+    left.appendChild(root.querySelector('.page-bar'));                                                   // pause and speed are less important than the story
+
+    story = html(player.panels, 'section', 'page-panel dinner-story');
+    story.style.setProperty('--own', '#ffd23e');
+    name = html(story, 'h2');
+    lesson = examplePage.lesson(story);
+    reason = html(story, 'p', 'dinner-reason');
+    reason.setAttribute('aria-live', 'polite');
+    choices = html(story, 'div', 'dinner-say');
+    choices.hidden = true;
+    say = examplePage.buttons(choices, 'What do you say?', data.sentences.map(sentenceText), function (n) { isByKey = false; begin(n); });
+    next = html(story, 'button', 'page-next');
+    next.onclick = goOn;
+    tell('Serve them', 'Both moose hear you at the same moment. First comes a wish that is easy to answer.', '');
+
+    tests = html(player.panels, 'section', 'page-panel dinner-test');
+    tests.style.setProperty('--own', 'var(--blue)');
+    tests.hidden = true;
+    html(tests, 'h2', '', 'How often are they right?');
+    part = html(tests, 'div', 'dinner-tests');
+    ['The orange moose loses ' + data.silence + ' points for each second of silence.', 'Silence costs the blue moose nothing.'].forEach(function (rule, k) {
       var card = html(part, 'p');
       card.style.setProperty('--own', COLOURS[k]);
       html(card, 'b', '', rightText(data.guests[k].right));
-      card.append(NAMES[k] + ' in the test. ' + rule);
+      card.append(rule);
     });
-    html(right, 'p', 'dinner-note', 'Each learned from ' + data.talks.toLocaleString('en-US') + ' talks. How often each sentence came was chosen by hand; the length of the words comes from a synthetic voice.');
+    html(tests, 'p', 'dinner-moral', curly(data.follows));
+    html(tests, 'p', 'dinner-note', 'A right answer brings 1 point. Each moose practised with ' + data.talks.toLocaleString('en-US') + ' sentences. We chose how often each sentence comes; a synthetic voice gave the length of the words.');
     examplePage.reference(root, ['People need about 0.6 s to plan even one word, so they begin before the other one has finished: S. C. Levinson and F. Torreira (2015), ', ['Timing in turn-taking and its implications for processing models of language', 'https://www.frontiersin.org/articles/10.3389/fpsyg.2015.00731/full'], ', Frontiers in Psychology.']);
     player.draw();
   }
