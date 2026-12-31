@@ -29,6 +29,7 @@ const
   RHINO = 80; HIS_MIDDLE = 2; FRICTION = 0.15;   // his weight in bricks, how high his middle is above the wall; little friction: this is a careful calculation
   LEAN = 0.0524; SHIFT = 1; EDGE = 0.2;          // the reserve: a tilt of 3 degrees, his weight half a brick beside the middle, forces that act a little inside the joints
   WALLS = 6000; TESTS = 500; ROUNDS = 5; BATCH = 32; GAMES = 20;
+  GIVEN = 2;                                     // the first bricks of the network's games are not its own choice, so that no two games are alike
 
 type
   THere = array[0..MOST - 1] of boolean;
@@ -48,7 +49,7 @@ type
 
 var
   Count: integer; Row, X, Long: array[0..MOST - 1] of integer; Index: array[0..COURSES - 1, 0..CELLS - 1] of integer;
-  Now_, Try_: array[0..1] of TForces; Here: THere; Taken: integer; Net: TNNet; Seen: TNNetVolume;
+  Now_, Try_: array[0..1] of TForces; Here: THere; Taken, LastBrick: integer; Net: TNNet; Seen: TNNetVolume;
   RightAnswers: double; Average: array[0..2] of double;     // the network's right answers in percent; the bricks out before the wall falls, for the three ways to choose
 
 procedure Build();
@@ -65,12 +66,19 @@ begin
   end;
 end;
 
-procedure Show();
-var r, c, b: integer;
+// Draws the wall; the brick Marked, if there is one, with # signs
+procedure Show(Marked: integer);
+var r, c, b: integer; Line: string;
 begin
   for r := COURSES - 1 downto 0 do
   begin
-    Write('    '); for c := 0 to CELLS - 1 do begin b := Index[r, c]; if not Here[b] then Write('  ') else if X[b] < c then Write('_]') else if Long[b] = 1 then Write('[]') else Write('[_'); end; WriteLn;
+    Line := '    ';
+    for c := 0 to CELLS - 1 do
+    begin
+      b := Index[r, c];
+      if not Here[b] then Line := Line + '  ' else if b = Marked then Line := Line + '##' else if X[b] < c then Line := Line + '_]' else if Long[b] = 1 then Line := Line + '[]' else Line := Line + '[_';
+    end;
+    WriteLn(TrimRight(Line));
   end;
 end;
 
@@ -253,7 +261,7 @@ begin
       Best := -1; Top := -1e30; if Who = 2 then Look(Here);
       for b := 0 to Count - 1 do if Here[b] then
       begin
-        v := Random; if (Who = 1) or ((Who = 2) and (Taken < 2)) then v := v - 10 * Ord(not Stands(b)) else if Who = 2 then v := Net.GetLastLayer().Output.FData[b];         // the first two are given, so that no two games are alike
+        v := Random; if (Who = 1) or ((Who = 2) and (Taken < GIVEN)) then v := v - 10 * Ord(not Stands(b)) else if Who = 2 then v := Net.GetLastLayer().Output.FData[b];
         if v > Top then begin Top := v; Best := b; end;
       end;
       Before := Here; Falls := not Take(Best);
@@ -261,14 +269,28 @@ begin
     Sum := Sum + (Taken - 1) / GAMES; Low := Min(Low, Taken - 1); High_ := Max(High_, Taken - 1);
   end;
   WriteLn(Format('  %-30s%8.1f%9d%9d', [Name, Sum, Low, High_]));
-  Average[Who] := Sum; Here := Before;           // the last wall, just before the brick that made it fall
+  Average[Who] := Sum; Here := Before; LastBrick := Best;           // the last wall, and the brick that made it fall
+end;
+
+// Draws the last wall of the network and says whether its last brick was a mistake
+procedure ShowLastWall();
+var b, i, CanGo: integer;
+begin
+  for i := 0 to 1 do Now_[i].Start(Here);
+  CanGo := 0; for b := 0 to Count - 1 do if Here[b] and Stands(b) then Inc(CanGo);
+  WriteLn('The network''s last wall, just before it fell');
+  WriteLn('  [__] is a brick, [] is half a brick. The rhino lies on top.'); WriteLn;
+  if CanGo = 0 then Show(-1) else Show(LastBrick);
+  WriteLn;
+  if CanGo = 0 then Say('  ', 'The network made no mistake here: the calculation says that every brick that is left is needed.')
+  else Say('  ', Format('The network was wrong here: it took the brick drawn with # signs, which was needed. Bricks that could still go: %d.', [CanGo]));
 end;
 
 function Conclusion(): string;
 begin
   if Average[2] >= 0.9 * Average[1] then Result := 'The network gets about as far as the calculation that taught it, and it only looks at the picture.'
-  else if Average[2] > Average[0] then Result := 'The network gets further than bricks drawn by lot, but not as far as the calculation that taught it.'
-  else Result := 'The network has not learned it in this run: bricks drawn by lot do as well.';
+  else if Average[2] - GIVEN > Average[0] then Result := 'The network gets further than drawing by lot, but not as far as the calculation that taught it.'
+  else Result := 'The network has not learned it in this run: apart from its first two bricks, which were given, it gets no further than drawing by lot.';
 end;
 
 // ---- the page: the wall, the numbers of the calculation, the results and the network ------------------------------------------------------------------------
@@ -301,11 +323,10 @@ begin
   Say('  ', Format('The calculation is also the judge: it decides when the wall falls. %d walls for each line. More bricks are better.', [GAMES])); WriteLn;
   WriteLn(Format('  %-30s%8s%9s%9s', ['Bricks out', 'average', 'fewest', 'most']));
   Play('Any brick, by lot', 0); Play('A brick that can go, by lot', 1); Play('The network''s choice', 2); WriteLn;
-  Say('  ', 'In the second line the calculation says which bricks can go. The network chooses the brick of which it is surest. ' +
+  Say('  ', 'In the second line the calculation says which bricks can go, and one of them is drawn by lot. So no brick is wrong, but nobody plans ahead: the game is over when every brick that is left is needed.');
+  Say('  ', 'The network chooses the brick of which it is surest. ' +
     'Only its first two bricks are drawn by lot from those that can go, so that no two games are alike.'); WriteLn;
-  WriteLn('The network''s last wall, just before the brick that made it fall');
-  WriteLn('  [__] is a brick, [] is half a brick. The rhino lies on top.'); WriteLn;
-  Show(); WriteLn;
+  ShowLastWall(); WriteLn;
   WriteLn('What follows');
   Say('  ', Conclusion()); WriteLn;
   WriteLn('Pull out the bricks yourself.');

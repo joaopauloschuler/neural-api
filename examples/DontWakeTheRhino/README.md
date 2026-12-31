@@ -32,11 +32,13 @@ The game: how many of the 39 bricks come out before the wall falls?
   A brick that can go, by lot       18.2       13       21
   The network's choice              17.8       12       21
 
-  In the second line the calculation says which bricks can go. The network chooses the
-  brick of which it is surest. Only its first two bricks are drawn by lot from those that
-  can go, so that no two games are alike.
+  In the second line the calculation says which bricks can go, and one of them is drawn by
+  lot. So no brick is wrong, but nobody plans ahead: the game is over when every brick
+  that is left is needed.
+  The network chooses the brick of which it is surest. Only its first two bricks are drawn
+  by lot from those that can go, so that no two games are alike.
 
-The network's last wall, just before the brick that made it fall
+The network's last wall, just before it fell
   [__] is a brick, [] is half a brick. The rhino lies on top.
 
     []        [__]        []
@@ -45,6 +47,9 @@ The network's last wall, just before the brick that made it fall
     [__]    [__]        [__]
     []        [__]        []
     [__]    [__]        [__]
+
+  The network made no mistake here: the calculation says that every brick that is left is
+  needed.
 
 What follows
   The network gets about as far as the calculation that taught it, and it only looks at

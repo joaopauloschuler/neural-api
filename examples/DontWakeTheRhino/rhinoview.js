@@ -470,7 +470,7 @@ var rhinoView = (function () {
       if (!more.length) { setText(message, 'He still sleeps, and no other brick became needed. Take one more.'); return; }
       hasSeenFrames = true;
       framed = more;
-      setText(message, 'He still sleeps. But now ' + (more.length === 1 ? 'the brick in the orange frame is needed, too: without it' : 'the ' + more.length + ' bricks in orange frames are needed, too: without any one of them') + ' the wall falls. From here on, find the needed ones yourself.');
+      setText(message, 'He still sleeps, but the calculation says: now ' + (more.length === 1 ? '1 more brick is needed (orange frame). Pull it' : more.length + ' more bricks are needed (orange frames). Pull one') + ', and the wall falls. ' + (data.needed.length ? 'Others were needed from the start: find them yourself.' : 'From here on, find them yourself.'));
     }
     function countOf(taker) { return takers.filter(function (one) { return one === taker; }).length; }
     function stand(b) {
@@ -519,7 +519,7 @@ var rhinoView = (function () {
       var out = takers.length, yours = countOf('you'), networks = countOf('network'), text, told = [];
       isOver = true;
       isPlaying = false;
-      if (side === null) text = 'Not one more brick can go now, and he still sleeps!';
+      if (side === null) text = 'He still sleeps, and the calculation says: not one more brick can go!';
       else if (taker === 'you') text = 'Your brick (orange frame) was needed: ' + reason(tipping);
       else if (sureOfLast > 0.5) text = 'The network was wrong: it was ' + sureText(sureOfLast) + ' sure that the brick in the orange frame could go, but it was needed.';
       else text = 'The network thought that every brick was needed, but not all were. It took the one in the orange frame, which was.';
@@ -606,10 +606,10 @@ var rhinoView = (function () {
     }
 
     function drawPage() {
-      scene.draw(isShowingHints ? sure : null, chosen, framed);
+      scene.draw(isShowingHints && !isOver ? sure : null, chosen, framed);
       setText(count, takers.length);
       setText(next, nextText());
-      setText(hints, isShowingHints ? 'Hide what the network thinks' : 'Show what the network thinks');
+      setText(hints, isShowingHints && !isOver ? 'Hide what the network thinks' : 'Show what the network thinks');
       hints.disabled = isOver;
       legend.hidden = !isShowingHints || isOver;
       fresh.hidden = isOver && !canRepeat();                                       // then the yellow button says the same
@@ -651,7 +651,7 @@ var rhinoView = (function () {
     data.played.forEach(function (average, n) {
       makeRow(rows, ['Any brick, by lot', 'A brick that can go, by lot', 'The network’s choice'][n], ['var(--line)', 'var(--green)', 'var(--blue)'][n], data.bricks.length)(average, average.toFixed(1));
     });
-    html(results, 'p', 'rhino-note', 'The last three are averages of ' + data.games + ' walls each. In the third row the calculation says which bricks can go. The network chooses the brick of which it is surest; only its first two are drawn by lot from those that can go, so that no two games are alike.');
+    html(results, 'p', 'rhino-note', 'The last three are averages of ' + data.games + ' walls each. In the third row the calculation says which bricks can go, and one of them is drawn by lot. So no brick is wrong, but nobody plans ahead: the game is over when every brick that is left is needed. The network chooses the brick of which it is surest; only its first two are drawn by lot from those that can go, so that no two games are alike.');
     html(results, 'p', 'rhino-conclusion', data.conclusion);
     times = html(results, 'p', 'rhino-note');
     html(results, 'p', 'rhino-note', 'The calculation is careful: the wall must hold even when it leans ' + Math.round(data.lean * 180 / Math.PI) + '° to either side and the rhino moves a little. How the bricks tumble is only drawn.');
