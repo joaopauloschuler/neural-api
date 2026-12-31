@@ -27,7 +27,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [NobodyHelps](../examples/NobodyHelps): You are a tortoise on its back. The more friends stand round you, the less help you get, until you point at one.
 - [NotTouchingYou](../examples/NotTouchingYou): A sister holds her finger as close to her brother's face as she can, and Mum scolds only her if it touches him. Watch what her brother learns, then be the brother.
 - [PhantomTrafficJam](../examples/PhantomTrafficJam): A traffic jam appears although nothing blocks the road, and a network in one single car makes all cars faster.
-- [SelfPlayBluffing](../examples/SelfPlayBluffing): Play cards for candies against a network that taught itself to bluff.
+- [SelfPlayBluffing](../examples/SelfPlayBluffing): Why bet on a losing card? Play for candies against a robot that found out by itself how often to bluff.
 - [SheepWithoutAClock](../examples/SheepWithoutAClock): Close your eyes and count to ten. Three sheep have a party and must be back before you look.
 - [SpinningPlatesTriage](../examples/SpinningPlatesTriage): Keep twelve plates spinning. The network does better, because it gives some up.
 - [StillWheelsThatTurn](../examples/StillWheelsThatTurn): These wheels stand still, but they may seem to turn. Choose four grays and fool a network that sees movement.
