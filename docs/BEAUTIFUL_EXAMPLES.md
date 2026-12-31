@@ -44,7 +44,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 
 - [AverageOfTwoAnswers](../examples/AverageOfTwoAnswers): A tree stands in the middle of a ski slope. Passing it on the left is right, and so is passing it on the right. What does a skier learn who saw both?
 - [CuriousRobot](../examples/CuriousRobot): A robot must explore a house that it does not know. A reward for surprise drives it on, until it finds a flickering TV.
-- [DiceAlwaysSix](../examples/DiceAlwaysSix): A die is thrown and shows a six again and again. Slow motion shows how.
+- [DiceAlwaysSix](../examples/DiceAlwaysSix): You need a six, but a fair die that rolls shows it only once in six throws. Can a robot hand do better? Slow motion shows how.
 - [EvolvedRaceCars](../examples/EvolvedRaceCars): Three racing drivers are paid in three ways. One of them learns to cheat.
 - [FallingCat](../examples/FallingCat): A cat falls on its back and turns over with nothing to push against.
 - [FirstFishAshore](../examples/FirstFishAshore): Generation after generation, a soft fish learns to crawl to the next pond.

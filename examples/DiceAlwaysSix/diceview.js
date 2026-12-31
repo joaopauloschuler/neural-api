@@ -1,4 +1,4 @@
-// Two hands throw a die: diceView.show(element, data) is the only entry. data is what PageData of DiceAlwaysSix.lpr writes.
+// A human hand and a robot hand throw a die: diceView.show(element, data) is the only entry. data is what PageData of DiceAlwaysSix.lpr writes.
 // Every throw is computed here with the rules of that program. Metres, seconds, kilograms. World: y is the way to the mark, z up, x to the visitor.
 var diceView = (function () {
   'use strict';
@@ -44,7 +44,7 @@ var diceView = (function () {
       w: [out[7] * MOST_SPIN, out[8] * MOST_SPIN, out[9] * MOST_SPIN] };
   }
 
-  // The same speed and as many turns a second, but held any way and turning about any axis.
+  // The human hand: the same speed and as many turns a second, but held any way and turning about any axis.
   function ordinaryHand(hand) {
     var q = anyTurn(), z = 2 * Math.random() - 1, angle = 2 * Math.PI * Math.random(), spin = length(hand.w), flat = Math.sqrt(1 - z * z);
     return { q: q, v: hand.v, w: [spin * flat * Math.cos(angle), spin * flat * Math.sin(angle), spin * z] };
@@ -119,15 +119,15 @@ var diceView = (function () {
 
   // From the hand until the die lies still.
   function throwDie(hand, task, wanted) {
-    var die = startDie(hand, task), samples = [], i, number;
-    function keep() { samples.push({ p: die.p.slice(), q: die.q.slice() }); }
+    var die = startDie(hand, task), samples = [], isKept = true, spin = length(hand.w), i, number;
+    function keep() { samples.push({ p: die.p.slice(), q: die.q.slice() }); isKept = isKept && topSide(die.axes) === 4; }
     keep();
     do {
       for (i = 0; i < SAMPLE; i++) moveDie(die);
       keep();
     } while (die.quiet <= 0.02 && die.time <= LONGEST);
     number = NUMBERS[wanted][topSide(die.axes)];
-    return { samples: samples, seconds: (samples.length - 1) / SAMPLES_PER_SECOND, far: task.far, wanted: wanted, number: number, isStill: die.quiet > 0.02,
+    return { samples: samples, seconds: (samples.length - 1) / SAMPLES_PER_SECOND, far: task.far, wanted: wanted, isKept: isKept, isFlat: spin > 10 * Math.PI && Math.abs(hand.w[2]) > 0.85 * spin, number: number, isStill: die.quiet > 0.02,
       isHit: die.quiet > 0.02 && number === wanted, miss: Math.hypot(die.p[0], die.p[1] - task.far) };
   }
 
@@ -144,7 +144,7 @@ var diceView = (function () {
   var FORWARD = [-Math.cos(TILT), 0, -Math.sin(TILT)], UP = [-Math.sin(TILT), 0, Math.cos(TILT)];
   var PIPS = { 1: [[0, 0]], 2: [[-1, -1], [1, 1]], 3: [[-1, -1], [0, 0], [1, 1]], 4: [[-1, -1], [1, -1], [-1, 1], [1, 1]],
     5: [[-1, -1], [1, -1], [0, 0], [-1, 1], [1, 1]], 6: [[-1, -1], [-1, 0], [-1, 1], [1, -1], [1, 0], [1, 1]] };
-  var ROBOT = { skin: '#c3ccd6', edge: '#5c6773', joint: '#5c6773', sleeve: '#e76624' }, PERSON = { skin: '#f2b98f', edge: '#a8693f', joint: null, sleeve: '#338ced' };
+  var ROBOT = { skin: '#c3ccd6', edge: '#5c6773', joint: '#5c6773', sleeve: '#e76624', isAiming: true }, PERSON = { skin: '#f2b98f', edge: '#a8693f', joint: null, sleeve: '#338ced', isAiming: false };
 
   function scatter(n) { var x = Math.sin(n * 12.9898 + 4.1) * 43758.5453; return x - Math.floor(x); }
   function lit(colour, normal) {
@@ -224,7 +224,7 @@ var diceView = (function () {
     pen.fill();
   }
 
-  // The felt with a ruler along the way, the mark, and the wooden edge of the table at x = rail.
+  // The felt with a ruler along the way, the mark (not if far is null), and the wooden edge of the table at x = rail.
   function drawTable(pen, camera, far, rail) {
     var reach = 0.75 * camera.wide + 0.03, from = camera.target[1] - reach, to = camera.target[1] + reach, first, light, n, k, p, y;
     light = pen.createRadialGradient(camera.width / 2, camera.height * 0.55, 10, camera.width / 2, camera.height / 2, camera.width * 0.7);
@@ -247,7 +247,7 @@ var diceView = (function () {
       pen.font = '600 ' + Math.max(11, Math.min(15, 0.006 * p.size)).toFixed(1) + 'px system-ui,sans-serif';
       pen.fillText(n + ' cm', p.x, p.y);
     }
-    [[0.02, '#ffd43b'], [0.0175, '#17734a'], [0.004, '#ffd43b']].forEach(function (ring) { area(pen, camera, circleAt([0, far, 0], [1, 0, 0], [0, 1, 0], ring[0]), ring[1]); });
+    if (far !== null) [[0.02, '#ffd43b'], [0.0175, '#17734a'], [0.004, '#ffd43b']].forEach(function (ring) { area(pen, camera, circleAt([0, far, 0], [1, 0, 0], [0, 1, 0], ring[0]), ring[1]); });
     if (camera.point([rail, camera.target[1], 0]).y > 0) {
       area(pen, camera, [[rail, from - 1, 0], [rail, to + 1, 0], [rail, to + 1, 0.02], [rail, from - 1, 0.02]], '#5b331c');
       area(pen, camera, [[rail, from - 1, 0.02], [rail, to + 1, 0.02], [rail - 0.2, to + 1, 0.02], [rail - 0.2, from - 1, 0.02]], '#8a5230');
@@ -297,7 +297,7 @@ var diceView = (function () {
   // rested says how long, in seconds of the visitor, everything lies still.
   function drawThrow(panel, thrown, time, passed, isSlow, rested) {
     var end = dieAt(thrown, thrown.seconds).p, die = dieAt(thrown, time), start = thrown.samples[0].p, swing = time < 0 ? smooth(-time / WIND_UP) : 0;
-    var lift = [0, -0.02 * swing, 0.012 * swing], settled = smooth(rested / ZOOM_IN), isNear = thrown.miss < 0.1, final, seen, target, wide, camera, pen = panel.canvas.getContext('2d'), hand, copies, n, ghost, gone = Math.max(0, time);
+    var lift = [0, -0.02 * swing, 0.012 * swing], settled = smooth(rested / ZOOM_IN), isNear = panel.look.isAiming && thrown.miss < 0.1, final, seen, target, wide, camera, pen = panel.canvas.getContext('2d'), hand, copies, n, ghost, gone = Math.max(0, time);
     die.p = add(die.p, lift, 1);
     final = isNear ? [end[0] / 2, (end[1] + thrown.far) / 2, 0.008] : [end[0], end[1], 0.008];      // with the mark, when it is close
     seen = isSlow ? die.p : dieAt(thrown, time - 0.05).p;                 // at normal speed the camera is a little late
@@ -306,7 +306,7 @@ var diceView = (function () {
     wide = mix(mix(0.18, isSlow ? 0.13 : 0.27, smooth(gone / 0.08)), isNear ? 0.085 + thrown.miss : 0.1, settled);
     camera = makeCamera(panel.canvas, target, wide);
     pen.setTransform(camera.ratio, 0, 0, camera.ratio, 0, 0);
-    drawTable(pen, camera, thrown.far, Math.min(0, end[0]) - 0.085);
+    drawTable(pen, camera, panel.look.isAiming ? thrown.far : null, Math.min(0, end[0]) - 0.085);
     hand = handLimbs(panel.look, add(add(start, lift, 1), [0, 0.12, 0.3], 0.5 * smooth(gone / 0.25)), smooth(gone / 0.03));
     drawShadow(pen, camera, die);
     drawHand(pen, camera, panel.look, hand.back);
@@ -318,51 +318,49 @@ var diceView = (function () {
     }
     pen.globalAlpha = 1;
     drawHand(pen, camera, panel.look, hand.front);
-    setText(panel.state, stateText(thrown, time, die));
+    setText(panel.state, stateText(thrown, time, die, panel.look.isAiming));
   }
 
-  function stateText(thrown, time, die) {
+  function stateText(thrown, time, die, isAiming) {
     var name = WORDS[thrown.wanted] + ' ', up = heights(die.axes), top = topSide(die.axes);
     if (time < thrown.seconds) return (time < 0 ? 'In the hand: ' + name.toLowerCase() : name) + (top === 4 ? 'on top' : up[4] === Math.min.apply(null, up) ? 'underneath' : 'on the side');
     if (!thrown.isStill) return '✕ Not still in time';
-    return (thrown.isHit ? '✓ ' : '✕ ') + WORDS[thrown.number] + ', ' + Math.round(100 * thrown.miss) + ' cm from the mark';
+    return (thrown.isHit ? '✓ ' : '✕ ') + WORDS[thrown.number] + (isAiming ? ', ' + Math.round(100 * thrown.miss) + ' cm from the yellow mark' : '');
   }
 
   // ---- The page ----
-  var TRAY = 100, NORMAL = 1, SLOW = 0.08, SPEEDS = [NORMAL, SLOW], BEFORE_REPLAY = 1.8, WORK = 0.012;
+  var TRAY = 100, SLOW = 0.08, HUMAN = 0, ROBOT_HAND = 1;
+  var HANDS = [
+    { name: 'The human hand', rule: 'It holds any side up and spins the die in any direction.', colour: 'var(--blue)', look: PERSON },
+    { name: 'The robot hand', rule: 'The die must stop near the yellow mark, so it cannot just be put down.', colour: 'var(--orange)', look: ROBOT }
+  ];
 
-  // A place for each of the last throws.
-  function addTray(parent) {
-    var tray = html(parent, 'div', 'dice-tray'), n, places = [], picture;
-    tray.setAttribute('aria-hidden', 'true');
-    for (n = 0; n < TRAY; n++) {
-      picture = svg(tray, 'svg', { viewBox: '0 0 20 20' });
-      svg(picture, 'rect', { x: 1, y: 1, width: 18, height: 18, rx: 4 });
-      places.push({ picture: picture, pips: svg(picture, 'path', { d: '' }) });
-    }
-    return places;
-  }
-
-  function makePanel(parent, colour, title, rule, look, tested) {
-    var box = examplePage.panel(parent, colour, title, rule), panel = { look: look, last: [] }, row;
-    box.classList.add('dice-panel');
-    panel.canvas = html(box, 'canvas', 'dice-picture');
-    panel.canvas.setAttribute('role', 'img');
-    panel.canvas.setAttribute('aria-label', 'A hand throws a die across a green table. The line below says how it lies.');
-    panel.state = html(box, 'p', 'dice-state');
+  // The box for the last throws of one hand: how many gave the number wanted, and a place for each.
+  function makeTray(parent, hand) {
+    var box = html(parent, 'section', 'page-panel'), tray = { box: box, last: [], places: [] }, row, n, picture;
+    box.style.setProperty('--own', hand.colour);
+    html(box, 'h2', '', hand.name);
     row = html(box, 'div', 'dice-number');
-    panel.number = html(row, 'b');
-    panel.count = html(row, 'span');
-    panel.tray = addTray(box);
-    html(box, 'p', 'dice-tested', tested);
-    return panel;
+    tray.number = html(row, 'b');
+    tray.count = html(row, 'span');
+    row = html(box, 'div', 'dice-tray');
+    row.setAttribute('aria-hidden', 'true');
+    for (n = 0; n < TRAY; n++) {
+      picture = svg(row, 'svg', { viewBox: '0 0 20 20' });
+      svg(picture, 'rect', { x: 1, y: 1, width: 18, height: 18, rx: 4 });
+      tray.places.push({ picture: picture, pips: svg(picture, 'path', { d: '' }) });
+    }
+    return tray;
   }
 
-  function drawResults(panel) {
-    setText(panel.number, panel.last.filter(function (thrown) { return thrown.isHit; }).length);
-    setText(panel.count, 'of ' + panel.last.length + (panel.last.length === 1 ? ' throw' : ' throws') + ' as wanted');
-    panel.tray.forEach(function (place, n) {
-      var thrown = panel.last[n];
+  function hits(tray) { return tray.last.filter(function (thrown) { return thrown.isHit; }).length; }
+  function countText(tray, wanted) { return 'of ' + tray.last.length + (tray.last.length === 1 ? ' throw' : ' throws') + ' gave a ' + WORDS[wanted].toLowerCase(); }
+
+  function drawTray(tray, wanted) {
+    setText(tray.number, hits(tray));
+    setText(tray.count, countText(tray, wanted));
+    tray.places.forEach(function (place, n) {
+      var thrown = tray.last[n];
       if (place.thrown === thrown) return;
       place.thrown = thrown;
       place.picture.setAttribute('class', !thrown ? '' : thrown.isHit ? 'dice-hit' : 'dice-other');
@@ -370,97 +368,163 @@ var diceView = (function () {
     });
   }
 
-  function percent(part, all) { return (100 * part / all).toFixed(1) + ' %'; }
-
-  // What the tests of the program show. A network that found another way, or none, gets another sentence.
-  function lessonText(tests) {
-    var sixes = tests.network.sixes / tests.throws, kept = tests.network.kept / tests.throws, plain = tests.noSpin.sixes / tests.throws;
-    if (sixes < 0.3) return 'This network has not found out how to throw a six: chance alone gives about 17 %. It needs more rounds of practice.';
-    if (kept < 0.5 || kept < 0.8 * sixes) return percent(tests.network.sixes, tests.throws) + ' sixes is more than chance, which gives about 17 %. But in only ' + percent(tests.network.kept, tests.throws) + ' of the test throws the six stayed on top from the hand to the table. More rounds of practice may help.';
-    return 'The network does not make sixes, it keeps them: in ' + percent(tests.network.kept, tests.throws) + ' of the test throws the six was on top from the hand to the table. ' +
-      (plain < sixes - 0.05 ? 'The spin helps, as it helps a top: without it, only ' + percent(tests.noSpin.sixes, tests.throws) + ' were sixes. ' : '') +
-      'Choose another number: held that way up, the same throw keeps it.';
+  // What one sees in the slow throw, one sentence after the other.
+  function slowTexts(thrown, time) {
+    var texts = [topSide(dieAt(thrown, 0).axes) === 4 ? 'The robot hand holds the six up.' : 'The robot hand does not hold the six up.'];
+    if (time > 0) texts.push(thrown.isFlat ? 'It spins the die flat, like a coin that lies on a table and turns.' : 'It does not spin the die flat.');
+    if (thrown.isKept ? time > 0.35 * thrown.seconds : time >= thrown.seconds) texts.push(thrown.isKept ? (thrown.isFlat ? 'So the die slides and turns, but it does not roll over.' : 'The die does not roll over.') : 'The six does not stay on top: the die rolls over.');
+    return texts;
   }
 
   function show(root, data) {
-    var network = exampleNet.load(data.net), rowLength = data.rowLength * INPUTS, tests = data.tests, wanted = 6, speed = NORMAL, panels, bar, speedButtons, wantedButtons, box, lesson;
-    var pair, time = -WIND_UP, passed = 0, rested = 0, isMoving = false, isCounted = false, willReplay = false, toThrow = 0, wake;
+    var network = exampleNet.load(data.net), rowLength = data.rowLength * INPUTS, tests = data.tests, scenes, scene = 0, hand = HUMAN, wanted = 6;
+    var thrown, time, passed = 0, rested = 0, isSlow = false, isMoving = false, isCounted = true, toThrow = 0, wake;
+    var stage, panel, story, title, texts, table, choice, numberButtons, next, again, trays;
 
-    function newPair() {
-      var task = newTask(), hand = networkHand(network, rowLength, task);
-      return [throwDie(shaken(hand), task, wanted), throwDie(shaken(ordinaryHand(hand)), task, wanted)];
+    function percent(marks) { return (100 * marks / tests.throws).toFixed(1) + ' %'; }
+    function newThrow() {
+      var task = newTask(), own = networkHand(network, rowLength, task);
+      thrown = throwDie(shaken(hand === ROBOT_HAND ? own : ordinaryHand(own)), task, wanted);
+      isCounted = false;
     }
-    function longest() { return Math.max(pair[0].seconds, pair[1].seconds); }
     function count() {
+      var last = trays[hand].last;
       if (isCounted) return;
       isCounted = true;
-      panels.forEach(function (panel, n) { panel.last.push(pair[n]); if (panel.last.length > TRAY) panel.last.shift(); });
+      last.push(thrown);
+      if (last.length > TRAY) last.shift();
     }
-    function draw() {
-      panels.forEach(function (panel, n) { drawThrow(panel, pair[n], time, passed, speed === SLOW, rested); drawResults(panel); });
-      examplePage.press(speedButtons, SPEEDS.indexOf(speed));
-      examplePage.press(wantedButtons, wanted - 1);
-      wake();
-    }
-    function play() { time = -WIND_UP; rested = passed = 0; isMoving = true; draw(); }
-    function throwOnce() {
-      if (time > 0) count();                                       // a throw that was cut short counts too
-      toThrow = 0; willReplay = false;
-      pair = newPair(); isCounted = false;
+    function empty() { trays.forEach(function (tray) { tray.last = []; }); }
+
+    // The ways in which a scene starts. A new die waits in the hand until somebody lets it throw.
+    function wait() { isSlow = false; newThrow(); isCounted = true; time = -WIND_UP; rested = 0; }
+    function play() { time = -WIND_UP; rested = passed = 0; isMoving = true; }
+    function throwOnce() { isSlow = false; newThrow(); play(); }
+    function throwMany() { isSlow = false; trays[hand].last = []; toThrow = TRAY; isMoving = true; }
+    function throwSlowly() {
+      var kept = trays[ROBOT_HAND].last.filter(function (one) { return one.isKept; });
+      if (!isSlow) thrown = (kept.length ? kept : trays[ROBOT_HAND].last).slice(-1)[0];
+      isSlow = isCounted = true;
       play();
     }
-    function throwMany() {
-      panels.forEach(function (panel) { panel.last = []; });
-      toThrow = TRAY; willReplay = false; isMoving = true;
-      draw();
-    }
-    // As many throws as fit into one picture of the screen; the last pair stays on the table.
-    function throwSome() {
-      var began = performance.now();
-      do { pair = newPair(); isCounted = false; count(); toThrow--; } while (toThrow && performance.now() - began < 1000 * WORK);
-      time = longest(); rested = ZOOM_IN; passed = 0;
-      if (!toThrow) isMoving = false;
-      draw();
+    function throwNext() { newThrow(); count(); toThrow--; time = thrown.seconds; rested = ZOOM_IN; passed = 0; isMoving = toThrow > 0; }
+    function skip() {
+      while (toThrow) throwNext();
+      time = thrown.seconds; rested = ZOOM_IN; isMoving = false;
+      count();
     }
     function advance(seconds) {
-      if (toThrow) { throwSome(); return; }
-      passed = 0;
-      if (time < 0) time = Math.min(0, time + seconds);
-      else if (time < longest()) { passed = seconds * speed; time = Math.min(longest(), time + passed); }
+      if (toThrow) throwNext();
+      else if (time < 0) { passed = 0; time = Math.min(0, time + seconds); }
+      else if (time < thrown.seconds) { passed = seconds * (isSlow ? SLOW : 1); time = Math.min(thrown.seconds, time + passed); }
       else {
-        count();
+        passed = 0;
         rested += seconds;
-        if (willReplay && rested > BEFORE_REPLAY) { willReplay = false; speed = SLOW; play(); return; }
-        if (!willReplay && rested > ZOOM_IN) isMoving = false;
+        if (rested > ZOOM_IN) { isMoving = false; count(); }
       }
       draw();
     }
-    // At rest, a click on a speed shows the same throw again at that speed.
-    function chooseSpeed(n) { speed = SPEEDS[n]; willReplay = false; if (toThrow || isMoving && time < longest()) draw(); else play(); }
 
-    wake = examplePage.frameLoop(function () { return isMoving; }, advance);
-    examplePage.heading(root, 'How to throw a six', 'A small neural network throws an honest die. It was paid for every six, and more for one near the yellow mark. Nobody told it how.');
-    bar = html(root, 'div', 'page-bar');
-    box = html(bar, 'div');
-    html(box, 'button', 'page-play', 'Throw').onclick = throwOnce;
-    html(box, 'button', '', 'Throw ' + TRAY + ' times').onclick = throwMany;
-    speedButtons = examplePage.buttons(bar, 'Speed', ['Normal', 'Slow motion'], chooseSpeed);
-    wantedButtons = examplePage.buttons(bar, 'Number wanted', ['1', '2', '3', '4', '5', '6'], function (n) { wanted = n + 1; throwOnce(); });
-    wantedButtons[0].parentNode.classList.add('dice-wanted');
-    box = html(root, 'div', 'page-panels');
-    panels = [
-      makePanel(box, 'var(--orange)', 'The network', 'It decides how to hold, throw and spin the die.', ROBOT, 'Sixes in ' + tests.throws + ' test throws: ' + percent(tests.network.sixes, tests.throws)),
-      makePanel(box, 'var(--blue)', 'An ordinary throw', 'Just as fast, but held and spun any way.', PERSON, 'Sixes in ' + tests.throws + ' test throws: ' + percent(tests.ordinary.sixes, tests.throws))
+    function chooseNumber(number) { goTo(scenes.findIndex(function (one) { return one.isChoice; }), number); }
+    function goTo(n, number) {
+      scene = n;
+      if (n === 0) empty();
+      if (scenes[n].isChoice) { empty(); wanted = number || 3; } else if (n === 0) wanted = 6;
+      hand = scenes[n].hand;
+      isMoving = false; toThrow = 0;
+      if (scenes[n].start) scenes[n].start();
+      draw();
+    }
+
+    function draw() {
+      var current = scenes[scene], own = HANDS[hand], lines = isMoving ? current.text() : current.results();
+      panel.look = own.look;
+      panel.box.style.setProperty('--own', own.colour);
+      setText(panel.name, own.name);
+      setText(panel.rule, own.rule);
+      drawThrow(panel, thrown, time, passed, isSlow, rested);
+      setText(title, current.title);
+      texts.forEach(function (line, n) { setText(line, lines[n] || ''); });
+      table.hidden = !current.isTest;
+      choice.hidden = !current.hasNumbers;
+      examplePage.press(numberButtons, wanted - 1);
+      setText(next, isMoving ? 'Skip' : current.next);
+      again.hidden = isMoving || !current.again;
+      setText(again, current.again || '');
+      trays.forEach(function (tray, n) {
+        tray.box.hidden = !tray.last.length || !!current.isTest;
+        if (!tray.box.hidden) drawTray(tray, wanted);
+      });
+      wake();
+    }
+
+    examplePage.heading(root, data.title, data.problem, 'A fair die weighs the same on all sides. When it rolls, each side has the same chance.');
+    stage = html(root, 'div', 'dice-stage');
+    panel = { box: examplePage.panel(stage, HANDS[HUMAN].colour, HANDS[HUMAN].name, HANDS[HUMAN].rule) };
+    panel.name = panel.box.children[0]; panel.rule = panel.box.children[1];
+    panel.canvas = html(panel.box, 'canvas', 'dice-picture');
+    panel.canvas.setAttribute('role', 'img');
+    panel.canvas.setAttribute('aria-label', 'A hand throws a die across a green table. The line below says how it lies.');
+    panel.state = html(panel.box, 'p', 'dice-state');
+    story = html(stage, 'section', 'page-panel dice-story');
+    story.style.setProperty('--own', '#ffd23e');
+    title = html(story, 'h2');
+    texts = html(story, 'div', 'dice-texts');
+    texts.setAttribute('aria-live', 'polite');
+    table = html(texts, 'div', 'dice-test');
+    [['By chance', 100 / 6 * tests.throws / 100], ['The human hand', tests.human.sixes], ['The robot hand', tests.robot.sixes], ['The robot hand, without spin', tests.noSpin.sixes]].forEach(function (row) {
+      html(table, 'span', '', row[0]); html(table, 'b', '', percent(row[1]));
+    });
+    texts = [0, 1, 2, 3].map(function () { return html(texts, 'p'); });
+    choice = html(story, 'div', 'page-bar dice-choice');
+    numberButtons = examplePage.buttons(choice, 'Number', ['1', '2', '3', '4', '5', '6'], function (n) { chooseNumber(n + 1); });
+    next = html(story, 'button', 'page-next');
+    again = html(story, 'button', 'dice-again');
+    trays = html(root, 'div', 'dice-trays');
+    trays = HANDS.map(function (own) { return makeTray(trays, own); });
+
+    function always(lines) { return function () { return lines; }; }
+    scenes = [
+      { hand: HUMAN, start: wait, title: 'First, an ordinary throw', next: 'Throw the die',
+        results: always(['A human hand throws the die. Will it be a six?']) },
+      { hand: HUMAN, start: throwOnce, title: 'First, an ordinary throw', next: 'Throw it 100 times', again: 'Throw it once more',
+        text: always(['The die rolls over, and any side can come up.']),
+        results: function () { return [thrown.isHit ? 'A six, but was it luck?' : 'No six.', 'How often does a six come?']; } },
+      { hand: HUMAN, start: throwMany, title: '100 throws of the human hand', next: 'Now the robot hand', again: 'Throw it once more', text: always(['Each red die is a six.']),
+        results: function () { return [hits(trays[HUMAN]) + ' ' + countText(trays[HUMAN], wanted) + '. By chance it is about one in six.']; } },
+      { hand: ROBOT_HAND, start: throwOnce, title: 'A robot hand throws the same fair die', next: 'Throw it 100 times', again: 'Throw it once more',
+        text: always(['A small neural network decides how the robot hand holds, throws and spins the die.', 'In practice it got a reward for each six, and a higher one near the yellow mark. Nobody told it how to throw.']),
+        results: function () { return this.text().concat(thrown.isHit ? 'A six! Was it luck?' : 'No six this time. How often does it get one?'); } },
+      { hand: ROBOT_HAND, start: throwMany, title: '100 throws of the robot hand', next: 'Show me in slow motion', again: 'Throw it once more', text: always(['Each red die is a six.']),
+        results: function () {
+          var sixes = hits(trays[ROBOT_HAND]);
+          return [sixes + ' ' + countText(trays[ROBOT_HAND], wanted) + '. The human hand got ' + hits(trays[HUMAN]) + ', though it throws as fast and spins the die as much.',
+            sixes >= 30 ? 'It is the same fair die. How does the robot hand do it?' : 'That is hardly more than chance. What does the die do?'];
+        } },
+      { hand: ROBOT_HAND, start: throwSlowly, title: 'One of these throws in slow motion', next: 'And another number?', again: '↺ Once more',
+        text: function () { return slowTexts(thrown, time); },
+        results: function () {
+          return slowTexts(thrown, thrown.seconds).concat('In a test of ' + tests.throws + ' throws, the six stayed on top all the way in ' + percent(tests.robot.kept) + ' of all throws.');
+        } },
+      { hand: ROBOT_HAND, start: wait, isChoice: true, hasNumbers: true, title: 'Which number do you need?', next: 'Throw it 100 times',
+        results: always(['The robot hand has practised only sixes. For another number, the die is only turned in the hand until that number is up. The throw is the same.']) },
+      { hand: ROBOT_HAND, start: throwMany, hasNumbers: true, title: '100 throws for another number', next: 'The test', again: 'Throw it once more', text: always(['Each red die shows the number that you need.']),
+        results: function () {
+          return [hits(trays[ROBOT_HAND]) + ' ' + countText(trays[ROBOT_HAND], wanted) + '.', hits(trays[ROBOT_HAND]) >= 50 ? 'The robot hand keeps the side on top that was up in the hand.' : ''];
+        } },
+      { hand: ROBOT_HAND, start: function () { wanted = 6; wait(); }, isTest: true, title: 'The test: how many of ' + tests.throws + ' throws gave a six?', next: 'From the beginning', results: always([data.follows]) }
     ];
-    lesson = examplePage.lesson(root);
-    setText(lesson, lessonText(tests));
+    // A robot hand that has not learned to throw a six is not asked for other numbers.
+    if (tests.robot.sixes < 0.3 * tests.throws) { scenes.splice(6, 2); scenes[5].next = 'The test'; }
+
+    next.onclick = function () { if (isMoving) { skip(); draw(); } else goTo((scene + 1) % scenes.length); };
+    again.onclick = function () { if (isSlow) throwSlowly(); else throwOnce(); draw(); };
+    wake = examplePage.frameLoop(function () { return isMoving; }, advance);
     examplePage.reference(root, ['Gamblers know a throw that keeps the die from rolling as a ', ['whip shot', 'https://www.merriam-webster.com/dictionary/whip%20shot'],
       '. A scientific paper about how dice fall: Kapitaniak and others (2012), ', ['The three-dimensional dynamics of the die throw', 'https://doi.org/10.1063/1.4746038'],
       '. The dice are simulated; the hands are only drawn.']);
     window.addEventListener('resize', draw);
-    pair = newPair();
-    if (examplePage.prefersStillness()) draw();
-    else { willReplay = true; play(); }
+    goTo(0);
   }
 
   return { show: show };
