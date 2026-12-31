@@ -6,7 +6,7 @@ var eggView = (function () {
   var GRAVITY = 9.81, TROLLEY = 3000, BALL = 2000, PUSH = 4000, ROPE = 6;                      // kg, N, m
   var DT = 0.001, TICK_STEPS = 50, ARRIVE = 10, WATCH = 12;                                    // seconds
   var WEAK = 400, STRONG = 900, STIFF = 1 / (1 / 1e6 + 1 / 2e5), REST = 0.1;                   // N and N/m
-  var AIM = 0.01, OPENED = 0.02, SMASHED = 0.05, EASY = 0.8 * PUSH / (TROLLEY + BALL);         // m; m/s2
+  var AIM = 0.01, GENTLE_DEPTH = 0.02, SMASH_DEPTH = 0.05, EASY = 0.8 * PUSH / (TROLLEY + BALL);         // m; m/s2
 
   function limit(value, low, high) { return Math.max(low, Math.min(high, value)); }
   // The front of the ball, seen from the shell, and its speed. x and v: trolley; a and w: angle of the rope and its rate.
@@ -70,7 +70,7 @@ var eggView = (function () {
   // ---- the picture, in centimetres: the shell begins at 0, 0 and the ball hangs with its middle at height 0
   var RADIUS = 39, CREAM = '#fbeed3', YOLK = '#ffb01f', DARK = '#20262b', STEEL = '#6d7a84', CRANE = '#f4b41a', LINES = '#8a5a00';
   var GREEN = '#14c9a4', ORANGE = '#ff7a33', LEFT_END = -11.4, RIGHT_END = 1.7;                 // m, how far the visitor can drive
-  var SCENE = { left: -1240, top: -800, width: 1580, height: 1090 }, NEAR = { left: -17, top: -17, width: 50, height: 33 };
+  var SCENE = { left: -1240, top: -780, width: 1580, height: 1040 }, NEAR = { left: -17, top: -17, width: 50, height: 33 };
   var CRATE = 45, GROUND = 150, POST = 8;
 
   function shape(parent, path, fill, stroke, width) {
@@ -171,7 +171,7 @@ var eggView = (function () {
       setVisible(cracks, isBroken && !isLost);
       setVisible(hole, isBroken && !isLost);
       if (isBroken) hole.setAttribute('d', 'M-.2 ' + -half + 'L' + deep + ' ' + -half * 0.7 + 'L' + deep * 0.75 + ' ' + -half * 0.35 + 'L' + deep * 1.1 + ' 0L' + deep * 0.8 + ' ' + half * 0.4 + 'L' + deep + ' ' + half * 0.75 + 'L-.2 ' + half + 'Z');
-      stand.setAttribute('transform', isLost ? 'rotate(' + limit(140 * (one.depth - SMASHED), 0, 82).toFixed(1) + ' ' + POST + ' ' + CRATE + ')' : 'translate(' + give.toFixed(2) + ' 0)');
+      stand.setAttribute('transform', isLost ? 'rotate(' + limit(140 * (one.depth - SMASH_DEPTH), 0, 82).toFixed(1) + ' ' + POST + ' ' + CRATE + ')' : 'translate(' + give.toFixed(2) + ' 0)');
       pieces.forEach(function (piece) {
         var speed = 40 + 100 * limit(one.touch || 0, 0, 3), x = piece.x + piece.forward * speed * seconds, y = piece.y - piece.up * (0.3 + speed / 200) * seconds + 490 * seconds * seconds;
         setVisible(piece.element, isLost && y < GROUND);
@@ -206,10 +206,13 @@ var eggView = (function () {
   // Both pictures: the whole site, and the egg from close by.
   function makePictures(siteParent, nearParent) {
     var site = makePicture(siteParent, SCENE, 'egg-site', 'A crane with a swinging ball, and an egg'), near = makePicture(nearParent, NEAR, 'egg-near', 'The egg from close by');
-    var arrow, rope, trolley, views, ring, splash, slow, marks;
+    var arrow, swing, swingText, rope, trolley, views, ring, splash, slow, marks;
     drawSite(site);
     trolley = drawTrolley(site);
     arrow = shape(site, '');
+    swing = shape(site, '', '', '#fff', 9);
+    swingText = write(site, 0, 243, 50, '#fff', 'middle', '');
+    swingText.setAttribute('style', 'paint-order:stroke;stroke:#5a4326;stroke-width:9');
     rope = shape(site, '', '', DARK, 6);
     box(near, NEAR.left, NEAR.top, NEAR.width, NEAR.height, '#bcd9e8');
     shape(near, 'M-17 16V3h9v-7h8v9h9v-14h7v6h9v-8h8V16Z', '#a5c4d6');
@@ -230,12 +233,12 @@ var eggView = (function () {
     slow = write(near, -15.5, 14.2, 2.2, '#fff', 'start', 'slow motion');
     slow.setAttribute('style', 'paint-order:stroke;stroke:#20262b;stroke-width:.6');
     marks = svg(near, 'g', {});
-    [[OPENED, '2 cm', '#087f68', 'end', 0.7], [SMASHED, '5 cm', '#c02a1a', 'start', -0.7]].forEach(function (mark) {
+    [[GENTLE_DEPTH, '2 cm', '#087f68', 'end', 0.7], [SMASH_DEPTH, '5 cm', '#c02a1a', 'start', -0.7]].forEach(function (mark) {
       shape(marks, 'M' + mark[0] * 100 + ' -13V11', '', mark[2], 0.35).setAttribute('stroke-dasharray', '1 .9');
       write(marks, mark[0] * 100 + mark[4], -13.8, 2.1, mark[2], mark[3], mark[1]).setAttribute('style', 'paint-order:stroke;stroke:#e4f1f8;stroke-width:.7');
     });
     return { site: site, draw: function (game, clock) {
-      var one = game.one, now = one.now, x = now.x * 100 - RADIUS, long = one.push / PUSH * 150, side = Math.sign(long);
+      var one = game.one, now = one.now, x = now.x * 100 - RADIUS, wide = 100 * swingOf(now), long = one.push / PUSH * 150, side = Math.sign(long);
       var ballX = x + 100 * ROPE * Math.sin(now.a), ballY = -600 * (1 - Math.cos(now.a)), isLost = game.lostAt !== null, since = isLost ? one.seconds() - game.lostAt : 0;
       setVisible(ring, !isLost);
       setVisible(marks, !isLost);
@@ -243,6 +246,11 @@ var eggView = (function () {
       setVisible(splash, isLost && since > 0.06);
       trolley.setAttribute('transform', 'translate(' + x.toFixed(1) + ' 0)');
       rope.setAttribute('d', 'M' + x.toFixed(1) + ' -600L' + (ballX - 45 * Math.sin(now.a)).toFixed(1) + ' ' + (ballY - 45 * Math.cos(now.a)).toFixed(1));
+      swing.setAttribute('d', 'M' + (x - wide).toFixed(1) + ' 166v30m0 -15H' + (x + wide).toFixed(1) + 'm0 -15v30');
+      swingText.setAttribute('x', limit(x, SCENE.left + 400, SCENE.left + SCENE.width - 400).toFixed(1));
+      setText(swingText, 'swings ' + Math.round(wide) + ' cm to each side');
+      setVisible(swing, game.verdict === null || isLost);
+      setVisible(swingText, game.verdict === null || isLost);
       setVisible(arrow, !game.isWaiting && Math.abs(long) > 12);
       arrow.setAttribute('d', 'M' + x + ' -757h' + long + 'v-16l' + 34 * side + ' 26l' + -34 * side + ' 26v-16h' + -long + 'Z');
       arrow.setAttribute('fill', one.push * now.w > 0 ? '#009b7e' : '#e2530e');
@@ -256,21 +264,26 @@ var eggView = (function () {
   }
 
   // ---- the game
-  var NETWORK = 0, STRAIGHT = 1, VISITOR = 2, WHOLE = 0, GENTLE = 1, DEEP = 2, OMELETTE = 3;
+  var SIMPLE = 0, NETWORK = 1, VISITOR = 2, NOT_CRACKED = 0, GENTLE = 1, TOO_DEEP = 2, SMASHED = 3;
   var VISITOR_SECONDS = 60, SETTLE_SECONDS = 3, SLOWER = 8, SHOW_SECONDS = 4.5, READY_SECONDS = 1;
 
-  // Eggs one after the other. goal: where the visitor wants the trolley, or null for the brake.
+  // Eggs one after the other. story: the last driver that the page has introduced; seen: the drivers whose result the visitor has seen.
+  // goal: where the visitor wants the trolley, or null for the brake.
   function makeGame(network) {
-    var game = { who: NETWORK, goal: null, tries: 0, gentle: 0, softest: Infinity }, egg = newEgg(), waiting = 0;
-    var drivers = [makeNetworkDriver(network), function (now) { return driveTo(AIM, now); },
+    var game = { who: SIMPLE, story: SIMPLE, seen: [], goal: null, tries: 0, gentle: 0, softest: Infinity }, egg = newEgg(), waiting = 0;
+    var drivers = [function (now) { return driveTo(AIM, now); }, makeNetworkDriver(network),
       function (now) { return game.goal === null ? limit(-20000 * now.v, -PUSH, PUSH) : driveTo(game.goal, now); }];
     function begin() {
       game.one = makeTry(egg, drivers[game.who]);
       game.verdict = game.lostAt = game.goal = null;
       game.isWaiting = game.who === VISITOR;
       game.shown = game.fled = waiting = 0;
-      game.swingAtFirst = swingOf(game.one.now);
-      game.swingAtTouch = null;
+      game.widest = game.least = 0;
+    }
+    // widest: how far the ball swung to each side before the touch, at most. least: the smallest swing after that.
+    function measureSwing(swing) {
+      if (swing > game.widest) game.widest = game.least = swing;
+      else game.least = Math.min(game.least, swing);
     }
     function isOver(one) {
       var seconds = one.seconds();
@@ -281,10 +294,10 @@ var eggView = (function () {
       var one = game.one;
       if (game.isWaiting) { one.wait(); return; }
       one.step();
-      if (one.touch !== null && game.swingAtTouch === null) game.swingAtTouch = swingOf(one.now);
+      if (one.touch === null) measureSwing(swingOf(one.now));
       if (game.verdict !== null) return;
-      if (one.depth > SMASHED) { game.verdict = OMELETTE; game.lostAt = one.seconds(); }
-      else if (isOver(one)) game.verdict = one.brokenAt === null ? WHOLE : one.depth <= OPENED ? GENTLE : DEEP;
+      if (one.depth > SMASH_DEPTH) { game.verdict = SMASHED; game.lostAt = one.seconds(); }
+      else if (isOver(one)) game.verdict = one.brokenAt === null ? NOT_CRACKED : one.depth <= GENTLE_DEPTH ? GENTLE : TOO_DEEP;
       if (game.verdict === null) return;
       game.goal = null;
       if (game.who !== VISITOR) return;
@@ -292,11 +305,12 @@ var eggView = (function () {
       if (game.verdict === GENTLE) game.gentle++;
       if (one.brokenAt !== null) game.softest = Math.min(game.softest, one.touch);
     }
-    function isStanding() { return game.verdict !== null && game.verdict !== OMELETTE; }      // the last picture of an egg that survived
+    function isStanding() { return game.verdict !== null && game.verdict !== SMASHED; }      // the last picture of an egg that survived
     game.isSlow = function () { var place = placeOf(game.one.now); return !isStanding() && game.one.touch !== null && place > -0.005 && place < 0.5; };
     game.limit = function () { return game.who === VISITOR ? VISITOR_SECONDS : ARRIVE; };
-    game.choose = function (who) {
-      if (game.verdict !== null) egg = newEgg();
+    game.isCalmer = function () { return game.one.seconds() > 3 && game.least < 0.6 * game.widest; };
+    game.choose = function (who, isSameEgg) {
+      if (game.verdict !== null && !isSameEgg) egg = newEgg();
       game.who = who;
       begin();
     };
@@ -310,7 +324,10 @@ var eggView = (function () {
     game.advance = function (seconds) {
       for (waiting += seconds / (game.isSlow() ? SLOWER : 1); waiting >= DT && !isStanding(); waiting -= DT) step();
       if (game.lostAt !== null) game.fled += seconds;
-      if (game.verdict !== null && (game.shown += seconds) > SHOW_SECONDS) game.choose(game.who);
+      if (game.verdict === null) return;
+      game.shown += seconds;
+      if (game.shown > READY_SECONDS) game.seen[game.who] = true;
+      if (game.shown > SHOW_SECONDS && game.story === VISITOR) game.choose(game.who);     // before that, the button leads on
     };
     begin();
     return game;
@@ -319,50 +336,72 @@ var eggView = (function () {
   function depthText(one) { return (one.depth * 100).toFixed(1) + ' cm deep'; }
   function statusText(game) {
     var one = game.one, left = game.limit() - one.seconds();
-    if (game.verdict === OMELETTE) return 'Omelette.';
+    if (game.verdict === SMASHED) return 'Smashed.';
     if (game.verdict === GENTLE) return 'Cracked gently, ' + depthText(one) + '.';
-    if (game.verdict === DEEP) return 'Cracked, but ' + depthText(one) + '. Too deep.';
-    if (game.verdict === WHOLE) return one.touch === null ? 'It never touched the egg.' : 'Touched, but the shell held.';
+    if (game.verdict === TOO_DEEP) return 'Cracked too deep, ' + (one.depth * 100).toFixed(1) + ' cm.';
+    if (game.verdict === NOT_CRACKED) return one.touch === null ? 'Not cracked: the ball did not reach it.' : 'Not cracked: touched too softly.';
     if (game.isWaiting) return 'Your turn. The clock starts when you do.';
     if (one.brokenAt !== null) return 'Cracked, ' + depthText(one) + '.';
     if (one.touch !== null) return 'Touched. The shell holds.';
     return left > 0 ? examplePage.secondsText(left) + ' left' : 'Time is up.';
   }
+  function centimetres(metres) { return Math.round(100 * metres) + ' cm'; }
   function lessonText(game) {
-    var ride = game.verdict === null || game.swingAtTouch === null ? '' :
-      ' The swing: ' + Math.round(100 * game.swingAtFirst) + ' cm to each side at first, ' + Math.round(100 * game.swingAtTouch) + ' cm at the touch.';
-    if (game.who === STRAIGHT) return 'This rule stops the trolley above the egg. The ball below it swings on.' + ride;
-    if (game.who === VISITOR && game.verdict !== null && game.verdict !== GENTLE) return 'Try this: stop well before the egg, calm the ball there, then creep on.';
-    return 'To calm a swinging ball, push the trolley the way the ball is swinging.' + ride;
+    var isOver = game.verdict !== null, isGentle = game.verdict === GENTLE, calmed = game.isCalmer() ? 'The ball swung up to ' + centimetres(game.widest) + ' to each side, and ' +
+      (game.who === NETWORK ? 'the network' : 'you') + ' calmed it to ' + centimetres(game.least) + '. ' : '';
+    if (game.who === SIMPLE) {
+      return game.verdict === SMASHED ? 'The trolley brakes to stop above the egg. But the ball swings on, and the driver cannot hold it.' :
+        'The simple rule: drive to the egg and brake, so that the trolley stops above it.';
+    }
+    if (game.who === NETWORK) {
+      if (isOver) return calmed + (isGentle ? 'So the driver has to watch the ball, not only the way to the egg.' : (calmed ? 'But this' : 'This') + ' time it did not crack the egg gently.');
+      return calmed ? 'The swing dies down. When the network pushes the way the ball is swinging (green arrow), the trolley catches up with the ball.' :
+        (game.story === NETWORK && !game.seen[NETWORK] ? 'The same swing again, but the' : 'The') + ' network watches the ball, too. The arrow shows how it pushes the trolley.';
+    }
+    if (isGentle) return 'You did it! ' + calmed;
+    return isOver ? 'Try this: stop well before the egg, calm the ball there, creep on, and pull back when the shell cracks.' :
+      'Calm the ball first: push the trolley the way the ball is swinging. Then creep to the egg.';
   }
   function ruleText(game) {
-    var arrow = 'Green arrow: a push with the swing. Orange: against it.';
-    return game.who === VISITOR ? 'Let go, and the trolley brakes. ' + arrow : arrow;
+    return (game.who === VISITOR ? 'Let go, and the trolley brakes.' : 'The driver moves only the trolley.') + ' Green arrow: a push with the swing. Orange: against it.';
   }
 
   function show(root, data) {
     var game = makeGame(exampleNet.load(data.net)), clock = 0, player, left, right, pictures, drives, lesson, number, unit, status, choice, rule, closeUp, texts, isDragging = false,
-      softest, narrow = window.matchMedia('(max-width:820px)');
+      next, note, softest, narrow = window.matchMedia('(max-width:820px)');
 
     function drive(goal) { game.drive(goal); player.draw(); }
     // Only for the last press: another key or button may be down already.
     function letGo(goal) { if (game.goal === goal) game.goal = null; }
     // On a small screen the egg stands between the crane and the buttons, so that everything is in sight.
-    function placeCloseUp() { if (narrow.matches) left.insertBefore(closeUp, drives[0].closest('.egg-drives')); else right.insertBefore(closeUp, choice.buttons[0].closest('.page-cards')); }
+    function placeCloseUp() { if (narrow.matches) left.insertBefore(closeUp, drives[0].closest('.egg-drives')); else right.insertBefore(closeUp, next); }
+    function leadOn() {
+      game.story++;
+      game.choose(game.story, game.story === NETWORK);
+      player.play();
+      if (narrow.matches) lesson.scrollIntoView();                       // the crane, the egg and the buttons in one view
+    }
     function draw() {
       var one = game.one;
       pictures.draw(game, clock);
       setText(number, Math.round(100 * Math.abs(one.touch === null ? speedOf(one.now) : one.touch)));
-      setText(unit, one.touch === null ? 'cm/s, the ball now' : 'cm/s at the touch');
+      setText(unit, one.touch === null ? 'cm/s, the ball now' : 'cm/s at the touch: slower is gentler');
       setText(status, player.isPlaying() || game.verdict !== null ? statusText(game) : 'Press Play.');
       status.className = 'egg-status' + (game.verdict === null ? '' : game.verdict === GENTLE ? ' egg-good' : ' egg-bad');
       setText(lesson, lessonText(game));
       setText(rule, ruleText(game));
       examplePage.press(choice.buttons, game.who);
-      if (game.softest < Infinity) setText(softest, 'Softest touch that cracked an egg: ' + Math.round(100 * game.softest) + ' cm/s.');
+      if (game.softest < Infinity) setText(softest, 'Softest touch that broke the shell: ' + Math.round(100 * game.softest) + ' cm/s.');
+      choice.buttons.forEach(function (button, n) { button.hidden = n > game.story; });
+      setText(choice.results[SIMPLE], game.seen[SIMPLE] ? data.simple + ' %' : '');
+      setText(choice.results[NETWORK], game.seen[NETWORK] ? data.learned + ' %' : '');
       setText(choice.results[VISITOR], game.tries ? game.gentle + ' of ' + game.tries : '–');
-      setText(drives[0], game.who === VISITOR ? '◀ Hold to push' : '◀ Drive it yourself');
-      setText(drives[1], game.who === VISITOR ? 'Hold to push ▶' : 'Drive it yourself ▶');
+      note.hidden = !game.seen[NETWORK];
+      next.hidden = game.story === VISITOR || !game.seen[game.story];
+      setText(next, game.story === SIMPLE ? 'Next: the network drives' : 'Next: drive the crane yourself');
+      drives[0].closest('.egg-drives').hidden = game.story !== VISITOR;
+      setText(drives[0], game.who === VISITOR ? '◀ Hold: push left' : '◀ Drive it yourself: left');
+      setText(drives[1], game.who === VISITOR ? 'Hold: push right ▶' : 'Drive it yourself: right ▶');
       drives.forEach(function (button, n) { button.classList.toggle('egg-held', game.goal === (n ? RIGHT_END : LEFT_END)); });
     }
     function dragTo(event) {
@@ -370,15 +409,13 @@ var eggView = (function () {
       drive(limit((SCENE.left + SCENE.width * (event.clientX - size.left) / size.width + RADIUS) / 100, LEFT_END, RIGHT_END));
     }
 
-    examplePage.heading(root, 'Crack this egg. Gently.',
-      'Two tons of iron are swinging from a crane. A small neural network drives the trolley and has ten seconds to crack an ostrich egg, and to do nothing worse.');
-    lesson = examplePage.lesson(root);
+    examplePage.heading(root, data.title, data.problem, 'First a simple rule drives. Then a small neural network drives, and then you.');
     player = examplePage.endlessPlayer(root, { advance: function (seconds) { clock += seconds; game.advance(seconds); }, draw: draw });
-    root.insertBefore(lesson, player.panels);
+    lesson = examplePage.lesson(root.querySelector('.page-bar'));
     player.panels.classList.add('egg-panels');
     left = examplePage.panel(player.panels, 'var(--orange)', 'The crane', ' ');
     rule = left.querySelector('.page-rule');
-    right = examplePage.panel(player.panels, 'var(--green)', 'The egg', 'Up to 2 cm deep is gentle. More than 5 cm is an omelette.');
+    right = examplePage.panel(player.panels, 'var(--green)', 'The egg', 'Cracked gently: at most 2 cm deep. Cracked too deep: up to 5 cm. Smashed: deeper.');
     closeUp = html(right, 'div', 'egg-close');
     pictures = makePictures(left, closeUp);
     texts = html(closeUp, 'div');
@@ -392,14 +429,17 @@ var eggView = (function () {
     unit = html(number, 'span');
     number = number.insertBefore(document.createElement('b'), unit);
     status = html(texts, 'p', 'egg-status');
+    next = html(right, 'button', 'page-next page-next-fixed');
+    next.onclick = leadOn;
+    html(right, 'p', 'egg-who', 'Who drives? Of 1,000 test eggs, cracked gently:');
     choice = examplePage.cards(right, 'Who drives', [
-      { name: 'The network', rule: 'It sees how the ball swings.', colour: 'var(--green)', result: data.learned + ' %' },
-      { name: 'Straight there, then stop', rule: 'A simple rule that ignores the ball.', colour: 'var(--orange)', result: data.plain + ' %' },
-      { name: 'You', rule: 'You get a minute: arrow keys, buttons or drag.', colour: 'var(--blue)', result: '–' }
+      { name: 'The simple rule', rule: 'Drives to the egg and brakes. It ignores the ball.', colour: 'var(--orange)', result: '' },
+      { name: 'The network', rule: 'It sees the ball, too. It learned by practising.', colour: 'var(--green)', result: '' },
+      { name: 'You', rule: 'You get a minute: arrow keys, buttons or drag.', colour: 'var(--blue)', result: '' }
     ], function (who) { game.choose(who); player.draw(); });
     softest = choice.buttons[VISITOR].querySelector('small');
-    html(root, 'p', 'egg-note', 'The numbers: eggs cracked gently, of 1,000 in the test. A rule from the textbook, which knows the equations of the swing: ' + data.textbook + ' %.');
-    examplePage.reference(root, ['Each egg breaks at a different force, between 400 and 900 N. That is about what ostrich eggs stood between steel plates: Nedomová, Buchar and Strnková (2013), ',
+    note = html(root, 'p', 'egg-note', 'The network practised on ' + data.swings + ' simulated swings, without an egg. ' + data.textbook);
+    examplePage.reference(root, ['Each egg breaks at a different force, between 400 and 900 N, and the driver is not told at which. That is about what ostrich eggs stood between steel plates: Nedomová, Buchar and Strnková (2013), ',
       ['Mechanical behaviour of ostrich’s eggshell at compression', 'https://actavia.mendelu.cz/pdfs/acu/2013/03/18.pdf'], ', and Juang and others (2017), ',
       ['table S1', 'https://media.springernature.com/original/springer-static/esm/art%3A10.1038%2Fs41598-017-14552-0/MediaObjects/41598_2017_14552_MOESM1_ESM.pdf'], '.']);
 
@@ -413,7 +453,7 @@ var eggView = (function () {
     pictures.site.onpointerup = pictures.site.onpointercancel = function () { isDragging = false; letGo(game.goal); };
     document.addEventListener('keydown', function (event) {
       var goal = { ArrowLeft: LEFT_END, ArrowRight: RIGHT_END }[event.key];
-      if (!goal || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+      if (!goal || game.story !== VISITOR || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
       event.preventDefault();
       if (!event.repeat) drive(goal);
     });

@@ -14,7 +14,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [CantTickleYourself](../examples/CantTickleYourself): Tickle a hippo. Its own hand cannot make it laugh, until a robot has repeated what that hand does, a little late, for an hour.
 - [CatchThisFly](../examples/CatchThisFly): Drop a glass dome on a fly that has learned how long it may sit still.
 - [ConventionsBySelfPlay](../examples/ConventionsBySelfPlay): Two walkers in a narrow corridor pass if both keep right, or both keep left. Robots learned a side at home, and then they meet a stranger.
-- [CrackThisEgg](../examples/CrackThisEgg): Drive a crane and touch an egg with a wrecking ball of two tons, just hard enough to crack it.
+- [CrackThisEgg](../examples/CrackThisEgg): A two-ton wrecking ball swings from a crane and has to crack an egg without smashing it, but the driver can move only the trolley. A network learned to calm the ball first; then you drive.
 - [DodgingTheRain](../examples/DodgingTheRain): Carry a burning match between the drops of a cloudburst.
 - [DogWithoutAClock](../examples/DogWithoutAClock): Your dog tells by your fading smell when you come home. Fool him with a T-shirt.
 - [DontWakeTheRhino](../examples/DontWakeTheRhino): Pull bricks out from under a sleeping rhino. The page calculates whether the wall holds.
