@@ -2,7 +2,7 @@
 
 While your eyes are shut, the sheep at the foot of your bed have a party. A sheep that goes home early misses most of it. A sheep that stays too long is caught and pays a fine. No clock and no sign tells it when you will look, and people do not count evenly.
 
-Each sheep is a small recurrent neural network. Its only feeling for time is its own last state, which it gets back five times a second. From biscuits and fines alone it learns when to go home. The smaller the fine, the longer a sheep stays, and the more often it is caught.
+Each sheep is a small recurrent neural network. It remembers only its own state of a moment ago, and never quite exactly. From this it must feel how much time has passed. From biscuits and fines alone it learns when to go home. The smaller the fine, the longer a sheep stays, and the more often it is caught.
 
 The parts:
 
@@ -24,9 +24,9 @@ The problem
 
 Who plays the sheep?
   A small neural network for each sheep. It chooses 5 times a second: to the party, or
-  home to its cushion. The way takes 1 second. It hears "eyes shut" once. After that it
-  gets only its own last state back, slightly changed by chance, and feels whether it is
-  away from its cushion. So it must feel the time by itself.
+  home to its cushion. The way takes 1 second. It hears "eyes shut" once, and it knows
+  whether it is on its cushion. It remembers only its own state of a moment ago, and never
+  quite exactly. From this it must feel how much time has passed.
 
 Who plays you?
   Simulated people who count to 10 in their head. As real people do, they count unevenly:
@@ -36,19 +36,18 @@ The practice (less than a minute)
   A sheep earns 1 biscuit for every second at the party. If you look while it is away from
   its cushion, it pays a fine. Nobody tells it when to go home.
   A first sheep practises 230,400 nights with a fine of 12 biscuits.
+  Before the practice it lost 4.5 biscuits per night. Now it earns 2.1.
   Three copies of it practise 288,000 more nights each, with other fines:
     the blue sheep, with a high fine: 30 biscuits
     the orange sheep, with a medium fine: 9 biscuits
     the green sheep, with a low fine: 5 biscuits
 
 The test: 3,000 new nights for each sheep
-                                    fine  back after    caught in    biscuits
-                                           (average)   100 nights   per night
-  First sheep, before the practice    12  stays away        100.0       -4.54
-  First sheep, after the practice     12       4.9 s          8.7        2.06
-  The blue sheep                      30       4.0 s          3.5        1.14
-  The orange sheep                     9       5.4 s         10.2        2.60
-  The green sheep                      5       6.8 s         25.4        3.51
+                     fine  back after    caught in    biscuits
+                            (average)   100 nights   per night
+  The blue sheep       30       4.0 s          3.5        1.14
+  The orange sheep      9       5.4 s         10.2        2.60
+  The green sheep       5       6.8 s         25.4        3.51
 
 One night: you look after 11 seconds
   . on its cushion    - on the way    # at the party    (5 signs are 1 second)

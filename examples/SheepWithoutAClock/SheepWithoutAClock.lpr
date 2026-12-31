@@ -178,8 +178,8 @@ begin
   WriteLn;
   WriteLn('Who plays the sheep?');
   Say('  ', Format('A small neural network for each sheep. It chooses %.0f times a second: to the party, or home to its cushion. The way takes %.0f second. ' +
-    'It hears "eyes shut" once. After that it gets only its own last state back, slightly changed by chance, and feels whether it is away from its cushion. ' +
-    'So it must feel the time by itself.', [1 / STEP, WAY * STEP]));
+    'It hears "eyes shut" once, and it knows whether it is on its cushion. It remembers only its own state of a moment ago, and never quite exactly. ' +
+    'From this it must feel how much time has passed.', [1 / STEP, WAY * STEP]));
   WriteLn;
   WriteLn('Who plays you?');
   Say('  ', Format('Simulated people who count to %d in their head. As real people do, they count unevenly: they look after %.1f seconds on average, some ' +
@@ -191,7 +191,7 @@ end;
 
 procedure PrintRow(const Name: string; Fine: double; const Report: TReport);
 begin
-  WriteLn(Format('  %-32s %5.0f %11s %12.1f %11.2f', [Name, Fine, BackText(Report), 100 * Report.Caught / TESTED, Report.Earned]));
+  WriteLn(Format('  %-17s %5.0f %11s %12.1f %11.2f', [Name, Fine, BackText(Report), 100 * Report.Caught / TESTED, Report.Earned]));
 end;
 
 // One night of the sheep whose weights are in Net, as signs.
@@ -225,6 +225,7 @@ begin
     Before := TestSheep(First, FIRST_FINE); RaiseSheep(First, FIRST_FINE, YOUTH, true); After := TestSheep(First, FIRST_FINE);
     if After.Earned <= 1 then WriteLn('  It did not learn when to go home. Another first sheep practises.');
   until After.Earned > 1;
+  WriteLn(Format('  Before the practice it %s biscuits per night. Now it earns %.1f.', [IfThen(Before.Earned < 0, 'lost ', 'earned ') + Format('%.1f', [Abs(Before.Earned)]), After.Earned]));
   WriteLn(Format('  Three copies of it practise %.0n more nights each, with other fines:', [1.0 * GROWING * 2 * PAIRS * NIGHTS]));
   for k := 0 to High(FINES) do
   begin
@@ -234,10 +235,8 @@ begin
   end;
   WriteLn;
   WriteLn(Format('The test: %.0n new nights for each sheep', [1.0 * TESTED]));
-  WriteLn(Format('  %-32s %5s %11s %12s %11s', ['', 'fine', 'back after', 'caught in', 'biscuits']));
-  WriteLn(Format('  %-32s %5s %11s %12s %11s', ['', '', '(average)', '100 nights', 'per night']));
-  PrintRow('First sheep, before the practice', FIRST_FINE, Before);
-  PrintRow('First sheep, after the practice', FIRST_FINE, After);
+  WriteLn(Format('  %-17s %5s %11s %12s %11s', ['', 'fine', 'back after', 'caught in', 'biscuits']));
+  WriteLn(Format('  %-17s %5s %11s %12s %11s', ['', '', '(average)', '100 nights', 'per night']));
   for k := 0 to High(FINES) do PrintRow(NAMES[k], FINES[k], Reports[k]);
   WriteLn;
   WriteLn(Format('One night: you look after %d seconds', [SHOWN]));

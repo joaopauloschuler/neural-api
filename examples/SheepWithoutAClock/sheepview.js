@@ -295,12 +295,12 @@ var sheepView = (function () {
       if (phase === LOOK) return areAllHere ? 'All three are on their cushions. Were they there all the time?' : 'The sheep is on its cushion. Was it there all the time?';
       if (phase === REPLAY) return 'This is what happened.';
       if (!latest) return areAllHere ? 'Nobody went to the party.' : capital(last) + ' did not go to the party.';
-      return 'You caught nobody. ' + capital(last) + (areAllHere ? ' came home last, ' : ' was back ') + examplePage.secondsText(looked - latest) + ' before you looked.';
+      return 'You caught nobody. ' + capital(last) + (areAllHere ? ' came home last, ' : ' was back ') + examplePage.secondsText(looked - latest) + ' before your eyes opened.';
     }
     function tallyText() {
       if (phase === START) return 'Press the button, close your eyes and count to ten in your head. Then press it again.';
       if (phase === SHUT) return 'Count to ten in your head, then press again.';
-      return (looked >= data.longest * data.step ? 'is as long as a night can be here. ' : 'is how long your eyes were shut. ') + (looked < data.wished / 2 ? 'You looked early. ' : '') + resultText();
+      return (looked >= data.longest * data.step ? 'is the longest night here, so your eyes opened by themselves. ' : 'is how long your eyes were shut. ') + (looked < data.wished / 2 ? 'You looked early. ' : '') + resultText();
     }
     function goText() {
       if (phase === SHUT) return 'Open my eyes';
@@ -312,7 +312,7 @@ var sheepView = (function () {
     function drawStory() {
       var isFirstOver = !areAllHere && phase === END;
       setText(title, isLessonShown ? 'How long does each sheep stay?' : areAllHere ? 'Who comes home last?' : !isFirstOver ? 'One sheep, one night' : first.comesHome ? 'How does it know when to go home?' : 'Does it know when to go home?');
-      setText(rule, isLessonShown ? 'Large numbers: a test with ' + data.tested.toLocaleString('en-US') + ' nights. Bars: your night, bright at the party, dark on the way.' :
+      setText(rule, isLessonShown ? 'Large numbers: averages of a test. Bars: your night, bright at the party, dark on the way.' :
         areAllHere ? 'The blue and the green sheep learned in the same way, but with other fines.' : isFirstOver ? 'The bar is your night: bright at the party, dark on the way.' : '');
       rules.hidden = areAllHere || isFirstOver;
       reason.hidden = !isFirstOver;
@@ -381,8 +381,8 @@ var sheepView = (function () {
       'It hears “eyes shut”. After that, nothing tells it the time.'].forEach(function (text) { html(rules, 'li', '', text); });
     rows = data.sheep.map(makeRow);
     reason = html(right, 'div', 'sheep-reason');
-    html(reason, 'p', '', 'A small neural network decides for the sheep. It gets its own last state back ' + Math.round(1 / data.step) + ' times a second, slightly changed by chance. This is its only feeling for time.');
-    html(reason, 'p', '', 'It practised ' + data.practised.toLocaleString('en-US') + ' nights with biscuits and fines. People count unevenly: the simulated ones looked after ' + data.usual.toFixed(1) + ' seconds on average, some much earlier.');
+    html(reason, 'p', '', 'A small neural network decides for the sheep, ' + Math.round(1 / data.step) + ' times a second. It remembers only its own state of a moment ago, and never quite exactly. From this it must feel how much time has passed.');
+    html(reason, 'p', '', 'It practised ' + data.practised.toLocaleString('en-US') + ' nights with simulated people. They count unevenly, as real people do: they looked after ' + data.usual.toFixed(1) + ' seconds on average, some much earlier.');
     html(reason, 'p', '', 'In a test ' + (first.comesHome ? 'it was back after ' + first.back + ' on average, and it was c' : 'it did not learn when to go home. It was c') + caughtText(first, data) + '.');
     lesson = examplePage.lesson(right);
     setText(lesson, data.lesson);
