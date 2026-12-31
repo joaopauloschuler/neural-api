@@ -283,11 +283,6 @@ begin
   Net.Free; MakeLampsAndInks(InkWidth); Promises := Count; RandSeed := Seed; MakeNet(); Train(Steps, IsFilm);
 end;
 
-function TestedBowl(): TMix;
-begin
-  Result := MixBowl(); Result.PairError := Test();
-end;
-
 // The same network for one dot at a time, in layers that the page can run.
 function PageNet(): string;
 var one: TNNet;
@@ -305,7 +300,7 @@ end;
 // What the numbers of this run allow to say.
 function FollowsText(const Special, OneLamp, Ordinary, OrdinaryFish: TMix): string;
 begin
-  if not (IsRight(Special, 0) and IsRight(Special, 1)) then Exit('In this run the network did not learn to hide the fish. It needs more practice.');
+  if not (IsRight(Special, 0) and IsRight(Special, 1)) then Exit('In this run the network did not practise enough: colours of the fish are still clearly wrong.');
   Result := 'One dot of paint can have two colours, because two lamps that look equally white need not send the same light.';
   if IsRight(OrdinaryFish, 0) and IsRight(OrdinaryFish, 1) and not IsRight(Ordinary, 1) then Result := Result + ' It takes inks that swallow narrow bands of light: with ordinary inks the trick failed.';
   if not IsRight(OneLamp, 1) then Result := Result + ' And the network must practise with both lamps: when it practised with the round lamp only, the pointed lamp did not hide the fish.';
@@ -327,27 +322,26 @@ end;
 
 function JsonMix(const Name: string; const Mix: TMix): string;
 begin
-  Result := Format('{"name":%s,"right":[%d,%d],"isHidden":%s,"error":%s,"amounts":%s}', [JsonText(Name), Mix.Right[0], Mix.Right[1], LowerCase(BoolToStr(IsRight(Mix, 1), True)), JsonNumber(Mix.Error, 2), JsonSingles(Mix.Amounts)]);
+  Result := Format('{"name":%s,"right":[%d,%d],"isShown":%s,"isHidden":%s,"amounts":%s}', [JsonText(Name), Mix.Right[0], Mix.Right[1], LowerCase(BoolToStr(IsRight(Mix, 0), True)), LowerCase(BoolToStr(IsRight(Mix, 1), True)), JsonSingles(Mix.Amounts)]);
 end;
 
 procedure PrintMix(const Name: string; const Mix: TMix);
 begin
-  WriteLn(Format('    %-44s%10d%14d%14.1f', [Name, Mix.Right[0], Mix.Right[1], Mix.Error]));
+  WriteLn(Format('    %-44s%10d%14d', [Name, Mix.Right[0], Mix.Right[1]]));
 end;
 
 const
   NAMED: array[0..3] of string = ('ordinary inks, fish wanted under both', 'ordinary inks, fish wanted under one lamp', 'special inks, practice with one lamp only', 'special inks, practice with both lamps');
 var
-  seed, steps, i, l, j: integer; sheet: TSpectrum; s, c: TColor; mixes: array[0..3] of TMix; beginner: TMix; seenData, mixData, bowlData, paintData, pageNetwork, special, ordinary, follows: string;
+  seed, steps, i, l, j: integer; sheet: TSpectrum; s, c: TColor; mixes: array[0..3] of TMix; seenData, mixData, bowlData, paintData, pageNetwork, special, ordinary, follows: string;
 begin
   seed := StrToIntDef(ParamStr(1), 1); steps := StrToIntDef(ParamStr(2), 40000);
   WriteLn(TITLE); WriteLn;
   WriteLn('The problem'); Say('  ', PROBLEM + ' How can one dot of paint be orange here and look like water there?'); WriteLn;
-  WriteLn('The practice (about two minutes)');
-  Say('  ', 'A small neural network mixes the paint of each dot from eight special inks. It is told two colours, one for each lamp. The program computes how ' +
-    'the dot would look, and the network learns from its errors. It practises with random pairs of colours, never with the fish. For a ' +
-    'shorter try, write 1 4000 after the program name.');
-  WriteLn; Say('  ', 'Colour error of the picture with the fish (0: perfect, about 2: just visible):'); WriteLn; Flush(Output);
+  WriteLn('The practice (about two minutes; for a shorter try, write 1 4000 after the program name)');
+  Say('  ', 'A small neural network mixes the paint of each dot from eight special inks. It is told two colours, one for each lamp, ' +
+    'mixes, and learns from the colour errors. It practises with random pairs of colours, never with the fish.');
+  WriteLn; Say('  ', 'Colour error of the picture with the fish (0: perfect, about 2: just visible):'); Flush(Output);
 
   Asked := TNNetVolume.Create(BATCH, 1, 6); Error := TNNetVolume.Create(BATCH, 1, INKS);
   MakeLampsAndInks(NARROW); RandSeed := seed; CheckSlopes();
@@ -355,24 +349,23 @@ begin
   for l := 0 to 1 do begin c := Look(sheet, l, s); if Abs(c[1]) + Abs(c[2]) > 1E-6 then WriteLn('Warning: white paper is not white under lamp ', l + 1, '.'); end;
   special := JsonSpectra(Ink); seenData := '';
   for l := 0 to 1 do for i := 0 to WAVES - 1 do for j := 0 to 2 do AddItem(seenData, JsonNumber(Seen[l, i, j], 9));
-  Practise(seed, 0, 2, NARROW); beginner := TestedBowl();
-  Practise(seed, steps, 2, NARROW, true); mixes[3] := TestedBowl(); pageNetwork := PageNet();
-  WriteLn; Say('  ', 'Two more networks practise, a quarter as long: one with the round lamp only, one with ordinary inks.'); WriteLn; Flush(Output);
+  Practise(seed, steps, 2, NARROW, true); mixes[3] := MixBowl(); mixes[3].PairError := Test(); pageNetwork := PageNet();
+  WriteLn; Say('  ', 'Two more networks practise: one with the round lamp only, one with ordinary inks.'); WriteLn; Flush(Output);
   Practise(seed, steps div 4, 1, NARROW); mixes[2] := MixBowl();
   Practise(seed, steps div 4, 2, BROAD); mixes[1] := MixBowl(); mixes[0] := MixBowl(true); ordinary := JsonSpectra(Ink);
 
   WriteLn('The test');
-  Say('  ', 'The finished picture. Each letter is what a dot looks like: f fish, o its eye, w water, g glass, a point is the wall.'); WriteLn;
-  WriteLn('    under the round lamp    under the pointed lamp');
+  Say('  ', 'How each dot of the picture looks: f fish, o its eye, w water, g glass, . wall');
+  WriteLn('    under the round lamp     under the pointed lamp');
   for i := 0 to High(BOWL) do WriteLn('    ', mixes[3].Shown[0, i], '        ', mixes[3].Shown[1, i]);
-  WriteLn; Say('  ', Format('How many of the %d dots of the fish have the wanted colour, and the colour error of the whole picture:', [FishDots()])); WriteLn;
-  WriteLn('                                                round lamp  pointed lamp  colour error');
+  WriteLn; Say('  ', Format('How many of the %d dots of the fish have the wanted colour:', [FishDots()]));
+  WriteLn('                                                round lamp  pointed lamp');
   for i := 0 to High(mixes) do PrintMix(NAMED[i], mixes[i]);
-  WriteLn; Say('  ', Format('With %.0n new random pairs of colours, the colour error is %.1f before the practice and %.1f after it.', [1.0 * TESTS, beginner.PairError, mixes[3].PairError])); WriteLn;
+  WriteLn;
 
   WriteLn('Why it can work');
-  Say('  ', 'Each lamp mixes its white from three narrow bands of light: the round one from violet, sea green and orange, the pointed one from blue, yellow-green and red. ' +
-    'A special ink swallows a narrow band, so it can take a colour from one lamp and spare its neighbour from the other lamp. An ordinary ink takes both.'); WriteLn;
+  Say('  ', 'Each lamp mixes its white from three other colours. A special ink swallows a narrow band of colours, so it can take a colour from one lamp and spare its ' +
+    'neighbour from the other lamp. An ordinary ink takes both.'); WriteLn;
   follows := FollowsText(mixes[3], mixes[2], mixes[1], mixes[0]);
   WriteLn('What follows'); Say('  ', follows); WriteLn;
 

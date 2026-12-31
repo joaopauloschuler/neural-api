@@ -168,14 +168,14 @@ var lampView = (function () {
 
     function mixOf(mix, kind) {
       var amounts = page.singles(mix.amounts);
-      return { kind: kind, amounts: amounts, dots: eye.lookAll(amounts, kind), isHidden: mix.isHidden };
+      return { kind: kind, amounts: amounts, dots: eye.lookAll(amounts, kind), isShown: mix.isShown, isHidden: mix.isHidden };
     }
     function nearest(seen) {
       var far = paints.map(function (paint) { return distance(paint, seen); });
       return data.names[far.indexOf(Math.min.apply(null, far))];
     }
     function hasFish(mix, l) { return fish.filter(function (n) { return 'fo'.indexOf(nearest(mix.dots[n][l].lab)) >= 0; }).length >= fish.length / 2; }
-    var works = hasFish(special, 0) && special.isHidden;
+    var works = special.isShown && special.isHidden;
 
     // ---- the three pictures of the panel on the left ----
 
@@ -268,7 +268,7 @@ var lampView = (function () {
       drawPairs(own.map(function (picture) { return picture.map(function (paint) { return COLOURS[paint][1]; }); }), dots, marks);
       page.press(paintButtons, colour);
       page.press(drawingButtons, ownKind);
-      setText(state, off ? off + ' of ' + count + ' dots clearly miss a wanted colour (pink frames).' : 'No dot clearly misses a wanted colour.');
+      setText(state, off ? off + ' of ' + count + ' dots clearly ' + (off === 1 ? 'misses' : 'miss') + ' a wanted colour (pink frames).' : 'No dot clearly misses a wanted colour.');
       return { error: sum, off: off, pair: [0, 1].map(function (l) { return COLOURS[own[l][hardest]][0]; }) };
     }
     function paintDot(l, n) {
@@ -389,6 +389,14 @@ var lampView = (function () {
     dotPicture = svg(choice, 'svg', { viewBox: '0 0 ' + across * 20 + ' ' + count / across * 20 });
     choiceDots = drawDots(dotPicture, 0, 0, 20, across, count);
     choiceDots.forEach(function (e, n) { e.onclick = function () { dot = n; draw(); }; });
+    dotPicture.tabIndex = 0;
+    dotPicture.setAttribute('aria-label', 'The dots of the picture. Arrow keys choose a dot.');
+    dotPicture.onkeydown = function (event) {
+      var step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -across, ArrowDown: across }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      if (dot + step >= 0 && dot + step < count) { dot += step; draw(); }
+    };
     head = html(choice, 'div');
     html(head, 'p', '', 'The white line: how much of each colour the paint sends back. Tap another dot of the picture to see its paint.');
     choiceBar = page.buttons(html(head, 'div', 'page-bar'), 'Paint', ['special', 'ordinary'], function (n) { chartPaint = n ? ordinary : special; draw(); });
@@ -420,7 +428,7 @@ var lampView = (function () {
         return ['The round lamp is on. The goose has used ordinary paint, and the cat ' + (hasFish(ordinary, 0) ? 'likes what it sees: a goldfish.' : 'sees no goldfish yet.'), 'What will the cat see under the other lamp?'];
       } },
       { view: 'room', mix: ordinary, lamp: 1, isFree: true, name: OLD, rule: ROOM, title: hasFish(ordinary, 1) ? 'The fish is still there' : 'The fish looks different', next: 'Let a network mix the paint', text: function () {
-        return ['White is white, so the room looks the same as before, and the picture almost the same.', 'For the trick, every dot of the fish needs paint with two colours: orange under the round lamp, and the colour of water under the pointed lamp.', 'Which inks must the goose mix, and how much of each?'];
+        return ['White is white, so the room looks the same as before' + (hasFish(ordinary, 1) ? ', and the picture almost the same.' : '.'), 'For the trick, every dot of the fish needs paint with two colours: orange under the round lamp, and the colour of water under the pointed lamp.', 'Which inks must the goose mix, and how much of each?'];
       } },
       { view: 'film', name: 'What the network mixes for the fish', rule: 'The same paint under both lamps, at some moments of the practice.', title: 'A small neural network practises', next: 'Hang up the new picture', text: function () {
         return ['It has eight special inks. For each dot it is told two colours, one for each lamp. It mixes, is told how wrong both colours are, and does a little better next time.', 'It practises with random pairs of colours, never with the fish. The pictures show how well it would paint the fish.'];
@@ -429,16 +437,16 @@ var lampView = (function () {
         return [hasFish(special, 0) ? 'A goldfish swims in its bowl, and the cat licks its lips, as before.' : 'There is no clear goldfish. The network has not practised enough.', 'Now the other lamp.'];
       } },
       { view: 'room', mix: special, lamp: 1, isFree: true, name: NEW, rule: ROOM, title: works ? 'The fish is gone' : 'The trick did not work', next: works ? 'How can that be?' : 'How should it work?', text: function () {
-        return works ? ['Nobody touched the picture. The paint is the same, and the light is as white as before.', 'Switch the lamps as often as you like.'] : ['In this run the network did not practise enough to show the fish under one lamp and hide it under the other.'];
+        return works ? ['Nobody touched the picture. The paint is the same, and the light is as white as before.', 'Switch the lamps as often as you like.'] : ['In this run the network did not practise enough: colours of the fish are still clearly wrong.'];
       } },
       { view: 'light', name: 'White paper under both lamps', rule: 'Left: violet light. Right: red light. High: much light.', title: 'White light is a mixture', next: 'Now a dot of the picture', text: function () {
         return ['Each lamp mixes its white from only three colours. The round lamp takes violet, sea green and orange. The pointed lamp takes blue, yellow-green and red.', 'White paper sends all of it back. To the eye, both mixtures are the same white.', 'But the light of one lamp has almost nothing of the colours of the other.'];
       } },
       { view: 'light', isDot: true, name: 'The paint of one dot', rule: 'Filled: the light that comes back. The white line is the same in both pictures.', title: 'What the paint swallows', next: 'Paint a secret of your own', text: function (sent) {
-        var seen = [0, 1].map(function (l) { return lookName(eye.look(sent, l).lab); });
+        var isSame = distance(eye.look(sent, 0).lab, eye.look(sent, 1).lab) < OFF, seen = [0, 1].map(function (l) { return lookName(eye.look(sent, l).lab); });
         return ['Under the round lamp, this paint sends back ' + sharesText(sent, 0) + '. It looks most like ' + seen[0] + '.', 'Under the pointed lamp, it sends back ' + sharesText(sent, 1) + '. It looks most like ' + seen[1] + '.',
           chartPaint === special ? 'A special ink swallows only a narrow part of the colours. So the paint can swallow a colour of one lamp and spare the colour beside it, which only the other lamp has.' :
-            'An ordinary ink swallows a broad part of the colours. It always takes from both lamps, so the dot looks much the same under both.'];
+            'An ordinary ink swallows a broad part of the colours. It takes from both lamps' + (isSame ? ', so this dot looks much the same under both.' : '.')];
       } },
       { view: 'own', name: 'Two pictures in one paint', rule: 'Choose a colour and paint into the two pictures with a dashed frame.', title: 'Your own secret picture', next: 'Show me the test', text: function (sent, result) {
         return ['Paint one picture for each lamp. The trained network mixes the paint for every dot at once, here in your browser.',

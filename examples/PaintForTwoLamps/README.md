@@ -1,6 +1,6 @@
 # Can a painted fish vanish when you change the lamp?
 
-![The page: under the pointed lamp the bowl is empty, and the cat wonders where the fish is](PaintForTwoLamps.png)
+![Two moments of the page: under the round lamp the cat sees a goldfish, under the pointed lamp the bowl is empty](PaintForTwoLamps.png)
 
 A goose wants to tease her cat with a painting. Under the round lamp, it should show a goldfish in its bowl. Under the pointed lamp, the bowl should be
 empty. But both lamps look equally white, and ordinary paint looks almost the same under both. How can one dot of paint be orange here and look like
@@ -20,7 +20,7 @@ visitors paint a picture for each lamp, and the trained network mixes the paint 
   dots, so one `Compute()` mixes 64 of them.
 - **The gradient** of the colour error goes back through eye, lamp and ink by hand and enters the network at its last layer (`OutputError`). The program
   first compares it with nudged values and warns if they differ.
-- **The error** is the distance in Lab (CIE76); about 2 is just visible.
+- **The error** is the distance in Lab (CIE76); about 2 is just visible. With 4,096 new random pairs of colours it is 1.5 after the practice.
 
 The program prints:
 
@@ -33,27 +33,22 @@ The problem
   look equally white, and ordinary paint looks almost the same under both. How can one dot
   of paint be orange here and look like water there?
 
-The practice (about two minutes)
+The practice (about two minutes; for a shorter try, write 1 4000 after the program name)
   A small neural network mixes the paint of each dot from eight special inks. It is told
-  two colours, one for each lamp. The program computes how the dot would look, and the
-  network learns from its errors. It practises with random pairs of colours, never with
-  the fish. For a shorter try, write 1 4000 after the program name.
+  two colours, one for each lamp, mixes, and learns from the colour errors. It practises
+  with random pairs of colours, never with the fish.
 
   Colour error of the picture with the fish (0: perfect, about 2: just visible):
-
     after         0 pairs    27.7
     after   128,000 pairs     3.5
     after   512,000 pairs     1.1
     after 2,560,000 pairs     0.6
 
-  Two more networks practise, a quarter as long: one with the round lamp only, one with
-  ordinary inks.
+  Two more networks practise: one with the round lamp only, one with ordinary inks.
 
 The test
-  The finished picture. Each letter is what a dot looks like: f fish, o its eye, w water,
-  g glass, a point is the wall.
-
-    under the round lamp    under the pointed lamp
+  How each dot of the picture looks: f fish, o its eye, w water, g glass, . wall
+    under the round lamp     under the pointed lamp
     ...ggggggggggg...        ...ggggggggggg...
     ..g...........g..        ..g...........g..
     .gwwwwwwwwwwwwwg.        .gwwwwwwwwwwwwwg.
@@ -64,23 +59,17 @@ The test
     ..gwwwwwwwwwwwg..        ..gwwwwwwwwwwwg..
     ...ggggggggggg...        ...ggggggggggg...
 
-  How many of the 26 dots of the fish have the wanted colour, and the colour error of the
-  whole picture:
-
-                                                round lamp  pointed lamp  colour error
-    ordinary inks, fish wanted under both               26            26           2.0
-    ordinary inks, fish wanted under one lamp           26             1           6.2
-    special inks, practice with one lamp only           26             0          23.0
-    special inks, practice with both lamps              26            26           0.6
-
-  With 4,096 new random pairs of colours, the colour error is 52.4 before the practice and
-  1.5 after it.
+  How many of the 26 dots of the fish have the wanted colour:
+                                                round lamp  pointed lamp
+    ordinary inks, fish wanted under both               26            26
+    ordinary inks, fish wanted under one lamp           26             1
+    special inks, practice with one lamp only           26             0
+    special inks, practice with both lamps              26            26
 
 Why it can work
-  Each lamp mixes its white from three narrow bands of light: the round one from violet,
-  sea green and orange, the pointed one from blue, yellow-green and red. A special ink
-  swallows a narrow band, so it can take a colour from one lamp and spare its neighbour
-  from the other lamp. An ordinary ink takes both.
+  Each lamp mixes its white from three other colours. A special ink swallows a narrow band
+  of colours, so it can take a colour from one lamp and spare its neighbour from the other
+  lamp. An ordinary ink takes both.
 
 What follows
   One dot of paint can have two colours, because two lamps that look equally white need
@@ -92,7 +81,8 @@ Open this page in a browser: PaintForTwoLamps.html
 Press ENTER to quit
 ```
 
-The ordinary paint of the first step comes from the network with ordinary inks, asked for the fish under both lamps. The two whites are equal to the standard
+The ordinary paint of the first step comes from the network with ordinary inks, asked for the fish under both lamps. This network and the one with the round lamp
+only practise a quarter as long. The two whites are equal to the standard
 observer of 1931; to the standard observers that the CIE has defined since they are 2 to 4 CIEDE2000 apart, a faint tint. The bands of the lamps were chosen
 for that.
 
