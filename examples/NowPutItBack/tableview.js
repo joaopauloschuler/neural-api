@@ -1,12 +1,12 @@
-// A dinner that is thrown over a leaping rabbit and caught again: tableView.show(element, data) is the only entry. data is what PageData of
+// A rabbit jumps across a laid table with the tablecloth, and the table throws the dinner up: tableView.show(element, data) is the only entry. data is what PageData of
 // NowPutItBack.lpr writes. The trick is computed here with the rules of that program. Metres, seconds, newtons; x along the table, y to the back.
 var tableView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
-  var GRAVITY = 9.81, END_X = 0.6, SIDE_Y = 0.4, BOARD = 8, FOOT_X = 0.5, FOOT_Y = 0.32, STRONGEST = 250, LOWEST = -0.3, HIGHEST = 0.35;
+  var GRAVITY = 9.81, END_X = 0.6, SIDE_Y = 0.4, BOARD = 8, LEG_X = 0.5, LEG_Y = 0.32, STRONGEST = 250, LOWEST = -0.3, HIGHEST = 0.35;
   var STEP = 0.002, TICK = 5, LATE = 2, STEPS = 700, FIRM = 170, THINGS = 12, FRAGILE = 1;
-  var ENTER = 0.42, FAST = 6, BODY = 0.3, HALF = 0.06, TOP = 0.22, LEAVE = ENTER + (2 * END_X + BODY) / FAST;       // the rabbit
-  var FEET = [[-FOOT_X, -FOOT_Y], [FOOT_X, -FOOT_Y], [FOOT_X, FOOT_Y], [-FOOT_X, FOOT_Y]];
+  var ENTER = 0.42, FAST = 6, BODY = 0.3, HALF = 0.06, TOP = 0.22, THROWN = 0.15, LEAVE = ENTER + (2 * END_X + BODY) / FAST;       // the rabbit
+  var LEGS = [[-LEG_X, -LEG_Y], [LEG_X, -LEG_Y], [LEG_X, LEG_Y], [-LEG_X, LEG_Y]];
 
   function clamp(value, least, most) { return Math.max(least, Math.min(most, value)); }
   function mix(a, b, part) { return a + (b - a) * part; }
@@ -31,7 +31,7 @@ var tableView = (function () {
       weight += d[2] * GRAVITY; turnA += d[2] * GRAVITY * d[1]; turnB += d[2] * GRAVITY * d[0];
       return { x: d[0], y: d[1], m: d[2], h: 0, v: 0, air: 0, hard: 0, landed: false, hitAt: Infinity, brokenAt: Infinity, landings: [] };
     });
-    trick.load = FEET.map(function (foot) { return weight / 4 + turnA * foot[1] / (4 * FOOT_Y * FOOT_Y) + turnB * foot[0] / (4 * FOOT_X * FOOT_X); });
+    trick.load = LEGS.map(function (leg) { return weight / 4 + turnA * leg[1] / (4 * LEG_Y * LEG_Y) + turnB * leg[0] / (4 * LEG_X * LEG_X); });
     trick.orders = [trick.load, trick.load, trick.load];
     keepFrame(trick);
     return trick;
@@ -41,12 +41,12 @@ var tableView = (function () {
     trick.frames.push([trick.table.z, trick.table.a, trick.table.b].concat(trick.things.map(function (thing) { return thing.h; })));
   }
 
-  // What each foot is to do. The network sees its own corner, the load that rested on it and how close the clock is to seven moments.
+  // What each leg is to do. The network sees its own corner, the load that rested on it and how close the clock is to seven moments.
   function networkOrders(trick, t) {
-    return FEET.map(function (foot, j) {
+    return LEGS.map(function (leg, j) {
       var input = new Float32Array(10), k;
-      input[0] = surface(trick.table, foot[0], foot[1]) / 0.15;
-      input[1] = surfaceSpeed(trick.table, foot[0], foot[1]) / 2;
+      input[0] = surface(trick.table, leg[0], leg[1]) / 0.15;
+      input[1] = surfaceSpeed(trick.table, leg[0], leg[1]) / 2;
       input[2] = trick.load[j] / 40 - 1;
       for (k = 0; k < 7; k++) input[3 + k] = Math.exp(-Math.pow((t - 0.05 - 0.15 * k) / 0.09, 2));
       return STRONGEST * Math.tanh(trick.network(input)[0]);
@@ -57,11 +57,11 @@ var tableView = (function () {
   function advance(trick) {
     var t = trick.step * STEP, table = trick.table, rabbit = rabbitAt(t), force = -BOARD * GRAVITY, turnA = 0, turnB = 0;
     if (trick.step % TICK === 0) trick.orders = [networkOrders(trick, t)].concat(trick.orders.slice(0, LATE));
-    FEET.forEach(function (foot, j) {
-      var c = surface(table, foot[0], foot[1]), push = trick.orders[LATE][j];
-      if (c > HIGHEST) push -= 2e4 * (c - HIGHEST) + 200 * surfaceSpeed(table, foot[0], foot[1]);
-      else if (c < LOWEST) push += 2e4 * (LOWEST - c) - 200 * surfaceSpeed(table, foot[0], foot[1]);
-      force += push; turnA += push * foot[1]; turnB -= push * foot[0];
+    LEGS.forEach(function (leg, j) {
+      var c = surface(table, leg[0], leg[1]), push = trick.orders[LATE][j];
+      if (c > HIGHEST) push -= 2e4 * (c - HIGHEST) + 200 * surfaceSpeed(table, leg[0], leg[1]);
+      else if (c < LOWEST) push += 2e4 * (LOWEST - c) - 200 * surfaceSpeed(table, leg[0], leg[1]);
+      force += push; turnA += push * leg[1]; turnB -= push * leg[0];
     });
     if (rabbit.nose > -END_X && rabbit.nose - BODY < END_X &&
       table.z + SIDE_Y * Math.abs(table.a) - clamp(rabbit.nose - BODY / 2, -END_X, END_X) * table.b > rabbit.height - HALF) trick.touchedAt = Math.min(trick.touchedAt, t);
@@ -104,16 +104,18 @@ var tableView = (function () {
       thing.landings.forEach(function (landing) { last = Math.max(last, landing.t); });
     });
     trick.seconds = clamp(last + 0.2, LEAVE + 0.2, STEPS * STEP);
-    trick.highest = Math.max(0.4, trick.frames.reduce(function (most, frame) { return Math.max(most, frame[3]); }, 0)) + 0.1;
+    trick.high = trick.frames.reduce(function (most, frame) { return Math.max(most, frame[3]); }, 0);
+    trick.highest = Math.max(0.4, trick.high) + 0.1;
+    trick.lowestFrame = trick.frames.slice(0, Math.round(ENTER / STEP)).reduce(function (lowest, frame, n) { return frame[3] < trick.frames[lowest][3] - 0.01 ? n : lowest; }, 0);
     trick.marks = judge(trick);
     return trick;
   }
 
   // What became of the dinner, counted like in the program: when the rabbit touches the table, nothing counts.
   function judge(trick) {
-    var marks = { hit: 0, hard: 0, inTheAir: 0, fine: 0, touched: trick.touchedAt < Infinity };
-    trick.things.forEach(function (thing) { marks[thing.hitAt < Infinity ? 'hit' : !thing.landed ? 'inTheAir' : thing.hard > FRAGILE ? 'hard' : 'fine']++; });
-    if (marks.touched) marks.fine = 0;
+    var marks = { hit: 0, hard: 0, inTheAir: 0, unbroken: 0, touched: trick.touchedAt < Infinity };
+    trick.things.forEach(function (thing) { marks[thing.hitAt < Infinity ? 'hit' : !thing.landed ? 'inTheAir' : thing.hard > FRAGILE ? 'hard' : 'unbroken']++; });
+    if (marks.touched) marks.unbroken = 0;
     return marks;
   }
 
@@ -204,7 +206,7 @@ var tableView = (function () {
 
   // The legs are drawn one metre long and stretched to where the table is; the feet stay on the floor.
   function addLegs(scene, back) {
-    return FEET.filter(function (foot) { return foot[1] > 0 === back; }).map(function (foot) {
+    return LEGS.filter(function (foot) { return foot[1] > 0 === back; }).map(function (foot) {
       var floor = FLOOR - BACK * foot[1], g = svg(scene, 'g'), n, side = foot[0] < 0 ? -1 : 1;
       box(g, -4, -100, 8, 100, '#f8f9fa');
       for (n = 0; n < 10; n++) box(g, -4, -100 + 10 * n, 8, 5, '#e03131');
@@ -328,10 +330,10 @@ var tableView = (function () {
   }
 
   // Height over time: the chicken, the table below it, and where the rabbit passes between them.
-  var CHART = { width: 300, height: 150, lowest: -0.35 };
+  var CHART = { width: 300, height: 120, lowest: -0.35 };
 
   function addChart(parent) {
-    var picture = svg(parent, 'svg', { viewBox: '0 0 300 150', 'class': 'table-chart', role: 'img', 'aria-label': 'Height of the chicken and of the table over time. The rabbit passes between them.' });
+    var picture = svg(parent, 'svg', { viewBox: '0 0 300 120', 'class': 'table-chart', role: 'img', 'aria-label': 'Height of the chicken and of the table over time. The rabbit passes between them.' });
     var chart = { others: line(picture, '', 'var(--blue)', 0.6) };
     chart.rabbit = path(picture, '', '#f8f9fa'); chart.name = svg(picture, 'text', { 'text-anchor': 'middle' });
     setText(chart.name, 'rabbit');
@@ -363,29 +365,18 @@ var tableView = (function () {
     chart.now.setAttribute('d', 'M' + chartX(t).toFixed(1) + ' 0V' + CHART.height);
   }
 
-  function addRow(parent, name, colour) {
-    var row = html(parent, 'div', 'table-row'), bar;
-    html(row, 'span', '', name);
-    bar = html(html(row, 'div'), 'i');
-    bar.style.background = colour;
-    return { bar: bar, value: html(row, 'b') };
-  }
+  function counted(number, words) { return (number === 1 ? 'One thing ' : number + ' things ') + words; }
 
-  function drawRow(row, percent, text) {
-    row.bar.style.width = percent + '%';
-    setText(row.value, text);
-  }
-
-  function counted(number, one, many) { return number === 1 ? 'One thing ' + one : number + ' things ' + many; }
-
+  // What became of the dinner of this trick.
   function endText(marks) {
     var parts = [];
-    if (marks.touched) return 'The rabbit stumbled over the table. That spoils it all: nothing counts.';
-    if (marks.fine === THINGS) return 'The cloth is under the dinner, and all 12 things are whole!';
-    if (marks.fine) parts.push(counted(marks.fine, 'is still whole.', 'are still whole.'));
-    if (marks.hit) parts.push(counted(marks.hit, 'was in the way of the rabbit.', 'were in the way of the rabbit.'));
-    if (marks.hard) parts.push(counted(marks.hard, 'landed too hard.', 'landed too hard.'));
-    if (marks.inTheAir) parts.push(counted(marks.inTheAir, 'is still in the air.', 'are still in the air.'));
+    if (marks.touched) return 'The rabbit stumbled over the table. Nothing of this dinner counts as unbroken.';
+    if (marks.unbroken === THINGS) return 'All 12 things are unbroken, and the cloth is under the dinner!';
+    if (marks.hit === THINGS) return 'The dinner is gone: all 12 things were in the rabbit’s way.';
+    parts.push(marks.unbroken ? marks.unbroken + ' of 12 things are unbroken.' : 'Nothing is unbroken.');
+    if (marks.hit) parts.push(counted(marks.hit, marks.hit === 1 ? 'was in the rabbit’s way.' : 'were in the rabbit’s way.'));
+    if (marks.hard) parts.push(counted(marks.hard, 'landed too hard.'));
+    if (marks.inTheAir) parts.push(counted(marks.inTheAir, marks.inTheAir === 1 ? 'is still in the air.' : 'are still in the air.'));
     return parts.join(' ');
   }
 
@@ -394,104 +385,159 @@ var tableView = (function () {
   // The two speeds that make the landing, upwards. That of the table follows from the numbers as shown, so that a visitor can check the difference.
   function landingText(landing) {
     var table = +landing.thing.toFixed(2) + +landing.hard.toFixed(2);
-    if (Math.abs(table) < 0.005) return 'The chicken came down at ' + speedText(landing.thing) + ' and the table stood still.';
-    return 'The chicken ' + (landing.thing < 0 ? 'came down' : 'went up') + ' at ' + speedText(landing.thing) + ', the table ' + (table < 0 ? 'went down' : 'came up') + ' at ' + speedText(table) + '.';
+    if (Math.abs(table) < 0.005) return 'The chicken came down at ' + speedText(landing.thing) + ', and the table stood still.';
+    return 'The chicken ' + (landing.thing < 0 ? 'came down' : 'went up') + ' at ' + speedText(landing.thing) + ' while the table ' + (table < 0 ? 'went down' : 'came up') + ' at ' + speedText(table) +
+      ', so they met at ' + (landing.hard > FRAGILE ? '' : 'only ') + speedText(landing.hard) + '.';
+  }
+
+  // The hardest landing of the chicken so far. The small hops before the rabbit comes are left out, unless they break the chicken.
+  function hardestLanding(trick, seconds) {
+    return trick.things[0].landings.reduce(function (hardest, one) {
+      return one.t <= seconds && (one.t > ENTER || one.hard > FRAGILE) && (!hardest || one.hard > hardest.hard) ? one : hardest;
+    }, null);
+  }
+
+  // What table and dinner do at this moment of the slow motion.
+  function slowText(trick, seconds) {
+    var chicken = trick.things[0], n = Math.min(trick.frames.length - 1, Math.floor(seconds / STEP)), from = Math.max(0, n - 10), to = Math.min(trick.frames.length - 1, n + 10);
+    function gap(at) { var f = trick.frames[at]; return f[3] - surface({ z: f[0], a: f[1], b: f[2] }, chicken.x, chicken.y); }
+    var space = gap(n), dinnerRises = trick.frames[to][3] > trick.frames[from][3], tableRises = trick.frames[to][3] - gap(to) > trick.frames[from][3] - gap(from);
+    var hits = trick.things.filter(function (thing) { return thing.hitAt <= seconds; }).length, landing = hardestLanding(trick, seconds);
+    if (trick.touchedAt <= seconds) return 'The rabbit stumbles over the table.';
+    if (hits) return 'The rabbit takes ' + (hits === 1 ? 'one thing' : hits + ' things') + ' along.';
+    if (landing) return landingText(landing);
+    if (seconds >= ENTER && seconds < LEAVE) return space > 0.2 ? 'The dinner is high up and the table is low. The rabbit passes in between.' : 'Here comes the rabbit.';
+    if (seconds < ENTER) {
+      if (trick.high < THROWN) return 'The rabbit is about to jump.';
+      if (n < trick.lowestFrame) return 'First the table goes down, and the dinner with it.';
+      return space > 0.02 && !tableRises ? 'The table goes down again, and the dinner flies on upwards.' : 'The table pushes the dinner up.';
+    }
+    if (trick.high < THROWN) return 'The rabbit is gone.';
+    if (dinnerRises) return 'The rabbit is gone, and the dinner is still flying up.';
+    return tableRises ? 'The dinner falls. The table comes up to meet it.' : 'The dinner falls, and the table goes down, too.';
+  }
+
+  // Why the landing was soft or hard, after the slow motion.
+  function reasons(trick) {
+    var landing = hardestLanding(trick, Infinity), still = Math.sqrt(2 * GRAVITY * trick.high);
+    if (trick.marks.touched || trick.things[0].hitAt < Infinity) return ['The rabbit needs free space between the table and the dinner. This time there was not enough.'];
+    if (!landing) return ['The chicken did not land in this time.'];
+    if (landing.hard > FRAGILE) return [landingText(landing), 'That is too hard: up to 1 m/s nothing breaks.'];
+    return [landingText(landing), 'Up to 1 m/s nothing breaks.'].concat(still > FRAGILE ?
+      ['If the table stood still, the chicken would hit it at ' + still.toFixed(1) + ' m/s and break.'] : []);
+  }
+
+  function addTest(parent, data) {
+    var table = html(parent, 'table', 'table-test'), row = html(table, 'tr');
+    ['', 'unbroken things', 'dinners with nothing broken'].forEach(function (name) { html(row, 'th', '', name); });
+    [['before the practice', data.held], ['after the practice', data.learned]].forEach(function (one) {
+      row = html(table, 'tr');
+      html(row, 'th', '', one[0]);
+      one[1].forEach(function (percent) { html(row, 'td', '', Math.round(percent) + ' %'); });
+    });
+    return table;
   }
 
   function show(root, data) {
-    var networks = [exampleNet.load(data.network), exampleNet.load(data.beginner)], chosen = 0, dinner = data.dinner, page = examplePage, seconds = 0;
-    var trick, player, parts, state, practice, clock, clockText, number, unit, speeds, chart, rows;
+    var trained = exampleNet.load(data.network), beginner = exampleNet.load(data.beginner), page = examplePage, scenes, scene = 0, seconds = 0, isMoving = false;
+    var trick, stage, box, name, parts, state, story, title, texts, test, next, again, heights, chart, wake;
 
-    function isOver() { return seconds >= trick.seconds; }
-    function begin() {
-      trick = playTrick(dinner, networks[chosen]);
-      seconds = 0;
-      clock.max = trick.seconds.toFixed(2);
-      layTable(parts, trick);
+    function always(lines) { return function () { return lines; }; }
+    function goTo(n) {
+      scene = n;
+      if (scenes[n].dinner) {
+        trick = playTrick(scenes[n].dinner(), scenes[n].network);
+        layTable(parts, trick);
+        seconds = 0;
+      }
+      isMoving = !!scenes[n].speed;
+      draw();
+    }
+    function advanceTime(passed) {
+      seconds = Math.min(trick.seconds, seconds + passed * scenes[scene].speed);
+      if (seconds >= trick.seconds) isMoving = false;
+      draw();
     }
 
-    function stateText() {
-      var hits = trick.things.filter(function (thing) { return thing.hitAt <= seconds; }).length;
-      if (isOver()) return endText(trick.marks);
-      if (trick.touchedAt <= seconds) return 'Oh no! The rabbit stumbles over the table.';
-      if (hits) return 'Crash! ' + counted(hits, 'flies away with the rabbit.', 'fly away with the rabbit.');
-      if (chosen && seconds < ENTER) return 'Before practice, the network can only hold the table still.';
-      return seconds < ENTER ? 'The guests hold their breath.' : seconds < LEAVE ? 'Here comes the rabbit, with the tablecloth.' : 'And now the landing.';
-    }
-
-    // The small hops before the rabbit comes are left out, unless they break the chicken.
-    function hardestLanding(chicken) {
-      return chicken.landings.reduce(function (hardest, one) {
-        return one.t <= seconds && (one.t > ENTER || one.hard > FRAGILE) && (!hardest || one.hard > hardest.hard) ? one : hardest;
-      }, null);
-    }
-
-    function drawLanding(now) {
-      var chicken = trick.things[0], landing = hardestLanding(chicken), isLost = seconds >= chicken.hitAt, gap = Math.max(0, now.heights[0] - surface(now.table, chicken.x, chicken.y));
-      setText(number, isLost ? 'Lost' : landing ? landing.hard.toFixed(2) : Math.round(100 * gap));
-      setText(unit, isLost ? 'The rabbit took the chicken along.' : landing ? 'm/s, the landing of the chicken' : 'cm of air under the chicken');
-      setText(speeds, landing && !isLost ? landingText(landing) + (landing.hard > FRAGILE ? ' Too hard!' : ' Soft enough.') : '');
+    function stateText(now) {
+      var chicken = trick.things[0], landing = hardestLanding(trick, seconds);
+      if (seconds >= chicken.hitAt) return 'The rabbit took the chicken along.';
+      if (landing) return 'The chicken met the table at ' + speedText(landing.hard) + (landing.hard > FRAGILE ? ': too hard (up to 1 m/s is good).' : ': soft (up to 1 m/s is good).');
+      return Math.round(100 * Math.max(0, now.heights[0] - surface(now.table, chicken.x, chicken.y))) + ' cm of free space under the chicken';
     }
 
     function draw() {
-      var now = stateAt(trick, seconds), chicken = trick.things[0], isEnd = isOver();
+      var current = scenes[scene], now = stateAt(trick, seconds), chicken = trick.things[0], isEnd = seconds >= trick.seconds, lines = (isMoving ? current.text : current.results)();
       drawTable(parts, now.table);
       drawCloth(parts, now.table, seconds);
       drawDishes(parts, trick, now, seconds);
       drawRabbit(parts, trick, seconds);
-      drawGuests(parts, { x: chicken.x, y: chicken.y, h: now.heights[0] }, seconds, isEnd && (trick.marks.fine > THINGS / 2 ? 'good' : 'bad'));
-      setText(state, stateText());
-      drawLanding(now);
-      drawChart(chart, trick, seconds);
-      drawRow(rows[0], isEnd ? 100 * trick.marks.fine / THINGS : 0, isEnd ? trick.marks.fine + ' of 12' : '–');
-      page.press(practice, chosen);
-      clock.value = seconds;
-      setText(clockText, seconds.toFixed(2) + ' s');
-      clock.setAttribute('aria-valuetext', clockText.textContent);
+      drawGuests(parts, { x: chicken.x, y: chicken.y, h: now.heights[0] }, seconds, isEnd && (trick.marks.unbroken > THINGS / 2 ? 'good' : 'bad'));
+      setText(name, trick.network === beginner ? 'The table before the practice' : 'The table after the practice');
+      setText(state, stateText(now));
+      heights.hidden = !current.isSlow;
+      if (current.isSlow) drawChart(chart, trick, seconds);
+      setText(title, current.title);
+      texts.forEach(function (line, n) { setText(line, lines[n] || ''); });
+      test.hidden = !current.isTest;
+      setText(next, isMoving ? 'Skip' : current.next);
+      again.hidden = isMoving || !current.speed;
+      setText(again, '↺ ' + (current.again || 'Once more'));
+      wake();
     }
 
-    function addPicture(box) {
-      var foot;
-      state = html(box, 'p', 'table-state');
-      state.setAttribute('aria-live', 'polite');
-      parts = addScene(box);
-      parts.scene.setAttribute('aria-label', 'A laid table on four legs, three guests behind it, and a rabbit that leaps across the table with a tablecloth.');
-      foot = html(box, 'div', 'page-clock');
-      html(foot, 'span', '', 'Clock');
-      clock = html(foot, 'input');
-      Object.assign(clock, { type: 'range', min: 0, step: 0.01 });
-      clock.setAttribute('aria-label', 'Clock');
-      clockText = html(foot, 'span');
-      clock.oninput = function () { seconds = trick.seconds - clock.value < clock.step ? trick.seconds : +clock.value; player.pause(); };
-    }
+    page.heading(root, data.title, data.problem, 'A small neural network controls the four legs of the table. How can it save the dinner?');
+    stage = html(root, 'div', 'table-stage');
+    box = page.panel(stage, 'var(--orange)', 'The table', 'The network decides 100 times a second how hard each leg pushes or pulls.');
+    name = box.firstChild;
+    parts = addScene(box);
+    parts.scene.setAttribute('aria-label', 'A laid table on four legs, three guests behind it, and a rabbit that jumps across the table with a tablecloth.');
+    state = html(box, 'p', 'table-state');
+    story = html(stage, 'section', 'page-panel table-story');
+    story.style.setProperty('--own', '#ffd23e');
+    title = html(story, 'h2');
+    test = addTest(story, data);
+    texts = html(story, 'div', 'table-texts');
+    texts.setAttribute('aria-live', 'polite');
+    texts = [0, 1, 2].map(function () { return html(texts, 'p'); });
+    next = html(story, 'button', 'page-next');
+    again = html(story, 'button', 'table-again');
+    heights = page.panel(stage, 'var(--blue)', 'Height over time', 'The white shape is the rabbit. It needs the space between the two lines.');
+    heights.classList.add('table-heights');
+    chart = addChart(heights);
+    [['Chicken', '#5cb0ff'], ['Table below it', 'var(--orange)']].forEach(function (one) { html(this, 'span', '', one[0]).style.setProperty('--line-colour', one[1]); }, html(heights, 'p', 'table-legend'));
 
-    function addNumbers(box) {
-      var line = html(box, 'div', 'table-number');
-      number = html(line, 'b'); unit = html(line, 'span');
-      speeds = html(box, 'p', 'table-speeds');
-      chart = addChart(box);
-      line = html(box, 'p', 'table-legend');
-      [['Chicken', '#5cb0ff'], ['Table below it', 'var(--orange)']].forEach(function (one) { html(line, 'span', '', one[0]).style.setProperty('--line-colour', one[1]); });
-      html(box, 'h3', '', 'Things still whole');
-      rows = [addRow(box, 'This dinner', 'var(--ink)'), addRow(box, 'After practice', 'var(--green)'), addRow(box, 'Before practice', 'var(--line)')];
-      drawRow(rows[1], data.learned, Math.round(data.learned) + ' %');
-      drawRow(rows[2], data.held, Math.round(data.held) + ' %');
-      html(box, 'p', 'table-note', 'The last two are from 500 test dinners. After practice, the whole dinner stayed whole in ' + Math.round(data.learnedWhole) + ' % of them. Before practice, the network had only been taught to hold the table still.');
+    function sameDinner() { return data.dinner; }
+    // What the table did in the trick that has just ended.
+    function trickText() {
+      if (trick.high < THROWN) return 'The table did not throw the dinner up.';
+      return 'The table threw the dinner up' + (trick.marks.hit || trick.marks.touched ? ', but the rabbit did not get through.' : ', and the rabbit passed below it.');
     }
-
-    page.heading(root, 'Now put it back', 'Everybody knows how to pull a tablecloth from under a dinner. Here a rabbit brings it back, and a small neural network moves the table: it has to throw the dinner up and catch it again.');
-    player = page.endlessPlayer(root, { speeds: [0.05, 0.1, 0.5], speed: 0.1, draw: draw, isOver: isOver,
-      advance: function (passed) { seconds = Math.min(trick.seconds, seconds + passed); },
-      restart: function () { dinner = newDinner(); begin(); } });
-    practice = page.buttons(root.querySelector('.page-bar'), 'Practice', ['After', 'Before'], function (n) { chosen = n; begin(); player.play(); });
-    player.panels.classList.add('table-panels');
-    addPicture(page.panel(player.panels, 'var(--orange)', 'The dinner', 'Four legs push the table up and pull it down. Play again lays another dinner.'));
-    addNumbers(page.panel(player.panels, 'var(--blue)', 'The landing', 'What meets the table at more than 1 m/s breaks.'));
-    setText(page.lesson(root), 'It is not the fall that breaks a plate, but the difference between two speeds. A table that goes down with the dinner catches it softly.');
-    page.reference(root, ['Nobody told the network to throw. It got bad marks for what the rabbit ran into, for hard landings and for a table in the wrong place. On stage the trick exists: Emmerich Toerek did it, and Mat Ricardo does it today (',
+    scenes = [
+      { title: 'First, the table stands still', next: 'Let the rabbit jump', dinner: sameDinner, network: beginner,
+        results: always(['The network has not practised yet. It can only hold the table still.', 'What will happen to the dinner?']) },
+      { title: 'First, the table stands still', next: 'Let the network practise', dinner: sameDinner, network: beginner, speed: 0.2,
+        text: always(['Here comes the rabbit with the tablecloth.']),
+        results: function () { return [endText(trick.marks), 'What could the table do to save the dinner?']; } },
+      { title: 'Then the network practises', next: 'Show me what it has learned', dinner: sameDinner, network: trained,
+        results: always(['It tries many dinners and gets bad marks when the rabbit hits something, when something lands hard, and when the table ends in the wrong place.',
+          'Nobody tells it what to do instead.']) },
+      { title: 'The same dinner after the practice', next: 'Show me in slow motion', dinner: sameDinner, network: trained, speed: 0.2, text: always(['Watch the table.']),
+        results: function () {
+          return [trickText(), endText(trick.marks), trick.high < THROWN ? '' : 'Nobody told the network to throw. It only got bad marks for collisions and hard landings.'];
+        } },
+      { title: 'The same dinner in slow motion', next: 'Lay another dinner', dinner: sameDinner, network: trained, speed: 0.05, isSlow: true,
+        text: function () { return [slowText(trick, seconds)]; }, results: function () { return reasons(trick); } },
+      { title: 'Another dinner', next: 'And with ' + data.tests + ' dinners?', again: 'Lay another dinner', dinner: newDinner, network: trained, speed: 0.2,
+        text: always(['The things stand in other places and have other weights.']), results: function () { return [endText(trick.marks)]; } },
+      { title: 'The test with ' + data.tests + ' new dinners', next: 'From the beginning', isTest: true, results: always(['Unbroken: the rabbit did not hit it, and it met the table at 1 m/s at most.', data.follows]) }
+    ];
+    next.onclick = function () { if (isMoving) advanceTime(1e9); else goTo((scene + 1) % scenes.length); };
+    again.onclick = function () { goTo(scene); };
+    wake = page.frameLoop(function () { return isMoving; }, advanceTime);
+    page.reference(root, ['On stage the trick exists: Emmerich Toerek did it, and Mat Ricardo does it today (',
       ['International Jugglers’ Association', 'https://www.juggle.org/table-cloth-pull-trick/'], '). This is not their method, but what the network found. Here the things only move up and down; how they break or fly away is only drawn.']);
-    begin();
-    player.draw();
+    goTo(0);
   }
 
   return { show: show };
