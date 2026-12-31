@@ -480,7 +480,7 @@ var wheelView = (function () {
     meaning = html(eyeBox, 'p', 'wheel-meaning');
     drawGauge = makeGauge(eyeBox);
 
-    whyBox = examplePage.panel(side, 'var(--blue)', 'One possible reason', 'After each jump of the eye, black and white arrive first, the grays a little later. This delay is built into the blue eye:');
+    whyBox = examplePage.panel(side, 'var(--blue)', 'One possible reason', 'The blue eye gets black and white first, the grays a little later: this delay is built in. What it has got after a jump:');
     whyBox.classList.add('wheel-why');
     drawArrival = makeArrival(whyBox, look, data.eye.looksAt);
     whyText = html(whyBox, 'p');
@@ -504,7 +504,7 @@ var wheelView = (function () {
     more = html(root, 'div', 'page-panels wheel-more');
     box = examplePage.panel(more, 'var(--line)', 'How it works', 'The blue eye gets no wheel, but the flat row of gray tiles above its arrow. To the right in the row is clockwise on the wheels.');
     note(box, 'It has ' + data.eyeWeights.toLocaleString('en-US') + ' weights and learned from ' + data.lessons.toLocaleString('en-US') + ' looks at random clouds, mosaics, bars and leaves, moving or still. Each number is the average of ' + data.judge + ' looks, each after a jump of the eye.');
-    note(box, 'Three things are built in, not learned: black and white arrive sooner than grays, as in the brains of monkeys; the picture is then blurred; and a row that looks the same in a mirror gets 0, apart from chance. Which order of the grays wins was not built in.');
+    note(box, 'Three things are built in, not learned: black and white arrive sooner than grays, because the brains of monkeys answer them sooner; the picture is then blurred; and a row that looks the same in a mirror gets 0, apart from chance. Which order of the grays wins was not built in.');
     note(box, 'So the delay may be a reason in people, too, but this page cannot prove it.');
     note(box, 'The colours are decoration, each as bright as its gray. The painter has ' + data.painterWeights + ' weights and learns here, in your browser.');
     box = examplePage.panel(more, 'var(--line)', 'Is it luck?', 'Three more eyes learned from other random pictures. Their answers in %; − is to the left.');

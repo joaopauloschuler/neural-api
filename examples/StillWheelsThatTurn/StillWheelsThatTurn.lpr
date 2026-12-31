@@ -2,9 +2,9 @@ program StillWheelsThatTurn;
 (*
 Why do these still wheels seem to turn?
 
-A picture stands still, and yet many people see it move: wheels of black, dark gray, white and light gray tiles. One possible reason: black
-and white reach the brain a little sooner than grays, as measured in the visual cortex of monkeys (Conway, Kitaoka, Yazdanbakhsh, Pack and
-Livingstone, 2005).
+A picture stands still, and yet many people see it move: wheels of black, dark gray, white and light gray tiles. One possible reason: the
+brain answers black and white a little sooner than grays, as measured in the visual cortex of monkeys (Conway, Kitaoka, Yazdanbakhsh, Pack
+and Livingstone, 2005).
 
 The blue eye is a network that sees movement. It learns from random clouds, mosaics, bars and leaves which way and how fast they move. What it
 gets of a picture comes with this delay, longer for weak contrast than for strong contrast, and then blurred: that is built in, not learned.
@@ -551,8 +551,8 @@ end;
 type
   TAnswers = array[0..EYE_COUNT - 1] of single;
 
-// What the answers of all eyes to a still row have in common.
-function VerdictText(const Answers: TAnswers): string;
+// What the answers of one or more eyes to a still row have in common.
+function VerdictText(const Answers: array of single): string;
 begin
   if MinValue(Answers) >= NEARLY_STILL then Result := 'to the right'
   else if MaxValue(Answers) <= -NEARLY_STILL then Result := 'to the left'
@@ -561,22 +561,21 @@ begin
 end;
 
 var
-  School: TSchool; Threads: TNeuralThreadList; i, p, Found: integer; Before, After: single; Painted, Rows, Turning: string; Values: TAnswers; IsRightAsUsual: boolean;
+  School: TSchool; Threads: TNeuralThreadList; i, p, Found, GoodOthers: integer; Before, After, Gray, Least, Most: single; Painted, Rows, Turning: string; IsBlueGood: boolean;
 
-  procedure WriteRow(const Name: string; const Answers: TAnswers; Decimals: integer; const Verdict: string = '');
-  var i: integer; Line: string;
+  // Whether an eye sees which ordinary pictures move, and that the others stand nearly still.
+  function IsGoodJudge(Eye: TEye): boolean;
   begin
-    Line := Format('  %-38s', [Name]); for i := 0 to EYE_COUNT - 1 do Line := Line + Format('%7.*f', [Decimals, Answers[i]]);
-    if Verdict <> '' then Line := Line + '  ' + Verdict;
-    WriteLn(Line);
+    Result := (Eye.CorrectWays >= 0.9 * ORDINARY) and (Eye.StillError < NEARLY_STILL);
   end;
 
-  // What each eye says to a still row of tiles, in % of the fastest movement that it knows. Returns what they have in common.
+  // What the eyes say to a still row of tiles, in % of the fastest movement that they know. Returns what they have in common.
   function JudgeRow(const Name: string; const G: array of single): string;
-  var i: integer; Answers: TAnswers;
+  var i: integer; Answers: TAnswers; BlueSays: string;
   begin
     for i := 0 to EYE_COUNT - 1 do Answers[i] := 100 * School.Eyes[i].Judge(List(G), JUDGE_LOOKS);
-    Result := VerdictText(Answers); WriteRow(Name, Answers, 1, Result);
+    Result := VerdictText(Answers); BlueSays := VerdictText([Answers[0]]);
+    WriteLn(Format('  %-38s%6.1f  %-14s  %s', [Name, Answers[0], BlueSays, IfThen(Result = BlueSays, 'say so, too', 'do not all agree')]));
     AddItem(Rows, Format('{"name":%s,"grays":%s,"answers":%s,"verdict":%s}', [JsonText(Name), JsonNumbers(G, 2), JsonNumbers(Answers, 3), JsonText(Result)]));
   end;
 
@@ -592,13 +591,13 @@ begin
   WriteLn(TITLE); WriteLn;
   WriteLn('The problem');
   Say('  ', 'Some pictures stand still, and yet many people see them move: for example wheels of black, dark gray, white and light gray tiles. ' +
-    'Why? One possible reason: black and white reach the brain a little sooner than grays. This was measured in monkeys. Is a neural network with such a delay fooled, too?');
+    'Why? One possible reason: the brain answers black and white a little sooner than grays. This was measured in monkeys. Is a neural network with such a delay fooled, too?');
   WriteLn;
   WriteLn('The two networks');
   Say('  ', 'The blue eye looks at a picture and says how fast it moves to the right or to the left. Black and white reach it sooner than grays: this delay is built in.');
   Say('  ', 'The painter chooses the grays of four tiles, which repeat in a still row, as on a wheel. It learns only one thing: to make the blue eye say "this moves to the right".');
   WriteLn;
-  WriteLn('The practice (up to about seven minutes)');
+  WriteLn('The practice (five to six minutes on one processor core, less on more)');
   Say('  ', Format('The blue eye learns from %.0n looks at random pictures, moving or still. It never sees a wheel or anything that repeats. Three more eyes learn from other pictures: is it luck?', [1.0 * BATCH * School.Lessons]));
   Write('  '); Flush(Output); Threads.StartProc(@School.TeachEyes); WriteLn(' done.');
   Say('  ', Format('Then %d painters practise with each eye. They start with random grays.', [PAINTER_COUNT]));
@@ -609,46 +608,50 @@ begin
   Say('  ', Format('The answers are in %%: 0 = nothing moves, 100 = the fastest movement that the eyes know, + to the right, - to the left. Each is the average of %d looks.', [JUDGE_LOOKS]));
   WriteLn;
   WriteLn(Format('  1. Ordinary new pictures: %d move, %d stand still', [ORDINARY, ORDINARY]));
-  WriteLn('':40, '   blue  eye 2  eye 3  eye 4');
-  IsRightAsUsual := True;
-  for i := 0 to EYE_COUNT - 1 do with School.Eyes[i] do
-  begin Values[i] := CorrectWays; IsRightAsUsual := IsRightAsUsual and (CorrectWays >= 0.9 * ORDINARY) and (StillError < NEARLY_STILL); end;
-  WriteRow(Format('right or left is correct, of %d', [ORDINARY]), Values, 0);
-  for i := 0 to EYE_COUNT - 1 do Values[i] := School.Eyes[i].SpeedError;
-  WriteRow('the speed is wrong by', Values, 1);
-  for i := 0 to EYE_COUNT - 1 do Values[i] := School.Eyes[i].StillError;
-  WriteRow('still pictures seem to move by', Values, 1);
-  if IsRightAsUsual then Say('  ', 'So the eyes see which ordinary pictures move, and that the others stand nearly still.') else Say('  ', 'So not all of these eyes are good judges of ordinary pictures.');
+  with School.Eyes[0] do
+  begin
+    WriteLn(Format('  the blue eye is right about right or left     %d of %d', [CorrectWays, ORDINARY]));
+    WriteLn(Format('  its speed is wrong by                       %6.1f on average', [SpeedError]));
+    WriteLn(Format('  still pictures seem to it to move by        %6.1f on average', [StillError]));
+  end;
+  IsBlueGood := IsGoodJudge(School.Eyes[0]); GoodOthers := 0; for i := 1 to EYE_COUNT - 1 do if IsGoodJudge(School.Eyes[i]) then Inc(GoodOthers);
+  Say('  ', IfThen(IsBlueGood, 'So the blue eye sees which ordinary pictures move, and that the others stand nearly still. ', 'So the blue eye is no good judge of ordinary pictures in this run. ') +
+    IfThen(IsBlueGood and (GoodOthers = EYE_COUNT - 1), 'The three other eyes do, too.', Format('Good judges among the three other eyes: %d.', [GoodOthers])));
   WriteLn;
 
-  WriteLn('  2. The still rows of the painters (grays: 0 is black, 1 is white)');
+  WriteLn('  2. What the blue eye says to the still rows of its painters (grays: 0 is black, 1 is white)');
   WriteLn('                         before    after    the four grays that repeat');
-  Painted := ''; Rows := ''; Found := 0;
+  Painted := ''; Rows := ''; Found := 0; Least := Infinity; Most := -Infinity;
   for i := 0 to EYE_COUNT - 1 do for p := 0 to PAINTER_COUNT - 1 do
   begin
     Before := 100 * School.Eyes[i].Judge(School.First[i, p], JUDGE_LOOKS); After := 100 * School.Eyes[i].Judge(School.Painters[i, p].Grays, JUDGE_LOOKS);
-    Write(Format('  %-20s%8.1f %8.1f   ', [IfThen(i = 0, 'blue eye', 'eye ' + IntToStr(i + 1)) + ', painter ' + IntToStr(p + 1), Before, After]));
-    for Values[0] in FromDarkest(School.Painters[i, p].Grays) do Write(Format('%6.2f', [Values[0]])); WriteLn;
+    if i = 0 then
+    begin
+      Write(Format('  %-20s%8.1f %8.1f   ', ['painter ' + IntToStr(p + 1), Before, After]));
+      for Gray in FromDarkest(School.Painters[i, p].Grays) do Write(Format('%6.2f', [Gray])); WriteLn;
+    end
+    else begin Least := Min(Least, After); Most := Max(Most, After); end;
     if IsKnownOrder(School.Painters[i, p].Grays) then Inc(Found);
     AddItem(Painted, Format('{"grays":%s,"answer":%s}', [JsonNumbers(School.Painters[i, p].Grays, 6), JsonNumber(After, 3)]));
   end;
+  Say('  ', Format('The three other eyes say %.1f to %.1f to the rows of their own painters.', [Least, Most]));
   if Found = EYE_COUNT * PAINTER_COUNT then Say('  ', Format('All %d painters found the same order: black, dark gray, white, light gray. Nobody told them. In this order many people see such wheels turn.', [Found]))
   else Say('  ', Format('%d of %d painters found the order in which many people see such wheels turn: black, dark gray, white, light gray.', [Found, EYE_COUNT * PAINTER_COUNT]));
   WriteLn;
 
   WriteLn('  3. Other still rows: does the order of the grays matter?');
-  WriteLn('':40, '   blue  eye 2  eye 3  eye 4');
+  WriteLn('':40, 'the blue eye says     the other eyes');
   Turning := JudgeRow('black, dark gray, white, light gray', [0, 0.25, 1, 0.75]);
   Turning := Turning + ', ' + JudgeRow('the same, reversed', [0.75, 1, 0.25, 0]);
   Turning := Turning + ', ' + JudgeRow('the same, every second four reversed', [0, 0.25, 1, 0.75, 0, 0.75, 1, 0.25]);
   JudgeRow('black, gray, white, gray', [0, 0.5, 1, 0.5]);
   JudgeRow('black, dark gray, light gray, white', [0, 0.25, 0.75, 1]);
-  Say('  ', 'Rows 3 and 4 look the same in a mirror: the eyes are built to say 0, apart from chance.');
+  Say('  ', 'Rows 3 and 4 look the same in a mirror: the eyes are built to say 0 to them, apart from chance.');
   WriteLn;
 
   WriteLn('What follows');
   if Turning = 'to the right, to the left, nearly still' then
-    Say('  ', 'The order of the grays decides whether a still row seems to move, and in which direction. ' + BoolToStr(IsRightAsUsual, 'Eyes that judge ordinary still pictures well make this mistake, as many people do. ', '') +
+    Say('  ', 'The order of the grays decides whether a still row seems to move, and in which direction. ' + IfThen(IsBlueGood and (GoodOthers = EYE_COUNT - 1), 'Eyes that judge ordinary still pictures well make this mistake, as many people do. ', '') +
       'The delay may be a reason in people, too, but this program cannot prove it.')
   else Say('  ', 'In this run the still rows did not fool all eyes in the same way. Eyes that learn longer may give a clearer result.');
   WriteLn;
