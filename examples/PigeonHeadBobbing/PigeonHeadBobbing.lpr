@@ -379,8 +379,7 @@ begin
     end;
     if ((Time + 1) mod 25 = 0) or (Time + 1 = Generations) then
     begin
-      if Necks[0].Legs then Write(Time + 1:6) else WriteLn('    after round', Time + 1:6, Mean(Scores):12:2);
-      Flush(Output);
+      Write(Time + 1:6); Flush(Output);
     end;
   end;
 end;
@@ -408,37 +407,21 @@ begin
   Neck.Free;
 end;
 
-// A part of a walk, a line every 30 ms: the head H, and b, where it would be without the neck
-procedure Draw(const G: TGenome; Eye: TEye);
-var Neck: TNeck; B: TBird; s: integer; Line: string; From_: double;
-begin
-  Neck := TNeck.Create(False, 1); Neck.Load(G); B.Start(900000001, gWalk, 0.4, 5, True); From_ := 0;
-  for s := 1 to 480 do
-  begin
-    Neck.Look(0, B); Neck.Net.Compute(Neck.Input);
-    if B.Step(Neck.Net.GetLastLayer().Output.FData[0]) then Eye.LookAround(B);
-    if s = 420 then From_ := B.Body - 0.04;
-    if (s >= 420) and (s mod 6 = 0) then
-    begin
-      Line := StringOfChar(' ', 85); Line[EnsureRange(Round((B.Body - From_) * 300), 1, 85)] := 'b';
-      Line[EnsureRange(Round((B.Body + B.Neck - From_) * 300), 1, 85)] := 'H'; WriteLn(TrimRight(Line));
-    end;
-  end;
-  Neck.Free;
-end;
-
-procedure PrintIntroduction();
+procedure PrintIntroduction(Generations: integer);
 begin
   WriteLn(TITLE); WriteLn;
   WriteLn('The problem'); Say('  ', PROBLEM); WriteLn;
-  WriteLn('The practice (some minutes)');
+  WriteLn(Format('The practice (about %.0f minutes on one processor core, less on more)', [Max(1, 0.15 * Generations)]));
   Say('  ', 'First the eye learns to tell crumbs from pebbles, with ' + JsonNumber(PICTURES / 1e6, 1) + ' million sharp and smeared pictures. ' +
     'Then a small neural network learns to move the neck. It feels the neck and how fast its picture slides, but it does not feel its legs. ' +
     'It gets a point for every crumb that the eye recognises, and loses points for pebbles taken for crumbs and for effort. Nobody tells it what to do with the head.');
+  Say('  ', 'A second pigeon practises in the same way, but it also feels its legs.');
+  if Generations > 25 then WriteLn('  For a shorter practice, start: PigeonHeadBobbing 1 25');
   Flush(Output);
 end;
 
-procedure PrintTest(const Before, Walk, Treadmill: TBobResult);
+// Pushed: the pigeon moved along with resting legs. FeelsLegs: the second pigeon on the treadmill.
+procedure PrintTest(const Before, Walk, Treadmill, Pushed, FeelsLegs: TBobResult);
   procedure PrintRow(const Name: string; const R: TBobResult);
   begin
     WriteLn(Format('    %-36s%13s%19s %%', [Name, Rounded(R.Bobs, 1), Rounded(R.Found, 0)]));
@@ -447,15 +430,10 @@ begin
   WriteLn('The test'); WriteLn('  40 new walks at 40 cm/s');
   WriteLn(Format('    %-36s%13s%21s', ['', 'bobs a second', 'crumbs recognised']));
   PrintRow('before the practice', Before); PrintRow('after the practice', Walk); PrintRow('after the practice, on a treadmill', Treadmill); WriteLn;
-  Say('  ', 'On the treadmill the legs walk, but the pigeon stays in its place. It looks at the same few crumbs all the time, so they are easy.'); WriteLn;
-end;
-
-// Pushed: the first pigeon moved along with resting legs. FeelsLegs: the second pigeon on the treadmill.
-procedure PrintWhatFollows(const Before, Walk, Treadmill, Pushed, FeelsLegs: TBobResult);
-begin
-  WriteLn('What follows');
-  Say('  ', FollowsText(Before, Walk, Treadmill, Pushed) + ' Pushed along with resting legs, it bobs ' + Rounded(Pushed.Bobs, 1) + ' times a second. ' +
-    'The second pigeon, which feels its legs, bobs ' + Rounded(FeelsLegs.Bobs, 1) + ' times a second on the treadmill. ' + RealPigeonsText(Treadmill)); WriteLn;
+  Say('  ', 'On the treadmill the legs walk, but the pigeon stays in its place. It looks at the same few crumbs all the time, so they are easy. ' +
+    RealPigeonsText(Walk, Treadmill));
+  Say('  ', 'Pushed along with resting legs, the pigeon bobs ' + Rounded(Pushed.Bobs, 1) + ' times a second.');
+  Say('  ', 'The second pigeon, which feels its legs, bobs ' + Rounded(FeelsLegs.Bobs, 1) + ' times a second on the treadmill.'); WriteLn;
 end;
 
 procedure SavePageOf(const Trained, Untrained: TGenome; Eye: TEye; const Before, Walk, Treadmill, Pushed: TBobResult);
@@ -478,23 +456,19 @@ begin
   Untrained := Default(TGenome);
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   Seed := StrToIntDef(ParamStr(1), 1); Generations := StrToIntDef(ParamStr(2), 100);
-  PrintIntroduction(); MakeThings(); RandSeed := Seed; Eye := TEye.Create(); Eye.Learn();
-  WriteLn('  Average points. 1.00 would be: every crumb, no mistake, no effort.');
+  PrintIntroduction(Generations); MakeThings(); RandSeed := Seed; Eye := TEye.Create(); Eye.Learn();
   for Legs := False to True do
   begin
     Training[Legs] := TTraining.Create(Legs, Seed, Eye); if not Legs then Untrained := Training[Legs].Best;
-    if Legs then begin WriteLn('  A second pigeon practises in the same way, but it also feels its legs.'); Write('    after round'); Flush(Output); end;
-    Training[Legs].Run(Generations);
+    if Legs then Write('    second pigeon, round') else Write('    pigeon, round       '); Flush(Output);
+    Training[Legs].Run(Generations); WriteLn;
   end;
-  WriteLn; WriteLn;
+  WriteLn;
   Trained := Training[False].Best;
   Before := Test(False, Untrained, Eye, gWalk); Walk := Test(False, Trained, Eye, gWalk);
   Treadmill := Test(False, Trained, Eye, gTreadmill); Pushed := Test(False, Trained, Eye, gPushed);
-  PrintTest(Before, Walk, Treadmill);
-  Say('  ', 'A part of a walk after the practice, one line every 0.03 seconds. H is the head. b is where the head would be if the neck did not move. ' +
-    'Where H stays in one column, the head stands still, and the picture is sharp.');
-  Draw(Trained, Eye); WriteLn;
-  PrintWhatFollows(Before, Walk, Treadmill, Pushed, Test(True, Training[True].Best, Eye, gTreadmill));
+  PrintTest(Before, Walk, Treadmill, Pushed, Test(True, Training[True].Best, Eye, gTreadmill));
+  WriteLn('What follows'); Say('  ', FollowsText(Before, Walk, Treadmill, Pushed)); WriteLn;
   SavePageOf(Trained, Untrained, Eye, Before, Walk, Treadmill, Pushed);
   for Legs := False to True do Training[Legs].Free;
   Eye.Free;

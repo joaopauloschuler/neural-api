@@ -25,19 +25,16 @@ The problem
   a smeared picture, and in a smeared picture a crumb looks like a pebble. If the pigeon
   stopped to look, it would get nowhere.
 
-The practice (some minutes)
+The practice (about 15 minutes on one processor core, less on more)
   First the eye learns to tell crumbs from pebbles, with 1.5 million sharp and smeared
   pictures. Then a small neural network learns to move the neck. It feels the neck and how
   fast its picture slides, but it does not feel its legs. It gets a point for every crumb
   that the eye recognises, and loses points for pebbles taken for crumbs and for effort.
   Nobody tells it what to do with the head.
-  Average points. 1.00 would be: every crumb, no mistake, no effort.
-    after round    25        0.42
-    after round    50        0.37
-    after round    75        0.47
-    after round   100        0.57
   A second pigeon practises in the same way, but it also feels its legs.
-    after round    25    50    75   100
+  For a shorter practice, start: PigeonHeadBobbing 1 25
+    pigeon, round           25    50    75   100
+    second pigeon, round    25    50    75   100
 
 The test
   40 new walks at 40 cm/s
@@ -47,28 +44,14 @@ The test
     after the practice, on a treadmill            0.1                 94 %
 
   On the treadmill the legs walk, but the pigeon stays in its place. It looks at the same
-  few crumbs all the time, so they are easy.
-
-  A part of a walk after the practice, one line every 0.03 seconds. H is the head. b is
-  where the head would be if the neck did not move. Where H stays in one column, the head
-  stands still, and the picture is sharp.
-           bH
-            H  b
-            H      b
-              H        b
-                    H     b
-                            H b
-                                  b   H
-                                      b        H
-                                          b       H
-                                              b    H
-                                                  bH
+  few crumbs all the time, so they are easy. Real pigeons on a treadmill stopped bobbing,
+  too (Frost, 1978).
+  Pushed along with resting legs, the pigeon bobs 3.2 times a second.
+  The second pigeon, which feels its legs, bobs 4.9 times a second on the treadmill.
 
 What follows
   Points for crumbs were enough: the network found the bob by itself. The sliding picture
-  makes this pigeon bob, not its legs. Pushed along with resting legs, it bobs 3.2 times a
-  second. The second pigeon, which feels its legs, bobs 4.9 times a second on the
-  treadmill. Real pigeons on a treadmill stopped bobbing, too (Frost, 1978).
+  makes this pigeon bob, not its legs.
 
 Open this page in a browser: PigeonHeadBobbing.html
 ```
@@ -78,7 +61,8 @@ The page `PigeonHeadBobbing.html` tells this story step by step: before the prac
 ## Run it
 
 ```bash
-PigeonHeadBobbing [SEED [GENERATIONS]]      # 1 and 100; about six minutes on 4 cores
+PigeonHeadBobbing [SEED [GENERATIONS]]      # 1 and 100; about 6 minutes on 4 cores, 15 on one
+PigeonHeadBobbing 1 25                      # about 4 minutes on one core: it bobs, but goes on bobbing on the treadmill
 ```
 
 ## Files

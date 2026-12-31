@@ -27,7 +27,7 @@ type
 // Value with so many decimals; halves go up, as in the page.
 function Rounded(Value: double; Decimals: integer): string;
 function FollowsText(const Before, Walk, Treadmill, Pushed: TBobResult): string;
-function RealPigeonsText(const Treadmill: TBobResult): string;
+function RealPigeonsText(const Walk, Treadmill: TBobResult): string;
 // Things: the pictures of the things of the tests, one after the other; every second one is a crumb.
 procedure SaveBobPage(Eye, Trained, Untrained: TNNet; const Things: array of single; const Before, Walk, Treadmill, Pushed: TBobResult);
 
@@ -51,16 +51,16 @@ end;
 
 function FollowsText(const Before, Walk, Treadmill, Pushed: TBobResult): string;
 begin
-  if not HasLearned(Before, Walk) then Exit('This pigeon did not learn to recognise more crumbs by bobbing. It needs more practice.');
+  if not HasLearned(Before, Walk) then Exit('This pigeon did not learn to recognise many more crumbs by bobbing. It needs more practice.');
   Result := 'Points for crumbs were enough: the network found the bob by itself. ';
   if (Treadmill.Bobs < BOBBING) and (Pushed.Bobs >= BOBBING) then Result := Result + 'The sliding picture makes this pigeon bob, not its legs.'
   else Result := Result + 'With it, the pigeon recognises crumbs while it walks on.';
 end;
 
-function RealPigeonsText(const Treadmill: TBobResult): string;
+function RealPigeonsText(const Walk, Treadmill: TBobResult): string;
 begin
   Result := 'Real pigeons on a treadmill stopped bobbing';
-  if Treadmill.Bobs < BOBBING then Result := Result + ', too';
+  if (Walk.Bobs >= BOBBING) and (Treadmill.Bobs < BOBBING) then Result := Result + ', too';
   Result := Result + ' (Frost, 1978).';
 end;
 
@@ -75,7 +75,7 @@ begin
   if HasLearned(Before, Walk) then Learned := 'true' else Learned := 'false';
   SavePage('PigeonHeadBobbing.html', PageText(TITLE, 'bobView',
     '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"follows":' + JsonText(FollowsText(Before, Walk, Treadmill, Pushed)) +
-    ',"realPigeons":' + JsonText(RealPigeonsText(Treadmill)) + ',"hasLearned":' + Learned +
+    ',"realPigeons":' + JsonText(RealPigeonsText(Walk, Treadmill)) + ',"hasLearned":' + Learned +
     ',"eye":' + JsonNet(Eye) + ',"trained":' + JsonNet(Trained) + ',"untrained":' + JsonNet(Untrained) + ',"things":' + JsonSingles(Things) +
     ',"before":' + JsonResult(Before) + ',"walk":' + JsonResult(Walk) + ',"treadmill":' + JsonResult(Treadmill) + '}', 'exampleNet'));
 end;
