@@ -35,7 +35,7 @@ The problem
   harder: a rabbit jumps across the table with the cloth, and everything that stands there
   is in its way.
 
-The practice (about three minutes)
+The practice (some minutes)
   A small neural network controls the four legs of the table. It decides 100 times a
   second how hard each leg pushes or pulls. First it learns only to hold the table still.
   Then it practises with new dinners and gets bad marks when the rabbit hits something,
@@ -59,13 +59,13 @@ The test
     after the practice             93.9 %               63.6 %
 
   One dinner after the practice: the table throws the chicken 46 cm high. The rabbit
-  passes below it. Then the chicken comes down at 2.19 m/s while the table goes down at
-  1.59 m/s, so they meet at 0.60 m/s. That is soft enough. If the table stood still, the
-  chicken would hit it at 3.0 m/s and break. Of the 12 things, 10 are unbroken.
+  passes below it. Then the chicken comes down at 2.2 m/s while the table goes down at 1.6
+  m/s, so they meet at 0.6 m/s. That is soft enough. If the table stood still, the chicken
+  would hit it at 3.0 m/s and break. Unbroken things: 10 of 12. Landed too hard: 2.
 
 What follows
-  Bad marks were enough: the network found out for itself how to save most of the dinner. A
-  fall does not break a plate if the table goes down with it.
+  Bad marks were enough: the network found out for itself how to save most of the dinner.
+  A fall does not break a plate if the table goes down with it.
 
 Open this page in a browser: NowPutItBack.html
 ```
@@ -78,8 +78,8 @@ Here the things only move up and down.
 
 ```
 lazbuild NowPutItBack.lpi
-../../bin/x86_64-linux/bin/NowPutItBack              # three minutes on one core
-../../bin/x86_64-linux/bin/NowPutItBack 2 3000 twins  # another seed, twice as many rounds, and the two other networks: a quarter of an hour
+../../bin/x86_64-linux/bin/NowPutItBack              # some minutes on one core
+../../bin/x86_64-linux/bin/NowPutItBack 2 3000 twins  # another seed, twice as many rounds, and the two other networks: six times as long
 ```
 
 `tableview.js` and `tableview.css` draw the page with the parts of [examples/shared](../shared). After a change to one of them, run `fpcres -of res -o tableview.res tableview.rc` and build with `lazbuild -B` or `fpc -B`.

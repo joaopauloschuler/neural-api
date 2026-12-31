@@ -380,12 +380,16 @@ var tableView = (function () {
     return parts.join(' ');
   }
 
-  function speedText(speed) { return Math.abs(speed).toFixed(2) + ' m/s'; }
+  // One decimal; two for a landing that is only just too hard, which would look like 1.0.
+  function speedText(speed) {
+    speed = Math.abs(speed);
+    return speed.toFixed(speed > FRAGILE && speed < FRAGILE + 0.05 ? 2 : 1) + ' m/s';
+  }
 
-  // The two speeds that make the landing, upwards. That of the table follows from the numbers as shown, so that a visitor can check the difference.
+  // The two speeds that make the landing, upwards.
   function landingText(landing) {
-    var table = +landing.thing.toFixed(2) + +landing.hard.toFixed(2);
-    if (Math.abs(table) < 0.005) return 'The chicken came down at ' + speedText(landing.thing) + ', and the table stood still.';
+    var table = landing.table;
+    if (Math.abs(table) < 0.05) return 'The chicken came down at ' + speedText(landing.thing) + ', and the table hardly moved.';
     return 'The chicken ' + (landing.thing < 0 ? 'came down' : 'went up') + ' at ' + speedText(landing.thing) + ' while the table ' + (table < 0 ? 'went down' : 'came up') + ' at ' + speedText(table) +
       ', so they met at ' + (landing.hard > FRAGILE ? '' : 'only ') + speedText(landing.hard) + '.';
   }
@@ -460,10 +464,11 @@ var tableView = (function () {
     }
 
     function stateText(now) {
-      var chicken = trick.things[0], landing = hardestLanding(trick, seconds);
+      var chicken = trick.things[0], landing = hardestLanding(trick, seconds), space;
       if (seconds >= chicken.hitAt) return 'The rabbit took the chicken along.';
       if (landing) return 'The chicken met the table at ' + speedText(landing.hard) + (landing.hard > FRAGILE ? ': too hard (up to 1 m/s is good).' : ': soft (up to 1 m/s is good).');
-      return Math.round(100 * Math.max(0, now.heights[0] - surface(now.table, chicken.x, chicken.y))) + ' cm of free space under the chicken';
+      space = Math.round(100 * Math.max(0, now.heights[0] - surface(now.table, chicken.x, chicken.y)));
+      return space ? space + ' cm of free space under the chicken' : 'The chicken stands on the table.';
     }
 
     function draw() {
@@ -524,7 +529,7 @@ var tableView = (function () {
           'Nobody tells it what to do instead.']) },
       { title: 'The same dinner after the practice', next: 'Show me in slow motion', dinner: sameDinner, network: trained, speed: 0.2, text: always(['Watch the table.']),
         results: function () {
-          return [trickText(), endText(trick.marks), trick.high < THROWN ? '' : 'Nobody told the network to throw. It only got bad marks for collisions and hard landings.'];
+          return [trickText(), endText(trick.marks), trick.high < THROWN ? '' : 'Nobody told the network to throw. It only got bad marks.'];
         } },
       { title: 'The same dinner in slow motion', next: 'Lay another dinner', dinner: sameDinner, network: trained, speed: 0.05, isSlow: true,
         text: function () { return [slowText(trick, seconds)]; }, results: function () { return reasons(trick); } },

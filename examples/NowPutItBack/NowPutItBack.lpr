@@ -185,6 +185,9 @@ begin
   Result.Things := 100 * Result.Things / (THINGS * TESTS); Result.Dinners := 100 * Result.Dinners / TESTS;
 end;
 
+procedure PrintHeads();
+begin WriteLn('                          unbroken things    dinners with nothing broken'); end;
+
 procedure PrintMarks(const Name: string; const Marks: TMarks);
 begin WriteLn(Format('    %-22s%13.1f %%%19.1f %%', [Name, Marks.Things, Marks.Dinners])); Flush(Output); end;
 
@@ -221,15 +224,20 @@ procedure PrintIntroduction();
 begin
   WriteLn(TITLE); WriteLn;
   WriteLn('The problem'); Say('  ', PROBLEM); WriteLn;
-  WriteLn('The practice (about three minutes)');
+  WriteLn('The practice (some minutes)');
   Say('  ', 'A small neural network controls the four legs of the table. It decides 100 times a second how hard each leg pushes or pulls. First it learns only to hold ' +
     'the table still. Then it practises with new dinners and gets bad marks when the rabbit hits something, when something lands hard, and when the table ends in ' +
     'the wrong place. Nobody tells it what to do instead.');
   WriteLn; Say('  ', 'Average bad marks for a dinner, fewer is better:'); WriteLn; Flush(Output);
 end;
 
-// What happened to the chicken, and how much of the dinner is unbroken.
+// One decimal; two for a landing that is only just too hard, which would look like 1.0.
+function SpeedText(Speed: double): string;
+begin Speed := Abs(Speed); Result := Format('%.*f m/s', [IfThen((Speed > FRAGILE) and (Speed < FRAGILE + 0.05), 2, 1), Speed]); end;
+
+// What happened to the chicken, how much of the dinner is unbroken, and what happened to the rest.
 function DinnerText(E: TEnd): string;
+var TooHard: integer;
 begin
   Result := 'One dinner after the practice: ';
   with E.Chicken do
@@ -241,15 +249,20 @@ begin
       else Result := Result + 'the rabbit does not hit the chicken. ';
       if Landed then
       begin
-        TableSpeed := RoundTo(Speed, -2) + RoundTo(Meet, -2);                    // follows from the numbers as shown
-        Result := Result + Format('Then the chicken %s at %.2f m/s while the table %s at %.2f m/s, so they meet at %.2f m/s. ', [BoolToStr(Speed < 0, 'comes down', 'goes up'), Abs(Speed),
-          BoolToStr(TableSpeed < 0, 'goes down', 'comes up'), Abs(TableSpeed), Meet]);
+        Result := Result + Format('Then the chicken %s at %s', [BoolToStr(Speed < 0, 'comes down', 'goes up'), SpeedText(Speed)]);
+        if Abs(TableSpeed) < 0.05 then Result := Result + ', and the table hardly moves. '
+        else Result := Result + Format(' while the table %s at %s, so they meet at %s. ', [BoolToStr(TableSpeed < 0, 'goes down', 'comes up'), SpeedText(TableSpeed), SpeedText(Meet)]);
         if (Meet <= FRAGILE) and (Sqrt(2 * G * High) > FRAGILE) then
           Result := Result + Format('That is soft enough. If the table stood still, the chicken would hit it at %.1f m/s and break. ', [Sqrt(2 * G * High)])
         else if Meet > FRAGILE then Result := Result + 'That is too hard. ';
       end;
     end;
-  Result := Result + Format('Of the %d things, %d are unbroken.', [THINGS, E.Unbroken]);
+  Result := Result + Format('Unbroken things: %d of %d.', [E.Unbroken, THINGS]);
+  if E.Touched then exit;
+  TooHard := THINGS - E.Unbroken - E.Hit - E.NotBack;
+  if E.Hit > 0 then Result := Result + Format(' In the rabbit''s way: %d.', [E.Hit]);
+  if TooHard > 0 then Result := Result + Format(' Landed too hard: %d.', [TooHard]);
+  if E.NotBack > 0 then Result := Result + Format(' Still in the air: %d.', [E.NotBack]);
 end;
 
 function FollowsText(const Held, Learned: TMarks): string;
@@ -272,7 +285,7 @@ end;
 procedure TestOther(Who: TWho; Seed, Rounds: integer; const Name: string);
 begin
   WriteLn; Say('  ', 'Another network practises: ' + Name + '. Its bad marks:'); WriteLn;
-  Learn(Who, Seed, Rounds); WriteLn; PrintMarks('after the practice', Exam(Who));
+  Learn(Who, Seed, Rounds); WriteLn; PrintHeads(); PrintMarks('after the practice', Exam(Who));
 end;
 
 var Seed, Rounds: integer; Held, Learned: TMarks; Trained: TWeights; Dinner: TDinner; Data: string;
@@ -283,7 +296,7 @@ begin
   PrintIntroduction(); Learn(wNet, Seed, Rounds); Trained := GetWeights();
   WriteLn; WriteLn('The test');
   Say('  ', Format('The network gets %d new dinners with %d things each. A thing is unbroken if the rabbit does not hit it and if it meets the table at 1 m/s at most.', [TESTS, THINGS]));
-  WriteLn; WriteLn('                          unbroken things    dinners with nothing broken');
+  WriteLn; PrintHeads();
   SetWeights(Beginner); Held := Exam(wNet); PrintMarks('before the practice', Held);
   SetWeights(Trained); Learned := Exam(wNet); PrintMarks('after the practice', Learned);
   RandSeed := 7; Dinner := NewDinner(); WriteLn; Say('  ', DinnerText(Play(Dinner, wNet)));
