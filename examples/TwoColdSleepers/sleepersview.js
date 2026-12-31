@@ -249,7 +249,7 @@ var sleepersView = (function () {
 
   function makeBearHead(parent) {
     var MOUTHS = { asleep: 'M10 25Q19 31 28 25', uneasy: 'M11 28H27', cold: 'M8 28l5 -5l5 5l5 -5l5 5l4 -4', shock: 'M19 22C27 22 27 36 19 36C11 36 11 22 19 22Z' };
-    var head = svg(parent, 'g', {}), eyes, mouth, blue;
+    var head = svg(parent, 'g', {}), eyes, mouth, blue, cap;
     [-33, 33].forEach(function (x) { circle(head, x, -29, 16, FUR_DARK); circle(head, x, -28, 8.5, '#e0ac7c'); });
     svg(head, 'ellipse', { rx: 48, ry: 43, fill: FUR });
     blue = svg(head, 'ellipse', { rx: 48, ry: 43, fill: '#6fa8ff' });
@@ -257,10 +257,11 @@ var sleepersView = (function () {
     svg(head, 'ellipse', { cx: 21, cy: 6, rx: 10, ry: 7, fill: INK });
     eyes = makeEyes(head, [[-6, -8], [32, -8]], 8);
     mouth = line(head, '', INK, 3);
-    path(head, 'M-46 -20C-50 -48 -36 -66 -6 -68C24 -68 40 -52 40 -34ZM-4 -68C-40 -86 -84 -66 -82 -26L-72 -24C-68 -44 -56 -48 -40 -44Z', '#3f7fd0');
+    cap = path(head, 'M-46 -20C-50 -48 -36 -66 -6 -68C24 -68 40 -52 40 -34ZM-4 -68C-40 -86 -84 -66 -82 -26L-72 -24C-68 -44 -56 -48 -40 -44Z', '');
     line(head, 'M-46 -20Q-6 -44 40 -34', '#fff', 13);
     circle(head, -77, -20, 9, '#fff');
-    return function (mood, x, y, turn) {
+    return function (mood, x, y, turn, colour) {
+      cap.setAttribute('fill', colour);
       move(head, x, y, ' rotate(' + turn.toFixed(1) + ')');
       eyes(mood);
       blue.setAttribute('opacity', mood === 'cold' ? 0.35 : 0);
@@ -325,7 +326,7 @@ var sleepersView = (function () {
       draw: function (view, seconds) {
         var s = view.bodies, bearX = placeX(s.he + 4.7) + shiver(view.his, view.clock), herX = placeX(s.she + 2.3) + shiver(view.hers, view.clock), legY, footY;
         room(view.part, view.clock);
-        bear(view.his, bearX, 178 - (view.his === 'shock' ? 7 : 0) + 1.2 * Math.sin(view.clock * 1.5), limit(3 * view.hisMove, -9, 9) + (view.his === 'asleep' ? 5 : 0));
+        bear(view.his, bearX, 178 - (view.his === 'shock' ? 7 : 0) + 1.2 * Math.sin(view.clock * 1.5), limit(3 * view.hisMove, -9, 9) + (view.his === 'asleep' ? 5 : 0), view.cap);
         flamingo(view.hers, herX, 178 + Math.sin(view.clock * 2.1), view.hers === 'asleep' ? 12 : 0);
         blanket.swing(s, view.clock, seconds);
         blanket.draw();
@@ -345,57 +346,54 @@ var sleepersView = (function () {
 
   // ---- the page
 
-  var REFLEX = 0, TRAINED = 1, VISITOR = 2, SLOW = 3, FAST = 18, STILL = 0.12;                              // decisions in a second; pieces
-  var LIGHTS_OUT = 1.6, SHOCK = 1.3, PAUSE = 5, READ = 1.3;            // seconds: before anybody moves, of his fright, before the next bear, for a line of text
-  var REFLEX_ONLY = function () { return [0]; };
+  var BLUE = 0, ORANGE = 1, YOU = 2, SLOW = 3, FAST = 18, STILL = 0.12, WARM = 26;       // the steps of the story; decisions in a second; pieces; degrees
+  var LIGHTS_OUT = 2.4, SHOCK = 1.3, READ = 1.3;                        // seconds: before anybody moves, of his fright, for a line of text
+  var CAPS = [
+    { title: 'The bear in the blue cap', rule: 'He has only a fixed rule: when his back gets cold, he backs away.', colour: '#338ced', next: 'Now a bear that has practised' },
+    { title: 'The bear in the orange cap', rule: 'He has the same rule, and a small neural network that has practised.', colour: '#e76624', next: 'Take the place of the bear' },
+    { title: 'You, in the green cap', rule: 'Press in the picture where you want to lie, or use the arrow keys.', colour: '#00a888', next: 'What does the test show?' }
+  ];
+  var RULE_ONLY = function () { return [0]; };
 
   function degrees(warmth) { return warmth.toFixed(1) + '\xa0°C'; }
-  function isWarmer(one, other) { return one > other + 0.15; }
-
-  function lessonText(data) {
-    var trained = data.trained, reflex = data.reflex;
-    if (!isWarmer(trained.coldest, reflex.coldest)) return 'In this run he did not learn to lie warmer than with his reflex alone.';
-    return 'Backing away from her icy feet made him colder' + (reflex.edge > 0.5 ? ', because his belly ends up over the edge of the bed.' : '.') +
-      (trained.touch > 0.5 ? ' He learned to stay and let her feet warm up on his back. That looks kind, but it is only for himself: he does not even know that she is there.' :
-        ' He learned something better, only from how his own skin feels.');
-  }
 
   function show(root, data) {
-    var her = exampleNet.load(data.her), him = exampleNet.load(data.him), wish = { push: 0, aim: null }, keys = {}, who = REFLEX, isTour = true;
-    var night, before, begun, steps, waiting, quiet, sum, hanging, shock, pushed, over, clock = 0, drawn = 0, said = '', saidFor = 9, yours = null;
-    var player, left, right, row, scene, number, unit, line, choice;
+    var her = exampleNet.load(data.her), him = exampleNet.load(data.him), wish = { push: 0, aim: null }, keys = {}, who = BLUE, isStoryOver = false;
+    var night, before, begun, steps, waiting, quiet, sum, hanging, shock, pushed, firstTouch, warmAfter, clock = 0, drawn = 0, said, saidFor, saidAt;
+    var player, left, story, title, rule, row, scene, number, unit, news, more, next, end, choice;
 
     function placesOf(s) { return { he: s.he, she: s.she, feet: s.feet }; }
     function startNight() {
-      night = makeNight(her, who === TRAINED ? him : REFLEX_ONLY, randomStart());
+      night = makeNight(her, who === ORANGE ? him : RULE_ONLY, randomStart());
       before = placesOf(night.state);
       wish.aim = null;
       push();
-      begun = steps = waiting = quiet = sum = hanging = shock = pushed = over = 0;
-      saidFor = 9;
+      begun = steps = waiting = quiet = sum = hanging = shock = pushed = firstTouch = warmAfter = 0;
+      said = '';
+      saidFor = READ;
     }
     function isMorning() { return steps === STEPS; }
-    function isNextWaiting() { return isTour && who === REFLEX; }
-    function choose(next) {
-      isTour = false;
-      who = next;
+    function goTo(step) {
+      who = step;
       startNight();
-      if (!player.isPlaying()) player.play(); else player.draw();
+      player.play();
     }
 
     function visitorWish() { return wish.aim === null ? wish.push : limit((wish.aim - night.state.he) / 1.5, -1, 1); }
     function decide() {
       var s = night.state, wasTouching = s.isTouching;
       before = placesOf(s);
-      night.decide(who === VISITOR ? visitorWish() : undefined);
+      night.decide(who === YOU ? visitorWish() : undefined);
       push();                                                                // so that even a short tap on a key moves him once
       steps++;
+      if (s.isTouching && !firstTouch) firstTouch = steps;
+      if (s.isTouching && s.foot >= WARM && !warmAfter) warmAfter = steps - firstTouch + 1;
       if (s.isTouching && !wasTouching && s.foot < 24) shock = SHOCK;
       if (s.isHanging) hanging++;
       if (s.isTouching && s.she < before.she && s.he - s.she < HERS + 0.01) pushed += before.she - s.she;
       quiet = Math.abs(s.he - before.he) + Math.abs(s.she - before.she) + Math.abs(s.feet - before.feet) < STILL ? quiet + 1 : 0;
       sum += Math.min(s.back, s.belly);
-      if (isMorning() && who === VISITOR) yours = sum / STEPS;
+      if (isMorning() && who === YOU) setText(choice.results[YOU], degrees(sum / STEPS));
     }
     // Time runs faster when nobody has moved for a while.
     function advance(seconds) {
@@ -403,83 +401,110 @@ var sleepersView = (function () {
       shock -= seconds;
       saidFor += seconds;
       begun += seconds;
-      if (isMorning()) {
-        over += seconds;
-        if (over > PAUSE) choose(TRAINED);
-      }
-      if (isMorning() || begun < LIGHTS_OUT) return;
+      if (begun < LIGHTS_OUT) return;
       waiting += seconds * mix(SLOW, FAST, limit((quiet - 5) / 8, 0, 1));
       while (waiting >= 1 && !isMorning()) { waiting--; decide(); }
       if (isMorning()) waiting = 1;
     }
 
-    function hangingText() { return ' belly hung over the edge for ' + Math.ceil(100 * hanging / STEPS) + '% of the night.'; }
     function morningText() {
-      var mine = sum / STEPS, text;
-      if (who === VISITOR) {
-        text = isWarmer(data.trained.coldest, mine) ? 'The bear that learned sleeps warmer.' : isWarmer(mine, data.trained.coldest) ? 'You slept warmer than the bear that learned!' : 'You slept as warm as the bear that learned.';
-        return 'Morning! ' + text + (hanging ? ' Your' + hangingText() : '');
-      }
-      return 'Morning! ' + (hanging ? 'His' + hangingText() :
-        pushed > 2 ? 'He leaned into her cold feet and pushed her ' + Math.round(4 * pushed) + ' cm across the bed.' : 'He stayed on the mattress all night.');
+      if (hanging) return 'Morning! ' + (who === YOU ? 'Your' : 'His') + ' belly hung over the edge for ' + Math.ceil(100 * hanging / STEPS) + '\xa0% of the night.';
+      if (pushed > 2) return 'Morning! ' + (who === YOU ? 'You' : 'He') + ' leaned against her feet and pushed her ' + Math.round(4 * pushed) + ' cm across the bed.';
+      return 'Morning! ' + (who === YOU ? 'You' : 'He') + ' stayed on the mattress all night.';
     }
-    function lineText() {
-      var s = night.state, isYou = who === VISITOR, step = s.he - before.he;
+    // What happens now
+    function newsText() {
+      var s = night.state, isYou = who === YOU, step = s.he - before.he;
       if (isMorning()) return morningText();
-      if (!steps) return 'Her feet are ice-cold: ' + Math.round(s.foot) + ' °C. ' + (isYou ? 'Your' : 'His') + ' back is nice and warm.';
+      if (!steps) return ['Her feet are ice-cold, and his back is warm. What will he do?', 'Now a bear that has practised. What will he do?', 'Now you are the bear. Where do you want to lie?'][who];
       if (s.isHanging) return (isYou ? 'Your' : 'His') + ' belly hangs over the edge of the bed, in the cold air.';
-      if (step > STILL) return isYou ? 'You back away.' : 'He backs away from the cold on his back.';
-      if (step < -STILL) return s.isTouching ? (isYou ? 'You lean' : 'He leans') + ' into her feet and ' + (isYou ? 'push' : 'pushes') + ' her along!' : isYou ? 'You move towards her.' : 'He moves towards her.';
-      if (!s.isTouching) return 'Her feet are at ' + Math.round(s.foot) + ' °C. They touch nobody.';
-      return s.foot < 26 ? 'Brrr! ' + (isYou ? 'Your' : 'His') + ' back warms up her icy feet.' : 'Her feet have warmed up to ' + Math.round(s.foot) + ' °C.';
+      if (step > STILL) return isYou ? 'You back away.' : s.isTouching && s.foot < WARM ? 'Brrr! He backs away from her feet.' : who === BLUE ? 'He backs away.' : 'He moves back a little.';
+      if (step < -STILL) return s.isTouching ? (isYou ? 'You lean' : 'He leans') + ' against her feet and ' + (isYou ? 'push' : 'pushes') + ' her along!' : isYou ? 'You move towards her.' : 'He moves towards her.';
+      if (!s.isTouching) return 'Her feet touch nobody.';
+      return s.foot < WARM ? 'Brrr! ' + (isYou ? 'Your' : 'His') + ' back warms her icy feet.' : 'Her feet are warm now.';
+    }
+    // What it means. The reason stays in sight when it has happened once.
+    function moreText() {
+      if (who === YOU) {
+        return isMorning() ? 'Your colder side had ' + degrees(sum / STEPS) + ' on average. The bear in the orange cap had ' + degrees(data.orange.coldest) + ' in the test.' :
+          'You move as slowly as the bears: at most 6 cm in three minutes of the night. But you see her, and they feel only their own skin.';
+      }
+      if (who === BLUE) {
+        if (hanging) return 'He only wanted to get away from the cold on his back. Now there is no mattress under his belly, only air of ' + ROOM + '\xa0°C.' + (firstTouch ? ' And her feet have followed him.' : '');
+        return firstTouch ? 'He backs away, and her feet follow him.' : 'The numbers in the picture: how warm her feet, his back and his belly are, in °C.';
+      }
+      if (warmAfter) {
+        return 'Why this is good for him: ' + 3 * warmAfter + ' minutes after the first touch her feet are warm, and hardly cool his back any more.' + (hanging ? '' : ' And he still lies on the mattress.') +
+          ' He does not do it for her: he feels only his own skin and does not know that she is there. She does not know of him either.';
+      }
+      return firstTouch ? 'Her feet cool his back now. But his back also warms her feet.' : 'He practised for ' + data.practised.toLocaleString('en-US') + ' nights. In all of them, only the warmth of his own skin counted for him.';
     }
 
     function mood(warmth, asleep, cold) { return warmth > asleep ? 'asleep' : warmth > cold ? 'uneasy' : 'cold'; }
     function draw() {
-      var s = night.state, part = Math.min(1, waiting), coldest = steps ? sum / steps : Math.min(s.back, s.belly), text = lineText();
-      scene.draw({ clock: clock, part: steps / STEPS, warmth: s, hisMove: s.he - before.he,
+      var s = night.state, part = Math.min(1, waiting), text = newsText(), at = s.isTouching + ' ' + s.isHanging;
+      scene.draw({ clock: clock, part: steps / STEPS, warmth: s, hisMove: s.he - before.he, cap: CAPS[who].colour,
         bodies: { he: mix(before.he, s.he, part), she: mix(before.she, s.she, part), feet: mix(before.feet, s.feet, part) },
         his: shock > 0 && !isMorning() ? 'shock' : mood(Math.min(s.back, s.belly), 27.3, 25.5), hers: mood(s.foot, 25.5, 19) }, clock - drawn);
       drawn = clock;
-      setText(number, degrees(coldest));
-      setText(unit, (who === VISITOR ? 'at your' : 'at his') + ' coldest spot, on average ' + (isMorning() ? 'over this night' : 'so far tonight'));
-      if (text !== said && (saidFor > READ || isMorning())) { said = text; saidFor = 0; }
-      setText(line, said);
-      setText(choice.results[VISITOR], yours === null ? '–' : degrees(yours));
+      scene.picture.style.cursor = who === YOU ? 'ew-resize' : '';
+      setText(number, degrees(steps ? sum / steps : Math.min(s.back, s.belly)));
+      setText(unit, (who === YOU ? 'your' : 'his') + ' colder side, back or belly: average ' + (isMorning() ? 'of this night' : 'so far tonight'));
+      if (text !== said && (saidFor >= READ || isMorning() || at !== saidAt)) { said = text; saidFor = 0; saidAt = at; }
+      left.style.setProperty('--own', CAPS[who].colour);
+      story.style.setProperty('--own', CAPS[who].colour);
+      setText(title, CAPS[who].title);
+      setText(rule, CAPS[who].rule);
+      setText(news, said);
+      setText(more, moreText());
+      next.hidden = isStoryOver;
+      setText(next, CAPS[who].next);
+      end.hidden = !isStoryOver;
       examplePage.press(choice.buttons, who);
     }
 
-    examplePage.heading(root, 'Two cold sleepers', 'A flamingo with ice-cold feet shares a bed with a bear. Each is a small neural network that wants to be comfortable. Be the bear: press in the picture!');
-    player = examplePage.endlessPlayer(root, { advance: advance, draw: draw, isOver: function () { return isMorning() && !isNextWaiting(); }, restart: startNight });
+    examplePage.heading(root, data.title, data.problem, 'A small neural network moves the flamingo. For ' + data.flamingoNights.toLocaleString('en-US') + ' nights it practised keeping her own skin warm.');
+    player = examplePage.endlessPlayer(root, { advance: advance, draw: draw, isOver: isMorning, restart: startNight });
     player.panels.classList.add('bed-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'One night in bed', 'The numbers show how warm her feet, his back and his belly are, in °C. Each feels only its own.');
-    right = examplePage.panel(player.panels, 'var(--blue)', 'Who is the bear?', 'His coldest spot, back or belly, on average. Warmer is better.');
+    root.appendChild(player.panels.previousSibling);                         // Pause is less important than the story: below it
+    left = html(player.panels, 'section', 'page-panel');
     scene = makeScene(left);
     row = html(left, 'div', 'bed-row');
     number = html(row, 'b');
     unit = html(row, 'span');
-    line = examplePage.lesson(left);
-    choice = examplePage.cards(right, 'Who is the bear', [
-      { name: 'A bear with a reflex', rule: 'Backs away when his back gets cold.', colour: 'var(--blue)', result: degrees(data.reflex.coldest) },
-      { name: 'The bear that learned', rule: 'Same reflex, and ' + data.practised.toLocaleString('en-US') + ' nights of practice.', colour: 'var(--orange)', result: degrees(data.trained.coldest) },
-      { name: 'You', rule: 'Press in the picture, or arrow keys.', colour: 'var(--green)', result: '–' }
-    ], choose);
-    html(right, 'p', 'page-lesson', lessonText(data));
-    html(right, 'p', 'bed-note', 'The first two numbers come from the same ' + data.tested + ' nights beside the same flamingo, at the end of her learning; yours is your last night. Like him, you can move 6 cm in three minutes of the night. But you see her; he feels only his own skin and where he lies.');
+    story = examplePage.panel(player.panels, CAPS[BLUE].colour, CAPS[BLUE].title, CAPS[BLUE].rule);
+    story.classList.add('bed-story');
+    title = story.children[0];
+    rule = story.children[1];
+    news = examplePage.lesson(story);
+    more = html(story, 'p', 'bed-more');
+    next = html(story, 'button', 'page-next');
+    next.onclick = function () {
+      if (who !== YOU) goTo(who + 1); else { isStoryOver = true; player.draw(); }
+    };
+    end = html(story, 'div', 'bed-end');
+    html(end, 'h2', '', 'The test: ' + data.tested + ' nights with each bear');
+    html(end, 'p', '', data.lesson);
+    html(end, 'p', 'bed-follows', data.follows);
+    choice = examplePage.cards(end, 'Who is the bear', CAPS.map(function (cap, n) {
+      return { name: cap.title, rule: ['Only the fixed rule', 'The rule and practice', 'Your last whole night'][n], colour: cap.colour, result: n === YOU ? '–' : degrees([data.blue, data.orange][n].coldest) };
+    }), goTo);
+    html(end, 'p', 'bed-note', 'How warm his colder side was, on average: higher is better. Press one to see a night again.');
 
+    // A press or a key moves the visitor's bear. After the morning it starts a new night.
     function takeOver() {
-      if (who !== VISITOR || isMorning()) choose(VISITOR); else if (!player.isPlaying()) player.play();
+      if (isMorning()) goTo(YOU); else if (!player.isPlaying()) player.play();
     }
     function aim(event) { wish.aim = scene.placeAt(event.clientX); }
     function push() { wish.push = (keys.ArrowRight || 0) - (keys.ArrowLeft || 0); }
     scene.picture.addEventListener('pointerdown', function (event) {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || who !== YOU) return;
       takeOver();                                                            // may start a new night, which forgets the aim
       aim(event);
     });
-    scene.picture.addEventListener('pointermove', function (event) { if (who === VISITOR && event.buttons) aim(event); });
+    scene.picture.addEventListener('pointermove', function (event) { if (who === YOU && event.buttons) aim(event); });
     document.addEventListener('keydown', function (event) {
-      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+      if (who !== YOU || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
       event.preventDefault();
       if (event.repeat) return;
       keys[event.key] = 1;

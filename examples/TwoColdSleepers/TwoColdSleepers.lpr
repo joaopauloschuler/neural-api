@@ -1,13 +1,16 @@
 program TwoColdSleepers;
 (*
-Two sleepers share a bed in a cold room. She comes from a cold stone floor: her feet have 9 degrees and hardly any blood to warm them. He is warm.
-Each of them is a small network that feels the warmth of its own skin and where it lies, and nothing else: neither knows that there is somebody else. Each is
-paid for being comfortable itself. Every three minutes of the night both may move a little.
+A flamingo with ice-cold feet shares a bed with a bear, in a cold room, and warms her feet on his back. If he lets her, his back gets cold. If he backs away,
+she follows until he hangs over the edge of the bed, where it is colder still.
 
-At first she learns alone; he has only the reflex he was born with, away from anything cold on his back. Then he learns, too. Both learn by evolution: in a pair
+Each of the two is a small neural network that feels the warmth of its own skin and where it lies, and nothing else: neither knows that there is somebody else.
+Each practises only to keep itself warm. Every three minutes of the night both may move a little. In this source "she" is the flamingo and "he" is the bear.
+
+At first she practises alone; he has only his fixed rule: when his back gets cold, he backs away. Then he practises, too. Both learn by evolution: in a pair
 of nights both try small random changes of their weights and then the opposite changes, and each keeps what made itself more comfortable.
 
-At the end the program writes TwoColdSleepers.html: there the two networks sleep in the browser, and the visitor can be him.
+The test compares two bears beside the flamingo at the end of her practice: the bear in the blue cap has only the fixed rule, the bear in the orange cap has
+practised. Then the program writes TwoColdSleepers.html: there both nights can be seen in the browser, and the visitor can be the bear.
 
 The bed is two rows of 30 pieces, 4 cm each: in the upper row lie his trunk and hers, in the lower row his lower back and her feet.
 
@@ -31,7 +34,9 @@ const
   HIS = 9; HERS = 5; FOOT = 3;                   // how wide they are, in pieces
   SEEN = 7; UNITS = 12;
   ROUNDS = 50; LATER = 15; PAIRS = 24;   // rounds of learning; from which one on he learns, too; pairs of nights in a round
-  TESTED = 40;                                   // nights of a report
+  TESTED = 40;                                   // nights of a test
+  TITLE = 'Ice-cold feet on your back: stay or back away?';
+  PROBLEM = 'A flamingo with ice-cold feet shares a bed with a bear, and warms her feet on his back. If he lets her, his back gets cold. If he backs away, she follows until he hangs over the edge of the bed, where it is colder still.';
 
 type
   TWho = (wHe, wDoll, wSummer);
@@ -135,7 +140,7 @@ begin
       sx := EnsureRange(sx + 1.5 * a, 0, N - HERS); fx := EnsureRange(fx + 3 * b, Max(0, sx - 3), Min(sx + 18, N - FOOT));
       Felt[0] := (Back(0) - 30) / 4; Felt[1] := (Back(1) - 30) / 4; Felt[2] := Min(Back(0), Back(1)) - BackWas; Felt[3] := (Skin[0, HIS - 1] - 30) / 4; Felt[4] := (Skin[1, HIS - 1] - 30) / 4; Felt[5] := (hx - 15) / 8; Felt[6] := 1;
       p := 0; q := 0; if Who <> wDoll then He.Decide(Felt, p, q); BackWas := Min(Back(0), Back(1));
-      if Who <> wDoll then p := EnsureRange(2 * p + EnsureRange((28.4 - BackWas) / 1.5, 0, 1), -1, 1);                         // the reflex, and what he has learned
+      if Who <> wDoll then p := EnsureRange(2 * p + EnsureRange((28.4 - BackWas) / 1.5, 0, 1), -1, 1);                         // the fixed rule, and what he has learned
       hx := EnsureRange(hx + 1.5 * p, 0, N - HIS / 2);
       sx := Min(sx, hx - HERS); if sx < 0 then begin sx := 0; hx := Max(hx, HERS); end; fx := Min(fx, hx - FOOT);                 // nobody lies in anybody
     end;
@@ -178,11 +183,73 @@ begin
   end;
 end;
 
-procedure Show(const Name: string; She, He: TSleeper; Who: TWho);
-var S: TNight;
+procedure TellProblem();
 begin
-  S := Average(She, He, Who);
-  WriteLn(Format('%-38s feet on him %3.0f %% of the night, %4.1f degrees   he hangs over the edge %3.0f %%   %4.1f cm between them   discomfort: she %4.2f, he %5.3f', [Name, 100 * S.Touch, S.Feet, 100 * S.Edge, S.Gap, -S.PayShe, -S.PayHe]));
+  WriteLn(TITLE);
+  WriteLn(LineEnding, 'The problem');
+  Say('  ', PROBLEM);
+  WriteLn(LineEnding, 'The practice (some seconds)');
+  Say('  ', Format('The room has %.0f degrees, her feet have 9. One small neural network moves the flamingo, another one moves the bear: a few centimetres every 3 minutes of the night.', [ROOM]));
+  Say('  ', 'Each network feels only its own skin and where it lies. It does not know that there is somebody else, and practises only to keep itself warm.');
+  Say('  ', 'The bear also has a fixed rule: when his back gets cold, he backs away.');
+end;
+
+// A flamingo and a bear, a doll or a bear in a warm room (Who) after all their nights of practice
+procedure Practise(Seed: integer; Who: TWho; out She, He: TSleeper);
+const WIDTH = 0.1; PACE = 0.05;
+var g, k: integer; Q: TNight;
+begin
+  RandSeed := Seed; She := TSleeper.Create(2); He := TSleeper.Create(1);
+  RandSeed := Seed;
+  if Who = wHe then WriteLn(Format('  First only the flamingo practises, for %d nights ...', [LATER * 2 * PAIRS]));
+  for g := 0 to ROUNDS - 1 do
+  begin
+    if (g = LATER) and (Who = wHe) then begin WriteLn(Format('  Now the bear practises, too, for %d nights ...', [(ROUNDS - LATER) * 2 * PAIRS])); RandSeed := Seed + 1000; end;
+    for k := 0 to 2 * PAIRS - 1 do
+    begin
+      She.Vary(k, WIDTH); He.Vary(k, WIDTH * Ord(g >= LATER)); Q := Night(She, He, Who); She.Pay[k] := Q.PayShe; He.Pay[k] := Q.PayHe;
+    end;
+    She.Learn(WIDTH, PACE); if (g >= LATER) and (Who <> wDoll) then He.Learn(WIDTH, PACE);
+  end;
+end;
+
+procedure ShowRow(const Name: string; const S: TNight);
+begin
+  WriteLn(Format('    %-26s%7.1f C%11.0f %%%14.0f %%%13.1f C', [Name, S.Feet, 100 * S.Touch, 100 * S.Edge, S.Coldest]));
+end;
+
+function IsWarmer(const One, Other: TNight): boolean; begin Result := One.Coldest > Other.Coldest + 0.15; end;
+
+// What the test says about the two bears
+function LessonText(const Blue, Orange: TNight): string;
+begin
+  if not IsWarmer(Orange, Blue) then exit('In this run the bear in the orange cap did not learn to lie warmer than the bear in the blue cap.');
+  if Blue.Edge > 0.5 then Result := Format('The bear in the blue cap backed away until his belly hung over the edge, for %.0f %% of the night.', [100 * Blue.Edge])
+  else Result := 'The bear in the blue cap, who only backs away, was colder.';
+  Result := Result + ' The bear in the orange cap ';
+  if Orange.Edge < 0.05 then Result := Result + 'stayed on the mattress';
+  if (Orange.Edge < 0.05) and (Orange.Touch > 0.5) then Result := Result + ', ';
+  if Orange.Touch > 0.5 then Result := Result + 'let her feet warm up on his back';
+  if (Orange.Edge < 0.05) or (Orange.Touch > 0.5) then Result := Result + ', and ';
+  Result := Result + Format('was %.1f degrees warmer.', [Orange.Coldest - Blue.Coldest]);
+end;
+
+function FollowsText(const Before, Blue, Orange: TNight): string;
+begin
+  Result := 'Nobody does it for the other: each feels only its own skin and does not know of the other. ';
+  if (Orange.Touch <= 0.5) or (Orange.Feet <= Before.Feet + 1) then exit(Result + 'In this run they did not end up close together with her feet warm.');
+  Result := Result + 'Still they end up close together, her feet get warm, ';
+  if IsWarmer(Orange, Blue) then Result := Result + 'and he is better off than if he backs away.' else Result := Result + 'but his practice made him no warmer.';
+end;
+
+// She lies beside a bear in a warm room, and beside a cold doll: does she still want to touch?
+procedure TestWithoutWarmth(Seed: integer);
+var She, He: TSleeper; Touch: array[wDoll..wSummer] of double; Who: TWho; Text: string;
+begin
+  for Who := wDoll to wSummer do begin Practise(Seed, Who, She, He); Touch[Who] := Average(She, He, Who).Touch; She.Free; He.Free; end;
+  Text := Format('In a room of %.0f degrees, her feet touched the bear for %.0f %% of the night. Beside a doll as cold as the room, they touched the doll for %.0f %% of the night.', [SUMMER, 100 * Touch[wSummer], 100 * Touch[wDoll]]);
+  if Max(Touch[wDoll], Touch[wSummer]) < 0.05 then Text := Text + ' Where there was no warmth to gain, she kept her feet to herself.';
+  Say('  ', Text);
 end;
 
 function JsonAverage(const S: TNight): string;
@@ -190,43 +257,40 @@ begin
   Result := Format('{"coldest":%s,"touch":%s,"edge":%s}', [JsonNumber(S.Coldest, 3), JsonNumber(S.Touch, 3), JsonNumber(S.Edge, 3)]);
 end;
 
-// The trained couple for the page, and what the same nights bring to him if he has only his reflex
-function JsonCouple(She, He: TSleeper): string;
-var Newborn: TSleeper;
-begin
-  Newborn := TSleeper.Create(1);
-  Result := Format('{"practised":%d,"tested":%d,"trained":%s,"reflex":%s,"her":%s,"him":%s}', [(ROUNDS - LATER) * 2 * PAIRS, TESTED,
-    JsonAverage(Average(She, He, wHe)), JsonAverage(Average(She, Newborn, wHe)), JsonNet(She.Net), JsonNet(He.Net)]);
-  Newborn.Free;
-end;
-
-var PageData: string;
-
-procedure Couple(Seed: integer; Who: TWho; const Name: string);
-const WIDTH = 0.1; PACE = 0.05;
-var She, He: TSleeper; g, k: integer; Q: TNight;
-begin
-  RandSeed := Seed; She := TSleeper.Create(2); He := TSleeper.Create(1); if Who = wHe then Show('night 1', She, He, Who);
-  RandSeed := Seed;
-  for g := 0 to ROUNDS - 1 do
-  begin
-    if (g = LATER) and (Who = wHe) then begin Show(Format('night %d: she has learned', [g * 2 * PAIRS]), She, He, Who); RandSeed := Seed + 1000; end;
-    for k := 0 to 2 * PAIRS - 1 do
-    begin
-      She.Vary(k, WIDTH); He.Vary(k, WIDTH * Ord(g >= LATER)); Q := Night(She, He, Who); She.Pay[k] := Q.PayShe; He.Pay[k] := Q.PayHe;
-    end;
-    She.Learn(WIDTH, PACE); if (g >= LATER) and (Who <> wDoll) then He.Learn(WIDTH, PACE);
-  end;
-  if Who = wHe then Show(Format('night %d: he has learned, too', [ROUNDS * 2 * PAIRS]), She, He, Who) else Show(Name, She, He, Who);
-  if Who = wHe then PageData := JsonCouple(She, He);
-  She.Free; He.Free;
-end;
-
+var She, He, NewShe, NewHe: TSleeper; Before, Blue, Orange: TNight; Lesson, Follows, PageData: string; Seed: integer;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-  Couple(StrToIntDef(ParamStr(1), 1), wHe, '');
-  Couple(StrToIntDef(ParamStr(1), 1), wDoll, 'a doll as cold as the room');
-  Couple(StrToIntDef(ParamStr(1), 1), wSummer, 'both of them, in a summer night');
-  SavePage('TwoColdSleepers.html', PageText('Two cold sleepers', 'sleepersView', PageData, 'exampleNet'));
+  DefaultFormatSettings.DecimalSeparator := '.';
+  Seed := StrToIntDef(ParamStr(1), 1);
+  TellProblem();
+  Practise(Seed, wHe, She, He);
+  NewShe := TSleeper.Create(2); NewHe := TSleeper.Create(1);            // a network that has not practised never moves: he has only the fixed rule
+  Before := Average(NewShe, NewHe, wHe); Blue := Average(She, NewHe, wHe); Orange := Average(She, He, wHe);
+  Lesson := LessonText(Blue, Orange); Follows := FollowsText(Before, Blue, Orange);
+
+  WriteLn(LineEnding, 'The test: two bears beside the same flamingo');
+  Say('  ', Format('The bear in the blue cap has only the fixed rule. The bear in the orange cap has practised. Each sleeps %d nights beside her; the table shows the averages.', [TESTED]));
+  Say('  ', 'The last column says how well the bear sleeps: how warm his colder side is, back or belly. Higher is better.');
+  WriteLn;
+  WriteLn('                              her feet    her feet     his belly is    his colder');
+  WriteLn('                              are at      touch him    over the edge   side is at');
+  ShowRow('blue cap', Blue);
+  ShowRow('orange cap', Orange);
+  ShowRow('before anybody practised', Before);
+  WriteLn;
+  Say('  ', Lesson);
+
+  WriteLn(LineEnding, 'Does she only want company?');
+  Say('  ', 'Two more flamingos practise where a touch brings no warmth (some seconds).');
+  TestWithoutWarmth(Seed);
+
+  WriteLn(LineEnding, 'What follows');
+  Say('  ', Follows);
+  WriteLn(LineEnding, 'On the page you see both nights, and then you are the bear.');
+  PageData := Format('{"title":%s,"problem":%s,"lesson":%s,"follows":%s,"flamingoNights":%d,"practised":%d,"tested":%d,"orange":%s,"blue":%s,"her":%s,"him":%s}',
+    [JsonText(TITLE), JsonText(PROBLEM), JsonText(Lesson), JsonText(Follows), ROUNDS * 2 * PAIRS, (ROUNDS - LATER) * 2 * PAIRS, TESTED,
+    JsonAverage(Orange), JsonAverage(Blue), JsonNet(She.Net), JsonNet(He.Net)]);
+  SavePage('TwoColdSleepers.html', PageText(TITLE, 'sleepersView', PageData, 'exampleNet'));
+  She.Free; He.Free; NewShe.Free; NewHe.Free;
   Write('Press ENTER to quit'); ReadLn;
 end.
