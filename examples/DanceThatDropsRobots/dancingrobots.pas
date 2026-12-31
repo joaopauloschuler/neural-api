@@ -77,6 +77,7 @@ type
     procedure Save(out G: TGenome);
     // What robot i does now, when it sees Seen[i]
     procedure Think(const Robots: TRobots; const Seen: array of TPose);
+    property Net: TNNet read FNet;
   end;
 
 // The dancer's pose after Step decisions, from the rest pose: one dance after the other, and the last one again and again
@@ -117,7 +118,7 @@ type
     // Level 0 to 1: how large and how long the dances are. Three quarters of a class are taken from Hard, if there are any.
     procedure Generation(Level, LearningRate: double; const Hard: array of TDance);
     // The whole school: Generations on random dances, from small and short ones to the full ones
-    procedure Run(Generations: integer; const Name: string);
+    procedure Run(Generations: integer);
     // More lessons for a trained network: three quarters of them are hard dances, one after the other
     procedure Practise(Generations: integer; const Hard: array of TDance);
   end;
@@ -704,7 +705,7 @@ begin
   end;
 end;
 
-procedure TTraining.Run(Generations: integer; const Name: string);
+procedure TTraining.Run(Generations: integer);
 var g: integer; Rate, Level: double; T0: QWord;
 begin
   T0 := GetTickCount64(); Rate := LEARNING_RATE;
@@ -713,9 +714,9 @@ begin
     Level := EnsureRange((g / Generations - 0.05) / 0.5, 0, 1);
     if g > 0.8 * Generations then Rate := Rate * 0.99;
     Generation(Level, Rate, []);
-    if g mod Max(1, Generations div 10) = 0 then
+    if g mod Max(1, Generations div 5) = 0 then
     begin
-      WriteLn(Name, ': generation', g:4, '  level', Level:5:2, '  score', MeanScore:6:3, (GetTickCount64() - T0) / 1000:7:0, ' s'); Flush(Output);
+      WriteLn('    round ', g:3, ' of ', Generations, (GetTickCount64() - T0) / 60000:8:1, ' minutes'); Flush(Output);
     end;
   end;
 end;

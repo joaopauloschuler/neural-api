@@ -16,6 +16,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [ClearGlassPicture](../examples/ClearGlassPicture): Can clear glass draw a cat with light, without any paint? A network finds the ripples that do it. Lift the glass, cut it into tiles, then draw a picture of your own.
 - [ConventionsBySelfPlay](../examples/ConventionsBySelfPlay): Two walkers in a narrow corridor pass if both keep right, or both keep left. Robots learned a side at home, and then they meet a stranger.
 - [CrackThisEgg](../examples/CrackThisEgg): A two-ton wrecking ball swings from a crane and has to crack an egg without smashing it, but the driver can move only the trolley. A network learned to calm the ball first; then you drive.
+- [DanceThatDropsRobots](../examples/DanceThatDropsRobots): Robots copy every move that they see. Can a dancer make them fall without touching them? Watch one odd move, then make a dance of your own.
 - [DodgingTheRain](../examples/DodgingTheRain): A mouse has to carry a burning match through heavy rain, but running and waiting both put the flame out. A network learned to dodge the drops; then you steer.
 - [DogWithoutAClock](../examples/DogWithoutAClock): Your dog wants to meet you at the door, but he has no clock. Find out what tells him the time, and fool him.
 - [DontWakeTheRhino](../examples/DontWakeTheRhino): A rhino sleeps on a wall of loose bricks. Many can go, but one wrong brick brings it down. Pull them out yourself, then watch a network that only looks at a picture of the wall.
