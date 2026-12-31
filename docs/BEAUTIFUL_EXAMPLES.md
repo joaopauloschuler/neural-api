@@ -25,7 +25,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [JellyReservoir](../examples/JellyReservoir): A pen without a memory draws a cat, because the jelly that it feels still wobbles. With a block of wood it scribbles.
 - [LateHandBalance](../examples/LateHandBalance): Is a pencil or a tree easier to balance on a fingertip? Watch somebody try both who sees everything 0.4 seconds late, then choose the rods yourself.
 - [NobodyHelps](../examples/NobodyHelps): You are a tortoise on its back. The more friends stand round you, the less help you get, until you point at one.
-- [NotTouchingYou](../examples/NotTouchingYou): A sister holds her finger next to her brother's face. Be the brother and get her into trouble.
+- [NotTouchingYou](../examples/NotTouchingYou): A sister holds her finger as close to her brother's face as she can, and Mum scolds only her if it touches him. Watch what her brother learns, then be the brother.
 - [PhantomTrafficJam](../examples/PhantomTrafficJam): A traffic jam appears without a cause, and one car with a network dissolves it.
 - [SelfPlayBluffing](../examples/SelfPlayBluffing): Play cards for candies against a network that taught itself to bluff.
 - [SheepWithoutAClock](../examples/SheepWithoutAClock): Close your eyes and count to ten. Three sheep have a party and must be back before you look.

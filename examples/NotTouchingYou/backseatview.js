@@ -95,7 +95,7 @@ var backseatView = (function () {
 
   var CM = 5, UPRIGHT = 210, FINGER_Y = 240, HEAD_Y = 222, CHEEK = 45, SHE_SITS = 625;
   var EYE = 1.2, ZOOM = 350, VANISH = [360, 116], SPEED = 14, ROW = 3.6, THINGS = 24;                    // the camera looks back; metres, metres a second
-  var SKIN = '#f6c9a2', SHADE = '#e3a67c', DARK = '#2a1c18', ORANGE = '#e76624', BLUE = '#338ced';
+  var SKIN = '#f6c9a2', SHADE = '#e3a67c', DARK = '#2a1c18', ORANGE = '#e76624';
   var FACE = 'M0 -50C30 -50 43 -26 44 0C44.5 8 45 12 45 18C45 42 24 53 0 53C-24 53 -45 42 -45 18C-45 12 -44.5 8 -44 0C-43 -26 -30 -50 0 -50Z';
   var MOUTHS = {
     calm: ['M-11 32Q0 35 11 32'], annoyed: ['M-13 35Q0 27 13 35'], smug: ['M-15 27Q4 40 18 25'],
@@ -249,8 +249,8 @@ var backseatView = (function () {
     car = svg(picture, 'g', {});
     makeCar(car);
 
-    body = path(car, '', BLUE);
-    sleeves = line(car, '', '#2471c0', 27);
+    body = path(car, '', 'none');
+    sleeves = line(car, '', 'none', 27);
     head = svg(car, 'g', {});
     path(head, 'M-13 40H13V76H-13Z', SHADE);
     boy = makeFace(head, '#4a2d1c');
@@ -273,7 +273,7 @@ var backseatView = (function () {
     line(hand, 'M24 -1H33M24 5H33', SHADE, 1.8);
     burst = svg(car, 'g', {});
     path(burst, 'M0 -34L8 -14L28 -24L18 -5L36 4L16 9L20 30L2 17L-14 32L-14 11L-36 8L-18 -4L-28 -24L-8 -14Z', '#ffd23e', { stroke: '#fff', 'stroke-width': 3, transform: 'scale(1.3)' });
-    svg(burst, 'text', { y: 7, 'text-anchor': 'middle', 'class': 'seat-boop' }).textContent = 'BOOP';
+    svg(burst, 'text', { y: 7, 'text-anchor': 'middle', 'class': 'seat-boop' }).textContent = 'TOUCH';
 
     mirror = makeMirror(picture);
     mumSays = makeBubble(picture, 588, 36, 'M510 26V44L452 38Z');
@@ -294,6 +294,8 @@ var backseatView = (function () {
 
     function drawBrother(view, isFresh) {
       var middle = place(view.h) - CHEEK, hips = 162 + 0.45 * (middle - 165), nearness = view.lapSeconds === null ? near(view.x - view.h) : 0;
+      body.setAttribute('fill', view.shirt[0]);
+      sleeves.setAttribute('stroke', view.shirt[1]);
       body.setAttribute('d', bodyPath(hips, middle, 292));
       sleeves.setAttribute('d', 'M' + (middle - 45) + ' 322L' + (hips - 54) + ' 385L' + (hips - 16) + ' 432M' + (middle + 45) + ' 322L' + (hips + 56) + ' 385L' + (hips + 18) + ' 432');
       head.setAttribute('transform', 'translate(' + middle.toFixed(2) + ' ' + HEAD_Y + ')');
@@ -358,23 +360,43 @@ var backseatView = (function () {
 
   // ---- the page
 
-  var TRAINED = 0, DUCKING = 1, VISITOR = 2, FAIR_SECONDS = 15, NUMBER_EVERY = 0.12;                    // seconds
+  var DUCKS = 0, LEARNED = 1, YOU = 2, AGAIN = 3, FAIR_SECONDS = 15, NUMBER_EVERY = 0.12;               // the steps of the story; seconds
+  var GREEN_SHIRT = ['#00a888', '#007d66'], BLUE_SHIRT = ['#338ced', '#2471c0'], PURPLE_SHIRT = ['#a970e0', '#7d48b3'];
+  var STEPS = [
+    { title: 'The brother who only ducks', rule: 'Green shirt. He ducks away and slowly comes back.', shirt: GREEN_SHIRT },
+    { title: 'The brother who learned', rule: 'Blue shirt. He practised against her.', shirt: BLUE_SHIRT },
+    { title: 'You are the brother', rule: 'Purple shirt. Press in the picture and slide, or use the arrow keys.', shirt: PURPLE_SHIRT },
+    { title: 'The sister practised again', rule: 'Blue shirt: the brother who learned. She practised against him, too.', shirt: BLUE_SHIRT }
+  ];
+  var NEXT = ['Let the brother learn, too', 'Be the brother yourself', 'Let the sister practise again'];
 
   function gapText(gap) { return gap < 9.95 ? Math.max(1, Math.round(10 * gap)) + '\xa0mm' : Math.round(gap) + '\xa0cm'; }
   function rateText(rate) { return rate > 0 && rate < 0.05 ? '< 0.1' : rate.toFixed(1); }
   function timesText(times) { return times === 1 ? 'once' : times === 2 ? 'twice' : times + ' times'; }
 
   function show(root, data) {
-    var wish = { push: 0, aim: null }, keys = {}, who = TRAINED, heads = [makeTrainedHead(exampleNet.load(data.brother)), makeDuckingHead(chance), makeVisitorHead(wish)];
-    var road = makeRoad(), drive = makeDrive(road, exampleNet.load(data.sister), chance), before = { h: drive.h, x: drive.x };
-    var waiting = 0, clock = 0, shake = 0, shakeSpeed = 0, hits = [], touches = 0, his = 0, began = 0, last = null, sinceLap = 0, numberAge = 1;
-    var player, left, right, row, words, scene, closeUp, number, unit, lesson, choice, tally;
-    var hasTrick = data.trained.touches > 2 * data.ducking.touches, movesHimself = hasTrick && data.trained.his > data.trained.touches / 2;
+    var wish = { push: 0, aim: null }, keys = {}, now = DUCKS, isStoryOver = false;
+    var learnedHead = makeTrainedHead(exampleNet.load(data.brother)), heads = [makeDuckingHead(chance), learnedHead, makeVisitorHead(wish), learnedHead];
+    var firstSister = exampleNet.load(data.sister), sisters = [firstSister, firstSister, firstSister, exampleNet.load(data.sisterAgain)];
+    var road = makeRoad(), drive = makeDrive(road, function (seen) { return sisters[now](seen); }, chance), before = { h: drive.h, x: drive.x };
+    var waiting = 0, clock = 0, shake = 0, shakeSpeed = 0, hits = [], touches = 0, began = 0, last = null, hasPushed = false, sinceLap = 0, numberAge = 1;
+    var player, left, story, title, row, words, scene, closeUp, number, unit, news, more, tally, next, end, choice;
 
-    function choose(next) {
-      if (next !== who) { touches = his = 0; began = drive.step; numberAge = 1; }
-      who = next;
-      player.draw();
+    // Shows a step of the story from its beginning: her finger is back beside his face, and nobody has been scolded.
+    function goTo(step) {
+      now = step;
+      isStoryOver = isStoryOver || step === AGAIN;
+      touches = 0;
+      last = null;
+      hasPushed = false;
+      began = drive.step;
+      drive.lap = 0;
+      drive.x = drive.h + START;
+      before = { h: drive.h, x: drive.x };
+      sinceLap = 0;
+      numberAge = 1;
+      wish.aim = null;
+      player.play();
     }
     function step() {
       var bump = road(drive.step), isHis;
@@ -383,11 +405,11 @@ var backseatView = (function () {
         hits = [SPEED * drive.step * DT].concat(hits).slice(0, 3);
         shakeSpeed += 150 * bump;
       }
-      isHis = drive.advance(heads[who]);
+      isHis = drive.advance(heads[now]);
       if (isHis === null) return;
       touches++;
-      if (isHis) his++;
-      last = { isHis: isHis, h: drive.h, scolding: SCOLDING[touches % SCOLDING.length], who: who };
+      hasPushed = hasPushed || isHis;
+      last = { isHis: isHis, h: drive.h, scolding: SCOLDING[touches % SCOLDING.length] };
       numberAge = 1;
     }
     function advance(seconds) {
@@ -398,89 +420,98 @@ var backseatView = (function () {
       shakeSpeed += (-900 * shake - 14 * shakeSpeed + 260 * (Math.random() - 0.5)) * Math.min(seconds, 0.03);        // springs under the car
       shake = limit(shake + shakeSpeed * Math.min(seconds, 0.03), -9, 9);
     }
-
     function secondsPlayed() { return (drive.step - began) * DT; }
-    function lessonText() {
-      if (who === TRAINED) {
-        if (!hasTrick) return 'In this run he did not find a way to get her into trouble.';
-        return (movesHimself ? 'Mum punishes the hand and does not ask who moved.' : 'Mum punishes the hand at every touch.') +
-          ' Nobody told him. He learned to use it, because every touch brings him three quiet seconds.';
+
+    // What happens now, and what it means. In the second step the reason stays in sight after he has pushed for the first time.
+    function storyTexts() {
+      if (now === DUCKS) return [drive.lap > 0 ? 'This time her finger touched him, and Mum scolds her.' : 'He ducks away and slowly comes back, and her finger follows.', 'She practised with this brother. ' + data.ducksText];
+      if (now === AGAIN) return ['She has practised again, this time against this brother, too.', data.againText];
+      if (now === YOU) {
+        if (!touches) return ['Can you get her into trouble?', 'Press in the picture and slide, or hold an arrow key. Duck to the left until you are at the door, then come back to the right at once.'];
+        return [last.isHis ? 'You pushed your face into her finger, and Mum scolds her!' : 'She moved into your face, and Mum scolds her.', 'Mum does not see who moved. Your head is as slow as his: at most ' + HEADFAST + ' cm in a second.'];
       }
-      if (who === DUCKING) return 'He only ducks away and comes back. She practised with him, and in the test her finger was ' + gapText(data.ducking.gap) + ' from his face on average.';
-      if (touches && last.isHis) return 'You moved, and she was scolded.' + (movesHimself ? ' That is what he found out, too.' : '');
-      if (touches) return 'She ran into you, and she was scolded. Can you also run into her finger? Duck away to the door, and come straight back.';
-      return 'Duck away from her, all the way to the door, and come straight back. Her finger is quick, but it cannot stop at once.';
-    }
-    function drawNumber(gap, isTouched) {
-      var isYou = isTouched ? last.who === VISITOR : who === VISITOR;
-      if (numberAge < NUMBER_EVERY && player.isPlaying()) return;
-      numberAge = 0;
-      setText(number, isTouched ? 'Boop!' : gapText(gap));
-      setText(unit, !isTouched ? (isYou ? 'from your face' : 'from his face') : last.isHis ? (isYou ? 'You came to her.' : 'He came to her.') : isYou ? 'She came to you.' : 'She came to him.');
+      if (hasPushed) return ['He pushed his face into her finger, and Mum scolds her!', 'Mum sees the hand, and not who moved. After each touch her hands are in her lap for three seconds, and no finger annoys him. Nobody told him this trick. ' + data.learnedText];
+      if (touches) return ['She moved into his face, and Mum scolds her.', data.pushes ? 'Watch who moves at the next touch.' : data.learnedText];
+      return ['Now the brother has learned, too. Watch his face.', 'A second small network moves his head. He loses points while her finger is near his face. ' + (secondsPlayed() > FAIR_SECONDS ? data.learnedText : 'He practised against her, and nobody told him what to do.')];
     }
     function tallyText() {
-      if (!touches) return (who === VISITOR ? 'You have' : 'He has') + ' not got her into trouble yet.';
-      return 'Mum has scolded her ' + timesText(touches) + ' in ' + Math.floor(secondsPlayed()) + ' s. ' + (who === VISITOR ? 'You' : 'He') +
-        (his === 0 ? ' never moved into her finger.' : ' moved into her finger ' + timesText(his) + '.');
+      if (now !== YOU || !touches) return '';
+      return 'Mum has scolded her ' + timesText(touches) + ' in ' + Math.floor(secondsPlayed()) + ' s.' + (secondsPlayed() < FAIR_SECONDS ? '' :
+        ' That is ' + rateText(60 * touches / secondsPlayed()) + ' times a minute. The brother who learned: ' + rateText(data.learnedRate) + '.');
+    }
+    function drawNumber(gap, isTouched) {
+      if (numberAge < NUMBER_EVERY && player.isPlaying()) return;
+      numberAge = 0;
+      setText(number, isTouched ? 'Touch!' : gapText(gap));
+      setText(unit, !isTouched ? (now === YOU ? 'from your face' : 'from his face') : last.isHis ? (now === YOU ? 'You moved.' : 'He moved.') : 'She moved.');
     }
     function draw() {
       var h = mix(before.h, drive.h, waiting), x = mix(before.x, drive.x, waiting), isTouched = drive.lap > 0, lapSeconds = isTouched ? (LAP - drive.lap + waiting) * DT : null;
-      var inLap = isTouched ? limit((lapSeconds - 0.25) / 0.3, 0, 1) * limit((LAP * DT - lapSeconds) / 0.4, 0, 1) : 0, isContact = isTouched && lapSeconds < 0.2;
-      scene.draw({ h: h, x: isContact ? h : x, clock: clock, metres: SPEED * (drive.step + waiting) * DT, hits: hits, shake: shake, lapSeconds: lapSeconds, inLap: inLap,
+      var inLap = isTouched ? limit((lapSeconds - 0.25) / 0.3, 0, 1) * limit((LAP * DT - lapSeconds) / 0.4, 0, 1) : 0, isContact = isTouched && lapSeconds < 0.2, texts = storyTexts();
+      scene.draw({ h: h, x: isContact ? h : x, clock: clock, metres: SPEED * (drive.step + waiting) * DT, hits: hits, shake: shake, lapSeconds: lapSeconds, inLap: inLap, shirt: STEPS[now].shirt,
         sinceLap: sinceLap, isHis: isTouched && last.isHis, touchedAt: isTouched ? last.h : 0, scolding: isTouched ? last.scolding : '' });
+      scene.picture.style.cursor = now === YOU ? 'ew-resize' : '';
       closeUp(!isTouched ? x - h : lapSeconds < 2 ? 0 : null);                                            // the touch stays in sight for a while
       drawNumber(x - h, isTouched);
-      setText(lesson, lessonText());
+      setText(title, STEPS[now].title);
+      story.style.setProperty('--own', STEPS[now].shirt[0]);
+      setText(news, texts[0]);
+      setText(more, texts[1]);
       setText(tally, tallyText());
-      if (who === VISITOR) setText(choice.results[VISITOR], secondsPlayed() < FAIR_SECONDS ? '–' : rateText(60 * touches / secondsPlayed()));
-      examplePage.press(choice.buttons, who);
+      next.hidden = isStoryOver;
+      setText(next, NEXT[now] || '');
+      end.hidden = !isStoryOver;
+      if (now === YOU && secondsPlayed() >= FAIR_SECONDS) setText(choice.results[YOU], rateText(60 * touches / secondsPlayed()));
+      examplePage.press(choice.buttons, now);
     }
 
-    examplePage.heading(root, 'I’m not touching you!',
-      'A small neural network holds a sister’s finger as close to her brother’s face as it can. If it touches him, Mum scolds her. Press in the picture and slide: be the brother, and get her into trouble!');
+    examplePage.heading(root, data.title,
+      'On the back seat of a car, a sister holds her finger as close to her brother’s face as she can. If it touches him, Mum scolds her, and only her: Mum sees the hand, and not who moved.',
+      'A small neural network moves her finger. It practised: the nearer to his face, the more points. Each touch costs a point, and three seconds with her hands in her lap.');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('seat-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'The back seat', 'Press and slide left and right, or use the arrow keys, to move his head.');
-    right = examplePage.panel(player.panels, 'var(--blue)', 'Who moves his head?', 'The number: how many times a minute Mum scolds her.');
+    root.appendChild(player.panels.previousSibling);                                                     // Pause is less important than the story: below it
+    left = html(player.panels, 'section', 'page-panel seat-car');
     scene = makeScene(left);
     row = html(left, 'div', 'seat-row');
     closeUp = makeCloseUp(row);
     words = html(row, 'p');
     number = html(words, 'b');
     unit = html(words, 'span');
-    lesson = examplePage.lesson(left);
-    choice = examplePage.cards(right, 'Who moves his head', [
-      { name: 'Her brother', rule: 'A network, too. It practised with her.', colour: 'var(--blue)', result: rateText(data.trained.touches) },
-      { name: 'A brother who only ducks', rule: 'Away from her, and slowly back.', colour: 'var(--green)', result: rateText(data.ducking.touches) },
-      { name: 'You', rule: 'Press in the picture, or arrow keys.', colour: 'var(--orange)', result: '–' }
-    ], choose);
-    tally = html(right, 'p', 'seat-tally');
-    html(right, 'p', 'seat-note', 'The numbers of the two brothers come from a test of ' + data.minutes + ' minutes each.' + (hasTrick ? ' Later she practised again, with her brother as well. In the same test Mum then scolded her ' +
-      timesText(Math.round(data.again.touches * data.minutes)) + ' instead of ' + timesText(Math.round(data.trained.touches * data.minutes)) + '. Here you see her before that.' : ''));
-    html(right, 'p', 'seat-note', 'Your head is as heavy as his: at most ' + HEADFAST + ' cm in a second, and slow to start. But she knows of a bump half a second before it comes, he a quarter of a second, and you do not.');
+    story = html(player.panels, 'section', 'page-panel seat-story');
+    title = html(story, 'h2');
+    words = html(story, 'div');
+    words.setAttribute('aria-live', 'polite');
+    news = html(words, 'p', 'seat-news');
+    more = html(words, 'p');
+    tally = html(story, 'p');
+    next = html(story, 'button', 'page-next page-next-fixed');
+    next.onclick = function () { goTo(now + 1); };
+    end = html(story, 'div');
+    html(end, 'p', 'seat-conclusion', data.conclusion);
+    html(end, 'p', 'seat-note', 'Look at a step again. The number: how many times a minute Mum scolds her.');
+    choice = examplePage.cards(end, 'Steps', STEPS.map(function (step, n) {
+      return { name: step.title, rule: step.rule, colour: step.shirt[0], result: n === YOU ? '–' : rateText([data.ducksRate, data.learnedRate, 0, data.againRate][n]) };
+    }), goTo);
     examplePage.reference(root, ['Both networks learned from small random changes, as in ',
       ['Evolution Strategies as a Scalable Alternative to Reinforcement Learning', 'https://arxiv.org/abs/1703.03864'], ' (Salimans and others, 2017). Nothing here says anything about real children.']);
 
-    function takeOver() {
-      choose(VISITOR);
-      if (!player.isPlaying()) player.play();
-    }
     function aim(event) { wish.aim = scene.cmAt(event.clientX); }
     function push() { wish.push = (keys.ArrowRight || 0) - (keys.ArrowLeft || 0); }
     scene.picture.addEventListener('pointerdown', function (event) {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || now !== YOU) return;
       aim(event);
-      takeOver();
+      if (!player.isPlaying()) player.play();
     });
-    scene.picture.addEventListener('pointermove', function (event) { if (who === VISITOR) aim(event); });
+    scene.picture.addEventListener('pointermove', function (event) { if (now === YOU) aim(event); });
     document.addEventListener('keydown', function (event) {
-      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+      if (now !== YOU || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
       event.preventDefault();
       if (event.repeat) return;
       keys[event.key] = 1;
       push();
       wish.aim = null;
-      takeOver();
+      if (!player.isPlaying()) player.play();
     });
     document.addEventListener('keyup', function (event) { keys[event.key] = 0; push(); });
     window.addEventListener('blur', function () { keys = {}; push(); });
