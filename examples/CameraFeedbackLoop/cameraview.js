@@ -1,5 +1,5 @@
-// Shows a camera that chooses its street and learns from its own log: cameraView.show(element, data) is the only entry.
-// data is what CameraFeedbackLoop.lpr writes. makeWorld, makeNetwork and makeTown follow its MakeWorld, Guess, Learn and Live.
+// Shows a camera that chooses its street and learns from its own notebook: cameraView.show(element, data) is the only entry.
+// data is what CameraFeedbackLoop.lpr writes. The log is the camera's notebook. makeWorld, makeNetwork and makeTown follow its MakeWorld, Guess, Learn and Live.
 var cameraView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
@@ -41,7 +41,7 @@ var cameraView = (function () {
     }
     return {
       guess: function (street, night, isRainy) { return compute(active(street, night, isRainy)); },
-      // One pass over the whole log.
+      // One pass over the whole notebook.
       learn: function (log) {
         change.fill(0);
         log.forEach(function (line) {
@@ -64,7 +64,7 @@ var cameraView = (function () {
     };
   }
 
-  // A town with the log that calls a street empty when nobody looked there. history has the finished nights.
+  // A town with the wrong notebook, until town.correct() corrects it. history has the finished nights.
   function makeTown(data, network, world) {
     var town = { history: [], log: [], isCorrected: false, looks: [0, 0], caught: [0, 0], came: [0, 0], unseen: [0, 0], tonight: null };
 
@@ -73,9 +73,9 @@ var cameraView = (function () {
       var n = town.history.length, night = world[n], guesses = [0, 1].map(function (street) { return network.guess(street, n, night.isRainy); });
       var isCoin = wish === undefined && (town.caught[0] + town.caught[1] === 0 || night.isWander || guesses[0] === guesses[1]);
       var side = wish !== undefined ? wish : isCoin ? night.coin : guesses[1] > guesses[0] ? 1 : 0;
-      town.tonight = { isRainy: night.isRainy, came: night.came, guesses: guesses, isCoin: isCoin, isWish: wish !== undefined, isHonest: town.isCorrected, side: side, isCaught: night.came[side] };
+      town.tonight = { isRainy: night.isRainy, came: night.came, guesses: guesses, isCoin: isCoin, isWish: wish !== undefined, isCorrect: town.isCorrected, side: side, isCaught: night.came[side] };
     };
-    // The end of the night: a line in the log, and the lesson.
+    // The end of the night: the lines in the notebook, and the lesson.
     town.finish = function () {
       var night = town.tonight, n = town.history.length, side = night.side, i;
       function note(street, isCaught, isTrue) { town.log.push({ street: street, night: n, isRainy: night.isRainy, isCaught: isCaught ? 1 : 0, isTrue: isTrue }); }
@@ -84,7 +84,7 @@ var cameraView = (function () {
       if (night.came[1 - side]) town.unseen[1 - side]++;
       night.came.forEach(function (isThere, street) { if (isThere) town.came[street]++; });
       note(side, night.isCaught, true);
-      if (!night.isHonest) note(1 - side, false, false);
+      if (!night.isCorrect) note(1 - side, false, false);
       town.history.push(night);
       for (i = 0; i < data.lessons; i++) network.learn(town.log);
     };
@@ -106,8 +106,8 @@ var cameraView = (function () {
   // ---- the picture
 
   var DARK = '#26303c', FUR = '#8d97a3', PALE = '#e9edf0', ORANGE = '#ff8a3d', NAVY = '#0c1730', YELLOW = '#ffe08a';
-  var WIDTH = 760, HEIGHT = 540, MIDDLE = 380, STREETS = [186, 574], RIM = 322, GROUND = 412, LAMP = 196;      // the middles of the streets, and heights
-  var COLUMNS = 25, CELL = 14, ROW = 22;                                                                       // the log
+  var WIDTH = 760, HEIGHT = 556, MIDDLE = 380, STREETS = [186, 574], RIM = 322, GROUND = 412, LAMP = 196;      // the middles of the streets, and heights
+  var COLUMNS = 25, CELL = 14, ROW = 19, HEADLINE = 30;                                                        // the notebook
   var HAT = 8, PARTY = 18, FLASHES = 1;                                 // feasts until the hat and the lights; seconds of a night below which nothing flashes
 
   function move(e, x, y, more) { e.setAttribute('transform', 'translate(' + x.toFixed(2) + ' ' + y.toFixed(2) + ')' + (more || '')); }
@@ -250,7 +250,7 @@ var cameraView = (function () {
 
   // Draws the street and returns the function that draws what stands in front of the light. That one returns the function that shows a moment.
   function makeStreet(parent, street, look) {
-    var all = svg(parent, 'g', { transform: 'translate(' + STREETS[street] + ' 0)' }), dark, lights, litter, holder, raccoon, bin, lid, call, title, number, came;
+    var all = svg(parent, 'g', { transform: 'translate(' + STREETS[street] + ' 0)' }), dark, lights, litter, holder, raccoon, bin, lid, call, stamp, number, came;
     makeHouse(all, look);
     box(all, -186, 334, 372, 102, '#8d8a96');
     path(all, 'M-186 334H186V342H-186ZM-120 342L-140 436M-40 342L-46 436M40 342L46 436M120 342L140 436', '#a9a6b1', { stroke: '#7b7885', 'stroke-width': 2 });
@@ -273,11 +273,14 @@ var cameraView = (function () {
       call = svg(front, 'g', {});
       path(call, 'M-70 -20Q-70 -34 -56 -34H56Q70 -34 70 -20V4Q70 18 56 18H-34L-46 34L-50 18H-56Q-70 18 -70 4Z', ORANGE);
       words(call, 0, 2, 'camera-call', 'Caught!');
+      stamp = svg(front, 'g', { transform: 'translate(' + (street ? 84 : -84) + ' 396)' });
+      path(stamp, 'M-98 -18Q-98 -28 -88 -28H88Q98 -28 98 -18V8Q98 18 88 18H12L0 38L-12 18H-88Q-98 18 -98 8Z', '#c4305a', { stroke: '#fff', 'stroke-width': 2.5 });
+      words(stamp, 0, 4, 'camera-stamp', 'Nobody looked!');
       box(front, -122, 8, 244, 90, '#101820', 10);
       box(front, -118, 12, 236, 82, '#f7f3e6', 8);
-      title = words(front, 0, 36, 'camera-small');
+      words(front, 0, 36, 'camera-small', 'Network expects');
       number = words(front, 0, 83, 'camera-guess');
-      box(front, -98, 102, 196, 34, '#101820', 8);
+      box(front, -112, 102, 224, 34, '#101820', 8);
       came = words(front, 0, 127, 'camera-came');
       return function (view, seen) {
         var isFast = view.nightSeconds < FLASHES, shake = isFast ? 0 : seen.presence > 0.03 && seen.presence < 0.97 ? 5 : seen.presence > 0.5 && !seen.isAsleep ? 1.2 : 0;
@@ -289,28 +292,31 @@ var cameraView = (function () {
         raccoon({ clock: view.clock, presence: seen.presence, scare: seen.scare, feasts: seen.feasts, isRainy: view.isRainy, isAsleep: seen.isAsleep });
         reveal(call, seen.scare > 0.6 && !isFast);
         move(call, street ? 108 : -108, 236);
-        setText(title, view.isNight ? 'Network expects' : 'On a dry night');
+        reveal(stamp, seen.isStamped);
         setText(number, Math.round(100 * limit(seen.guess, 0, 1)) + ' %');
-        setText(came, 'Raccoons: ' + seen.came);
+        setText(came, 'Came so far: ' + seen.came);
       };
     };
   }
 
   function makeLog(parent, nights) {
     var pages = STREETS.map(function (middle) {
-      var page = svg(parent, 'g', { transform: 'translate(' + (middle - COLUMNS * CELL / 2) + ' 446)' }), cells = [], n;
-      box(page, -7, -6, COLUMNS * CELL + 14, ROW * Math.ceil(nights / COLUMNS) + 8, '#f7f3e6', 5);
+      var page = svg(parent, 'g', { transform: 'translate(' + (middle - COLUMNS * CELL / 2) + ' 446)' }), cells = [], last, n;
+      box(page, -7, -6, COLUMNS * CELL + 14, HEADLINE + ROW * Math.ceil(nights / COLUMNS) + 6, '#f7f3e6', 5);
+      last = words(page, COLUMNS * CELL / 2, 17, 'camera-line');
       for (n = 0; n < nights; n++) {
-        cells.push(path(page, '', 'none', { 'stroke-width': 2.6, 'stroke-linecap': 'round', transform: 'translate(' + (n % COLUMNS + 0.5) * CELL + ' ' + (Math.floor(n / COLUMNS) + 0.45) * ROW + ')' }));
+        cells.push(path(page, '', 'none', { 'stroke-width': 2.6, 'stroke-linecap': 'round', transform: 'translate(' + (n % COLUMNS + 0.5) * CELL + ' ' + ((Math.floor(n / COLUMNS) + 0.45) * ROW + HEADLINE - 4) + ')' }));
       }
-      return cells;
+      return { cells: cells, last: last };
     });
-    // cleaned: of so many nights the wrong lines are out of the log.
-    return function (history, cleaned) {
-      pages.forEach(function (cells, street) {
-        cells.forEach(function (cell, n) {
+    // cleaned: of so many nights the wrong lines are out of the notebook. lines: the last line about each street.
+    return function (history, cleaned, lines) {
+      pages.forEach(function (page, street) {
+        setText(page.last, lines[street].text);
+        page.last.setAttribute('class', 'camera-line' + (lines[street].isWrong ? ' camera-wrong' : ''));
+        page.cells.forEach(function (cell, n) {
           var night = history[n], mark = 'empty';
-          if (night) mark = night.side === street ? (night.isCaught ? 'caught' : 'nothing') : night.isHonest || n < cleaned ? 'unknown' : 'wrong';
+          if (night) mark = night.side === street ? (night.isCaught ? 'caught' : 'nothing') : night.isCorrect || n < cleaned ? 'unknown' : 'wrong';
           drawMark(cell, mark);
         });
       });
@@ -371,80 +377,112 @@ var cameraView = (function () {
       move(coin, MIDDLE, 128 - 7 * Math.abs(Math.sin(view.clock * 5)), view.nightSeconds < FLASHES ? '' : ' scale(' + (0.15 + 0.85 * Math.abs(Math.cos(view.clock * 5))).toFixed(2) + ' 1)');
       setText(night, view.night);
       fronts.forEach(function (show, street) { show(view, view.streets[street]); });
-      log(view.history, view.cleaned);
+      log(view.history, view.cleaned, view.lines);
     };
   }
 
   // ---- the page
 
-  var SIDES = ['left', 'right'], SLOW = 3.4, FAST = 0.45, READINGS = 50, READING = 3, DAWN = 1.5;       // seconds
+  var SIDES = ['left', 'right'], SLOW = 3.6, FAST = 0.45, READINGS = 50, READING = 3, DAWN = 1.5;       // seconds, except READINGS
+  var FIRST = 6, LATER = 40, AFTER = 30;                          // nights of the first step, nights until the correction, nights after it
+  var WRITE = 0.55, WRITTEN = 0.72;                               // the part of a night in which the notebook gets its lines
+  var ALMOST_EMPTY = 0.2, CLEARLY = 0.15;                         // below this chance a street counts as almost empty; a clear change of a chance
 
   function percent(share) { return Math.round(100 * limit(share, 0, 1)) + '\xa0%'; }
   function plural(count, word) { return count + ' ' + word + (count === 1 ? '' : 's'); }
 
-  // One camera of the program: what its network expects in the end, against the truth.
-  function addCamera(parent, data, title, camera) {
-    html(parent, 'h3', 'camera-log', title);
-    [['In the street it watched more', camera.watched], ['In the other street', camera.other]].forEach(function (row) {
-      var bar = html(parent, 'div', 'camera-bar'), track;
-      html(bar, 'span', '', row[0]);
-      html(bar, 'strong', '', percent(row[1]));
+  // Bars for chances, with a white mark at the true one. Returns the function that shows new values.
+  function makeBars(parent, title, names, truth) {
+    var bars;
+    html(parent, 'h3', 'camera-title', title);
+    bars = names.map(function (name) {
+      var bar = html(parent, 'div', 'camera-bar'), number, track;
+      html(bar, 'span', '', name);
+      number = html(bar, 'strong');
       track = html(bar, 'i');
-      html(track, 'i').style.width = percent(row[1]).replace('\xa0', '');
-      html(track, 'u').style.left = 100 * data.dry + '%';
+      html(track, 'u').style.left = 100 * truth + '%';
+      return { number: number, fill: html(track, 'i') };
     });
+    return function (values) {
+      bars.forEach(function (bar, n) {
+        setText(bar.number, percent(values[n]));
+        bar.fill.style.width = 100 * limit(values[n], 0, 1) + '%';
+      });
+    };
+  }
+
+  // What the program found in its other towns.
+  function showOtherTowns(parent, data) {
+    var wrong = data.cameras.wrong, correct = data.cameras.correct, far = data.cameras.wrongUnequal.late, near = data.cameras.correctUnequal.late;
+    var names = ['Street the camera watched more', 'Other street'];
+    makeBars(parent, 'Correct notebook: only what the camera saw', names, data.dry)([correct.watched, correct.other]);
+    makeBars(parent, 'Wrong notebook: also “nothing caught” where nobody looked', names, data.dry)([wrong.watched, wrong.other]);
+    html(parent, 'p', 'camera-note', 'Does it matter? ' + (far > near ? 'Yes. ' : '') + 'In ' + data.towns + ' more towns the right street had twice as many raccoons, but the camera began in the left one. In the last ' + data.nights / 2 +
+      ' nights it still watched mostly the left street in ' + far + ' towns with the wrong notebook, and in ' + near + ' with the correct one.');
+    html(parent, 'p', 'camera-lesson', '“Nobody looked” is not “nothing there”.' + (wrong.other < correct.other - CLEARLY ? ' A network that learns from such lines hardly looks there again, and stays wrong.' : ''));
   }
 
   function show(root, data) {
-    var town, phase, part, calm, nightSeconds, wasSent, cleaned, readings, clock = 0, towns = 0, records = [], shown, scene, send, correct, number, status, yours, player, left, right, row;
+    var town, step, phase, part, goal, nightSeconds, cleaned, readings, clock = 0, towns = 0, shown, scene, player;
+    var dark, before, looksBefore, nightsBefore;                    // the street in the dark, and what was true just before the correction
+    var left, right, row, noLine, title, story, next, send, ownTown, ownBars, otherTowns;
 
     // Every town of the page starts with an untrained network, one of those that the program wrote.
     function begin() {
       town = makeTown(data, makeNetwork(data, data.newborns[towns++ % data.newborns.length]), makeWorld(data, Math.random));
-      calm = 0;
       cleaned = 0;
-      wasSent = false;
       shown = { aim: 0, dawn: 0, presence: [0, 0], scare: [0, 0], light: [0, 0] };
-      records.unshift('');
-      records.length = Math.min(3, records.length);
+      runNights(1, FIRST);
+    }
+    function runNights(newStep, count) {
+      step = newStep;
+      goal = Math.min(data.nights, town.history.length + count);
       startNight();
     }
     function startNight(wish) {
-      if (town.history.length === data.nights) { finishTown(); return; }
-      phase = 'night';
       part = 0;
-      if (wish !== undefined) calm = 0;
-      nightSeconds = Math.max(FAST, SLOW * Math.pow(0.8, calm++));
-      if (town.history.length === data.nights - 1) nightSeconds = Math.max(nightSeconds, 1.5);
+      if (town.history.length >= goal) { rest(); return; }
+      phase = 'night';
+      nightSeconds = step === 1 || wish !== undefined ? SLOW : FAST;
       town.start(wish);
     }
-    function finishNight() {
-      wasSent = town.tonight.isWish || wasSent && calm < 5;
-      town.finish();
+    // The story waits for the visitor.
+    function rest() {
+      phase = 'rest';
+      if (step === 1) dark = 1 - town.tonight.side;
+      if (step === 2) dark = town.looks[0] === town.looks[1] ? dark : town.looks[1] < town.looks[0] ? 1 : 0;
     }
-    function finishTown() {
-      phase = 'over';
-      part = 0;
-      records[0] = 'Left ' + percent(town.hope(0)) + ', right ' + percent(town.hope(1)) + (town.isCorrected ? ', with the log corrected' : '');
-    }
-    // The street that the camera has watched less, or the one that is dark now.
-    function quietStreet() { return town.looks[0] === town.looks[1] ? 1 - town.tonight.side : town.looks[1] < town.looks[0] ? 1 : 0; }
+    function nightsLeft() { return Math.min(AFTER, data.nights - town.history.length); }
+    function isRunning() { return phase === 'reading' || phase === 'night' && step > 1; }
 
-    function sendCamera() {
-      var street;
-      if (phase === 'over') begin();
-      else if (phase === 'reading' || town.tonight.isWish) return;
-      else { street = quietStreet(); finishNight(); startNight(street); }
+    // The big button: the next step of the story, or the end of the one that runs.
+    function goOn() {
+      if (step === 5) begin();
+      else if (phase === 'reading') return;
+      else if (isRunning()) while (phase === 'night') { town.finish(); startNight(); }
+      else if (step === 1) {
+        if (phase === 'night') town.finish();
+        runNights(2, LATER - town.history.length);
+      } else if (step === 2) correctNotebook();
+      else if (step === 3 && nightsLeft()) runNights(4, AFTER);
+      else { step = 5; phase = 'over'; part = 0; }
       player.play();
     }
-    function correctLog() {
-      if (town.isCorrected) return;
-      if (phase === 'night') finishNight();
+    function correctNotebook() {
+      before = town.hope(dark);
+      looksBefore = town.looks[dark];
+      nightsBefore = town.history.length;
       town.correct();
-      wasSent = false;
+      step = 3;
       phase = 'reading';
       part = 0;
       readings = 0;
+    }
+    function canSend() { return (step === 2 || step === 4) && phase === 'rest' && town.history.length < data.nights; }
+    function sendCamera() {
+      if (!canSend()) return;
+      goal = town.history.length + 1;
+      startNight(dark);
       player.play();
     }
 
@@ -452,90 +490,136 @@ var cameraView = (function () {
       clock += seconds;
       if (phase === 'night') {
         part += seconds / nightSeconds;
-        if (part >= 1) { finishNight(); startNight(); }
+        if (part >= 1) { town.finish(); startNight(); }
       } else if (phase === 'reading') {
         part += seconds / READING;
         while (readings < Math.min(1, part) * READINGS) { town.readAgain(); readings++; }
         cleaned = Math.ceil(Math.min(1, part) * town.history.length);
-        if (part >= 1) { calm = 2; startNight(); }
+        if (part >= 1) rest();
       } else part += seconds;
       ease(seconds);
     }
-    // Everything that moves slides to its new place.
+    // Everything that moves slides to its new place. Between the nights a raccoon eats in the dark street.
     function ease(seconds) {
       var isNight = phase === 'night', isFast = nightSeconds < FLASHES, night = town.tonight, quick = seconds / Math.min(0.35, nightSeconds * 0.3);
-      function slide(from, to, step) { return from + limit(to - from, -step, step); }
-      shown.aim = slide(shown.aim, night.side ? 1 : -1, 2 * quick);
+      function slide(from, to, stride) { return from + limit(to - from, -stride, stride); }
+      shown.aim = slide(shown.aim, (isNight ? night.side : 1 - dark) ? 1 : -1, 2 * quick);
       shown.dawn = slide(shown.dawn, phase === 'over' ? 1 : 0, seconds / DAWN);
       [0, 1].forEach(function (street) {
-        var isThere = isNight && night.came[street] && (isFast || part > 0.25 && part < 0.9);
-        if (isAsleep(street)) isThere = true;
+        var isThere = isNight ? night.came[street] && (isFast || part > 0.2 && part < 0.93) : street === dark && (step === 1 ? night.came[street] : town.unseen[street] > 0);
         shown.presence[street] = slide(shown.presence[street], isThere ? 1 : 0, quick);
         shown.light[street] = limit(1 - Math.abs(shown.aim - (street ? 1 : -1)), 0, 1);
         shown.scare[street] = slide(shown.scare[street], isNight && night.side === street && night.isCaught && shown.presence[street] > 0.85 ? 1 : 0, quick * 1.5);
       });
     }
-    function isAsleep(street) { return phase === 'over' && street === quietStreet() && town.unseen[street] > 0; }
 
-    function statusText() {
-      var quiet = quietStreet(), last = town.history[town.history.length - 1], wrong = 0, looks = town.looks[quiet];
-      town.log.forEach(function (one) { if (!one.isTrue && one.street === quiet) wrong++; });
-      if (phase === 'over') return 'The camera looked there on ' + looks + ' of ' + data.nights + ' nights. For a dry night the network now expects a catch with a chance of ' + percent(town.hope(quiet)) + '. Really it is ' + percent(data.dry) + ', as in the other street.';
-      if (phase === 'reading') return 'You cross out every “nothing” from a street that nobody watched. The network reads the log again, and again.';
-      if (phase === 'night' && town.tonight.isWish) return 'Tonight you send the camera to the ' + SIDES[town.tonight.side] + ' street.' + (part > 0.5 ? town.tonight.isCaught ? ' Caught one!' : ' No raccoon came.' : '');
-      if (wasSent && wrong) return 'The log now has ' + plural(looks, 'true line') + ' about it, and ' + wrong + ' that say “nothing caught” though nobody looked.';
-      if (town.caught[0] + town.caught[1] === 0) return 'No catch yet, so a coin sends the camera.';
-      if (town.isCorrected && !looks) return 'The log is honest now: it has nothing about this street. Send the camera there, and the network learns.';
-      if (town.isCorrected) return 'The camera looked there on ' + looks + ' of ' + plural(town.history.length, 'night') + '. The log is honest now: only these count. Send it there more often, and the network learns more.';
-      return 'The camera looked there on ' + looks + ' of ' + plural(town.history.length, 'night') + '. Each time nobody looked, the log says “nothing caught”.';
+    // The last line of the notebook about a street. In a slow night one sees how it is written.
+    function lastLine(street) {
+      var isWriting = phase === 'night' && part > WRITE, night = isWriting ? town.tonight : town.history[town.history.length - 1], number = town.history.length + (isWriting ? 1 : 0), isWrong, text;
+      if (!night) return { text: 'Notebook', isWrong: false };
+      isWrong = night.side !== street && !night.isCorrect && cleaned < number;
+      text = 'Night ' + number + ': ' + (night.side === street ? night.isCaught ? 'caught one' : 'nothing caught' : isWrong ? 'nothing caught' : 'no line');
+      if (isWriting && nightSeconds >= FLASHES) text = text.slice(0, Math.ceil(text.length * limit((part - WRITE) / (WRITTEN - WRITE), 0, 1)));
+      return { text: text, isWrong: isWrong };
+    }
+    function isStamped(street, line) {
+      return line.isWrong && (phase === 'night' ? nightSeconds >= FLASHES && part > WRITTEN : phase === 'rest' && step === 1);
+    }
+
+    function wrongLines(street) { return town.log.filter(function (one) { return !one.isTrue && one.street === street; }).length; }
+
+    // What the visitor sees now. Every sentence follows from what happened in this town.
+    function storyText() {
+      var street = 'the ' + SIDES[dark] + ' street', night = town.tonight, looks = town.looks[dark], hope = town.hope(dark), nights, share;
+      if (phase === 'night' && night.isWish) return 'Tonight you send the camera to ' + street + '.' + (part < WRITE ? '' : (night.isCaught ? ' Caught one!' : ' No raccoon came.') +
+        ' That is one more true line in the notebook' + (town.isCorrected ? '.' : ', against ' + plural(wrongLines(dark), 'wrong line') + ' about this street.'));
+      if (step === 1) return (phase === 'rest' ? 'So far ' + plural(town.unseen[0] + town.unseen[1], 'raccoon') + ' ate in the dark, and the camera saw none of them.' : town.caught[0] + town.caught[1] === 0 ? 'No catch yet, so a coin sends the camera.' : night.isCoin ? 'Tonight a coin sends the camera, as in one night of ten.' :
+        percent(night.guesses[0]) === percent(night.guesses[1]) ? 'The network expects almost the same in both streets, and a little more in the ' + SIDES[night.side] + ' one.' :
+          'The camera goes where the network expects more: to the ' + SIDES[night.side] + ' street.') +
+        '\nWatch the notebook below the dark street. Nobody looked there, but the notebook says “nothing caught”. The network believes every line.';
+      if (step === 2) {
+        if (phase === 'night') return 'The nights pass quickly now. After each one the network reads the whole notebook and learns from it.';
+        return 'The camera looked in ' + street + ' on ' + looks + ' of ' + town.history.length + ' nights. ' + plural(town.unseen[dark], 'raccoon') + ' ate there unseen. Only you know.' +
+          '\nThe notebook has ' + plural(wrongLines(dark), 'wrong line') + ' about this street: “nothing caught”, but nobody looked. ' +
+          (hope < ALMOST_EMPTY ? 'So the network believes that the street is almost empty: on a dry night it expects a catch with a chance of ' + percent(hope) + '.' :
+            hope < data.dry - CLEARLY ? 'So the network expects too little there: a chance of ' + percent(hope) + ' on a dry night.' : 'This time the network still expects ' + percent(hope) + ' there on a dry night.') +
+          ' The truth is ' + percent(data.dry) + ', as in the other street.';
+      }
+      if (step === 3) {
+        if (phase === 'reading') return 'You remove every wrong line. Only what the camera saw stays in the notebook, and the network reads it again, ' + READINGS + ' times.';
+        return (hope < before + CLEARLY ? 'That changed little.' : before < ALMOST_EMPTY ? 'The network no longer believes that ' + street + ' is empty.' : 'The network now expects more in ' + street + '.') +
+          ' The notebook has ' + (looks ? plural(looks, 'line') : 'no line') + ' about this street now, ' + (looks === 1 ? 'a true one' : looks ? 'all true' : 'so the network can only guess') + '.' +
+          (nightsLeft() ? '\nBut where will the camera go?' : '');
+      }
+      if (step === 4) {
+        nights = town.history.length - nightsBefore;
+        if (phase === 'night') return 'From now on the notebook gets a line only for the street that the camera watched.';
+        share = (looks - looksBefore) / nights;
+        return (hope > before + CLEARLY ? 'Better: the network expects ' + percent(hope) + ' in ' + street + ', no longer ' + percent(before) + '.' : 'The network expects ' + percent(hope) + ' in ' + street + ', before the correction ' + percent(before) + '.') +
+          '\n' + (share < 0.4 ? (share > looksBefore / nightsBefore + 0.1 ? 'But' : 'Not better:') + ' the camera still prefers the other street. It' : share > 0.6 ? 'The camera now prefers ' + street + '. It' : 'The camera now watches both streets. It') +
+          ' looked in ' + street + ' on ' + (looks - looksBefore) + ' of these ' + nights + ' nights, before on ' + looksBefore + ' of ' + nightsBefore + '. ' +
+          (share < 0.4 || share > 0.6 ? 'It goes where the network expects more, even if it is only a little more. Here that does no harm: both streets have equally many raccoons.' : '');
+      }
+      return 'The program watched ' + data.towns + ' other towns for ' + data.nights + ' nights each. What does the network expect there in the end, on a dry night? The white mark is the truth, ' + percent(data.dry) + ' in both streets: nearer is better.';
+    }
+    function titleText() {
+      if (step === 2) return 'Night ' + Math.min(data.nights, town.history.length + (phase === 'night' ? 1 : 0));
+      return ['', 'The first nights', '', 'The corrected notebook', 'After the correction', 'The same in ' + data.towns + ' other towns'][step];
+    }
+    function nextText() {
+      if (isRunning() && phase === 'night') return town.tonight.isWish ? 'Skip this night' : 'Skip to night ' + goal;
+      if (step === 3 && nightsLeft()) return 'Next: ' + plural(nightsLeft(), 'more night');
+      return ['', 'Next: on to night ' + Math.min(LATER, data.nights), 'Next: remove the wrong lines', 'Next: ' + data.towns + ' other towns', 'Next: ' + data.towns + ' other towns', 'Again, in a new town'][step];
     }
 
     function draw() {
-      var isOver = phase === 'over', isNight = phase === 'night', quiet = quietStreet(), night = town.tonight;
-      setText(send, isOver ? 'Go to a new town' : 'Send the camera ' + SIDES[quiet]);
-      send.setAttribute('aria-disabled', phase === 'reading' || isNight && night.isWish);
-      setText(correct, town.isCorrected ? 'The log is corrected' : 'Correct the log');
-      correct.setAttribute('aria-disabled', town.isCorrected);
-      setText(number, town.unseen[quiet]);
-      setText(status, (town.unseen[quiet] === 1 ? 'raccoon' : 'raccoons') + ' ate unseen in the ' + SIDES[quiet] + ' street. ' + statusText());
-      setText(yours, records.filter(Boolean).join('. ') + (records.some(Boolean) ? '.' : 'None yet.'));
-      scene({ clock: clock, night: Math.min(data.nights, town.history.length + (isNight ? 1 : 0)), nightSeconds: nightSeconds, aim: shown.aim, dawn: shown.dawn, isRainy: isNight && night.isRainy, isCoin: isNight && night.isCoin, isNight: isNight,
-        history: town.history, cleaned: cleaned, streets: [0, 1].map(function (street) {
-          return { presence: shown.presence[street], scare: shown.scare[street], light: shown.light[street], isAsleep: isAsleep(street), feasts: town.unseen[street], came: town.came[street],
-            guess: isNight ? night.guesses[street] : town.hope(street) };
+      var isNight = phase === 'night', night = town.tonight, lines = [0, 1].map(lastLine), isWritten = isNight && part > WRITTEN;
+      setText(title, titleText());
+      setText(story, storyText());
+      setText(next, nextText());
+      next.setAttribute('aria-disabled', phase === 'reading');
+      setText(send, 'Send the camera ' + SIDES[dark || 0] + ' tonight');
+      send.setAttribute('aria-disabled', !canSend());
+      send.hidden = step !== 2 && step !== 4;
+      noLine.hidden = !town.isCorrected;
+      ownTown.hidden = step !== 3 && step !== 4;
+      otherTowns.hidden = step !== 5;
+      if (!ownTown.hidden) ownBars([before, town.hope(dark)]);
+      scene({ clock: clock, night: Math.min(data.nights, town.history.length + (isNight ? 1 : 0)), nightSeconds: nightSeconds, aim: shown.aim, dawn: shown.dawn, isRainy: isNight && night.isRainy, isCoin: isNight && night.isCoin,
+        history: isWritten ? town.history.concat(night) : town.history, cleaned: cleaned, lines: lines, streets: [0, 1].map(function (street) {
+          return { presence: shown.presence[street], scare: shown.scare[street], light: shown.light[street], isAsleep: phase === 'over' && street === dark, isStamped: isStamped(street, lines[street]),
+            feasts: town.unseen[street], came: town.came[street], guess: isNight ? night.guesses[street] : town.hope(street) };
         }) });
     }
 
-    examplePage.heading(root, 'The camera that proves itself right', 'Two streets have equally many raccoons, but there is only one camera. A small network sends it where it expects a catch, and learns from the log.');
+    examplePage.heading(root, data.title, data.problem, 'A small neural network decides. It learns from the camera’s notebook, which gets a line about each street after every night.');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw, isOver: function () { return phase === 'over' && part > DAWN; }, restart: begin });
     player.panels.classList.add('camera-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'Your town', 'The signs: how likely a catch is tonight, as the network sees it, and how many raccoons really came. Fewer come when it rains. Now and then a coin sends the camera.');
+    left = html(player.panels, 'section', 'page-panel');
+    left.style.setProperty('--own', 'var(--soft)');
     scene = makeScene(left, data.nights);
-    row = html(left, 'p', 'camera-legend', 'The log:');
-    [['caught', 'caught'], ['nothing', 'nothing caught'], ['wrong', 'nobody looked, the log says “nothing”'], ['unknown', 'nobody looked']].forEach(function (mark) {
+    html(left, 'p', 'camera-legend', 'The signs: how likely a catch is tonight, as the network sees it. It expects less when it rains.');
+    row = html(left, 'p', 'camera-legend', 'Each mark is a night:');
+    [['caught', 'caught'], ['nothing', 'nothing caught'], ['wrong', 'wrong line: nobody looked'], ['unknown', 'no line']].forEach(function (mark) {
       var item = html(row, 'span'), icon = svg(item, 'svg', { viewBox: '-7 -7 14 14', 'aria-hidden': 'true' });
       drawMark(path(icon, '', 'none', { 'stroke-width': 2.6, 'stroke-linecap': 'round' }), mark[0]);
       item.append(mark[1]);
+      noLine = item;
     });
-    row = html(left, 'div', 'camera-acts');
-    send = html(row, 'button', 'camera-act');
-    send.onclick = sendCamera;
-    correct = html(row, 'button', 'camera-act');
-    correct.onclick = correctLog;
-    row = html(left, 'div', 'camera-row');
-    number = html(row, 'b');
-    status = html(row, 'p');
 
-    right = examplePage.panel(player.panels, 'var(--blue)', 'What do other cameras believe?', plural(data.towns, 'other town') + ', ' + data.nights + ' nights each. How likely is a catch on a dry night, as the network sees it? The white mark is the truth, ' + percent(data.dry) + ' in both streets.');
-    addCamera(right, data, 'The log says “nothing” where nobody looked', data.cameras.blind);
-    addCamera(right, data, 'The log has only what the camera saw, from the first night', data.cameras.honest);
-    setText(examplePage.lesson(right), '“Nobody looked” is not “nothing there”. Mix them up in the log, and the camera proves itself right.');
-    html(right, 'p', 'camera-note', 'One street got at least four of five catches in ' + (data.cameras.blind.left + data.cameras.blind.right) + ' of ' + data.towns + ' towns with the wrong log, and in ' + (data.cameras.honest.left + data.cameras.honest.right) +
-      ' with the honest one. Which street is luck. It needs no network: with plain counting it was ' + (data.cameras.counter.left + data.cameras.counter.right) + '.');
-    html(right, 'p', 'camera-note', 'And when one street really had twice as many raccoons? The camera began in the other, and spent most of the last ' + data.nights / 2 + ' nights there in ' + data.cameras.blind2.late + ' of ' + data.towns + ' towns. With the honest log it was ' + data.cameras.honest2.late + '.');
-    html(right, 'h2', 'camera-yours', 'Your towns');
-    html(right, 'p', 'camera-note', 'What the network expected after the last night, on a dry night:');
-    yours = html(right, 'p', 'camera-note');
+    right = html(player.panels, 'section', 'page-panel');
+    right.style.setProperty('--own', 'var(--orange)');
+    title = html(right, 'h2');
+    story = examplePage.lesson(right);
+    next = html(right, 'button', 'camera-act camera-next');
+    next.onclick = goOn;
+    send = html(right, 'button', 'camera-act');
+    send.onclick = sendCamera;
+    ownTown = html(right, 'div');
+    ownBars = makeBars(ownTown, 'What the network expects in the dark street', ['With the wrong lines', 'Without them'], data.dry);
+    html(ownTown, 'p', 'camera-note', 'The chance of a catch on a dry night. The white mark is the truth, ' + percent(data.dry) + '.');
+    otherTowns = html(right, 'div');
+    showOtherTowns(otherTowns, data);
     examplePage.reference(root, ['The trap is known from software that sends police patrols: Lum and Isaac (2016), ', ['To predict and serve?', 'https://doi.org/10.1111/j.1740-9713.2016.00960.x'],
       ', and Ensign and others (2018), ', ['Runaway Feedback Loops in Predictive Policing', 'https://proceedings.mlr.press/v81/ensign18a.html'], '.']);
     begin();
