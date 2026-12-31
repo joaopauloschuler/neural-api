@@ -1,5 +1,5 @@
 // Shows signs that go from child to child: signsView.show(element, data) is the only entry.
-// data is what IteratedLearning.lpr writes: two recorded chains, with the card that a partner picks for each of the 25 possible signs.
+// data is what IteratedLearning.lpr writes: two recorded chains (the first players and the children after them), with the card that a partner picks for each of the 25 possible signs.
 var signsView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
@@ -15,7 +15,7 @@ var signsView = (function () {
   function isSame(sign, other) { return sign[0] === other[0] && sign[1] === other[1]; }
   function range(count) { return Array.from({ length: count }, function (nothing, n) { return n; }); }
 
-  // ---- signs and rules. A language is a list of 16 signs, a sign is the place of each arm, 0 to 4.
+  // ---- signs and rules. A language is a list of 16 signs, a sign is the height of each glove, 0 to 4.
 
   function readLanguage(digits) { return range(CARDS).map(function (card) { return [+digits[2 * card], +digits[2 * card + 1]]; }); }
 
@@ -29,8 +29,8 @@ var signsView = (function () {
     return all;
   }
 
-  // A rule: one arm says who, the other one what. A card is guessable if the rules that most of the other signs follow, of all or only of
-  // the visible cards, give its own sign. whoArm: the arm that says who if all 16 signs follow one rule, or -1.
+  // A rule: one glove tells who, the other one what. A card is guessable if the rules that most of the other signs follow, of all or only of
+  // the visible cards, give its own sign. whoArm: the glove that tells who if all 16 signs follow one rule, or -1.
   function findRules(language, all, visible) {
     var isVisible = range(CARDS).map(function (card) { return !visible || visible.indexOf(card) >= 0; });
     var most = new Array(CARDS).fill(-1), guessable = new Array(CARDS).fill(false), whoArm = -1, follows = [];
@@ -59,6 +59,8 @@ var signsView = (function () {
     var all = placings(places), languages = record.signs.map(readLanguage);
     return {
       languages: languages,
+      // Which cards the signs that child g has seen give away, or null for the first players.
+      givenAway: languages.map(function (nothing, g) { return g ? findRules(languages[g - 1], all, range(CARDS).filter(function (card) { return record.seen[g - 1][card] === '1'; })).guessable : null; }),
       rules: languages.map(function (language) { return findRules(language, all); }),
       // Number g is child g; there is no child 0.
       learned: [null].concat(record.learned.map(readLanguage)),
@@ -394,32 +396,47 @@ var signsView = (function () {
       halves = [path(inside, 'M0 -39H-36Q-44 -39 -44 -31V31Q-44 39 -36 39H0Z', ''), path(inside, 'M0 -39H36Q44 -39 44 -31V31Q44 39 36 39H0Z', '')];
       cover = words(cell, 0, 14, '', '?');
       cover.setAttribute('class', 'signs-unknown');
-      return { inside: inside, halves: halves, sign: makeSmallSign(inside), cover: cover, frame: svg(cell, 'rect', { x: -44, y: -39, width: 88, height: 78, rx: 8, fill: 'none', 'stroke-width': 4 }) };
+      return { inside: inside, halves: halves, sign: makeSmallSign(inside), cover: cover, frame: svg(cell, 'rect', { x: -44, y: -39, width: 88, height: 78, rx: 8, fill: 'none', 'stroke-width': 5 }) };
     });
-    // guessable: the bright cards; hidden: the covered ones; asked: the card with a frame, or -1.
-    return function (language, guessable, hidden, asked, ease) {
+    // guessable: the bright cards; hidden: the covered ones; asked: the card with a white frame, or -1; clues: those with a yellow one.
+    return function (language, guessable, hidden, asked, clues, ease) {
       cells.forEach(function (cell, card) {
         cell.sign(language[card], ease);
         cell.halves.forEach(function (half, arm) { half.setAttribute('fill', COLOURS[language[card][arm]]); half.setAttribute('fill-opacity', guessable[card] ? 0.62 : 0.12); });
         cell.inside.setAttribute('opacity', guessable[card] ? 1 : 0.7);
         reveal(cell.inside, !hidden[card]);
         reveal(cell.cover, hidden[card]);
-        cell.frame.setAttribute('stroke', card === asked ? '#fff' : 'none');
+        cell.frame.setAttribute('stroke', card === asked ? '#fff' : clues.indexOf(card) >= 0 ? '#ffd23e' : 'none');
       });
     };
   }
 
   // ---- the page
 
+  // The story: the visitor guesses a sign of the first players, watches twenty children, guesses the same sign again, watches children who see
+  // everything, and then has all results and does what he likes.
+  var FIRST_GUESS = 0, FILM = 1, SECOND_GUESS = 2, ALL_FILM = 3, RESULTS = 4, GAPS = 0, ALL = 1;
+
   function show(root, data) {
     var chains = data.conditions.map(function (record) { return readChain(record, data.places); }), LAST = chains[0].languages.length - 1;
-    var FIRST_PAIR = 3.6, FIRST_CHILD = 8, OTHER_CHILD = 1.9;
+    var FIRST_PAIR = 4.5, FIRST_CHILD = 11, OTHER_CHILD = 2.4;
     var ends = range(LAST + 1).map(function (generation) { return FIRST_PAIR + (generation ? FIRST_CHILD + OTHER_CHILD * (generation - 1) : 0); });
-    var chosen = 0, time = 0, clock = 0, ease = 1, quiz = null, score = { right: 0, asked: 0 }, scoredFor = '';
-    var player, left, right, number, guess, news, slider, sliderText, legend, which, choices, drawClassroom, drawTable, keepMoving;
+    var act = FIRST_GUESS, chosen = GAPS, time = 0, clock = 0, ease = 1, quiz = null, score = { right: 0, asked: 0 }, scoredFor = '', story = storyQuestion();
+    var player, bar, left, right, number, guess, top, news, next, film, slider, sliderText, legend, results, which, choices, drawClassroom, drawTable, keepMoving;
 
     function isOver() { return time >= ends[LAST]; }
     function chain() { return chains[chosen]; }
+    function clues(card) { return [0, card & 12, card % 4]; }
+
+    // The sign that the visitor guesses twice, with ten open signs, three of them in the corner of the table that shows the rule. It is one that
+    // the open signs do not give away before the children came, but do afterwards; if there is none, it is the example of the first lines.
+    function storyQuestion() {
+      var questions = [data.example].concat(range(CARDS)).filter(function (card) { return card >> 2 && card % 4; }).map(function (card) {
+        var others = range(CARDS).filter(function (other) { return other !== card && clues(card).indexOf(other) < 0; });
+        return { card: card, visible: clues(card).concat(others.filter(function (other, n) { return n % 5 !== 1 && n % 5 !== 3; })) };
+      });
+      return questions.filter(function (one) { return !chains[GAPS].isGuessable(0, one.card, one.visible) && chains[GAPS].isGuessable(LAST, one.card, one.visible); })[0] || questions[0];
+    }
 
     // Which generation is on stage, and since when. known: the generation whose signs the table shows.
     function moment() {
@@ -431,9 +448,9 @@ var signsView = (function () {
       return { generation: generation, since: since, lessons: lessons, passed: smooth((since - lessons) / (length - lessons)), known: generation && since < lessons ? generation - 1 : generation };
     }
     function unseen(generation) { return range(CARDS).filter(function (card) { return chain().seen[generation].indexOf(card) < 0; }); }
-    // How many of these cards child number generation signs like its teacher, right after its lessons.
+    // The cards that child number generation signs like its teacher, right after its lessons.
     function sameAsTeacher(generation, cards) {
-      return cards.filter(function (card) { return isSame(chain().learned[generation][card], chain().languages[generation - 1][card]); }).length;
+      return cards.filter(function (card) { return isSame(chain().learned[generation][card], chain().languages[generation - 1][card]); });
     }
 
     // What teacher and child do now: the card, whether the child was shown it, and how far they are with it (seconds).
@@ -441,11 +458,11 @@ var signsView = (function () {
       var seen = chain().seen[now.generation], guessed = unseen(now.generation), cards, slot;
       if (now.generation > 1) {
         cards = guessed.length ? guessed : seen;
-        return { card: cards[now.generation * 5 % cards.length], isShown: !guessed.length, since: 2 * now.since };
+        return { card: cards[now.generation * 5 % cards.length], isShown: !guessed.length, since: 1.6 * now.since };
       }
       cards = [seen[1], seen[Math.floor(seen.length / 2)], guessed.length ? guessed[guessed.length >> 1] : seen[seen.length - 1]];
       slot = Math.min(2, Math.floor(now.since / 2));
-      return { card: cards[slot], isShown: slot < 2 || !guessed.length, since: now.since - 2 * slot };
+      return { card: cards[slot], isShown: slot < 2 || !guessed.length, since: (now.since - 2 * slot) * 0.8 };
     }
 
     function person(x, size, sign, more) {
@@ -453,10 +470,10 @@ var signsView = (function () {
     }
 
     function firstPairView(now) {
-      var card = [1, 7, 12][Math.min(2, Math.floor(now.since))], sign = chain().languages[0][card], part = now.since % 1;
+      var turn = Math.min(2, Math.floor(now.since / 1.3)), card = [1, 7, 12][turn], sign = chain().languages[0][card], part = now.since - 1.3 * turn;
       if (now.since >= now.lessons) return { people: { 0: person(TEACHER, GROWN), partner: person(mix(LEARNER, OUTSIDE, now.passed), GROWN, null, { step: 1, isTeacher: false }) }, card: -1, chalk: '', bubbles: [] };
       return { people: { 0: person(TEACHER, GROWN, sign), partner: person(LEARNER, GROWN, null, { isTeacher: false }) }, card: card, chalk: sentence(card),
-        bubbles: [null, part > 0.4 || now.since > 2 ? { x: LEARNER, y: 62, card: chain().picked(0, sign) } : null] };
+        bubbles: [null, part > 0.5 ? { x: LEARNER, y: 62, card: chain().picked(0, sign) } : null] };
     }
 
     function childView(now) {
@@ -488,50 +505,91 @@ var signsView = (function () {
 
     // ---- the words
 
+    function count(amount) { return amount || 'none'; }
     function childText(now) {
-      var generation = now.generation, guessed = unseen(generation), same = sameAsTeacher(generation, guessed.length ? guessed : range(CARDS));
-      if (generation === 1 && now.since < 4 && guessed.length) return 'The first child is shown ' + chain().seen[1].length + ' of the 16 signs and learns them by heart.';
-      if (generation === 1 && now.since < 5.5 && guessed.length) return 'Nobody has shown it the sign of this card. It has to guess!';
-      if (guessed.length) return 'Child ' + generation + ' never saw ' + guessed.length + ' of the signs. It guessed ' + (same ? same + ' of them' : 'none of them') + ' right.';
-      return 'Child ' + generation + ' was shown all 16 signs and copied ' + (same === CARDS ? 'every one.' : same + ' of them right.') + ' Nothing to guess.';
+      var generation = now.generation, guessed = unseen(generation), same = sameAsTeacher(generation, guessed.length ? guessed : range(CARDS)), wrong = guessed.length - same.length, text;
+      if (!guessed.length) return 'Child ' + generation + ' is shown all 16 signs' + (same.length === CARDS ? ' and copies every one.' : ' and copies ' + same.length + ' of them right.') + ' It has nothing to guess.';
+      if (generation === 1 && now.since < 4) return 'Child 1 is a new neural network. It is shown ' + chain().seen[1].length + ' of the 16 signs and learns them by heart.';
+      if (generation === 1 && now.since < 5.6) return 'Nobody shows it how "' + sentence(lessonNow(now).card) + '" is signed. It has to guess!';
+      text = 'Child ' + generation + ' had to guess ' + guessed.length + ' signs: ' + count(same.length) + ' right, ' + count(wrong) + ' wrong. ';
+      if (same.length > wrong && same.every(function (card) { return chain().givenAway[generation][card]; })) return text + 'The signs that it saw gave the right ones away. A sign that is guessed right can stay.';
+      return text + (wrong ? 'A wrong guess may replace the old sign, and then the next child may learn it.' : 'The old signs can stay.');
     }
-    function quizText(now) {
-      var text;
-      if (!quiz.isDone) return 'You are the next child. You see ten signs, but not the one for “' + sentence(quiz.card) + '”. Click a place for each glove!';
-      if (quiz.isRight) text = 'Right! You never saw this sign' + (quiz.isGuessable ? ', but the others give it away.' : '. That was luck: the others do not give it away.');
-      else {
-        text = 'The teacher shows the right sign. ' + (quiz.picked === quiz.card ? 'Yours would be understood too.' : 'Yours would be understood as “' + sentence(quiz.picked) + '”.');
-        text += quiz.isGuessable ? ' Look along the row and down the column.' : ' The other signs do not give it away: only luck helps.';
-      }
-      return text + ' Your score: ' + score.right + ' of ' + score.asked + '.';
+    function firstPairText() {
+      var signs = chain().languages[0], understood = range(CARDS).filter(function (card) { return chain().picked(0, signs[card]) === card; }).length, rule = chain().rules[0].count;
+      return 'Two players made up these signs in a game: one makes a sign, the other picks the card. It was right for ' + understood + ' of 16 signs.' + (rule < 8 ? ' But most signs follow no rule.' : '');
+    }
+    // What the two gloves say, with the card as the example.
+    function ruleText(card) {
+      var known = moment().known, who = chain().rules[known].whoArm, sign = chain().languages[known][card];
+      return 'The ' + (who ? 'right' : 'left') + ' glove tells the animal (' + WHO[card >> 2] + ': ' + HEIGHTS[sign[who]] + '), and the ' + (who ? 'left' : 'right') + ' glove tells what it does (' + WHAT[card % 4] + ': ' + HEIGHTS[sign[1 - who]] + ').';
+    }
+    // Whether one glove tells who and the other one what, for this card and its three clues.
+    function fitsClues(card) {
+      var language = chain().languages[moment().known], corner = clues(card).map(function (clue) { return language[clue]; }), sign = language[card];
+      return [0, 1].some(function (who) {
+        return corner[0][who] === corner[2][who] && corner[1][who] === sign[who] && corner[0][1 - who] === corner[1][1 - who] && corner[2][1 - who] === sign[1 - who];
+      });
+    }
+    function hasRule() { return chain().rules[moment().known].whoArm >= 0; }
+    function questionText() {
+      var card = quiz.card, seen = clues(card).map(function (clue) { return '"' + sentence(clue) + '"'; });
+      if (act === FIRST_GUESS) return 'You are the child. You have seen ' + seen[0] + ', ' + seen[1] + ', ' + seen[2] + ' and seven more signs. How is "' + sentence(card) + '" signed? Click a height for each glove!';
+      if (act === SECOND_GUESS) return 'Child ' + LAST + ' is your teacher now. You have seen the same ten signs, as it makes them. How is "' + sentence(card) + '" signed?';
+      return 'You have seen ten signs, but not "' + sentence(card) + '". How is it signed? Click a height for each glove!';
+    }
+    function answerText() {
+      var text = quiz.isSkipped ? 'The teacher shows the sign. ' : quiz.isRight ? quiz.isGuessable ? 'Right! ' : 'Right, but that was luck! ' :
+        quiz.picked === quiz.card ? 'Not the same sign, but a partner would understand it. ' : 'Not right: a partner would think of "' + sentence(quiz.picked) + '". ';
+      if (act === FIRST_GUESS && !quiz.isGuessable) return text + 'Nobody could know this sign: those that you saw do not give it away. If a child guesses wrong, the next child may learn the wrong sign.';
+      if (!quiz.isGuessable) text += 'The signs that you saw do not give it away.';
+      else text += (quiz.isRight ? 'You never saw this sign, but the others gave it away. ' : 'The others give it away. ') + (hasRule() ? ruleText(quiz.card) : 'Look along its row and down its column.') + (hasRule() && act === SECOND_GUESS ? ' Nobody taught the children that.' : '');
+      return text + (score.asked > 1 ? ' Your score: ' + score.right + ' of ' + score.asked + '.' : '');
+    }
+    function endText() {
+      var easy = chain().rules[LAST].count;
+      if (act === FILM) return LAST + ' children have learned from each other. Can you guess "' + sentence(story.card) + '" now, from the same ten signs?';
+      if (chosen === ALL) return 'These children saw all 16 signs. After ' + LAST + ' of them ' + easy + ' of 16 signs can be guessed. Where each child saw only ten, it was ' + chains[GAPS].rules[LAST].count + ' of 16.';
+      return 'After ' + LAST + ' children who saw ten signs each, ' + easy + ' of 16 signs can be guessed.' + (hasRule() ? ' All of them follow one rule.' : '');
     }
     function newsText(now) {
-      if (quiz) return quizText(now);
-      if (isOver()) return 'After ' + LAST + ' children ' + (chain().rules[LAST].whoArm >= 0 ? 'all 16 signs follow one rule.' : chain().rules[LAST].count + ' of 16 signs can be guessed from the others.') + ' Now you: can you guess a sign that you have not seen?';
-      return now.generation ? childText(now) : 'Two players made up these signs in a game: one makes a sign, the other picks the card. That works, but can anybody guess a sign?';
+      if (quiz) return quiz.isDone ? answerText() : questionText();
+      if (isOver()) return endText();
+      return now.generation ? childText(now) : firstPairText();
     }
-    function legendText(now) {
-      var rule = chain().rules[now.known];
-      if (rule.whoArm >= 0 && (!quiz || quiz.isDone)) return 'The ' + (rule.whoArm ? 'right' : 'left') + ' glove says who, the ' + (rule.whoArm ? 'left' : 'right') + ' glove says what. Nobody taught them that.';
-      return 'Each height has its colour. Bright: a sign that the others give away, as one glove says who and one says what.';
+    function legendText() {
+      if (quiz && !quiz.isDone) return 'Each colour is a height. The white frame is the sign that you must guess.' + (act === RESULTS ? '' : ' Yellow frames may help you.');
+      if (act === FIRST_GUESS) return 'Each colour is a height.' + (quiz.isGuessable || fitsClues(quiz.card) ? '' : ' No rule fits the signs in the four frames: that would need one colour for each animal and one for each thing it does.');
+      return hasRule() && act > FILM ? 'Each row has its own colour on one side, each column on the other side: one rule for all 16 signs.' : 'Each colour is a height. A bright sign can be guessed from the others, a dark one cannot.';
+    }
+    function nextText() {
+      if (act === FIRST_GUESS) return quiz.isDone ? 'Watch ' + LAST + ' children' : 'I cannot know it. Show me!';
+      if (act === SECOND_GUESS) return quiz.isDone ? 'What if a child sees all 16?' : 'Show me the sign';
+      return !isOver() ? 'Skip to child ' + LAST : act === FILM ? 'Guess the sign again' : 'See all results';
     }
 
     function draw() {
-      var now = moment(), rule = chain().rules[now.known], isFirstLesson = !quiz && now.generation === 1 && now.known === 0, hidden;
+      var now = moment(), rule = chain().rules[now.known], isFirstLesson = !quiz && now.generation === 1 && now.known === 0, isAsking = !!quiz && !quiz.isDone, isStory = act === FIRST_GUESS || act === SECOND_GUESS, hidden;
       hidden = range(CARDS).map(function (card) {
         if (quiz) return quiz.visible.indexOf(card) < 0 && !(quiz.isDone && card === quiz.card);
         return isFirstLesson && chain().seen[1].indexOf(card) < 0;
       });
       drawClassroom(Object.assign({ clock: clock }, quiz || isOver() ? quizView(now) : now.generation ? childView(now) : firstPairView(now)));
-      drawTable(chain().languages[now.known], rule.guessable, hidden, quiz || isOver() ? askedCard() : isFirstLesson ? lessonNow(now).card : -1, ease);
+      drawTable(chain().languages[now.known], isAsking || act === FIRST_GUESS ? range(CARDS).fill(true) : rule.guessable, hidden, quiz || isOver() ? askedCard() : isFirstLesson ? lessonNow(now).card : -1, quiz && isStory ? clues(quiz.card) : [], ease);
       setText(number, rule.count + ' of 16');
+      top.hidden = act === FIRST_GUESS;
       news.setAttribute('aria-live', quiz || isOver() ? 'polite' : 'off');
       setText(news, newsText(now));
-      setText(legend, legendText(now));
-      setText(guess, quiz ? quiz.isDone ? 'Next card' : 'Another card' : 'Let me guess a sign');
+      setText(legend, legendText());
+      setText(next, nextText());
+      next.hidden = act === RESULTS;
+      setText(guess, isAsking ? 'Another sign' : quiz ? 'Next sign' : 'Let me guess a sign');
+      guess.hidden = act !== RESULTS;
+      film.hidden = isStory;
+      results.hidden = act !== RESULTS;
       setText(which, whichText());
       slider.value = now.generation;
-      setText(sliderText, now.generation ? now.generation + ' of ' + LAST : 'first pair');
+      setText(sliderText, now.generation ? now.generation + ' of ' + LAST : 'first players');
       slider.setAttribute('aria-valuetext', sliderText.textContent);
       examplePage.press(choices.buttons, chosen);
       ease = 1;
@@ -545,8 +603,18 @@ var signsView = (function () {
       time = ends[generation];
       player.pause();
     }
+    function startFilm(condition) {
+      chosen = condition;
+      restart();
+      if (examplePage.prefersStillness()) player.draw(); else player.play();
+    }
+    function ask(question) {
+      quiz = { visible: question.visible, card: question.card, sign: [null, null], isDone: false, isRight: false };
+      time = ends[moment().known];
+      player.pause();
+    }
     // Ten of the signs are open. The asked card has an open one in its row and in its column, so that a rule can be seen.
-    function ask() {
+    function askAny() {
       var known = moment().known, last = quiz ? quiz.card : -1, key = chosen + ' ' + known, visible, good;
       if (scoredFor !== key) score = { right: 0, asked: 0 };
       scoredFor = key;
@@ -556,50 +624,61 @@ var signsView = (function () {
           return card !== last && visible.indexOf(card) < 0 && visible.some(function (other) { return other >> 2 === card >> 2; }) && visible.some(function (other) { return other % 4 === card % 4; });
         });
       } while (!good.length);
-      time = ends[known];
-      quiz = { visible: visible, card: good[Math.floor(Math.random() * good.length)], sign: [null, null], isDone: false, isRight: false };
-      player.pause();
+      ask({ visible: visible, card: good[Math.floor(Math.random() * good.length)] });
+    }
+    function answer(isSkipped) {
+      var known = moment().known;
+      quiz.isDone = true;
+      quiz.isSkipped = isSkipped;
+      quiz.isGuessable = chain().isGuessable(known, quiz.card, quiz.visible);
+      if (isSkipped) quiz.sign = [null, null];
+      else {
+        quiz.isRight = isSame(quiz.sign, chain().languages[known][quiz.card]);
+        quiz.picked = chain().picked(known, quiz.sign);
+        if (act === RESULTS) { score.asked++; if (quiz.isRight) score.right++; }
+      }
     }
     function choosePlace(arm, place) {
-      var known = moment().known;
       if (!quiz || quiz.isDone) return;
       quiz.sign[arm] = place;
       if (quiz.sign.indexOf(null) < 0) {
-        quiz.isDone = true;
-        quiz.isRight = isSame(quiz.sign, chain().languages[known][quiz.card]);
-        quiz.picked = chain().picked(known, quiz.sign);
-        quiz.isGuessable = chain().isGuessable(known, quiz.card, quiz.visible);
-        score.asked++;
-        if (quiz.isRight) score.right++;
+        answer(false);
         // The places disappear now, and the keyboard goes on from here.
-        guess.focus({ preventScroll: true });
+        (next.hidden ? guess : next).focus({ preventScroll: true });
       }
       player.draw();
     }
     function restart() { quiz = null; time = 0; }
+    // On a small screen the text, the figures and the table must be in view together.
+    function lookAt(element) { if (matchMedia('(max-width: 820px)').matches || element === results || element.getBoundingClientRect().top < 0) element.scrollIntoView(); }
+    function leadOn() {
+      if (quiz && !quiz.isDone) { answer(true); player.draw(); return; }
+      if (!quiz && !isOver()) { goTo(LAST); return; }
+      act++;
+      if (act === SECOND_GUESS) ask(story);
+      else if (act === RESULTS) player.draw();
+      else startFilm(act === FILM ? GAPS : ALL);
+      if (act === ALL_FILM) player.setSpeed(3);
+      lookAt(act === RESULTS ? results : news.parentNode);
+    }
 
     // ---- the results of all chains
 
     function whichText() {
-      var isRuled = data.conditions[0].rules > 0;
-      if (chosen) return 'You watch the same first pair, but with children who are shown everything.';
-      if (!isRuled) return data.chains > 1 ? 'No chain with gaps ended with such a rule. You watch the first one.' : 'This chain did not end with such a rule.';
-      return data.conditions[0].rules > 1 ? 'You watch the first of the ' + data.conditions[0].rules + ' chains that ended with such a rule.' : 'You watch the only chain that ended with such a rule.';
-    }
-    function lessonText() {
-      var gaps = data.conditions[0], all = data.conditions[1];
-      if (gaps.right > all.right && !gaps.rules) return 'No rule for all 16 signs this time, but signs passed on with gaps became easier to guess than the others.';
-      if (gaps.right > all.right) return 'Signs with a rule survive because a child can guess what it has not seen.';
-      return 'In this run the gaps did not make the signs easier to guess. Chains differ a lot, and another run can end differently.';
+      var rules = data.conditions[GAPS].rules, first = rules ? rules > 1 ? 'the first of the ' + rules + ' times that ended with a rule' : 'the only time that ended with a rule' : 'the first time';
+      return 'Click one to watch it. ' + (data.chains > 1 ? 'You see ' + first + ', and the same first players with children who saw everything.' : '');
     }
     function noteText() {
-      var gaps = data.conditions[0], all = data.conditions[1];
-      return 'In a test after child ' + LAST + ', new learners saw ten signs and guessed the other six: ' + Math.round(gaps.right) + ' % right, and ' + Math.round(all.right) +
-        ' % where every child had seen all. For talking no rule is needed: the partners understood ' + gaps.understood.toFixed(1) + ' and ' + all.understood.toFixed(1) +
-        ' of 16 signs. Every child also played the game with a partner before it taught, and that can change its signs. We gave them two arms, and told them the animal and what it does separately. That makes a rule possible, but nobody asked for one.';
+      var gaps = data.conditions[GAPS], all = data.conditions[ALL], understood = [gaps.understood.toFixed(1), all.understood.toFixed(1)];
+      return 'A test after child ' + LAST + ': new learners saw ten signs and guessed the other six. They got ' + Math.round(gaps.right) + ' % right where every child had seen ten, and ' + Math.round(all.right) +
+        ' % where every child had seen all 16. Both kinds of signs work in the game: the partner of child ' + LAST + ' picks the right card for ' + understood[0] + (understood[0] === understood[1] ? '' : ' and ' + understood[1]) + ' of 16 signs. We helped a little: there are two gloves, and a child is told the animal and what it does separately. So a rule was possible, but nobody asked for one.';
     }
 
-    examplePage.heading(root, 'Signs from child to child', 'Children learn signs from each other. What happens to the signs when every child is shown only ten of the 16 and must guess the rest?');
+    examplePage.heading(root, data.title, data.problem, 'There are 16 signs, but a child is shown only ten of them. Every child here is a new neural network. Be the first child yourself!');
+    top = html(root, 'div', 'signs-story');
+    news = examplePage.lesson(top);
+    next = html(top, 'button', 'page-next page-next-fixed');
+    next.onclick = leadOn;
     player = examplePage.endlessPlayer(root, {
       speeds: [1, 3], speed: 1, isOver: isOver, restart: restart, draw: draw,
       advance: function (seconds, realSeconds) {
@@ -610,29 +689,19 @@ var signsView = (function () {
       }
     });
     // After the last child and while the visitor guesses, the figures stay alive though the chain stands still.
-    keepMoving = examplePage.frameLoop(function () { return !examplePage.prefersStillness() && !player.isPlaying() && !!quiz || !examplePage.prefersStillness() && isOver(); }, function (seconds) {
+    keepMoving = examplePage.frameLoop(function () { return !examplePage.prefersStillness() && (isOver() || !!quiz && !player.isPlaying()); }, function (seconds) {
       clock += seconds;
       ease = 1 - Math.exp(-14 * seconds);
       draw();
     });
+    bar = root.querySelector('.page-bar');
     player.panels.classList.add('signs-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'The school of signs', 'A sign is a place for each glove: down, low, level, high or up. Every child becomes the next teacher.');
-    right = examplePage.panel(player.panels, 'var(--blue)', 'The 16 signs now', 'One for each animal and each thing it does.');
-    number = html(left, 'div', 'signs-top');
-    guess = html(number, 'button', 'signs-guess');
-    guess.onclick = function () {
-      ask();
-      // On a small screen the figures and the table must be in view together.
-      if (right.querySelector('svg').getBoundingClientRect().bottom > innerHeight) guess.scrollIntoView();
-    };
-    number = html(number, 'p');
-    guess.before(number);
-    html(number, 'span', '', 'can be guessed from the other ' + (CARDS - 1));
-    number = html(number, 'b');
-    number.parentNode.prepend(number);
+    left = examplePage.panel(player.panels, 'var(--orange)', 'The school of signs', 'A sign is a height for each glove: down, low, level, high or up. The teacher wears the cap.');
+    right = examplePage.panel(player.panels, 'var(--blue)', 'The 16 signs of the teacher', 'One for each animal and each thing that it does.');
     drawClassroom = makeClassroom(left, choosePlace);
-    news = html(left, 'p', 'signs-news');
-    slider = html(left, 'div', 'page-clock');
+    film = html(left, 'div', 'signs-film');
+    film.append(bar);
+    slider = html(film, 'div', 'page-clock');
     html(slider, 'span', '', 'Child');
     sliderText = html(slider, 'span');
     slider = html(slider, 'input');
@@ -642,20 +711,29 @@ var signsView = (function () {
     slider.max = LAST;
     slider.setAttribute('aria-label', 'Child');
     slider.oninput = function () { goTo(+slider.value); };
+    guess = html(left, 'button', 'signs-guess');
+    guess.onclick = function () { askAny(); lookAt(news.parentNode); };
     drawTable = makeTable(right);
+    top = html(right, 'p', 'signs-top');
+    number = html(top, 'b');
+    html(top, 'span', '', 'signs can be guessed (16 is best)');
     legend = html(right, 'p', 'signs-legend');
-    html(right, 'p', 'signs-ask', 'How many chains ended with a rule for all 16 signs?');
+
+    results = html(root, 'div', 'page-panels signs-results');
+    right = examplePage.panel(results, 'var(--line)', data.chains > 1 ? 'We did this ' + data.chains + ' times' : 'We did this once', (data.chains > 1 ? 'Each time with new first players. ' : '') + 'How often did all 16 signs follow one rule after child ' + LAST + '?');
     choices = data.conditions.map(function (condition, n) {
       var rest = CARDS - condition.seenByChild;
-      return { name: rest ? 'Shown ' + condition.seenByChild + ' of 16' : 'Shown all 16', rule: rest ? 'A child must guess ' + rest + '.' : 'Nothing to guess.', colour: n ? 'var(--green)' : 'var(--orange)', result: condition.rules + ' of ' + data.chains };
+      return { name: rest ? 'Each child sees ' + condition.seenByChild + ' signs' : 'Each child sees all 16', rule: rest ? 'It must guess the other ' + rest + '.' : 'It has nothing to guess.', colour: n ? 'var(--green)' : 'var(--orange)', result: condition.rules + ' of ' + data.chains + ' times' };
     });
-    choices = examplePage.cards(right, 'What a child is shown', choices, function (n) { chosen = n; restart(); if (player.isPlaying() || examplePage.prefersStillness()) player.draw(); else player.play(); });
+    choices = examplePage.cards(right, 'What a child is shown', choices, function (n) { startFilm(n); lookAt(news.parentNode); });
     which = html(right, 'p', 'signs-note');
-    setText(examplePage.lesson(root), lessonText());
-    html(root, 'p', 'signs-note', noteText());
+    right = examplePage.panel(results, 'var(--green)', 'What follows', '');
+    right.querySelector('p').remove();
+    html(right, 'p', 'signs-follows', data.conclusion);
+    html(right, 'p', 'signs-note', noteText());
     examplePage.reference(root, ['People did the same with made-up words: Kirby, Cornish and Smith (2008), ', ['Cumulative cultural evolution in the laboratory', 'https://doi.org/10.1073/pnas.0707835105'],
       '. Networks: Ren and others (2020), ', ['Compositional Languages Emerge in a Neural Iterated Learning Model', 'https://arxiv.org/abs/2002.01365'], '.']);
-    player.draw();
+    ask(story);
   }
 
   return { show: show };
