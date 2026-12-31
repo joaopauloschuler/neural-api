@@ -1,7 +1,7 @@
 program StreetThatForgets;
 (*
 Walk away from your home and come back: is it still there? In a real street, yes. But here a neural network paints the street
-while you walk, and it knows only what it is shown. The whole street would be more to look at with every step. If it is shown only
+while you walk, and it knows only what it is shown. Showing it the whole street is more work with every step. If it is shown only
 the screen, it paints something else where the home was.
 
 - The street: houses, trees, fences, lamps and post boxes in 16 colours. A strip is one pixel wide and 20 pixels high, and the
@@ -30,11 +30,13 @@ const
   NEAR_WALK = MEMORY div 2;        // steps away in the test: not too far for the memory
   FAR_WALK = MEMORY;               // too far for it
   HOMES = 100;
+  STREET_LENGTH = 2000;            // strips in one street in which the program looks for homes
+  MOST_STREETS = 10;               // a network that paints too few good houses in so many streets needs more practice
 
   TITLE = 'Walk away from your home and come back: is it still there?';
-  PROBLEM = 'In a real street your home waits for you. Some game worlds are painted by a neural network while you walk, and it knows only ' +
-    'what it is shown. If it is shown the whole street, it has more to look at with every step. If only the screen, what happens to a ' +
-    'home that you cannot see?';
+  PROBLEM = 'In a real street your home waits for you. Some computer games store no street: a neural network paints it while you walk, and ' +
+    'it knows only what it is shown. Showing it the whole street is more work with every step. But if it is shown only the screen, what ' +
+    'will it paint where your home was?';
 
   SKY = 0; WALL = 1; ROOF = 6; GLASS = 10; WHITE = 11; DARK = 12; LEAF = 13; PINE = 14; PINK = 15;
   WALLS = 5; ROOFS = 4; COLORS = 16;
@@ -411,10 +413,12 @@ begin
   if (r.Near <= FEW) and (r.NearMemory >= MOST) and (r.FarMemory <= FEW) then
     Result := Format('A network that paints a world keeps only what it is shown. A memory brings your home back, but only if you return before the ' +
       'memory is too old. The %d steps of this memory include the way back.', [MEMORY])
-  else if r.NearMemory > r.Near then
-    Result := Format('The memory helped: after %d steps away and back, the same home stood there %d times with memory and %d times without it.',
-      [NEAR_WALK, r.NearMemory, r.Near])
-  else Result := 'In this run the memory did not bring more homes back.';
+  else
+  begin
+    if r.NearMemory >= r.Near + FEW then Result := 'The memory helped' else Result := 'In this run the memory helped little or not at all';
+    Result := Result + Format(': after %d steps away and back, the same home stood there %d of %d times with memory and %d times without it.',
+      [NEAR_WALK, r.NearMemory, HOMES, r.Near]);
+  end;
 end;
 
 procedure PrintTest(const r: TResults);
@@ -452,7 +456,7 @@ end;
 procedure Main();
 var
   Forgetting, Remembering: TPainter; Results: TResults; Home: array[0..HOMES - 1] of THome; s, BeforeAndAfter: TStrips;
-  Seed, Batches, x, a, n, Good, Things_: integer; Verdict: string;
+  Seed, Batches, x, a, n, Good, Things_, Streets: integer; Verdict: string;
 begin
   Seed := StrToIntDef(ParamStr(1), 1);
   Batches := StrToIntDef(ParamStr(2), 10000);
@@ -474,10 +478,11 @@ begin
   Forgetting.Train(Batches);
 
   // Its own street, from an empty screen; the homes are houses in it.
-  n := 0; Good := 0; Things_ := 0;
-  while n < HOMES do
+  n := 0; Good := 0; Things_ := 0; Streets := 0;
+  while (n < HOMES) and (Streets < MOST_STREETS) do
   begin
-    s := Invent(Forgetting, 2000);
+    Inc(Streets);
+    s := Invent(Forgetting, STREET_LENGTH);
     x := W;
     while (x < Length(s) - 2 * W) and (n < HOMES) do
     begin
@@ -493,6 +498,17 @@ begin
       Home[n].Screen := Copy(s, a - Home[n].First, W);
       Inc(n);
     end;
+  end;
+  if n < HOMES then
+  begin
+    Say('  ', Format('It still makes too many mistakes. The test needs %d houses drawn exactly as in the examples, and the network painted only %d ' +
+      'in %d streets. So there is no test and no page. Let it practise longer: the second number after the name of the program was %d, ' +
+      'the usual one is 10000.', [HOMES, n, MOST_STREETS, Batches]));
+    WriteLn;
+    ExitCode := 1;
+    Forgetting.Free;
+    Rules.Free;
+    Exit;
   end;
   if Good >= 0.8 * Things_ then Verdict := 'It paints well: ' else Verdict := 'It still makes many mistakes: ';
   Say('  ', Verdict + Format('%d of %d houses, trees and other things in its street are drawn exactly as in the examples.', [Good, Things_]));

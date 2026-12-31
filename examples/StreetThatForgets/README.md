@@ -2,8 +2,8 @@
 
 ![The page: a dog stands where its home was, and another house stands there; a photo shows the home before the walk](StreetThatForgets.png)
 
-In a real street your home waits for you. Some game worlds are painted by a neural network while you walk, and it knows only what it is shown. If it is
-shown the whole street, it has more to look at with every step. Here a small network is shown only the screen. Walk away until your home has left the
+In a real street your home waits for you. Some computer games store no street: a neural network paints it while you walk, and it knows only what it is
+shown. Showing it the whole street is more work with every step. Here a small network is shown only the screen. Walk away until your home has left the
 screen, and come back: something else stands there. A second network, trained in the same way, is also shown what left the screen in the last 48 steps.
 With this memory the home comes back, unless it was off the screen for more than 48 steps, the way back included.
 
@@ -19,10 +19,10 @@ With this memory the home comes back, unless it was off the screen for more than
 Walk away from your home and come back: is it still there?
 
 The problem
-  In a real street your home waits for you. Some game worlds are painted by a neural
-  network while you walk, and it knows only what it is shown. If it is shown the whole
-  street, it has more to look at with every step. If only the screen, what happens to a
-  home that you cannot see?
+  In a real street your home waits for you. Some computer games store no street: a neural
+  network paints it while you walk, and it knows only what it is shown. Showing it the
+  whole street is more work with every step. But if it is shown only the screen, what will
+  it paint where your home was?
 
 The practice (about six minutes)
   Two networks learn to paint a street from examples with 34,560 different houses. The
