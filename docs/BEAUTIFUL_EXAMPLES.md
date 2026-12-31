@@ -11,7 +11,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [BlindSpotWallpaper](../examples/BlindSpotWallpaper): Every eye has a hole in its picture. Put a doll's head into it, and a network that learned to paint the hole over reports only wall. Then find the hole in your own eye.
 - [CameraFeedbackLoop](../examples/CameraFeedbackLoop): Raccoons raid two streets, but there is only one camera. Why does it soon believe that one street is almost empty?
 - [CamouflageEvolution](../examples/CamouflageEvolution): Bugs cannot choose their colours, but a bird eats the ones it sees best. Hunt them yourself, and see whether you still find any after 60 generations.
-- [CantTickleYourself](../examples/CantTickleYourself): Tickle a hippo. Its own hand cannot make it laugh, until a machine has tickled it for an hour.
+- [CantTickleYourself](../examples/CantTickleYourself): Tickle a hippo. Its own hand cannot make it laugh, until a robot has repeated what that hand does, a little late, for an hour.
 - [CatchThisFly](../examples/CatchThisFly): Drop a glass dome on a fly that has learned how long it may sit still.
 - [ConventionsBySelfPlay](../examples/ConventionsBySelfPlay): A robot comes towards you in a corridor. Does its town keep left or right?
 - [CrackThisEgg](../examples/CrackThisEgg): Drive a crane and touch an egg with a wrecking ball of two tons, just hard enough to crack it.

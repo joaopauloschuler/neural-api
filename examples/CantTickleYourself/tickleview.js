@@ -1,10 +1,10 @@
-// Shows a hippo that is tickled: tickleView.show(element, data) is the only entry.
+// Shows a hippo whose belly is stroked: tickleView.show(element, data) is the only entry.
 // data is what CantTickleYourself.lpr writes. makeHand and makeBody are its THand and TBody, without the learning.
 var tickleView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
-  var OWN = 0, MACHINE = 1, FRIEND = 2, VISITOR = 3;                            // who tickles; the first three like TWho
-  var COLOURS = ['#2fbf9b', '#9fb4c7', '#d99a4e', '#ffd23e'];
+  var OWN = 0, MONKEY = 1, ROBOT = 2, VISITOR = 3;                              // who strokes the belly; the first three like TWho
+  var COLOURS = ['#2fbf9b', '#d99a4e', '#9fb4c7', '#ffd23e'];
 
   function limit(value, low, high) { return Math.max(low, Math.min(high, value)); }
   function mix(from, to, part) { return from + (to - from) * part; }
@@ -79,15 +79,15 @@ var tickleView = (function () {
 
     function step(who, network) {
       var at = 0, skin = new Float32Array(data.cells.length);
-      body.own.step(who === OWN || who === MACHINE);
-      body.other.step(who === FRIEND);
+      body.own.step(who === OWN || who === ROBOT);
+      body.other.step(who === MONKEY);
       visitor.step();
       commands.unshift(Object.assign({}, body.own.now));
       commands.pop();
       commands.forEach(function (command) { inputs[at++] = command.x * command.press; inputs[at++] = command.y * command.press; inputs[at++] = command.press; });
       for (n = 0; n < data.felt; n++) { inputs.set(skins[data.wayOut + data.wayIn - 1 + n], at); at += data.cells.length; }
       body.guess.set(network(inputs));
-      body.touch = Object.assign({}, [body.own.now, commands[data.late], body.other.now, visitor.now][who]);
+      body.touch = Object.assign({}, [body.own.now, body.other.now, commands[data.late], visitor.now][who]);
       body.wrong = 0;
       body.strong = 0;
       data.cells.forEach(function (cell, k) {
@@ -275,7 +275,7 @@ var tickleView = (function () {
     };
   }
 
-  // A small belly on a stand: what the hippo strokes there, the machine does on the hippo
+  // A small belly on a stand: what the hippo strokes there, the robot does on the hippo
   function drawPad(parent) {
     box(parent, PAD.x - 7, PAD.y + 20, 14, 40, '#53616e', 4);
     ellipse(parent, PAD.x, PAD.y, PAD.size + 7, PAD.size + 7, '#53616e');
@@ -297,39 +297,43 @@ var tickleView = (function () {
   // Who holds a feather: the shoulder, how the arm bends, the hand and the feather at rest, and the hand as seen from the touch
   var HOLDERS = [
     { shoulder: { x: 440, y: 212 }, bend: -26, hand: { x: 466, y: 300 }, tip: { x: 500, y: 246 }, hold: [46, -34] },
-    { shoulder: { x: 102, y: 262 }, bend: 24, hand: { x: 118, y: 322 }, tip: { x: 164, y: 290 }, hold: [-50, -26] },
     { shoulder: { x: 556, y: 262 }, bend: -18, hand: { x: 526, y: 212 }, tip: { x: 504, y: 156 }, hold: [52, -22] },
+    { shoulder: { x: 102, y: 262 }, bend: 24, hand: { x: 118, y: 322 }, tip: { x: 164, y: 290 }, hold: [-50, -26] },
     { hand: { x: 420, y: 330 }, tip: { x: 386, y: 282 }, hold: [34, 48] }
   ];
   var LAUGHS = [[-104, -4, -20], [102, -14, 16], [-128, 52, -10], [126, 46, 10], [-150, -36, -8], [152, -40, 8]];
 
   function makeScene(parent, cells) {
-    var picture = svg(parent, 'svg', { 'class': 'tickle-scene', viewBox: '0 0 ' + WIDTH + ' ' + HEIGHT, role: 'img', 'aria-label': 'A round hippo sits on a meadow and is tickled on its belly. A robot and a monkey stand beside it.' });
-    var gradient = svg(svg(picture, 'defs', {}), 'radialGradient', { id: 'tickle-glow' }), arms, feathers, clock, hippo, monkey, robot, spots, print, laughs, glove, belly, reach = [0, 0, 0, 0], before = 0;
+    var picture = svg(parent, 'svg', { 'class': 'tickle-scene', viewBox: '0 0 ' + WIDTH + ' ' + HEIGHT, role: 'img', 'aria-label': 'A round hippo sits on a meadow, and a feather strokes its belly. A monkey sits beside it, and later a robot stands there, too.' });
+    var gradient = svg(svg(picture, 'defs', {}), 'radialGradient', { id: 'tickle-glow' }), arms, feathers, clock, hippo, monkey, robot, spots, print, laughs, glove, belly, robotParts, reach = [0, 0, 0, 0], before = 0;
     [[0, 0.95], [0.45, 0.62], [1, 0]].forEach(function (stop) { svg(gradient, 'stop', { offset: stop[0], 'stop-color': '#2467e8', 'stop-opacity': stop[1] }); });
     drawMeadow(picture);
     clock = makeClock(picture);
-    robot = makeRobot(picture);
+    robotParts = [svg(picture, 'g', {})];
+    robot = makeRobot(robotParts[0]);
     monkey = makeMonkey(picture);
     hippo = makeHippo(picture);
     spots = cells.map(function (cell) { var place = placeOf({ x: cell[0], y: cell[1] }, BELLY); return ellipse(picture, place.x, place.y, 33, 33, 'url(#tickle-glow)'); });
     print = svg(picture, 'circle', { r: 25, fill: 'rgba(255,122,40,.18)', stroke: '#f26a14', 'stroke-width': 6 });
-    drawPad(picture);
+    robotParts.push(svg(picture, 'g', {}));
+    drawPad(robotParts[1]);
     feathers = COLOURS.map(function (colour) { return makeFeather(picture, colour); });
-    arms = [makeArm(picture, SKIN, SKIN, SHADE, 36, 21), makeArm(picture, '#7a8c9c', '#53616e', '#53616e', 12, 12), makeArm(picture, '#7a4a2b', '#e8b98a', '#5b3620', 13, 11)];
+    robotParts.push(feathers[ROBOT].element, svg(picture, 'g', {}));
+    arms = [makeArm(picture, SKIN, SKIN, SHADE, 36, 21), makeArm(picture, '#7a4a2b', '#e8b98a', '#5b3620', 13, 11), makeArm(robotParts[3], '#7a8c9c', '#53616e', '#53616e', 12, 12)];
     glove = svg(picture, 'g', {});
     box(glove, -9, 8, 24, 20, '#e5484d', 5);
     path(glove, 'M-12 -8Q-14 12 -4 13H12Q20 8 17 -4Q14 -14 4 -12L-4 -14Z', '#fff', { stroke: DARK, 'stroke-width': 2.5 });
     laughs = LAUGHS.map(function (laugh, k) { var word = svg(picture, 'text', { 'class': 'tickle-laugh' }); word.textContent = k % 3 === 1 ? 'HI!' : 'HA!'; return word; });
     belly = svg(picture, 'circle', { 'class': 'tickle-belly', cx: BELLY.x, cy: BELLY.y, r: BELLY.size * EDGE, fill: 'transparent' });
 
-    // view: clock, who, own and touch: touches, guess, laugh, bored, yawn, minutes for the dial or -1
+    // view: clock, who, own and touch: touches, guess, laugh, bored, yawn, minutes for the dial or -1, hasRobot
     function draw(view) {
-      var passed = limit(view.clock - before, 0, 0.1), tip = placeOf(view.touch, BELLY), knob = placeOf(view.own, PAD), isSteering = view.who === MACHINE;
+      var passed = limit(view.clock - before, 0, 0.1), tip = placeOf(view.touch, BELLY), knob = placeOf(view.own, PAD), isSteering = view.who === ROBOT;
       before = view.clock;
       hippo({ clock: view.clock, laugh: view.laugh, bored: view.bored, yawn: view.yawn, blinks: view.clock % 3.7 < 0.13, look: view.touch.press ? [view.touch.x, 0.9] : [0.5 * Math.sin(view.clock * 0.8), 0.2] });
+      robotParts.forEach(function (part) { show(part, view.hasRobot); });
       robot(view.clock, isSteering);
-      monkey(view.clock, view.who === FRIEND);
+      monkey(view.clock, view.who === MONKEY);
       clock(view.minutes);
       spots.forEach(function (spot, k) { spot.setAttribute('opacity', limit(view.guess[k], 0, 1).toFixed(2)); });
       print.setAttribute('cx', tip.x.toFixed(1)); print.setAttribute('cy', tip.y.toFixed(1));
@@ -360,33 +364,39 @@ var tickleView = (function () {
 
   // ---- what the numbers say
 
-  var NAMES = ['its own hand', 'the machine', 'the friend', 'you'], SOURCES = NAMES.slice(0, 3).concat('your hand');
-  var AN_HOUR = 4, LAST = 7;                                                    // stages: 0 grown up, to 4 with the machine, to 7 with the own hand
+  var NAMES = ['Its own hand', 'The monkey', 'The robot', 'You'], SOURCES = ['its own hand', 'the monkey', 'the robot', 'your hand'];
+  var AN_HOUR = 4, LAST = 7;                                                    // stages: 0 grown up, to 4 with the robot, to 7 with its own hand
+  var SMALL = 0.2, LARGE = 0.5;                                                 // surprise: below SMALL it does not tickle, from LARGE on it tickles
 
   function percent(part) { return Math.round(100 * part) + ' %'; }
   function minutesText(minutes) { return minutes === 60 ? 'an hour' : minutes + (minutes === 1 ? ' minute' : ' minutes'); }
+  function secondsOf(data, ticks) { return +(ticks * data.tick).toFixed(2) + ' s'; }
 
-  function verdictText(data, number, who, surprise) {
-    var stage = data.stages[number], text;
-    if (surprise < 0.2) text = 'The hippo foresees ' + NAMES[who] + '. Nothing tickles.';
-    else if (surprise < 0.5) text = 'The hippo foresees part of it. It tickles a little.';
-    else text = NAMES[who].charAt(0).toUpperCase() + NAMES[who].slice(1) + (who === VISITOR ? ' take' : ' takes') + ' the hippo by surprise. It tickles!';
-    if (who === OWN && surprise >= 0.2 && stage.lag > 0) text += ' The hippo expects each touch about ' + +(stage.lag * data.tick).toFixed(2) + ' s later than it comes.';
-    if (surprise > 1.05) text += ' More than 100 %: its guesses were worse than none.';
-    return text;
+  function verdictText(who, surprise) {
+    var isVisitor = who === VISITOR;
+    if (surprise < SMALL) return NAMES[who] + (isVisitor ? ' do' : ' does') + ' not tickle.';
+    return NAMES[who] + (isVisitor ? ' tickle' : ' tickles') + (surprise < LARGE ? ' a little.' : '!');
+  }
+  function reasonText(data, number, who, surprise) {
+    var lag = data.stages[number].lag;
+    if (surprise < SMALL) return 'Each touch comes as the hippo expects it.';
+    if (who === MONKEY) return 'The hippo cannot know what the monkey will do next.';
+    if (who === VISITOR) return 'The hippo cannot know what you will do next.';
+    if (who === ROBOT && lag === 0) return 'The hippo expects the touch at once, but it comes ' + secondsOf(data, data.late) + ' later.';
+    if (who === OWN && lag > 0) return 'It comes too early: the hippo expects each touch about ' + secondsOf(data, lag) + ' later.';
+    return 'The touch is not quite what the hippo expects.';
   }
   function lessonText(data, number, who, isLapse) {
-    var before = data.stages[0].surprise, now = data.stages[number].surprise, hour = data.stages[AN_HOUR].surprise, text = 'What the hippo foresees does not tickle. ';
-    if (isLapse) return text + 'This is what it has learned after ' + minutesText(data.stages[number].minutes) + '.';
-    if (who === VISITOR) return text + 'It has never met a hand that moves like yours, and on this page it cannot get used to it.';
-    if (number === 0) return text + 'Can it get used to the machine? Give it an hour.';
-    if (number === LAST) return text + 'After ' + minutesText(data.stages[LAST].minutes) + ' without the machine, its own hand is ' + (now[OWN] < 0.2 && hour[OWN] > 0.2 ? 'foreseen again.' : 'at ' + percent(now[OWN]) + '.');
-    if (now[MACHINE] < 0.2 && before[MACHINE] > 0.5 && now[OWN] > 0.5 && before[OWN] < 0.2) return text + (who === OWN ? 'Now it is used to the machine, and its own hand surprises it. How long will that last?' : 'After an hour it foresees the machine. Now let it tickle itself again!');
-    return text + 'After an hour with the machine: the machine ' + percent(now[MACHINE]) + ', its own hand ' + percent(now[OWN]) + '.';
-  }
-  function twinText(twin) {
-    var isSame = Math.max.apply(null, twin) - Math.min.apply(null, twin) < 0.05;
-    return 'A second hippo is never told what its own hand will do. ' + (isSame ? 'Its own hand surprises it as much as anybody else’s: ' + percent(twin[OWN]) + '.' : 'It has ' + percent(twin[OWN]) + ' for its own hand, ' + percent(twin[MACHINE]) + ' for the machine and ' + percent(twin[FRIEND]) + ' for a friend.');
+    var start = data.stages[0].surprise, now = data.stages[number].surprise, hour = data.stages[AN_HOUR].surprise;
+    if (isLapse) return 'Time passes, and the network goes on learning.';
+    if (who === VISITOR) return 'Can you make the hippo laugh? On this page it cannot get used to you.';
+    if (number === 0 && who === OWN) return 'The hippo strokes its own belly. And if somebody else does it?';
+    if (number === 0 && who === MONKEY) return now[OWN] < SMALL && now[MONKEY] >= LARGE ? 'So the hippo notices what is not its own doing.' : 'Its own hand: ' + percent(now[OWN]) + '. The monkey: ' + percent(now[MONKEY]) + '.';
+    if (number === 0) return 'The hippo strokes the small pink disc. The robot repeats it on the belly, ' + secondsOf(data, data.late) + ' later. Can the hippo get used to that?';
+    if (number === AN_HOUR && who === ROBOT) return (start[ROBOT] >= LARGE && now[ROBOT] < SMALL ? 'The hippo is used to the robot.' : 'The robot: ' + percent(start[ROBOT]) + ' before the hour, ' + percent(now[ROBOT]) + ' now.') + ' And its own hand?';
+    if (number === AN_HOUR && who === OWN) return (start[OWN] < SMALL && now[OWN] >= LARGE ? 'The same hand did not tickle before the hour with the robot!' : 'Its own hand: ' + percent(start[OWN]) + ' before the hour, ' + percent(now[OWN]) + ' now.') + ' Does it stay like this?';
+    if (number === LAST && who === OWN && now[OWN] < SMALL && hour[OWN] >= LARGE) return 'So what counts is not whose hand it is. Here a touch tickles when it does not come as expected.';
+    return NAMES[who] + ': ' + percent(start[who]) + ' at the start, ' + percent(hour[who]) + ' after the hour with the robot' + (number === LAST ? ', ' + percent(now[who]) + ' now.' : '.');
   }
 
   // ---- the page
@@ -395,8 +405,8 @@ var tickleView = (function () {
 
   function showPage(root, data) {
     var networks = data.stages.map(function (stage) { return exampleNet.load(stage.net); });
-    var visitor = makeVisitor(data.tick), body = makeBody(data, Math.random, visitor), stage = 0, who = OWN, clock = 0, waiting = 0, lapse = null, keysUntil = 0;
-    var wrong = 0, strong = 0, laugh = 0, calm = 0, recent = [], last = snapshot(), player, left, right, scene, cards, part, number, meaning, verdict, wait, lesson;
+    var visitor = makeVisitor(data.tick), body = makeBody(data, Math.random, visitor), stage = 0, who = OWN, clock = 0, waiting = 0, lapse = null, keysUntil = 0, seen = {}, hasRobot = false;
+    var wrong = 0, strong = 0, laugh = 0, calm = 0, recent = [], last = snapshot(), player, left, right, scene, cards, part, number, verdict, reason, next, lesson;
 
     function snapshot() { return { own: Object.assign({}, body.own.now), touch: Object.assign({}, body.touch), guess: body.guess.slice() }; }
 
@@ -430,16 +440,25 @@ var tickleView = (function () {
       if (lapse) { stage = lapse.last; lapse = null; }
       if (n === VISITOR && who !== VISITOR) { recent = []; visitor.now = noTouch(); visitor.isDown = false; }
       who = n;
+      hasRobot = hasRobot || who === ROBOT;
       player.play();
     }
-    // The next part of its life: an hour with the machine, then some minutes with its own hand, then back to the start
-    function goOn() {
-      if (lapse) return;
-      if (stage === LAST) { stage = 0; choose(OWN); return; }
-      choose(stage === 0 ? MACHINE : OWN);
-      lapse = { last: stage === 0 ? AN_HOUR : LAST, seconds: 0 };
+    function pass(last) {
+      choose(last === AN_HOUR ? ROBOT : OWN);
+      lapse = { last: last, seconds: 0 };
       stage++;
       player.draw();
+    }
+    function hasSeen(n) { return !!seen[stage + ' ' + n]; }
+    // The next step of the story: the words on the yellow button, and what a click does
+    function nextStep() {
+      if (lapse) return { text: 'After ' + minutesText(data.stages[stage].minutes) + ' …', act: function () {} };
+      if (stage === 0 && !hasSeen(MONKEY)) return { text: 'Next: the monkey strokes the belly', act: function () { choose(MONKEY); } };
+      if (stage === 0 && !hasRobot) return { text: 'Next: a robot repeats the hippo’s strokes', act: function () { choose(ROBOT); } };
+      if (stage === 0) return { text: 'Let an hour pass with the robot', act: function () { pass(AN_HOUR); } };
+      if (stage === AN_HOUR && !hasSeen(OWN)) return { text: 'Next: its own hand again', act: function () { choose(OWN); } };
+      if (stage === AN_HOUR) return { text: 'Let ' + minutesText(data.stages[LAST].minutes) + ' pass with its own hand', act: function () { pass(LAST); } };
+      return { text: 'Back to the start', act: function () { stage = 0; seen = {}; hasRobot = false; choose(OWN); } };
     }
 
     function surpriseNow() {
@@ -457,14 +476,16 @@ var tickleView = (function () {
     function draw() {
       var part = waiting / data.tick, surprise = surpriseNow(), bored = smooth((calm - 1) / 2), yawn = calm > 5 ? smooth(Math.sin(Math.PI * limit(((calm - 5) % 8) / 1.8, 0, 1)) * 1.3) : 0;
       scene.draw({ clock: clock, who: who, own: between(last.own, body.own.now, part), touch: between(last.touch, body.touch, part),
-        guess: Array.from(body.guess, function (value, k) { return mix(last.guess[k], value, part); }), laugh: laugh, bored: bored, yawn: yawn, minutes: lapse ? dialMinutes() : -1 });
+        guess: Array.from(body.guess, function (value, k) { return mix(last.guess[k], value, part); }), laugh: laugh, bored: bored, yawn: yawn, minutes: lapse ? dialMinutes() : -1, hasRobot: hasRobot });
+      if (who !== VISITOR) seen[stage + ' ' + who] = true;
       scene.picture.classList.toggle('tickle-visited', who === VISITOR);
       examplePage.press(cards.buttons, who);
-      cards.buttons[OWN].classList.toggle('tickle-try', !lapse && stage === AN_HOUR && who === MACHINE);
+      cards.buttons[ROBOT].hidden = !hasRobot;
+      cards.results.forEach(function (result, n) { setText(result, n !== VISITOR && hasSeen(n) ? percent(data.stages[stage].surprise[n]) : ''); });
       setText(number, surprise === null ? '?' : percent(surprise));
-      setText(meaning, 'surprise at ' + SOURCES[who] + (who === VISITOR ? ', in the last 10 seconds of touch.' : ', in a test of 10 minutes.'));
-      setText(verdict, surprise === null ? 'Stroke the belly with a finger or the mouse, or with the arrow keys.' : verdictText(data, stage, who, surprise));
-      setText(wait, lapse ? 'After ' + minutesText(data.stages[stage].minutes) + ' …' : stage === 0 ? 'Let an hour pass with the machine' : stage === AN_HOUR ? 'Let ' + minutesText(data.stages[LAST].minutes) + ' pass with its own hand' : 'Back to the start');
+      setText(verdict, surprise === null ? 'Stroke the belly!' : verdictText(who, surprise));
+      setText(reason, surprise === null ? 'With a finger, the mouse or the arrow keys.' : surprise > 1.05 ? 'Worse than expecting no touch: the hippo expects a different one.' : reasonText(data, stage, who, surprise));
+      setText(next, nextStep().text);
       setText(lesson, lessonText(data, stage, who, !!lapse));
     }
 
@@ -488,31 +509,33 @@ var tickleView = (function () {
       keysUntil = clock + 1.5;
     }
 
-    examplePage.heading(root, 'Why can’t you tickle yourself?', 'This hippo has a small neural network that guesses every touch on its belly before it lands. A wrong guess tickles. Who can make it laugh?');
+    examplePage.heading(root, 'Why can’t you tickle yourself?', 'A body is touched all day long, by itself and by others. It has to notice what is not its own doing.',
+      'This hippo knows what it tells its own hand to do. From that, and from what it feels, a small neural network works out which touch to expect. The laugh stands for the surprise: the difference between the expected touch and the felt one.');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('tickle-panels');
     left = examplePage.panel(player.panels, 'var(--orange)', 'The hippo', '');
     part = left.querySelector('.page-rule');
     html(part, 'span', 'tickle-touch', 'the touch');
-    html(part, 'span', 'tickle-guess', 'the guess, made ' + +(data.wayOut * data.tick).toFixed(2) + ' s before');
-    right = examplePage.panel(player.panels, 'var(--blue)', 'Who tickles?', '');
+    html(part, 'span', 'tickle-guess', 'the expected touch');
+    right = examplePage.panel(player.panels, 'var(--blue)', 'Does it tickle?', '');
     scene = makeScene(left, data.cells);
-    part = html(left, 'div', 'tickle-row');
+    part = html(right, 'div', 'tickle-row');
     number = html(part, 'b');
     part = html(part, 'div');
-    meaning = html(part, 'p');
+    part.setAttribute('aria-live', 'polite');
     verdict = html(part, 'p', 'tickle-verdict');
-    verdict.setAttribute('aria-live', 'polite');
-    cards = examplePage.cards(right, 'Who tickles?', [
-      { name: 'Its own hand', rule: 'It knows what it tells its hand to do.' },
-      { name: 'A machine', rule: 'Copies its own hand, ' + +(data.late * data.tick).toFixed(2) + ' s late.' },
-      { name: 'A friend', rule: 'Strokes the same way, but unannounced.' },
+    reason = html(part, 'p');
+    html(right, 'p', 'tickle-scale', 'Surprise 0 %: every touch comes as expected.');
+    html(right, 'p', 'tickle-scale', 'Surprise 100 %: as if the hippo had expected no touch.');
+    lesson = examplePage.lesson(right);
+    next = html(right, 'button', 'tickle-next');
+    next.onclick = function () { nextStep().act(); };
+    cards = examplePage.cards(right, 'Who strokes the belly?', [
+      { name: 'Its own hand', rule: 'The hippo knows what it will do.' },
+      { name: 'The monkey', rule: 'The hippo cannot know what it will do.' },
+      { name: 'The robot', rule: 'Repeats the hippo’s strokes, ' + secondsOf(data, data.late) + ' late.' },
       { name: 'You', rule: 'With a finger or the mouse.' }
     ].map(function (choice, n) { return Object.assign(choice, { colour: COLOURS[n], result: '' }); }), choose);
-    wait = html(right, 'button', 'tickle-wait');
-    wait.onclick = goOn;
-    lesson = examplePage.lesson(right);
-    html(right, 'p', 'tickle-note', '“It tickles” only means that the guesses are wrong. 0 %: every touch foreseen. 100 %: no better than no guess. While you watch, the hippo learns nothing: the yellow button shows it later in its life. ' + twinText(data.twins[0]));
 
     scene.belly.setAttribute('tabindex', 0);
     scene.belly.setAttribute('role', 'button');
@@ -523,7 +546,7 @@ var tickleView = (function () {
     scene.belly.onpointermove = function (event) { if (who === VISITOR) pointTo(event); };
     scene.belly.onpointerleave = scene.belly.onpointercancel = lift;
     scene.belly.onpointerup = function (event) { if (event.pointerType !== 'mouse') lift(); };
-    examplePage.reference(root, ['The networks and hands here are a model. In people: ', ['S.-J. Blakemore, D. Wolpert and C. Frith (1998)', 'https://doi.org/10.1038/2870'], ' on the brain that predicts its own touch, ',
+    examplePage.reference(root, ['The hippo is a small model; it does not explain the human brain. About people: ', ['S.-J. Blakemore, D. Wolpert and C. Frith (1998)', 'https://doi.org/10.1038/2870'], ' on the brain that predicts its own touch, ',
       ['Blakemore, Frith and Wolpert (1999)', 'https://doi.org/10.1162/089892999563607'], ' on a robot that copies the hand late, and ', ['Kilteni, Houborg and Ehrsson (2019)', 'https://doi.org/10.7554/eLife.42888'], ' on getting used to the delay.']);
     player.draw();
   }
