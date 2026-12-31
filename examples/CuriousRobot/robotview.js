@@ -1,20 +1,22 @@
-// Replays the walks of two robots through a house, seen from above: robotView.show(element, data) is the only entry.
+// Replays the walks of three robots through a house, seen from above: first the green one, then the orange and the blue one: robotView.show(element, data) is the only entry.
 // data is what PageData of CuriousRobot.lpr writes. "Step 5" is the moment after the fifth move.
 var robotView = (function () {
   'use strict';
   var html = examplePage.html, setText = examplePage.setText, bytes = examplePage.bytes;
   var CELL = 50, LEFT = 10, TOP = 26, WIDTH = 320, HEIGHT = 436, FACE = 15;   // the picture; FACE is the visible height of a wall
-  var COLUMNS = 6, ROWS = 8, PIXELS = 64, MIDDLE = 3, LAST_ROOM = 6;          // a wall runs between the columns 2 and 3
-  var CHAPTER_ENDS = [150, 1000], CHAPTER_SECONDS = 13, MOMENT_SECONDS = 2;   // the replay stands still at a moment
-  var LOOKS_PER_SECOND = 6, FLICKER = 14, FULL_METER = 150, MAX_PIXEL_RATIO = 2;
+  var COLUMNS = 6, ROWS = 8, PIXELS = 64, MIDDLE = 3, FARTHEST_ROOM = 6;          // a wall runs between the columns 2 and 3
+  var WALK_SECONDS = 14, MOMENT_SECONDS = 2;                                  // the replay stands still at a moment
+  var LONG_LOOK = 30, LONG_LOOK_WINDOW = 40, SHORT_LOOK = 20;                 // steps
+  var LOOKS_PER_SECOND = 6, FLICKER = 14, FULL_METER = 150, KNOWN = 30, LATEST_LOOKS = 5, MAX_PIXEL_RATIO = 2;
   var FLOORS = ['', '#cfd3da', '#ddd6c4', '#d3c6b4', '#c6dad8', '#d3cce0', '#cbdcc4'], WALL = '#7b8594', WALL_FACE = '#59626f';
   var ROBOTS = [
-    { key: 'static', name: 'static', colour: 'var(--orange)', title: 'A TV with static', rule: 'Every look brings new noise.' },
-    { key: 'frozen', name: 'a frozen picture', colour: 'var(--blue)', title: 'A TV with a frozen picture', rule: 'Every look brings the same noise.' }
+    { key: 'green', colour: 'var(--green)', title: 'The green robot: no TV', rule: 'Every square has its own picture, always the same.' },
+    { key: 'orange', colour: 'var(--orange)', title: 'The orange robot: a flickering TV', rule: 'The TV shows a new picture at every look.' },
+    { key: 'blue', colour: 'var(--blue)', title: 'The blue robot: a still picture', rule: 'The TV shows the same picture at every look.' }
   ];
 
   function numberText(n) { return n.toLocaleString('en'); }
-  function percentText(share) { return share > 0 && share < 0.005 ? '<1 %' : Math.round(100 * share) + ' %'; }
+  function percentText(share) { return share > 0 && share < 0.005 ? 'less than 1 %' : Math.round(100 * share) + ' %'; }
   // A number from 0 to 1 that looks random and is the same at every call.
   function scatter(n) { var x = Math.sin(n * 12.9898 + 4.1) * 43758.5453; return x - Math.floor(x); }
   function centreX(square) { return LEFT + (square.column + 0.5) * CELL; }
@@ -48,35 +50,44 @@ var robotView = (function () {
 
   // squares[n] is where the robot is after step n; firstAt[square] is the step of its first visit.
   function readWalk(robot, house) {
-    var walk = { squares: [house.start].concat(Array.from(bytes(robot.squares))), pay: bytes(robot.pay), firstAt: house.squares.map(function () { return Infinity; }) };
+    var walk = { squares: [house.start].concat(Array.from(bytes(robot.squares))), rewards: bytes(robot.rewards), firstAt: house.squares.map(function () { return Infinity; }) };
     walk.squares.forEach(function (square, step) { walk.firstAt[square] = Math.min(walk.firstAt[square], step); });
-    walk.lastRoomAt = Math.min.apply(null, walk.firstAt.filter(function (step, square) { return house.squares[square].room === LAST_ROOM; }));
+    walk.farthestAt = Math.min.apply(null, walk.firstAt.filter(function (step, square) { return house.squares[square].room === FARTHEST_ROOM; }));
     return walk;
   }
 
-  // What the robot did in its first steps: visits of each square, rooms seen, share of the time at the TV.
+  // What the robot did in its first steps: visits of each square, squares seen, and the share of the time in front of the TV.
   function summary(walk, house, steps) {
-    var visits = house.squares.map(function () { return 0; }), rooms = new Set(), n;
+    var visits = house.squares.map(function () { return 0; }), n;
     for (n = 1; n <= steps; n++) visits[walk.squares[n]]++;
-    walk.firstAt.forEach(function (step, square) { if (step <= steps) rooms.add(house.squares[square].room); });
-    return { visits: visits, looks: visits[house.tv], share: visits[house.tv] / Math.max(1, steps), rooms: rooms.size };
+    return { visits: visits, looks: visits[house.tv], share: visits[house.tv] / Math.max(1, steps), seen: walk.firstAt.filter(function (step) { return step <= steps; }).length };
   }
 
-  // A part of the walk that plays in about CHAPTER_SECONDS and stands still at each moment.
-  function makeChapter(from, to, moments) {
-    var rate = (to - from) / CHAPTER_SECONDS, inside = moments.filter(function (step) { return step > from && step <= to; });
+  // The first step at which the robot was in front of the TV for LONG_LOOK of its last LONG_LOOK_WINDOW steps, or Infinity.
+  function longLookAt(walk, house) {
+    var looks = 0, n;
+    for (n = 1; n < walk.squares.length; n++) {
+      looks += (walk.squares[n] === house.tv) - (n > LONG_LOOK_WINDOW && walk.squares[n - LONG_LOOK_WINDOW] === house.tv);
+      if (looks >= LONG_LOOK) return n;
+    }
+    return Infinity;
+  }
+
+  // The replay of the steps from one to another: faster and faster, and it stands still at each moment.
+  function makeReplay(from, to, moments) {
+    var inside = moments.filter(function (step) { return step > from && step <= to; });
     return {
-      rate: rate,
-      seconds: CHAPTER_SECONDS + inside.length * MOMENT_SECONDS,
-      // The step at a time of the replay, with its fraction. moment is the part of the standstill that is over, or null.
+      seconds: WALK_SECONDS + inside.length * MOMENT_SECONDS,
+      // The step at a time of the replay, with its fraction, and the steps per second. moment is the part of the standstill that is over, or null.
       at: function (seconds) {
-        var i, start;
+        var i, start, part;
         for (i = 0; i < inside.length; i++) {
-          start = (inside[i] - from) / rate + i * MOMENT_SECONDS;
+          start = WALK_SECONDS * Math.sqrt((inside[i] - from) / (to - from)) + i * MOMENT_SECONDS;
           if (seconds < start) break;
-          if (seconds < start + MOMENT_SECONDS) return { step: inside[i], moment: (seconds - start) / MOMENT_SECONDS };
+          if (seconds < start + MOMENT_SECONDS) return { step: inside[i], rate: 1, moment: (seconds - start) / MOMENT_SECONDS };
         }
-        return { step: Math.min(to, from + (seconds - i * MOMENT_SECONDS) * rate), moment: null };
+        part = Math.min(1, (seconds - i * MOMENT_SECONDS) / WALK_SECONDS);
+        return { step: from + (to - from) * part * part, rate: 2 * (to - from) * part / WALK_SECONDS, moment: null };
       }
     };
   }
@@ -123,6 +134,10 @@ var robotView = (function () {
       pen.strokeStyle = '#2c323a'; pen.lineWidth = 2; pen.beginPath(); pen.moveTo(14, -4); pen.lineTo(24, 7); pen.lineTo(35, -4); pen.stroke();
       box(pen, 2, 5, 45, 33, 5, '#2c323a');
     },
+    shelf: function (pen) {                                    // stands at the place of the TV in the house without a TV
+      box(pen, 4, 16, 41, 30, 3, '#6d4a33'); box(pen, 4, 13, 41, 24, 3, '#96694a');
+      disc(pen, 25, 25, 8, '#c96f4a'); [[18, 17], [32, 18], [25, 11], [20, 26], [31, 27]].forEach(function (leaf) { disc(pen, leaf[0], leaf[1], 6, '#4f9a58'); });
+    },
     '6,4': function (pen) {                                    // a kitchen table with chairs
       box(pen, 0, 19, 9, 17, 3, '#b0793f'); box(pen, 41, 19, 9, 17, 3, '#b0793f');
       box(pen, 7, 11, 36, 33, 4, '#8a5a30'); box(pen, 7, 9, 36, 30, 4, '#c98f52'); disc(pen, 25, 24, 9, '#fff'); disc(pen, 22, 23, 3.4, '#d8413f'); disc(pen, 27, 25, 3.4, '#6fae3c');
@@ -165,7 +180,7 @@ var robotView = (function () {
   }
 
   // Everything that never changes, painted once for each size of the picture.
-  function drawHouse(canvas, house, part) {
+  function drawHouse(canvas, house, part, hasTV) {
     var pen = canvas.getContext('2d');
     pen.scale(canvas.width / WIDTH, canvas.height / HEIGHT);
     if (part === 'floor') { drawFloors(pen, house); return; }
@@ -173,7 +188,7 @@ var robotView = (function () {
     house.furniture.forEach(function (item) {
       pen.save();
       pen.translate(LEFT + item.column * CELL, TOP + item.row * CELL);
-      FURNITURE[item.row + ',' + item.column](pen);
+      FURNITURE[!hasTV && item.row === house.squares[house.tv].row && item.column === house.squares[house.tv].column - 1 ? 'shelf' : item.row + ',' + item.column](pen);
       pen.restore();
     });
   }
@@ -281,15 +296,15 @@ var robotView = (function () {
       pen.rect(LEFT + place.column * CELL, TOP + place.row * CELL, CELL, CELL);
     });
     pen.fill();
-    if (walk.lastRoomAt <= step) return;
+    if (walk.farthestAt <= step) return;
     pen.fillStyle = '#fff'; pen.font = '700 17px system-ui,"Segoe UI",sans-serif'; pen.textAlign = 'center';
-    pen.fillText('Last room', LEFT + 4.5 * CELL, TOP + 2.45 * CELL);
+    pen.fillText('Farthest room', LEFT + 4.5 * CELL, TOP + 2.45 * CELL);
   }
 
   function drawScreen(pen, panel, house, seconds) {
-    var tv = house.squares[house.tv], x = LEFT + (tv.column - 1) * CELL, y = TOP + tv.row * CELL, isStatic = panel.key === 'static';
-    var frame = isStatic ? Math.floor(seconds * FLICKER) : 0, light = pen.createRadialGradient(x + 40, y + 24, 5, x + 40, y + 24, 60);
-    light.addColorStop(0, 'rgba(225,240,255,' + (isStatic ? 0.45 + 0.25 * scatter(frame) : 0.4) + ')'); light.addColorStop(1, 'rgba(225,240,255,0)');
+    var tv = house.squares[house.tv], x = LEFT + (tv.column - 1) * CELL, y = TOP + tv.row * CELL, isFlickering = panel.key === 'orange';
+    var frame = isFlickering ? Math.floor(seconds * FLICKER) : 0, light = pen.createRadialGradient(x + 40, y + 24, 5, x + 40, y + 24, 60);
+    light.addColorStop(0, 'rgba(225,240,255,' + (isFlickering ? 0.45 + 0.25 * scatter(frame) : 0.4) + ')'); light.addColorStop(1, 'rgba(225,240,255,0)');
     pen.fillStyle = light;
     pen.fillRect(x + CELL, y - 35, 50, 119);
     pen.imageSmoothingEnabled = false;
@@ -306,15 +321,15 @@ var robotView = (function () {
       panel[part] = document.createElement('canvas');
       panel[part].width = canvas.width;
       panel[part].height = canvas.height;
-      drawHouse(panel[part], house, part);
+      drawHouse(panel[part], house, part, panel.hasTV);
     });
   }
 
-  // now: step with its fraction, moment, rate (steps per second) and seconds of the chapter.
+  // now: step with its fraction, moment, rate (steps per second) and seconds of the replay.
   function drawScene(panel, house, now, facts, surprise) {
     var pen, walk = panel.walk, step = Math.floor(now.step), from = house.squares[walk.squares[step]], to = house.squares[walk.squares[Math.min(step + 1, walk.squares.length - 1)]];
     var part = Math.min(1, (now.step - step) * 1.4), x = centreX(from) + part * (centreX(to) - centreX(from)), y = centreY(from) + part * (centreY(to) - centreY(from));
-    var isAtTV = from === house.squares[house.tv] && from === to;
+    var isAtTV = panel.hasTV && from === house.squares[house.tv] && from === to;
     resize(panel, house);
     pen = panel.canvas.getContext('2d');
     pen.setTransform(panel.canvas.width / WIDTH, 0, 0, panel.canvas.height / HEIGHT, 0, 0);
@@ -324,35 +339,37 @@ var robotView = (function () {
     drawTrail(pen, panel, house, step, Math.max(8, Math.round(now.rate / 3)));
     pen.drawImage(panel.walls, 0, 0, WIDTH, HEIGHT);
     drawDarkness(pen, walk, house, step);
-    drawScreen(pen, panel, house, now.seconds);
+    if (panel.hasTV) drawScreen(pen, panel, house, now.seconds);
     drawRobot(pen, x, y, panel.colour, isAtTV ? -1 : to.column - from.column, to.row - from.row, surprise);
     if (now.moment === null) return;
-    if (step === walk.lastRoomAt) { drawConfetti(pen, x, y, now.moment); drawBubble(pen, x, y, 'The last room!'); }
-    else if (step === walk.firstAt[house.tv]) drawBubble(pen, x, y, 'Oh, a TV!');
+    if (step === walk.farthestAt) { drawConfetti(pen, x, y, now.moment); drawBubble(pen, x, y, 'The farthest room!'); }
+    else if (panel.hasTV && step === walk.firstAt[house.tv]) drawBubble(pen, x, y, 'Oh, a TV!');
   }
 
-  // What the robot expected at a step, and what it saw.
-  function drawLook(panel, house, data, step) {
-    var square = panel.walk.squares[step], size = PIXELS / 2, picture = square * size, source = data.walls;
-    if (panel.key === 'static' && square === house.tv) { source = data.static; picture = (summary(panel.walk, house, step).looks - 1) * size; }
-    drawPicture(panel.expected, panel.guesses.subarray((step - 1) * size, step * size));
+  // What the robot guessed at a step, and what it saw. The still picture and the wall of the green robot are there once.
+  function drawLook(panel, house, walls, step) {
+    var square = panel.walk.squares[step], size = PIXELS / 2, picture = square * size, source = walls;
+    if (square === house.tv) { source = panel.tvPictures; picture = (summary(panel.walk, house, step).looks - 1) * size % source.length; }
+    drawPicture(panel.guess, panel.guesses.subarray((step - 1) * size, step * size));
     drawPicture(panel.seen, source.subarray(picture, picture + size));
   }
 
-  function averagePay(pay, step, length) {
-    var from = Math.max(0, step - length), sum = 0, n;
-    for (n = from; n < step; n++) sum += pay[n];
-    return sum / Math.max(1, step - from);
+  function average(values) { return values.reduce(function (sum, value) { return sum + value; }, 0) / Math.max(1, values.length); }
+  function averageReward(walk, step, length) { return average(Array.from(walk.rewards.subarray(Math.max(0, step - length), step))); }
+
+  // The rewards for all looks at the TV up to a step.
+  function looksUpTo(walk, house, step) {
+    return Array.from(walk.rewards.subarray(0, step)).filter(function (_, n) { return walk.squares[n + 1] === house.tv; });
   }
 
-  function drawPanel(panel, house, data, now, lookStep) {
-    var step = Math.floor(now.step), facts = summary(panel.walk, house, step), pay = averagePay(panel.walk.pay, step, Math.max(1, Math.round(now.rate / 4)));
-    drawScene(panel, house, now, facts, Math.min(1, pay / 100));
-    drawLook(panel, house, data, Math.max(1, lookStep));
-    setText(panel.share, percentText(facts.share));
-    setText(panel.rooms, facts.rooms + ' of 6 rooms seen');
-    setText(panel.arrival, panel.walk.lastRoomAt <= step ? 'Last room: step ' + numberText(panel.walk.lastRoomAt) : 'Last room: not yet');
-    panel.meter.style.width = Math.min(100, 100 * pay / FULL_METER) + '%';
+  function drawPanel(panel, house, walls, now, lookStep) {
+    var step = Math.floor(now.step), facts = summary(panel.walk, house, step), reward = averageReward(panel.walk, step, Math.max(1, Math.round(now.rate / 4)));
+    drawScene(panel, house, now, facts, Math.min(1, reward / 100));
+    if (step > 0) drawLook(panel, house, walls, Math.max(1, lookStep));
+    if (panel.hasTV) setText(panel.share, percentText(facts.share));
+    setText(panel.squares, facts.seen);
+    setText(panel.arrival, panel.walk.farthestAt <= step ? 'Farthest room: reached at step ' + numberText(panel.walk.farthestAt) : 'Farthest room: not reached yet');
+    panel.meter.style.width = Math.min(100, 100 * reward / FULL_METER) + '%';
   }
 
   function pictureBox(parent, name) {
@@ -364,88 +381,135 @@ var robotView = (function () {
     return canvas;
   }
 
-  function makePanel(parent, words, house, data, guesses) {
-    var element = examplePage.panel(parent, words.colour, words.title, words.rule), body = html(element, 'div', 'robot-body'), panel = { key: words.key, name: words.name }, side, looks;
+  function makePanel(parent, words, house, robot) {
+    var element = examplePage.panel(parent, words.colour, words.title, words.rule), body = html(element, 'div', 'robot-body'), side, looks, line;
+    var panel = { key: words.key, element: element, hasTV: words.key !== 'green', walk: readWalk(robot, house), guesses: bytes(robot.guesses), tvPictures: bytes(robot.tvPictures) };
     panel.canvas = html(body, 'canvas', 'robot-house');
     panel.canvas.setAttribute('role', 'img');
-    panel.canvas.setAttribute('aria-label', 'A house with six rooms, a robot and ' + words.title.replace('A TV', 'a TV'));
+    panel.canvas.setAttribute('aria-label', 'A house with six rooms, seen from above. ' + words.title);
     side = html(body, 'div', 'robot-side');
-    panel.share = html(side, 'b');
-    html(side, 'span', '', 'of its time at the TV');
-    panel.rooms = html(side, 'p');
+    if (panel.hasTV) {
+      panel.share = html(side, 'b');
+      html(side, 'span', '', 'of its time in front of the TV');
+    }
+    line = html(side, 'p');
+    panel.squares = html(line, 'strong');
+    line.append(' of ' + house.squares.length + ' squares seen');
     panel.arrival = html(side, 'p');
     looks = html(side, 'div', 'robot-looks');
-    panel.expected = pictureBox(looks, 'It expected');
+    panel.guess = pictureBox(looks, 'It guesses');
     panel.seen = pictureBox(looks, 'It sees');
-    html(side, 'span', '', 'Surprise');
+    html(side, 'span', '', 'Its reward');
     panel.meter = html(html(side, 'div', 'robot-meter'), 'i');
     panel.colour = getComputedStyle(element).getPropertyValue('--own').trim();
     panel.noise = noisePictures();
-    panel.walk = readWalk(data.robots[words.key], house);
-    panel.guesses = guesses;
     return panel;
   }
 
-  function arrivalText(walk) {
-    return walk.lastRoomAt < Infinity ? 'saw the last room at step ' + numberText(walk.lastRoomAt) : 'never saw the last room';
+  function arrivalText(farthestAt, room) {
+    return farthestAt < Infinity ? 'reached ' + room + ' at step ' + numberText(farthestAt) : 'did not reach ' + room;
   }
 
-  function endText(panels, house) {
-    var steps = panels[0].walk.pay.length, half = Math.floor(steps / 2), looksInHalf = summary(panels[0].walk, house, half).looks;
-    var facts = panels.map(function (panel) { return summary(panel.walk, house, steps); }), lateShare = (facts[0].looks - looksInHalf) / (steps - half);
-    var isHeld = facts[0].share >= 0.2 && facts[0].share > 2 * facts[1].share, isFreed = lateShare < 0.5 * looksInHalf / half;
-    return (!isHeld ? 'This time the static did not keep the robot. But whoever is paid for surprise can get addicted to noise.' :
-      'Whoever is paid for surprise can get addicted to noise: nobody can guess static, so it stays a surprise.' +
-      (isFreed ? ' This time it held the robot for a long time, but much less in the second half.' : '')) + panels.map(function (panel, n) {
-      return ' With ' + panel.name + ', the robot spent ' + percentText(facts[n].share) + ' of its time at the TV and ' + arrivalText(panel.walk) + '.';
-    }).join('');
+  function greenText(walk, house, steps) {
+    if (walk.farthestAt === Infinity) return 'After ' + numberText(steps) + ' steps it has seen ' + summary(walk, house, steps).seen + ' of ' + house.squares.length + ' squares, but not the farthest room.';
+    return 'It reached the farthest room at step ' + numberText(walk.farthestAt) + '.' +
+      (averageReward(walk, steps, Math.ceil(steps / 10)) < KNOWN ? ' After ' + numberText(steps) + ' steps it guesses the pictures of the house well, and they bring hardly any reward any more.' : '');
   }
 
-  function lessonText(panels, house, now) {
-    var step = Math.floor(now.step), firstLook = Math.min(panels[0].walk.firstAt[house.tv], panels[1].walk.firstAt[house.tv]);
-    var arrived = panels.filter(function (panel) { return panel.walk.lastRoomAt === step; });
-    if (now.moment !== null && arrived.length) return 'Step ' + numberText(step) + ': ' + (arrived.length > 1 ? 'both robots enter' : 'the robot with ' + arrived[0].name + ' enters') + ' the last room.';
-    if (now.moment !== null) return 'Step ' + numberText(step) + ': a first look at the TV. A new picture is a surprise, here as everywhere in the house.';
-    if (step < firstLook) return 'Every square shows its own small picture. At each step the robot guesses what it will see. A wrong guess is a surprise, and surprise is its only pay.';
-    return 'Static is different at every look, so it stays a surprise. The frozen picture is a surprise only until the robot knows it.';
+  // Why the orange robot stays, and what the blue one does meanwhile. isLong: the orange robot has just looked at the TV for long.
+  function tvTexts(orange, blue, house, step, isLong) {
+    var orangeLooks = looksUpTo(orange, house, step), blueLooks = looksUpTo(blue, house, step), latest = blueLooks[blueLooks.length - 1], texts;
+    if (!isLong) return ['So far the TV has not kept any robot for long. The flickering picture is a surprise at every look, the still one only until the robot knows it.'];
+    texts = ['The orange robot sat in front of the TV for ' + LONG_LOOK + ' of its last ' + LONG_LOOK_WINDOW + ' steps. Nobody can guess flicker, so each look brings a high reward again: ' +
+      Math.round(average(orangeLooks.slice(-LATEST_LOOKS))) + ' on average for the last ' + LATEST_LOOKS + ' looks. A perfect guess would bring 0.'];
+    if (blueLooks.length > 1 && latest < blueLooks[0]) texts.push('The blue robot can learn its still picture. After ' + blueLooks.length + ' looks its reward fell from ' + blueLooks[0] + ' to ' + latest +
+      (blue.squares[step] === house.tv ? '.' : ', and it walked on.'));
+    return texts;
   }
 
-  function otherRobotsText(data, house) {
-    return 'Two more robots, for comparison: one without a TV ' + arrivalText(readWalk(data.robots.none, house)) +
-      ', one that moves at random ' + arrivalText(readWalk(data.robots.random, house)) + '.';
+  function endTexts(walks, house, steps, data) {
+    function shareText(name) { return percentText(summary(walks[name], house, steps).share); }
+    return ['The orange robot spent ' + shareText('orange') + ' of its time in front of the TV and ' + arrivalText(walks.orange.farthestAt, 'the farthest room') +
+      '. The blue robot spent ' + shareText('blue') + ' there and ' + arrivalText(walks.blue.farthestAt, 'the farthest room') + '.', data.follows,
+      'Without a TV, the green robot ' + arrivalText(walks.green.farthestAt, 'it') + '. A robot that walks at random ' + arrivalText(data.randomFarthestAt || Infinity, 'it') + '. That depends much on luck.'];
   }
 
   function show(root, data) {
-    var house = readHouse(data), steps = bytes(data.robots.static.squares).length, panels, lesson, player, chapters, moments;
-    var ends = CHAPTER_ENDS.filter(function (end) { return end < steps; }).concat(steps), pictures = { walls: bytes(data.walls), static: bytes(data.static) };
-    examplePage.heading(root, 'A curious robot finds a TV',
-      'Two robots explore the same house. They are paid for surprise only: for a wrong guess of what they see next. And there is a TV.');
-    player = examplePage.player(root, {
-      stagesName: 'Up to step',
-      stages: ends.map(numberText),
-      speeds: [0.5, 1, 2],
-      speed: 1,
-      clockName: 'Time',
-      clockText: function (stage, seconds) { return 'step ' + numberText(Math.floor(chapters[stage].at(seconds).step)); },
-      seconds: function (stage) { return chapters[stage].seconds; },
-      draw: function (stage, seconds, isAtEnd) {
-        var chapter = chapters[stage], now = chapter.at(seconds), isCalm = now.moment !== null || seconds >= chapter.seconds;
-        var lookStep = isCalm ? now.step : chapter.at(Math.floor(seconds * LOOKS_PER_SECOND) / LOOKS_PER_SECOND).step;
-        now.rate = chapter.rate;
-        now.seconds = seconds;
-        panels.forEach(function (panel) { drawPanel(panel, house, pictures, now, Math.floor(lookStep)); });
-        setText(lesson, isAtEnd ? endText(panels, house) : lessonText(panels, house, now));
-      }
-    });
-    panels = ROBOTS.map(function (words, n) { return makePanel(player.panels, words, house, data, bytes(data.guesses[n])); });
-    moments = Array.from(new Set(panels.map(function (panel) { return panel.walk.firstAt[house.tv]; }).concat(panels.map(function (panel) { return panel.walk.lastRoomAt; }))));
-    moments.sort(function (a, b) { return a - b; });
-    chapters = ends.map(function (end, n) { return makeChapter(n ? ends[n - 1] : 0, end, moments); });
-    lesson = examplePage.lesson(root);
-    html(root, 'p', 'robot-note', otherRobotsText(data, house));
+    var house = readHouse(data), walls = bytes(data.walls), step = 0, seconds = 0, isPlaying = !examplePage.prefersStillness();
+    var stage, panels, walks = {}, story, title, texts, next, again, steps, total, longLook, tvStop, wake;
+
+    function isOver() { return seconds >= steps[step].replay.seconds; }
+    function goTo(n) {
+      step = n;
+      seconds = examplePage.prefersStillness() ? steps[n].replay.seconds : 0;
+      isPlaying = !isOver();
+      draw();
+    }
+
+    function draw() {
+      var current = steps[step], now = current.replay.at(seconds), isSeen = isOver(), shown = isSeen ? current.results : [current.text];
+      var lookStep = isSeen || now.moment !== null ? now.step : current.replay.at(Math.floor(seconds * LOOKS_PER_SECOND) / LOOKS_PER_SECOND).step;
+      now.seconds = seconds;
+      stage.classList.toggle('robot-one', step === 0);
+      panels.forEach(function (panel) {
+        panel.element.hidden = panel.hasTV === (step === 0);
+        if (!panel.element.hidden) drawPanel(panel, house, walls, now, Math.floor(lookStep));
+      });
+      setText(title, current.title);
+      texts.forEach(function (line, n) { setText(line, shown[n] || ''); });
+      setText(next, isSeen ? current.next : 'Skip');
+      setText(again, isSeen ? '↺ Once more' : isPlaying ? '❚❚ Pause' : '▶ Play');
+      wake();
+    }
+
+    examplePage.heading(root, data.title, data.problem,
+      'Each robot is a pair of small neural networks: one guesses the next picture, the other picks the next step and learns what brings rewards.');
+    stage = html(root, 'div', 'robot-stage');
+    panels = html(stage, 'div', 'robot-panels');
+    panels = ROBOTS.map(function (words) { return makePanel(panels, words, house, data.robots[words.key]); });
+    panels.forEach(function (panel) { walks[panel.key] = panel.walk; });
+    story = html(stage, 'section', 'page-panel robot-story');
+    story.style.setProperty('--own', '#ffd23e');
+    title = html(story, 'h2');
+    texts = html(story, 'div', 'robot-texts');
+    texts.setAttribute('aria-live', 'polite');
+    texts = [0, 1, 2].map(function () { return html(texts, 'p'); });
+    story = html(story, 'div', 'robot-buttons');
+    next = html(story, 'button', 'page-next');
+    again = html(story, 'button', 'robot-again');
+
+    total = walks.green.rewards.length;
+    longLook = longLookAt(walks.orange, house);
+    tvStop = Math.min(total, longLook < Infinity ? longLook : Math.min(walks.orange.firstAt[house.tv], walks.blue.firstAt[house.tv]) + SHORT_LOOK);
+    function momentsOf(names) {
+      return names.reduce(function (list, name) { return list.concat(name === 'green' ? [] : walks[name].firstAt[house.tv], walks[name].farthestAt); }, [])
+        .filter(function (moment, n, list) { return list.indexOf(moment) === n; }).sort(function (a, b) { return a - b; });
+    }
+    steps = [
+      { title: 'First, a house without a TV', next: 'Now with a TV', replay: makeReplay(0, Math.min(total, walks.green.farthestAt), momentsOf(['green'])),
+        text: 'Dark squares are those that the robot has not seen yet. Before each step it guesses the picture of the next square. The worse the guess, the higher the reward. A plain grey guess means that it has no idea.',
+        results: [greenText(walks.green, house, total)] },
+      { title: 'Now there is a TV near the start', next: tvStop < total ? 'What happens next?' : 'From the beginning', replay: makeReplay(0, tvStop, momentsOf(['orange', 'blue'])),
+        text: 'The TV of the orange robot flickers: a new picture at every look. The TV of the blue robot shows a still picture. Everything else is the same for both.',
+        results: tvTexts(walks.orange, walks.blue, house, tvStop, longLook < Infinity) }
+    ];
+    if (tvStop < total) steps.push({ title: 'Who gets to the farthest room?', next: 'From the beginning', replay: makeReplay(tvStop, total, momentsOf(['orange', 'blue'])),
+      text: 'You see all ' + numberText(total) + ' steps, faster and faster. The colour on the floor is strongest where a robot spends most of its time.', results: endTexts(walks, house, total, data) });
+    else steps[1].results = endTexts(walks, house, total, data);
+
+    next.onclick = function () {
+      if (isOver()) goTo((step + 1) % steps.length);
+      else { seconds = steps[step].replay.seconds; isPlaying = false; draw(); }
+    };
+    again.onclick = function () {
+      if (isOver()) { seconds = 0; isPlaying = true; } else isPlaying = !isPlaying;
+      draw();
+    };
+    wake = examplePage.frameLoop(function () { return isPlaying && !isOver(); }, function (passed) { seconds = Math.min(steps[step].replay.seconds, seconds + passed); draw(); });
+    window.addEventListener('resize', draw);
     examplePage.reference(root, ['This example shows the "noisy TV problem" from a scientific paper: Burda, Edwards, Pathak, Storkey, Darrell and Efros (2018), ',
       ['Large-Scale Study of Curiosity-Driven Learning', 'https://arxiv.org/abs/1808.04355'], '.']);
-    player.start();
+    goTo(0);
   }
 
   return { show: show };

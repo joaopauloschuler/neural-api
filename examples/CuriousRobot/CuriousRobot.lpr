@@ -1,17 +1,20 @@
 program CuriousRobot;
 (*
-CuriousRobot: a robot that is paid for surprise only, and the trap that this pay has: the "noisy TV problem" (Burda,
-Edwards, Pathak, Storkey, Darrell, Efros 2018, "Large-Scale Study of Curiosity-Driven Learning").
+CuriousRobot: a robot must explore a house that it does not know, and nobody can tell it where to go. So it gets a reward
+for surprise, whenever it guesses wrongly what it will see next. That drives it to new rooms, until it finds a flickering
+TV, which nobody can guess: the "noisy TV problem" (Burda, Edwards, Pathak, Storkey, Darrell, Efros 2018, "Large-Scale
+Study of Curiosity-Driven Learning").
 
 A house has 40 squares in six rooms, one behind the other, and every square has its own fixed picture of 8x8 random
 pixels. A predictor network guesses the next picture from the square and the move; its squared error is the only reward
-of a second network, a small double DQN that picks the moves. Near the start stands a TV.
+of a second network, a small double DQN that picks the moves.
 
-Four robots start with the same weights and the same luck: "static" sees fresh random pixels at every look at the TV,
-"frozen" always sees its first picture, "none" has a wall picture there, and "random" moves at random.
+Four robots start with the same weights and the same luck. The green robot has no TV. The orange robot has a flickering TV
+near the start, with fresh random pixels at every look. The blue robot has a TV with a still picture, the first one that
+the orange robot sees. The fourth robot has no TV and walks at random.
 
 Usage: CuriousRobot [SEED [STEPS]]      (1 and 4000)
-Writes CuriousRobot.html, a page that replays the walks of the first two robots.
+Writes CuriousRobot.html, a page that replays the walks of the first three robots.
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 
@@ -24,7 +27,7 @@ uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolum
 const
   COLS = 6;
   ROWS = 8;
-  // S start, T the square in front of the TV, # furniture; - and | are walls. The last room is at the top right.
+  // S start, T the square in front of the TV, # furniture; - and | are walls. The farthest room is at the top right.
   HOUSE: array[0..2 * ROWS] of string = (
     '+-----+-----+',
     '|# . . . . .|',
@@ -56,19 +59,27 @@ const
   EPSILON = 0.1;          // share of random moves, from start to end
   RATE = 0.01;            // Adam, the robot's network
   PREDICT = 0.02;         // Adam, the predictor
-  HOPE = 8;               // the pay it expects from moves it never tried: the network learns the difference to this
+  HOPE = 8;               // the reward it expects from moves it never tried: the network learns the difference to this
   TRAIN = 4;              // lessons of the robot's network per step
   REVIEW = 8;             // the predictor learns from the newest look and this many remembered ones
 
 type
   TPicture = array[0..PIXELS - 1] of TNeuralFloat;
-  TArm = (static, frozen, none, walker);
+  TRobot = (green, orange, blue, walker);
   TMemory = record s, a, n: integer; p: TPicture; end;
-  // What the page replays. Squares and Pay have one byte per step; a picture has two pixels per byte.
-  TDiary = record Squares, Pay, Guesses, TVPictures: string; end;
+  // What the page replays. Squares and Rewards have one byte per step; a picture has two pixels per byte.
+  TDiary = record Squares, Rewards, Guesses, TVPictures: string; end;
+  // FarthestAt is the step at which the robot reached the farthest room, or 0. TimeAtTV is a share of all steps.
+  TResult = record Found, FarthestAt: integer; TimeAtTV, FirstLook, LastLooks: double; end;
 
 const
-  NAMES: array[TArm] of string = ('static', 'frozen', 'none', 'random');
+  NAMES: array[TRobot] of string = ('green', 'orange', 'blue', 'random');
+  FARTHEST_ROOM = 6;
+  LAST_LOOKS = 10;        // the last looks at the TV, for an average of their rewards
+  TITLE = 'How can a robot get stuck in front of a TV?';
+  PROBLEM = 'A robot must explore a house that it does not know, and nobody can tell it where to go. So it gets a reward for ' +
+    'surprise, whenever it guesses wrongly what it will see next. That should drive it on to new rooms. ' +
+    'But what if it finds a flickering TV, which nobody can guess?';
 
 var
   Steps: integer = 4000;
@@ -78,9 +89,10 @@ var
   Q, Target, Predictor: TNNet;
   Inp, Tgt, PInp, PTgt: TNNetVolume;
   Mem: array of TMemory;
-  Diaries: array[TArm] of TDiary;
-  WallPictures: string;   // for the page, as in the house of the frozen TV
-  Noise: QWord;           // the static has its own random numbers, so the twins get the same luck
+  Diaries: array[TRobot] of TDiary;
+  Results: array[TRobot] of TResult;
+  WallPictures: string;   // for the page, as in the house of the blue robot
+  Noise: QWord;           // the pictures have their own random numbers, so all robots get the same luck
 
 procedure ReadHouse();
 var r, c, n: integer; h: char;
@@ -182,7 +194,7 @@ begin
     begin
       m := @Mem[Random(Count)];
       a := Best(Q, m^.n);                                 // double Q-learning
-      Best(Target, m^.n);                                 // the pay of a memory is what it would surprise it today
+      Best(Target, m^.n);                                 // the reward of a memory is what it would surprise it today
       y := Surprise(m^.s, m^.a, m^.p) + GAMMA * (HOPE + Target.GetLastLayer.Output.FData[a]) - HOPE;
       Best(Q, m^.s);
       Tgt.Copy(Q.GetLastLayer.Output);
@@ -214,82 +226,168 @@ begin
 end;
 
 // Call it before the predictor learns from the look: its output is still the guess.
-procedure WriteDiary(var Diary: TDiary; Square: integer; Pay: double; const Seen: TPicture);
+procedure WriteDiary(var Diary: TDiary; Square: integer; Reward: double; const Seen: TPicture);
 var Guess: TPicture;
 begin
   Move(Predictor.GetLastLayer.Output.FData[0], Guess, SizeOf(Guess));
   Diary.Squares := Diary.Squares + Chr(Square);
-  Diary.Pay := Diary.Pay + Chr(Max(0, Min(255, Round(100 * Pay))));
+  Diary.Rewards := Diary.Rewards + Chr(Max(0, Min(255, Round(100 * Reward))));
   Diary.Guesses := Diary.Guesses + PackedPicture(Guess);
   if Square = TV then Diary.TVPictures := Diary.TVPictures + PackedPicture(Seen);
 end;
 
-procedure Live(Seed: integer; Arm: TArm);
-var
-  Wall: array[0..SQUARES - 1] of TPicture; Seen: array[0..SQUARES - 1] of boolean; Rooms: set of 1..6;
-  t, s, a, n, i, looks, late, found, room, last: integer; e, early, wage: double; p: TPicture;
+function ReadResult(const Diary: TDiary): TResult;
+var Seen: set of 0..SQUARES - 1; Looks: array of integer; t, s, i: integer;
 begin
+  Result := Default(TResult); Seen := [Start]; Looks := nil;
+  for t := 1 to Length(Diary.Squares) do
+  begin
+    s := Ord(Diary.Squares[t]); Include(Seen, s);
+    if (RoomOf(s) = FARTHEST_ROOM) and (Result.FarthestAt = 0) then Result.FarthestAt := t;
+    if s = TV then begin SetLength(Looks, Length(Looks) + 1); Looks[High(Looks)] := Ord(Diary.Rewards[t]); end;
+  end;
+  for s in Seen do Inc(Result.Found);
+  if Looks = nil then Exit;
+  Result.TimeAtTV := Length(Looks) / Steps;
+  Result.FirstLook := Looks[0];
+  s := Max(0, Length(Looks) - LAST_LOOKS);
+  for i := s to High(Looks) do Result.LastLooks := Result.LastLooks + Looks[i] / (Length(Looks) - s);
+end;
+
+procedure Live(Seed: integer; Robot: TRobot);
+var
+  Wall: array[0..SQUARES - 1] of TPicture;
+  t, s, a, n, i, looks: integer; p: TPicture;
+begin
+  if Robot = walker then WriteLn('  A fourth robot walks ', Steps, ' steps at random, without a TV ...')
+  else WriteLn('  The ', NAMES[Robot], ' robot walks ', Steps, ' steps ...');
+  Flush(Output);
   RandSeed := 1000 + Seed; Noise := 88172645463325252 + QWord(Seed) * 1000003;
   for i := 1 to 100 do Pixel();
   Q := BuildNet(SQUARES, ACTIONS, RATE); Target := BuildNet(SQUARES, ACTIONS, RATE); Target.CopyWeights(Q);
   Predictor := BuildNet(SQUARES * ACTIONS, PIXELS, PREDICT);
-  for i := 0 to SQUARES - 1 do begin Draw(Wall[i]); Seen[i] := false; end;
-  Draw(p); if Arm in [static, frozen] then Wall[TV] := p;  // both TVs start with the same picture
-  if Arm = frozen then for i := 0 to SQUARES - 1 do WallPictures := WallPictures + PackedPicture(Wall[i]);
-  s := Start; Seen[s] := true; found := 1; Rooms := [1]; last := 0; looks := 0; late := 0; early := 0; wage := 0;
+  for i := 0 to SQUARES - 1 do Draw(Wall[i]);
+  Draw(p); if Robot in [orange, blue] then Wall[TV] := p;  // both TVs start with the same picture
+  if Robot = blue then for i := 0 to SQUARES - 1 do WallPictures := WallPictures + PackedPicture(Wall[i]);
+  s := Start; looks := 0;
   for t := 1 to Steps do
   begin
-    if (Random < EPSILON) or (Arm = walker) then a := Random(ACTIONS) else a := Best(Q, s);
+    if (Random < EPSILON) or (Robot = walker) then a := Random(ACTIONS) else a := Best(Q, s);
     n := Walk(s, a);
     p := Wall[n];
-    if (Arm = static) and (n = TV) and (looks > 0) then Draw(p);
-    e := Surprise(s, a, p);
-    WriteDiary(Diaries[Arm], n, e, p);
-    if t <= Steps div 10 then early := early + e / (Steps div 10);
-    if t > Steps - Steps div 10 then wage := wage + e / (Steps div 10);
+    if (Robot = orange) and (n = TV) and (looks > 0) then Draw(p);
+    WriteDiary(Diaries[Robot], n, Surprise(s, a, p), p);
     Mem[t - 1].s := s; Mem[t - 1].a := a; Mem[t - 1].n := n; Mem[t - 1].p := p;
-    if Arm <> walker then
+    if Robot <> walker then
     begin
       Learn(t - 1, t);
       if (t - 1) mod SYNC = 0 then Target.CopyWeights(Q);
     end;
-    s := n; room := RoomOf(s); Include(Rooms, room);
-    if (room = 6) and (last = 0) then last := t;
-    if s = TV then begin Inc(looks); if t > Steps div 2 then Inc(late); end;
-    if not Seen[s] then begin Seen[s] := true; Inc(found); end;
+    s := n;
+    if s = TV then Inc(looks);
   end;
-  n := 0; for i := 1 to 6 do if i in Rooms then Inc(n);
-  Write(NAMES[Arm]:7, found:9, n:7);
-  if last > 0 then Write(last:12) else Write('never':12);
-  WriteLn(100 * late / (Steps - Steps div 2):12:0, ' %', 100 * early:12:0, 100 * wage:12:0);
+  Results[Robot] := ReadResult(Diaries[Robot]);
   Q.Free; Target.Free; Predictor.Free;
 end;
 
+// True if the flickering TV kept the orange robot much longer than the still picture kept the blue one.
+function IsHeld(): boolean;
+begin
+  Result := (Results[orange].TimeAtTV >= 0.2) and (Results[orange].TimeAtTV > 2 * Results[blue].TimeAtTV);
+end;
+
+function FollowsText(): string;
+begin
+  if not IsHeld() then
+    Exit('This run does not show it clearly. Expected: the orange robot stays at the flickering TV, and the blue robot soon walks on.');
+  if Results[green].FarthestAt > 0 then Result := 'A reward for surprise makes a robot explore, but it also' else Result := 'A reward for surprise also';
+  Result := Result + ' rewards noise that nobody can learn. ';
+  if Results[orange].FarthestAt = 0 then Result := Result + 'A flickering TV can keep the robot from the rest of the house.'
+  else Result := Result + 'A flickering TV can take much of the robot''s time.';
+end;
+
+function ArrivalText(const R: TResult; const Room: string): string;
+begin
+  if R.FarthestAt > 0 then Result := Format('reached %s at step %d', [Room, R.FarthestAt])
+  else Result := Format('did not reach %s in %d steps', [Room, Steps]);
+end;
+
+procedure TellProblem();
+begin
+  WriteLn(TITLE);
+  WriteLn(LineEnding, 'The problem');
+  Say('  ', PROBLEM);
+  WriteLn(LineEnding, 'The practice (about half a minute)');
+  Say('  ', Format('The house has %d squares in 6 rooms, one behind the other. Each square has its own picture of %d grey pixels. ' +
+    'A robot is a pair of small neural networks. One guesses the picture that comes next: the worse the guess, the higher the reward. ' +
+    'The other picks the next step and learns what brings rewards. Both learn while the robot walks.', [SQUARES, PIXELS]));
+  WriteLn;
+  WriteLn('    green    has no TV');
+  WriteLn('    orange   has a flickering TV near the start: a new picture at every look');
+  WriteLn('    blue     has a TV with a still picture there: the same at every look');
+  WriteLn;
+end;
+
+procedure TellResults();
+var Robot: TRobot; Farthest, Time, Rewards: string;
+begin
+  WriteLn(LineEnding, 'The test');
+  Say('  ', Format('Who has explored the house after %d steps, and who sat in front of the TV? A reward of 0 is for a perfect guess. ' +
+    'About 100 is for a plain grey guess, from a robot that has no idea.', [Steps]));
+  WriteLn;
+  WriteLn('             squares    farthest room    time in front   reward for looking at the TV');
+  WriteLn('    robot    seen       reached at       of the TV       first look   last ', LAST_LOOKS, ' looks');
+  for Robot in TRobot do with Results[Robot] do
+  begin
+    Farthest := 'never'; Time := '-'; Rewards := '-';
+    if FarthestAt > 0 then Farthest := 'step ' + IntToStr(FarthestAt);
+    if Robot in [orange, blue] then Time := Format('%.0f %%', [100 * TimeAtTV]);
+    if (Robot in [orange, blue]) and (TimeAtTV > 0) then Rewards := Format('%-13s%s', [Format('%.0f', [FirstLook]), Format('%.0f', [LastLooks])]);
+    WriteLn(Format('    %-9s%-11s%-17s%-16s%s', [NAMES[Robot], Format('%d of %d', [Found, SQUARES]), Farthest, Time, Rewards]));
+  end;
+  WriteLn;
+  Say('  ', 'Without a TV, the green robot ' + ArrivalText(Results[green], 'the farthest room') + '. The robot that walks at random ' + ArrivalText(Results[walker], 'it') +
+    '. How soon they get there depends much on luck.');
+  if IsHeld() and (Results[orange].LastLooks > 50) and (Results[blue].LastLooks < 30) then
+  begin
+    WriteLn;
+    Say('  ', 'Why the orange robot stays at the TV: nobody can guess flicker, so each look brings a high reward again. ' +
+      'The blue robot learned its still picture, so the TV brings it hardly any reward any more.');
+  end;
+  WriteLn(LineEnding, 'What follows');
+  Say('  ', FollowsText());
+  WriteLn(LineEnding, 'On the page you watch the green robot first, then the orange and the blue one.');
+end;
+
 function PageData(): string;
-var Lines, Rooms, Robots: string; i: integer; Arm: TArm;
+var Lines, Rooms, Robots: string; i: integer; Robot: TRobot;
 begin
   Lines := ''; Rooms := ''; Robots := '';
   for i := 0 to High(HOUSE) do AddItem(Lines, JsonText(HOUSE[i]));
   for i := 0 to SQUARES - 1 do AddItem(Rooms, IntToStr(RoomOf(i)));
-  for Arm := Low(TArm) to High(TArm) do with Diaries[Arm] do
-    AddItem(Robots, JsonText(NAMES[Arm]) + ':{"squares":' + JsonBytes(Squares) + ',"pay":' + JsonBytes(Pay) + '}');
-  Result := '{"house":[' + Lines + '],"rooms":[' + Rooms + '],"robots":{' + Robots + '},"walls":' + JsonBytes(WallPictures) +
-    ',"static":' + JsonBytes(Diaries[static].TVPictures) + ',"guesses":[' + JsonBytes(Diaries[static].Guesses) + ',' +
-    JsonBytes(Diaries[frozen].Guesses) + ']}';
+  for Robot := green to blue do with Diaries[Robot] do
+  begin
+    if Robot <> orange then SetLength(TVPictures, Min(Length(TVPictures), PIXELS div 2));   // the same at every look
+    AddItem(Robots, JsonText(NAMES[Robot]) + ':{"squares":' + JsonBytes(Squares) + ',"rewards":' + JsonBytes(Rewards) +
+      ',"guesses":' + JsonBytes(Guesses) + ',"tvPictures":' + JsonBytes(TVPictures) + '}');
+  end;
+  Result := '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"follows":' + JsonText(FollowsText()) +
+    ',"randomFarthestAt":' + IntToStr(Results[walker].FarthestAt) + ',"house":[' + Lines + '],"rooms":[' + Rooms +
+    '],"robots":{' + Robots + '},"walls":' + JsonBytes(WallPictures) + '}';
 end;
 
 var
-  Arm: TArm; Seed: integer;
+  Robot: TRobot; Seed: integer;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   Seed := StrToIntDef(ParamStr(1), 1); Steps := Max(100, StrToIntDef(ParamStr(2), Steps));
   ReadHouse(); SetLength(Mem, Steps);              // it remembers its whole life
   Inp := TNNetVolume.Create(1, 1, SQUARES); Tgt := TNNetVolume.Create(1, 1, ACTIONS);
   PInp := TNNetVolume.Create(1, 1, SQUARES * ACTIONS); PTgt := TNNetVolume.Create(1, 1, PIXELS);
-  WriteLn('Seed ', Seed, ', ', Steps, ' steps. The TV is 2 steps from the start, the last room 20. Pay: 100 is a plain gray guess.');
-  WriteLn('robot':7, 'squares':9, 'rooms':7, 'last room':12, 'late at TV':14, 'first pay':12, 'last pay':12);
-  for Arm := Low(TArm) to High(TArm) do Live(Seed, Arm);
+  TellProblem();
+  for Robot in TRobot do Live(Seed, Robot);
+  TellResults();
   Inp.Free; Tgt.Free; PInp.Free; PTgt.Free;
-  SavePage('CuriousRobot.html', PageText('A curious robot finds a TV', 'robotView', PageData()));
+  SavePage('CuriousRobot.html', PageText(TITLE, 'robotView', PageData()));
   Write('Press ENTER to quit'); ReadLn;
 end.
