@@ -337,11 +337,15 @@ end;
 
 procedure SayPractice(Faces: integer);
 begin
-  WriteLn('The practice (a minute on four processor cores, a few minutes on one)');
-  if Faces >= 16000 then Say('  ', '(For a shorter try, write 4000 after the program name.)');
+  if Faces < 16000 then WriteLn('The practice') else
+  begin
+    WriteLn('The practice (a minute on four processor cores, a few minutes on one)');
+    Say('  ', '(For a shorter try, write 4000 after the program name.)');
+  end;
   Say('  ', Format('A hippo, a frog, an owl, a kitten, a rabbit and a mouse have never seen each other. Each sits alone in front of a mirror, makes %.0n faces, ' +
     'and its small neural network learns which move makes which picture.', [1.0 * Faces]));
-  Say('  ', 'Then all start again from nothing with a slow mirror. It always shows the face before: the mouse sticks out her tongue, and sees the yawn that she made before.');
+  Say('  ', 'Then all start again from nothing with a slow mirror. It always shows the face before. They make their faces always in the same order, and the tongue comes after the yawn. ' +
+    'So when the mouse sticks out her tongue, she sees her yawn.');
   System.Flush(Output);
 end;
 
@@ -354,7 +358,7 @@ begin
   for Move in TMove do WriteLn(Format('    %-10s %12.0f %%  %18.0f %%', [MOVE_NAME[Move], R.Own[Move], R.Others[Move]]));
   WriteLn; List := '';
   if R.WorstPair >= LEARNED then Say('  ', Format('Whoever looks at whom: at least %.0f %% of the yawns are recognised.', [R.WorstPair]));
-  for Move in TMove do if R.Slow[Move] > 0 then
+  for Move in TMove do if R.Slow[Move] >= 0.5 then
   begin
     if List <> '' then List := List + ', ';
     List := List + Format('%s %.0f %%', [MOVE_NAME[Move], R.Slow[Move]]);

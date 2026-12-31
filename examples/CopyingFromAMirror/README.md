@@ -35,8 +35,9 @@ The practice (a minute on four processor cores, a few minutes on one)
   A hippo, a frog, an owl, a kitten, a rabbit and a mouse have never seen each other. Each
   sits alone in front of a mirror, makes 16,000 faces, and its small neural network learns
   which move makes which picture.
-  Then all start again from nothing with a slow mirror. It always shows the face before:
-  the mouse sticks out her tongue, and sees the yawn that she made before.
+  Then all start again from nothing with a slow mirror. It always shows the face before.
+  They make their faces always in the same order, and the tongue comes after the yawn. So
+  when the mouse sticks out her tongue, she sees her yawn.
   33 % of the practice is over.
   66 % of the practice is over.
 

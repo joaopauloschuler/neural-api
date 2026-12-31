@@ -289,7 +289,7 @@ var mirrorView = (function () {
       drawFaces();
       setText(title, typeof current.title === 'function' ? current.title(isOver()) : current.title);
       texts.forEach(function (e, n) { setText(e, lines[n] || ''); });
-      setText(next, current.next);
+      setText(next, typeof current.next === 'function' ? current.next() : current.next);
       if (!isLooping()) setText(state, current.state(isOver()));
     }
 
@@ -367,7 +367,7 @@ var mirrorView = (function () {
 
     function weakMoves() {
       var weak = SHORT.map(function (name, move) { return { name: name, share: Math.round(data.others[move]) }; }).slice(1).filter(function (one) { return one.share < 90; }).sort(function (a, b) { return a.share - b.share; });
-      return weak.length ? 'What they often get wrong on other faces: ' + weak.map(function (one) { return one.name + ' (' + one.share + ' % right)'; }).join(', ') + '.' : '';
+      return weak.length ? 'What they get wrong most often on other faces: ' + weak.map(function (one) { return one.name + ' (' + one.share + ' % right)'; }).join(', ') + '.' : '';
     }
     function streetSeen() { return capital(the(now.actor.who)) + ' ' + DOES[now.actor.move] + ' in the street at night. Other animals look out of their windows: ' + now.others.map(function (other) { return the(other.who); }).join(', ') + '.'; }
 
@@ -378,7 +378,7 @@ var mirrorView = (function () {
       { title: 'The first other animal of her life', next: 'See what she does', isGuess: true, make: function () { return meet(HIPPO, YAWN, [MOUSE], false, true); }, seen: streetSeen, state: function () { return 'The hippo yawns, and the mouse looks at him.'; }, text: function () {
         return ['The hippo has tiny eyes and a giant mouth. He does not look like anything that the mouse has seen in her mirror.', 'What will she do?'];
       } },
-      { title: function (isDone) { return !isDone ? 'What do they do?' : now.others[0].said === YAWN ? 'She yawns, too!' : 'She does not yawn'; }, next: 'How can she know that?', make: function () { return meet(HIPPO, YAWN, othersThan(HIPPO), false); }, seen: streetSeen,
+      { title: function (isDone) { return !isDone ? 'What do they do?' : now.others[0].said === YAWN ? 'She yawns, too!' : 'She does not yawn'; }, next: function () { return now.others[0].said === YAWN ? 'How can she know that?' : 'What does her network get?'; }, make: function () { return meet(HIPPO, YAWN, othersThan(HIPPO), false); }, seen: streetSeen,
         state: function (isDone) { return isDone ? count(YAWN) + ' of 5 answer the yawn with a yawn.' : 'The hippo yawns …'; }, text: function (isDone) {
           var mouse = now.others[0].said;
           if (!isDone) return ['Four neighbours look, too. Each of them has practised alone with a mirror, like the mouse.'];
@@ -389,7 +389,7 @@ var mirrorView = (function () {
         return ['For the networks, the program draws the same faces small and gray. But a network does not even get these. It gets only the picture on the right: where the face changes.', 'What stands still disappears there. Both yawns show two eyes and a mouth, and the mouse knows such a picture from her mirror.'];
       } },
       { title: 'The slow mirror', next: 'The hippo yawns again', firstMove: 1, make: function () { return { kind: 'mirror', isSlow: true }; }, seen: function () { return 'A mouse makes faces in front of a slow mirror with a snail on it. The mirror shows the face before.'; }, text: function () {
-        return ['All six start again from nothing, now with a slow mirror. It always shows the face before.', 'When the mouse sticks out her tongue, she sees the yawn that she made before. So what does she learn?'];
+        return ['All six start again from nothing, now with a slow mirror. It always shows the face before.', 'The mouse makes her faces always in the same order, and the tongue comes after the yawn. So when she sticks out her tongue, she sees her yawn. What does she learn?'];
       } },
       { title: function (isDone) { return !isDone ? 'What do they do now?' : count(TONGUE) >= 3 ? 'How rude!' : 'After the slow mirror'; }, next: 'Now you choose the face', make: function () { return meet(HIPPO, YAWN, othersThan(HIPPO), true); }, seen: streetSeen,
         state: function (isDone) { return isDone ? count(TONGUE) + ' of 5 stick out their tongues at the hippo.' : 'The hippo yawns …'; }, text: function (isDone) {
@@ -399,7 +399,7 @@ var mirrorView = (function () {
         } },
       { title: 'Your turn: who makes which face?', next: 'Show me the test', isOwn: true, make: function () { return meet(own.who, own.move, othersThan(own.who), own.isSlow); }, seen: streetSeen,
         state: function (isDone) { return capital(the(own.who)) + ' ' + DOES[own.move] + (!isDone ? ' …' : own.isSlow ? '. The answers come from the slow mirrors.' : '. Right answers: ' + count(own.move) + ' of 5.'); }, text: function () {
-          return [own.isSlow ? (isSlowLearned ? 'After the slow mirror, the usual answer is the face that comes next in the row of buttons, and after cheeks a yawn.' : 'In this run the practice was too short.') : isLearned ? weakMoves() : 'In this run the practice was too short.'];
+          return [own.isSlow ? (isSlowLearned ? 'The slow mirror taught them to answer with the face that comes next in the row of buttons, and after cheeks with a yawn. They do not always manage it.' : 'In this run the practice was too short.') : isLearned ? weakMoves() : 'In this run the practice was too short.'];
         } },
       { title: 'The test', next: 'From the beginning', isTest: true, make: function () { return meet(HIPPO, YAWN, othersThan(HIPPO), false); }, seen: streetSeen, state: function (isDone) { return isDone ? count(YAWN) + ' of 5 answer the yawn with a yawn.' : 'The hippo yawns …'; }, text: function () {
         return ['After the slow mirror, ' + Math.round(data.slowYawn[TONGUE]) + ' % of the others’ yawns are answered with the tongue.', data.follows];
