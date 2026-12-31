@@ -206,6 +206,7 @@ var examplePage = (function () {
     var wake = frameLoop(function () { return isPlaying && !isOver(); }, function (passed) { options.advance(passed * speed, passed); draw(); });
 
     function isOver() { return !!options.isOver && options.isOver(); }
+    function setSpeed(value) { speed = value; draw(); }
     function draw() {
       options.draw();
       if (options.speeds) press(speedButtons, options.speeds.indexOf(speed));
@@ -215,12 +216,12 @@ var examplePage = (function () {
 
     bar = html(root, 'div', 'page-bar');
     play = playButton(bar);
-    if (options.speeds) speedButtons = speedGroup(bar, options.speeds, function (value) { speed = value; draw(); }, options.speedNames);
+    if (options.speeds) speedButtons = speedGroup(bar, options.speeds, setSpeed, options.speedNames);
     play.onclick = function () {
       if (isOver()) { options.restart(); isPlaying = true; } else isPlaying = !isPlaying;
       draw();
     };
-    return { panels: html(root, 'div', 'page-panels'), draw: draw, isPlaying: function () { return isPlaying; },
+    return { panels: html(root, 'div', 'page-panels'), draw: draw, setSpeed: setSpeed, isPlaying: function () { return isPlaying; },
       play: function () { isPlaying = true; draw(); }, pause: function () { isPlaying = false; draw(); } };
   }
 

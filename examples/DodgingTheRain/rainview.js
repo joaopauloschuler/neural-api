@@ -1,4 +1,4 @@
-// Shows a mouse that carries a burning match through a cloudburst: rainView.show(element, data) is the only entry.
+// Shows a mouse that carries a burning match through heavy rain, steered in four ways one after the other: rainView.show(element, data) is the only entry.
 // data is what DodgingTheRain.lpr writes. The rain, what the network sees and the motion are those of that program.
 var rainView = (function () {
   'use strict';
@@ -143,6 +143,20 @@ var rainView = (function () {
     return { step: STEP, longest: LONGEST * STEP, push: function (run) { return network(look(run.rain, run.at(), run.y, view)); } };
   }
   var runner = { step: STEP, longest: LONGEST * STEP, push: function () { return [1, 0]; } };
+  var waiter = { step: STEP, longest: LONGEST * STEP, push: function () { return [0, 0]; } };
+
+  // A start at which the mouse that just runs and the one that waits both lose the flame, neither at once nor late, and the
+  // network brings it home. null if there is none among many: then nothing is chosen.
+  function findTellingStart(rain, networkDriver) {
+    var n, start;
+    function ended(driver) { var run = makeRun(rain, start, driver); run.advance(LONGEST * STEP + 1); return run; }
+    function isTelling() {
+      var ran = ended(runner), waited = ended(waiter);
+      return ran.verdict === OUT && ran.x > 0.2 && ran.x < 0.9 && waited.verdict === OUT && waited.seconds > 0.3 && waited.seconds < 1.2 && ended(networkDriver).verdict === HOME;
+    }
+    for (n = 0; n < 300; n++) { start = newStart(); if (isTelling()) return start; }
+    return null;
+  }
   // wish() returns the speed that the visitor wants, in two numbers. The legs are those of the other mice.
   function makeVisitorDriver(wish) {
     return { step: VISITOR_STEP, longest: Infinity, push: function (run) {
@@ -271,7 +285,7 @@ var rainView = (function () {
       var density = Math.min(2, window.devicePixelRatio || 1), isNarrow = canvas.clientWidth < 480;
       if (canvas.clientWidth === wide && canvas.density === density) return;
       wide = canvas.clientWidth;
-      high = Math.round(wide * (isNarrow ? 0.86 : 0.62));
+      high = Math.round(wide * (isNarrow ? 0.86 : 0.57));
       canvas.density = density;
       canvas.style.height = high + 'px';
       canvas.width = wide * density;
@@ -437,6 +451,7 @@ var rainView = (function () {
       },
       draw: function (run, shown, clock) {
         var glide = run.verdict === HOME ? Object.assign({}, run, { x: run.x + 0.055 * (1 - Math.exp(-3 * shown)) }) : run, hop;
+        if (!canvas.clientWidth) return;                                      // the page is not laid out now
         fit();
         pen.setTransform(canvas.density, 0, 0, canvas.density, 0, 0);
         flameAt = [across(run.x), down(run.y, HIGH)];
@@ -486,12 +501,17 @@ var rainView = (function () {
 
   // ---- the game
   var SPEEDS = [0.05, 0.1, 1], SPEED_NAMES = ['20× slower', '10× slower', 'Real time'];
-  var NETWORK = 0, STRAIGHT = 1, VISITOR = 2, SHOW_SECONDS = 4, READY_SECONDS = 0.8, REMEMBERED = 12;
+  var SLOWEST = 0, SLOW = 1;                                                 // the first is for the visitor, the second for the others
+  // The order of the story: the button "Next" leads from one to the following.
+  var STRAIGHT = 0, WAITING = 1, NETWORK = 2, VISITOR = 3, SHOW_SECONDS = 4, READY_SECONDS = 0.8, REMEMBERED = 12;
+  var VISITOR_RAIN = 0.5;                                                     // the part of the drops that falls on the visitor
 
   // Crossings one after the other. hand: { keys: {}, aim: null or metres from the flame }, what the visitor wants.
-  function makeGame(network, rain) {
-    var game = { who: NETWORK, tries: 0, home: 0, best: 0, hand: { keys: {}, aim: null } }, held = 0;
-    var drivers = [makeNetworkDriver(network), runner, makeVisitorDriver(wish)];
+  // story: how far the visitor has come in the story. seen: whose first try has ended. burned: for how many seconds the flame burned.
+  function makeGame(network, data) {
+    var sizes = examplePage.singles(data.sizes), rain = makeRain(data.drops, sizes), visitorRain = makeRain(Math.round(data.drops * VISITOR_RAIN), sizes);
+    var game = { who: STRAIGHT, story: STRAIGHT, seen: [], tries: 0, home: 0, best: 0, hand: { keys: {}, aim: null } }, held = 0, hasBegun = [];
+    var drivers = [runner, waiter, makeNetworkDriver(network), makeVisitorDriver(wish)], tellingStart = findTellingStart(rain, drivers[NETWORK]);
     function wish() {
       var keys = game.hand.keys, aim = game.hand.aim, way, speed;
       if (aim === null) return [(keys.ArrowRight || 0) - (keys.ArrowLeft || 0), (keys.ArrowUp || 0) - (keys.ArrowDown || 0)];
@@ -501,12 +521,16 @@ var rainView = (function () {
       return [speed * aim[0] / way, speed * aim[1] / way];
     }
     function begin() {
-      game.run = makeRun(rain, game.who === VISITOR ? dryStart(rain) : newStart(), drivers[game.who]);
+      game.isChosen = game.who !== VISITOR && !hasBegun[game.who] && tellingStart !== null;       // the first try of each is in the same rain
+      hasBegun[game.who] = true;
+      if (game.who === VISITOR) game.run = makeRun(visitorRain, dryStart(visitorRain), drivers[VISITOR]);
+      else game.run = makeRun(rain, game.isChosen ? tellingStart : newStart(), drivers[game.who]);
       game.isWaiting = game.who === VISITOR;
       game.shown = held = 0;
     }
     function finish() {
       var run = game.run;
+      game.burned = run.seconds;
       if (run.verdict === OUT) game.lost = game.lost.concat(limit(run.x, 0, YARD)).slice(-REMEMBERED);
       if (game.who !== VISITOR) return;
       game.tries++;
@@ -537,7 +561,8 @@ var rainView = (function () {
       } else {
         game.run.seconds += seconds;                                          // the rain goes on
         game.shown += real;
-        if (game.shown > SHOW_SECONDS) game.choose(game.who);
+        if (game.shown > READY_SECONDS) game.seen[game.who] = true;
+        if (game.shown > SHOW_SECONDS && (game.who >= NETWORK || game.who < game.story)) game.choose(game.who);     // before that, the button leads on
       }
     };
     game.lost = [];
@@ -555,90 +580,126 @@ var rainView = (function () {
     if (game.isWaiting) return 'Your turn. The rain waits for you.';
     return 'Burning.';
   }
+  function percent(score) { return score.home + ' %'; }
   function lessonText(game, data) {
-    if (game.who === STRAIGHT) return 'Running straight on is quick, but the drops are close: in the test the flame came ' + metresText(data.straight.metres) + ' far on average.';
-    if (game.who === NETWORK) return 'Nobody told the network what a drop is. It was paid for every metre with a burning match, and it had ' + data.tries.toLocaleString('en-US') + ' tries to find out.';
-    if (game.run.verdict === HOME) return 'You did it! And you knew what a drop is before you started.';
-    if (game.run.verdict === OUT && game.run.x > data.straight.metres) return 'That is further than just running brings the flame: ' + metresText(data.straight.metres) + ' on average.';
-    if (game.tries > 1 && game.best < 1) return 'A red ring shrinks: a drop is about to hit. Step aside, or stop. It is easiest at 20× slower.';
-    return 'A red ring shrinks: a drop is about to hit. Step aside, or stop.';
+    var run = game.run, isOut = run.verdict === OUT, isHome = run.verdict === HOME, inTest = 'In the test it brought ' + percent(data.network) + ' of the flames home';
+    if (game.who === STRAIGHT) {
+      if (isOut) return 'The flame ran into a drop after ' + metresText(run.x) + '. In the test it came ' + metresText(data.straight.metres) + ' far on average when the mouse just ran.';
+      return isHome ? 'This time no drop was in the way. In the test that happened in ' + percent(data.straight) + ' of the tries.' :
+        'The simple way: the mouse runs straight on, as fast as it can, and does not look at the drops.';
+    }
+    if (game.who === WAITING) {
+      if (isOut) return 'A drop fell on the flame after ' + examplePage.secondsText(game.burned) + '. In the test that took ' + examplePage.secondsText(data.waiting.seconds) + ' on average. So waiting does not help.';
+      return (game.isChosen ? 'The first rain again. ' : '') + 'What if the mouse waits, and stays where it is?';
+    }
+    if (game.who === NETWORK) {
+      if (isHome) return 'Home! Nobody told the network that drops are bad. In ' + data.tries.toLocaleString('en-US') + ' practice tries its only reward was how far the flame came.';
+      if (run.verdict !== null) return 'The network fails, too. ' + inTest + '. It tries again by itself.';
+      if (!data.hasLearned) return 'Now a network steers the mouse, but it has learned little in this run. ' + inTest + '.';
+      if (game.isChosen) return 'The first rain again, now with the network. The page chose a rain in which only the network gets home; in the test it brought ' + percent(data.network) + ' home.';
+      return 'A new rain, not chosen. The network steers. ' + inTest + ', so it can fail.';
+    }
+    if (isHome) return 'You did it! And you knew what a drop does. The network had to find out.';
+    if (isOut) return 'Out after ' + metresText(run.x) + '. Step up or down as soon as you see a red ring, then run on. Your best: ' + metresText(game.best) + '.';
+    return 'Hold the right arrow key, or drag to the right in the picture. When a red ring appears, step up or down, away from it, or stop.';
+  }
+  function yardText(game) {
+    if (game.who === VISITOR) return 'Easier for you than for the network: only half as many drops, and none hits the flame in the first moment. “20× slower” gives you time.';
+    return 'Yellow spot: below the flame. Red ring: this drop will hit the flame unless the mouse changes its way. Blue: drops nearby.';
   }
 
   function show(root, data) {
-    var game = makeGame(exampleNet.load(data.net), makeRain(data.drops, examplePage.singles(data.sizes)));
-    var clock = 0, player, left, right, scene, drawYard, lesson, number, status, choice, best, result, shownRun = null, isDragging = false, narrow = window.matchMedia('(max-width:820px)');
+    var game = makeGame(exampleNet.load(data.net), data), clock = 0, player, left, right, scene, drawYard, lesson, number, unit, status, choice, next, note, crossNote, result;
+    var shownRun = null, isDragging = false, narrow = window.matchMedia('(max-width:820px)');
 
     function draw() {
-      var run = game.run;
+      var run = game.run, isWait = game.who === WAITING;
       if (run !== shownRun) { scene.jump(run); shownRun = run; }
       scene.draw(run, game.shown, clock);
       drawYard(run, game.lost);
-      setText(number, limit(run.x, 0, YARD).toFixed(2));
+      crossNote.style.visibility = game.lost.length ? 'visible' : 'hidden';
+      setText(number, isWait ? (run.verdict === null ? run.seconds : game.burned).toFixed(1) : limit(run.x, 0, YARD).toFixed(2));
+      setText(unit, isWait ? 'seconds in the rain' : 'of 3 metres');
       setText(status, statusText(game, player.isPlaying()));
       status.className = 'rain-status' + (run.verdict === null ? '' : run.verdict === HOME ? ' rain-good' : ' rain-bad');
       setText(lesson, lessonText(game, data));
+      setText(left.querySelector('.page-rule'), yardText(game));
       examplePage.press(choice.buttons, game.who);
-      if (game.tries) {
-        setText(choice.results[VISITOR], game.home + ' of ' + game.tries);
-        setText(best, 'Arrow keys or drag. Your best: ' + metresText(game.best) + '.');
-      }
+      choice.buttons.forEach(function (button, n) { button.hidden = n > game.story; });
+      [data.straight, data.waiting, data.network].forEach(function (score, n) { setText(choice.results[n], game.seen[n] ? percent(score) : ''); });
+      setText(choice.results[VISITOR], game.tries ? game.home + ' of ' + game.tries : '–');
+      note.hidden = !game.seen[NETWORK];
+      next.hidden = game.story === VISITOR || !game.seen[game.story];
+      setText(next, ['Next: the mouse waits', 'Next: the network steers', 'Next: carry the match yourself'][game.story] || '');
       scene.canvas.classList.toggle('rain-held', game.who === VISITOR);
     }
-    function choose(who) { game.choose(who); player.draw(); }
+    // Does what may change who steers; the visitor gets the slowest rain.
+    function change(action) {
+      var wasVisitor = game.who === VISITOR;
+      action();
+      if ((game.who === VISITOR) !== wasVisitor) player.setSpeed(SPEEDS[wasVisitor ? SLOW : SLOWEST]);
+      player.draw();
+    }
+    function choose(who) { change(function () { game.choose(who); }); }
+    function leadOn() {
+      game.story++;
+      choose(game.story);
+      player.play();
+      if (narrow.matches) lesson.scrollIntoView();                          // the lesson and the picture in one view
+    }
     // On a small screen the metres stand in the picture, so that everything is in sight.
-    function placeResult() { if (narrow.matches) scene.canvas.before(result); else right.insertBefore(result, choice.buttons[0].closest('.page-cards')); }
+    function placeResult() { if (narrow.matches) scene.canvas.before(result); else right.insertBefore(result, next); }
     function letGo() { isDragging = false; game.hand.aim = null; }
 
-    examplePage.heading(root, 'Dodging the rain',
-      'A mouse has to carry a burning match three metres through a cloudburst. A small neural network looks 0.3 seconds ahead and tries to dance between the drops.');
-    lesson = examplePage.lesson(root);
-    player = examplePage.endlessPlayer(root, { speeds: SPEEDS, speedNames: SPEED_NAMES, speed: SPEEDS[1], draw: draw, advance: function (seconds, real) {
+    examplePage.heading(root, data.title, data.problem, 'First the mouse just runs, then it waits. Then a small neural network steers it, and then you.');
+    player = examplePage.endlessPlayer(root, { speeds: SPEEDS, speedNames: SPEED_NAMES, speed: SPEEDS[SLOW], draw: draw, advance: function (seconds, real) {
       clock += real;
       game.advance(seconds, real);
       scene.follow(game.run, seconds);
     } });
-    root.insertBefore(lesson, player.panels);
+    lesson = examplePage.lesson(root.querySelector('.page-bar'));
     player.panels.classList.add('rain-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'The yard', 'Red: this drop will hit the flame unless the mouse changes its way. Blue: the next drops beside it.');
-    right = examplePage.panel(player.panels, 'var(--green)', 'The flame', 'How far it has come. The house is 3 metres away.');
+    left = examplePage.panel(player.panels, 'var(--orange)', 'The yard', ' ');
+    right = examplePage.panel(player.panels, 'var(--green)', 'The flame', 'One drop puts it out. The house is 3 metres away.');
     scene = makeCloseUp(left);
     drawYard = makeYard(left);
+    crossNote = html(left, 'p', 'rain-note', '× A flame went out here.');
     result = html(right, 'div', 'rain-result');
     number = html(result, 'p', 'rain-number');
-    html(number, 'span', '', 'metres');
-    number = number.insertBefore(document.createElement('b'), number.firstChild);
+    unit = html(number, 'span');
+    number = number.insertBefore(document.createElement('b'), unit);
     status = html(result, 'p', 'rain-status');
-    choice = examplePage.cards(right, 'Who carries the match', [
-      { name: 'The network', rule: 'It sees the drops that are coming.', colour: 'var(--green)', result: data.network.home + ' %' },
-      { name: 'Just run', rule: 'Straight on, as fast as it can.', colour: 'var(--orange)', result: data.straight.home + ' %' },
-      { name: 'You', rule: 'Arrow keys, or drag in the picture.', colour: 'var(--blue)', result: '–' }
+    next = html(right, 'button', 'page-next page-next-fixed');
+    next.onclick = leadOn;
+    html(right, 'p', 'rain-who', 'Flames that got home, of ' + data.exam + ' test tries:');
+    choice = examplePage.cards(right, 'Who steers the mouse', [
+      { name: 'The mouse just runs', rule: 'Straight on, as fast as it can.', colour: 'var(--orange)', result: '' },
+      { name: 'The mouse waits', rule: 'It stays where it is.', colour: 'var(--orange)', result: '' },
+      { name: 'The network steers', rule: 'It sees the drops of the next 0.3 seconds.', colour: 'var(--green)', result: '' },
+      { name: 'You steer', rule: 'Arrow keys, or drag. Your own tries:', colour: 'var(--blue)', result: '' }
     ], function (who) { choose(who); if (who === VISITOR) scene.canvas.scrollIntoView({ block: 'nearest' }); });
-    best = choice.buttons[VISITOR].querySelector('small');
-    html(right, 'p', 'rain-note', 'The numbers: flames that arrived, of ' + data.exam + ' in the test. On average the flame of the network came ' + metresText(data.network.metres) +
-      ' far, that of the runner ' + metresText(data.straight.metres) + '.');
-    html(right, 'p', 'rain-note', 'You get some help: no drop falls on your start in the first 0.25 seconds, and you may change your mind at any moment, the network only every ' + STEP + ' seconds.');
-    examplePage.reference(root, ['Every second ' + data.flux.toLocaleString('en-US') + ' drops wider than 1 mm fall on each square metre. Their sizes follow Marshall and Palmer (1948), their speeds Atlas, Srivastava and Sekhon (1973).']);
+    note = html(root, 'p', 'rain-note', 'In the test the flame came ' + metresText(data.network.metres) + ' far on average with the network, and ' + metresText(data.straight.metres) +
+      ' when the mouse just ran. The network decides 50 times a second where to push: on, back, left or right.');
+    examplePage.reference(root, ['In this rain ' + data.flux.toLocaleString('en-US') + ' drops wider than 1 mm fall on each square metre every second. Their sizes follow Marshall and Palmer (1948), their speeds Atlas, Srivastava and Sekhon (1973).']);
 
     scene.canvas.onpointerdown = function (event) {
       if (event.button !== 0 || game.who !== VISITOR) return;
       isDragging = true;
       scene.canvas.setPointerCapture(event.pointerId);
       game.hand.aim = scene.aim(event);
-      game.take();
-      player.draw();
+      change(game.take);
     };
     scene.canvas.onpointermove = function (event) { if (isDragging) game.hand.aim = scene.aim(event); };
     scene.canvas.onpointerup = scene.canvas.onpointercancel = letGo;
-    scene.canvas.onclick = function () { if (game.who !== VISITOR) choose(VISITOR); };
+    scene.canvas.onclick = function () { if (game.story === VISITOR && game.who !== VISITOR) choose(VISITOR); };
     document.addEventListener('keydown', function (event) {
       var isSideways = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
-      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || game.story !== VISITOR) return;
       if (!isSideways && (game.who !== VISITOR || !/^Arrow(Up|Down)$/.test(event.key))) return;     // up and down scroll the page until the visitor plays
       event.preventDefault();
       if (event.repeat) return;
       game.hand.keys[event.key] = 1;
-      game.take();
-      player.draw();
+      change(game.take);
     });
     document.addEventListener('keyup', function (event) { game.hand.keys[event.key] = 0; });
     window.addEventListener('blur', function () { game.hand.keys = {}; letGo(); });

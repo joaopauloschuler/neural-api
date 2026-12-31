@@ -15,7 +15,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [CatchThisFly](../examples/CatchThisFly): Drop a glass dome on a fly that has learned how long it may sit still.
 - [ConventionsBySelfPlay](../examples/ConventionsBySelfPlay): Two walkers in a narrow corridor pass if both keep right, or both keep left. Robots learned a side at home, and then they meet a stranger.
 - [CrackThisEgg](../examples/CrackThisEgg): A two-ton wrecking ball swings from a crane and has to crack an egg without smashing it, but the driver can move only the trolley. A network learned to calm the ball first; then you drive.
-- [DodgingTheRain](../examples/DodgingTheRain): Carry a burning match between the drops of a cloudburst.
+- [DodgingTheRain](../examples/DodgingTheRain): A mouse has to carry a burning match through heavy rain, but running and waiting both put the flame out. A network learned to dodge the drops; then you steer.
 - [DogWithoutAClock](../examples/DogWithoutAClock): Your dog tells by your fading smell when you come home. Fool him with a T-shirt.
 - [DontWakeTheRhino](../examples/DontWakeTheRhino): Pull bricks out from under a sleeping rhino. The page calculates whether the wall holds.
 - [GiraffesToBed](../examples/GiraffesToBed): A small dog brings forty giraffes to bed, until he meets one that is not afraid of him.
