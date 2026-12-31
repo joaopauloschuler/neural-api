@@ -192,6 +192,10 @@ end;
 function Percent(const Score: TScore): double;
 begin Result := 100 * Score.AtDoor / NEW_DAYS; end;
 
+// He is there when you come, and not because he waits for most of the day.
+function IsPunctual(const Score: TScore): boolean;
+begin Result := (Percent(Score) > 80) and (Score.Hours < 3); end;
+
 procedure PrintHeads();
   procedure Head(const First, Second: string); begin WriteLn(First:50, Second:23); end;
 begin Head('at the door', 'hours at the door'); Head('when you come', 'per day'); Head('(100 % is best)', '(fewer: more sleep)'); end;
@@ -218,15 +222,15 @@ begin
   end;
 end;
 
-// Every hour, and every half hour from 16:00 on.
+// Every two hours, and every half hour from 16:00 on.
 procedure PrintDiaries(const Normal, Shirted: TDiary);
 var i: integer;
 begin
-  WriteLn(); WriteLn('Two of his days, hour by hour'); Say('  ', 'Stars: your smell. 20 stars are about as much as when you left. You come at 17:00.'); WriteLn();
-  WriteLn('         A normal day                    Your T-shirt on the sofa at noon');
-  WriteLn('   time  your smell            he is at  your smell            he is at');
-  for i := 0 to High(Normal) do if (i mod 2 = 0) or (i > 16) then
-    WriteLn(Format('  %5s  %-22s%-10s%-22s%s', [Format('%d:%.2d', [8 + i div 2, 30 * (i mod 2)]), Normal[i].Stars, Normal[i].Place, Shirted[i].Stars, Shirted[i].Place]));
+  WriteLn(); WriteLn('Two of his days'); Say('  ', 'Stars: your smell. 20 stars are about as much as when you left. You come at 17:00.'); WriteLn();
+  WriteLn('         A normal day                      Your T-shirt on the sofa at noon');
+  WriteLn('   time  your smell              he is at  your smell              he is at');
+  for i := 0 to High(Normal) do if (i mod 4 = 0) or (i > 16) then
+    WriteLn(Format('  %5s  %-24s%-10s%-24s%s', [Format('%d:%.2d', [8 + i div 2, 30 * (i mod 2)]), Normal[i].Stars, Normal[i].Place, Shirted[i].Stars, Shirted[i].Place]));
 end;
 
 function UsesSmell(const Normal, Shirted: TScore): boolean;
@@ -234,11 +238,9 @@ begin Result := (Percent(Normal) > 80) and (Percent(Shirted) < 50); end;
 
 procedure PrintAway(const Away: TAwayDays; IsSmellDog: boolean);
 begin
-  WriteLn(); WriteLn('You stay away for four days'); Say('  ', 'The part of each day, all 24 hours, that he spends at the door:');
-  WriteLn(Format('  day 1: %.0f %%   day 2: %.0f %%   day 3: %.0f %%   day 4: %.0f %%', [Away[0], Away[1], Away[2], Away[3]]));
-  if Away[3] < 90 then exit;
-  if IsSmellDog then Say('  ', 'Little smell means to him that you come soon. Now there is almost none, so he keeps waiting.');
-  Say('  ', 'In his practice you were always back by 20:00.');
+  WriteLn(); WriteLn('You stay away for four days'); Say('  ', Format('He is at the door for %.0f %% of the first day and night, then for %.0f %%, %.0f %% and %.0f %%.', [Away[0], Away[1], Away[2], Away[3]]));
+  if (Away[3] >= 90) and IsSmellDog then
+    Say('  ', 'Little smell means to him that you come soon. Now there is almost none, so he keeps waiting. In his practice you were always back by 20:00.');
 end;
 
 // What follows from the test, for the terminal and the page
@@ -273,14 +275,17 @@ begin
   WriteLn(); WriteLn(Format('The test: %.0n new days for each line', [double(NEW_DAYS)])); PrintHeads();
   PrintScore('A normal day', Normal); PrintScore('Your T-shirt on the sofa at noon', Shirted); PrintScore('Blinds down, no daylight', Blinds);
   if UsesSmell(Normal, Shirted) then Say('  ', 'The T-shirt makes your smell strong again: to him it is much too early.');
-  if (Percent(Normal) > 80) and (Percent(Blinds) > 80) then Say('  ', 'He does not need the daylight.');
+  if IsPunctual(Normal) and IsPunctual(Blinds) then Say('  ', 'He does not need the daylight.');
 end;
 
 procedure PrintSecondDog(const Normal, Blinds: TScore);
+var text: string;
 begin
-  PrintHeads(); PrintScore('A normal day', Normal); PrintScore('Blinds down, no daylight', Blinds);
-  if Percent(Normal) < 50 then Say('  ', 'Without your smell he misses you on most normal days.');
-  if (Percent(Blinds) > 80) and (Blinds.Hours > 4.5) then Say('  ', 'With the blinds down he is there, but he waits at the door for most of the day.');
+  if Percent(Normal) < 50 then text := Format('He is at the door on only %.1f %% of the normal days, so he misses you on most of them.', [Percent(Normal)])
+  else text := Format('He is at the door on %.1f %% of the normal days, and waits there for %.1f hours a day.', [Percent(Normal), Normal.Hours]);
+  text := text + Format(' With the blinds down he is there on %.1f %% of the days, ', [Percent(Blinds)]);
+  if Blinds.Hours > 4.5 then text := text + 'but he gets little sleep: he ' else text := text + 'and ';
+  Say('  ', text + Format('waits at the door for %.1f hours a day.', [Blinds.Hours]));
 end;
 
 // The second dog begins with the same random numbers as the first; only his nose differs.

@@ -1,5 +1,5 @@
 // Shows a dog in a flat who smells how long you have been away: dogView.show(element, data) is the only entry.
-// data is what DogWithoutAClock.lpr writes. newDay, sense and the decisions are those of its NewDay, Sense and Row.
+// data is what DogWithoutAClock.lpr writes. newDay, sense and the decisions are those of its NewDay, Sense and Choose.
 var dogView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
@@ -370,7 +370,7 @@ var dogView = (function () {
     var net = exampleNet.load(data.net), narrow = window.matchMedia('(max-width:820px)'), visit, storyDay, player, left, right, scene, chart, controls, home, shirt, blinds, away, amount, number, lesson, next, question, tests, rows, ending;
     var story = NORMAL, clock = 0, since = 0, choiceAge = 0, place = SOFA, x = AT_DOOR, step = 0, lie = 0, sit = 1, open = 1, down = 0, smellBefore = 9, shirtAge = 9, facing = 1, isAway = false, isFirst = true;
 
-    // The three days of the story are the same day, on which you come at 17:00. Only the T-shirt and the blinds differ.
+    // The three days of the story are the same sunny day, on which you come at 17:00. Only the T-shirt and the blinds differ.
     function begin() {
       var day = story === VISITOR ? newDay() : Object.assign({}, storyDay);
       if (story === SHIRT) { day.shirt = data.shirt; day.shirtAt = data.shirtAt; }
@@ -432,14 +432,14 @@ var dogView = (function () {
       return choiceAge > 3.4 || visit.hours < 1 || place === SOFA ? '' : 'You will come soon!';
     }
     function homeText() {
-      var there = place === DOOR, smell = smellAt(visit.hours), text = 'You came at ' + clockText(visit.hours) + (visit.hours > DAY - LEAVES ? ' on day ' + (Math.floor((LEAVES + visit.hours) / DAY) + 1) : '');
+      var there = place === DOOR, isPunctual = there && visit.atDoor * data.tick < 3, smell = smellAt(visit.hours), text = 'You came at ' + clockText(visit.hours) + (visit.hours > DAY - LEAVES ? ' on day ' + (Math.floor((LEAVES + visit.hours) / DAY) + 1) : '');
       text += there ? ', and he was at the door! He had waited there for ' + waitText(visit.atDoor * data.tick) + '.' : ', and he missed you' + (hasShirt() || story === NORMAL ? '!' : '.');
-      if (story === NORMAL) return text + (there ? ' But what told him the time?' : ' In the test he was at the door on ' + testText(data.atDoor.normal, data) + ' of the normal days.');
-      if (story === BLINDS) return text + (there && data.atDoor.blinds > 0.8 * data.tested ? ' So he does not need the daylight.' : '');
+      if (story === NORMAL) return text + (isPunctual ? ' But what told him the time?' : there ? '' : ' In the test he was at the door on ' + testText(data.atDoor.normal, data) + ' of the normal days.');
+      if (story === BLINDS) return text + (isPunctual && data.atDoor.blinds > 0.8 * data.tested ? ' So he does not need the daylight.' : '');
       if (!data.usesSmell) return text;
       if (there) return text + (smell < PLENTY ? ' So little of your smell means to him: you come soon.' : '');
       if (smell < PLENTY) return text;
-      if (hasShirt()) return text + ' Your T-shirt made your smell strong again, so to him it was much too early.' + (story === SHIRT ? ' Your smell is his clock!' : '');
+      if (hasShirt()) return text + (story === SHIRT ? ' Your smell is his clock: your T-shirt made it' : ' Your T-shirt made your smell') + ' strong again, so to him it was much too early.';
       return text + ' With so much of your smell left, he did not expect you yet.';
     }
     function lessonText() {
@@ -450,7 +450,7 @@ var dogView = (function () {
       }
       if (place === DOOR) return x === target() ? 'He waits at the door.' : 'He goes to the door!';
       if (x !== target()) return visit.hours < 2 ? 'You leave at 8:00, and he goes to the sofa.' : 'He goes to the sofa.';
-      if (story === NORMAL) return 'A normal day: you will be back at 17:00. Now he sleeps. Watch when he gets up.';
+      if (story === NORMAL) return 'A normal, sunny day: you will be back at 17:00. Now he sleeps. Watch when he gets up.';
       if (story === BLINDS) return 'The same day, but with the blinds down. Does he need the daylight?';
       if (hasShirt()) return isLate && !isAway ? 'You will be back at any moment, and he still sleeps.' : 'Your T-shirt is on the sofa. Now the flat smells of you again.';
       if (story === SHIRT) return 'The same day again, but at noon your T-shirt will land on the sofa.';

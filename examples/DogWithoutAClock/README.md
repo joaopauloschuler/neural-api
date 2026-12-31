@@ -36,40 +36,30 @@ The test: 1,000 new days for each line
   The T-shirt makes your smell strong again: to him it is much too early.
   He does not need the daylight.
 
-Two of his days, hour by hour
+Two of his days
   Stars: your smell. 20 stars are about as much as when you left. You come at 17:00.
 
-         A normal day                    Your T-shirt on the sofa at noon
-   time  your smell            he is at  your smell            he is at
-   8:00  ********************  sofa      ********************* sofa
-   9:00  ****************      sofa      ****************      sofa
-  10:00  ************          sofa      *************         sofa
-  11:00  *********             sofa      *********             sofa
-  12:00  *******               sofa      *******************   sofa
-  13:00  ******                sofa      ***************       sofa
-  14:00  ****                  sofa      ************          sofa
-  15:00  ****                  sofa      **********            sofa
-  16:00  ***                   sofa      *******               sofa
-  16:30  **                    DOOR      ******                sofa
-  17:00  **                    DOOR      ******                sofa
+         A normal day                      Your T-shirt on the sofa at noon
+   time  your smell              he is at  your smell              he is at
+   8:00  ********************    sofa      *********************   sofa
+  10:00  ************            sofa      *************           sofa
+  12:00  *******                 sofa      *******************     sofa
+  14:00  ****                    sofa      ************            sofa
+  16:00  ***                     sofa      *******                 sofa
+  16:30  **                      DOOR      ******                  sofa
+  17:00  **                      DOOR      ******                  sofa
 
 You stay away for four days
-  The part of each day, all 24 hours, that he spends at the door:
-  day 1: 65 %   day 2: 100 %   day 3: 100 %   day 4: 100 %
+  He is at the door for 65 % of the first day and night, then for 100 %, 100 % and 100 %.
   Little smell means to him that you come soon. Now there is almost none, so he keeps
-  waiting.
-  In his practice you were always back by 20:00.
+  waiting. In his practice you were always back by 20:00.
 
 Is it really your smell?
   A second dog practises in the same way, but he cannot smell you.
   Days done: 100 200 300 400 500 600 700 800 900 1000
-                                       at the door      hours at the door
-                                     when you come                per day
-                                   (100 % is best)    (fewer: more sleep)
-  A normal day                              42.8 %                    0.6
-  Blinds down, no daylight                 100.0 %                    7.2
-  Without your smell he misses you on most normal days.
-  With the blinds down he is there, but he waits at the door for most of the day.
+  He is at the door on only 42.8 % of the normal days, so he misses you on most of them.
+  With the blinds down he is there on 100.0 % of the days, but he gets little sleep: he
+  waits at the door for 7.2 hours a day.
 
 What follows
   Your dog has no clock, but he found one: your smell, which fades while you are away.
@@ -84,7 +74,7 @@ Nobody knows whether real dogs do it like this. It is an idea of the dog researc
 
 ![The dog asleep on the sofa beside your T-shirt, while your smell fills the flat again](DogWithoutAClock.png)
 
-The program writes `DogWithoutAClock.html` into the current folder, a page that works in any browser without a network connection. It shows a normal day, then the same day with your T-shirt on the sofa and with the blinds down.
+The program writes `DogWithoutAClock.html` into the current folder, a page that works in any browser without a network connection. It shows a normal, sunny day, then the same day with your T-shirt on the sofa and with the blinds down.
 Then you decide: come home at any time, throw in your T-shirt, let the blinds down or stay away for days. The page runs the network in the browser, with days made by the rules of the program.
 
 `dogview.js` and `dogview.css` make the page, with the parts that all pages of the examples [share](../shared). After a change to one of them, run `fpcres -of res -o dogview.res dogview.rc` and build with `lazbuild -B` or `fpc -B`.
