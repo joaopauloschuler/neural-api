@@ -5,9 +5,10 @@ var flyView = (function () {
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
   var FPS = 30, REACT = [0.20, 0.30], PHONE = [0.05, 0.20];              // steps in a second; seconds
   var DOWN = 15, HELD = 30, AWAY = 3, BUMP_PAUSE = 6, WARM = 3 * FPS, TRY = 6 * FPS, SEEN_STEPS = 16;
-  var YOU = 0, WAITS = 1, EARLY = 2, FLIES = ['Hands like ours', 'Slower hands', 'Quicker hands'], OUR_FLY = 0, SLOW_FLY = 1;
+  var YOU = 0, WAITS = 1, EARLY = 2, HANDS = ['Your hand', 'The waiting hand', 'The early hand'], HAND_COLOURS = ['#e3b58f', '#f2c230', '#338ced'];
+  var FLIES = ['Hands like ours', 'Slower hands', 'Quicker hands'], OUR_FLY = 0;
   var IDLE_SECONDS = 12;                                                 // after this time without a tap a simulated hand plays
-  var TOO_QUICK_TO_SEE = 0.12;                                           // seconds: nobody sees something and taps in this time
+  var QUICKEST = REACT[0] + PHONE[0];                                    // seconds from the landing until the dome of a waiting hand can be down
   var DART = 2, HOP = 3;                                                 // steps that the fly needs to come down, or to another place
   var SLOWER = 5, REPLAY_BEFORE = 2, REPLAY_AFTER = 4, REPLAY_REST = 1.5; // times; steps; steps; seconds
   var TABLE = 250, OPEN_HEIGHT = 185, CHERRY = [192, 173], GLASS = [188, 99];   // places in the picture; the feet of the fly
@@ -15,7 +16,11 @@ var flyView = (function () {
   function between(range, random) { return range[0] + (range[1] - range[0]) * random(); }
   function mix(a, b, part) { return a + (b - a) * part; }
   function count(value) { return value.toLocaleString('en-US'); }
-  function secondsText(steps) { return (steps / FPS).toFixed(2) + ' s'; }
+  function secondsText(steps) { return (steps / FPS).toFixed(2) + '\xa0s'; }
+  function percentText(test) { return (100 * test.hits / Math.max(1, test.taps)).toFixed(1) + ' %'; }
+  // The time that waiting hands need, if they are slower than ours by shift seconds.
+  function handTime(shift) { return 'about ' + (QUICKEST + shift).toFixed(2) + ' to ' + (REACT[1] + PHONE[1] + shift).toFixed(2) + '\xa0s'; }
+  function staysTooLong(fly) { return fly.stays === 0 || fly.stays / FPS > QUICKEST; }
 
   // The fly and the dome, one step after the other. The fly does what its network finds likelier.
   function makeWorld(fly, random) {
@@ -74,7 +79,7 @@ var flyView = (function () {
     };
   }
 
-  // The hand of the second network. Its eyes show what was there some steps ago. Every tap is a new game: it watches first, then it has one tap.
+  // The early hand, a neural network of its own. Its eyes show what was there some steps ago. Every tap is a new game: it watches first, then it has one tap.
   function makeEarlyHand(early, world, random) {
     var network = exampleNet.load(early.net), seen = [], landings, began, react, phone, fallsAt = -1;
     function newGame(step) {
@@ -127,7 +132,7 @@ var flyView = (function () {
     }
     function hopInAir() {
       var here = place(world.step), target;
-      do target = [35 + 330 * Math.random(), 45 + 150 * Math.random()];
+      do target = [35 + 330 * Math.random(), 65 + 130 * Math.random()];
       while (isInDome(target) || Math.hypot(target[0] - here[0], target[1] - here[1]) < 60);
       hop(target, HOP);
     }
@@ -227,8 +232,19 @@ var flyView = (function () {
     return fly;
   }
 
+  // An arm that holds the knob of the dome. Its colour is the CSS colour of the element.
+  function makeHand(dome) {
+    var hand = svg(dome, 'g', { fill: 'currentColor', stroke: 'rgba(40,25,10,.55)', 'stroke-width': 1.5, 'stroke-linejoin': 'round' });
+    svg(hand, 'path', { d: 'M-15 -190L-19 -470H19L15 -190Z', fill: '#4a5560' });
+    svg(hand, 'path', { d: 'M-14 -192H14L20 -172Q21 -158 14 -151Q0 -146 -14 -151Q-21 -158 -20 -172Z' });
+    svg(hand, 'path', { d: 'M-9 -170V-150M0 -170V-148M9 -170V-150', fill: 'none' });
+    svg(hand, 'rect', { x: -18, y: -200, width: 36, height: 11, rx: 4 });
+    return hand;
+  }
+
   // Shows the last seconds of a tap again, slower: the small picture, a time line and a sentence.
   function makeReplay(parent) {
+    html(parent, 'h3', 'fly-title', 'The last tap in slow motion (' + SLOWER + ' times slower)');
     var box = html(parent, 'div', 'fly-replay'), scene = makePicture(box, 'replay', '90 78 220 190', 'The last tap in slow motion');
     var words = html(box, 'div'), track = html(words, 'div', 'fly-track'), stay = html(track, 'i', 'stay'), mark = html(track, 'i', 'mark'), now = html(track, 'i', 'now');
     var text = html(words, 'p', 'fly-note'), frames, wanted, shown, at;
@@ -262,7 +278,7 @@ var flyView = (function () {
         frames = [];
         wanted = shown = null;
         track.style.visibility = 'hidden';
-        setText(text, 'The next tap is shown here again, ' + SLOWER + ' times slower.');
+        setText(text, 'Wait for the next tap.');
         scene.draw(pose);
       },
       advance: function (seconds) {
@@ -281,39 +297,44 @@ var flyView = (function () {
     };
   }
 
-  function flyText(fly) {
-    var practice = 'It practised with ' + count(fly.landings) + ' landings. Nobody told it how long it may stay. ';
-    if (fly.taps === 0) return practice + 'It became so afraid that it did not land once in the test.';
-    if (fly.stays === 0) return practice + 'In the test it did not leave before the dome came.';
-    return practice + 'It stayed for ' + secondsText(fly.stays) + (fly.every > 0 ? ' and came back every ' + secondsText(fly.every) : '') +
-      '. In the test its hands caught it with ' + count(fly.hits) + ' of ' + count(fly.taps) + ' taps.';
+  function flyText(fly, number) {
+    var hands = FLIES[number].toLowerCase(), text = 'It practised with ' + count(fly.landings) + ' landings. ' +
+      FLIES[number] + ' need ' + handTime(fly.shift) + ', but nobody told it that. ';
+    if (fly.taps === 0) return text + 'In a test it did not land once: it is never caught, and it gets no sugar.';
+    text += fly.stays === 0 ? 'In a test it did not leave before the dome came. ' : 'It now stays ' + secondsText(fly.stays) + '. ';
+    return text + 'In a test, ' + hands + ' that wait caught it with ' + count(fly.hits) + ' of ' + count(fly.taps) + ' taps.';
   }
 
   // last: the last tap of the visitor.
-  function lessonText(player, number, fly, score, last) {
-    if (fly.taps === 0) return 'Too much punishment, and a fly learns only fear. Choose another fly.';
+  function lessonText(player, number, fly, score, last, canChoose) {
+    var practised = 'This fly practised against ' + FLIES[number].toLowerCase(), stays = fly.stays ? ' and stays ' + secondsText(fly.stays) : '';
+    if (fly.taps === 0) return 'This fly stays away from the cherry.' + (canChoose ? ' Choose another fly.' : '');
     if (player === WAITS) {
-      if (score.caught === 0) return 'This simulated hand is as slow as ours, and it waits until it sees the fly. Tap the picture: can you do better?';
-      return number === SLOW_FLY ? 'This fly practised against slower hands. It stays too long for a hand like ours. Tap the picture to try it.' :
-        'This simulated hand waits until it sees the fly. Tap the picture: can you do better?';
+      if (score.taps === 0) return 'The waiting hand taps when it sees the fly on the cherry. Will it be quick enough?';
+      if (score.caught === 0) return 'The waiting hand is always too late: it taps when it sees the fly. Tap the picture: can you do better?';
+      return staysTooLong(fly) && number !== OUR_FLY ? practised + stays + '. That is too long here: this waiting hand is quicker. The fly learned the hands it met, not hands in general.' :
+        'The waiting hand taps when it sees the fly. Tap the picture: can you do better?';
     }
     if (player === EARLY) {
-      return score.caught === 0 ? 'It watches the rhythm for a few seconds. Then it taps once.' :
-        'Its eyes and fingers are as slow as ours. It hits because it does not wait: it taps before its eyes can show the landing.';
+      if (score.caught === 0) return 'The early hand watches the fly for a few seconds. Then it taps once.';
+      return staysTooLong(fly) ? 'The early hand is as slow as the waiting hand, but it has learned when to tap.' :
+        'The early hand is as slow as the waiting hand, but it taps before it sees the landing. The fly learned to escape hands that wait, not hands that know when it comes.';
     }
     if (last && last.isCaught) {
-      return last.delay < TOO_QUICK_TO_SEE ? 'Caught, ' + last.delay.toFixed(2) + ' s after the landing! No eye and hand are that quick: you did not wait to see it.' :
-        'Caught, ' + last.delay.toFixed(2) + ' s after the landing!';
+      return 'Caught, ' + last.delay.toFixed(2) + '\xa0s after the landing!' + (last.delay < QUICKEST ?
+        ' The waiting hand needs about ' + QUICKEST.toFixed(2) + '\xa0s at least. Did you tap before you saw the fly sit?' : '');
     }
-    if (score.taps < 4) return 'Your turn. Tap when the fly sits on the cherry.';
-    if (number === SLOW_FLY && score.caught > 0) return 'This fly practised against slower hands. Can you catch the others too?';
-    return 'The fly knows how slow hands are. Do not wait until you see it: feel its rhythm, and let the dome fall just when it lands.';
+    if (score.taps < 4) return 'Your turn. First do what everybody does: wait until you see the fly on the cherry, then tap.';
+    if (staysTooLong(fly)) return practised + stays + '. You can wait until you see it, but be quick.';
+    return 'If you wait until you see it, you are too late: that is what the fly has learned. ' +
+      (fly.every ? 'But it comes back about every ' + secondsText(fly.every) + '. ' : '') + 'Tap just before it lands.';
   }
 
   function show(root, data) {
     var random = Math.random, networks = data.flies.map(function (fly) { return exampleNet.load(fly.net); });
+    var scoresOfFlies = networks.map(function () { return [0, 1, 2].map(function () { return { taps: 0, caught: 0 }; }); });
     var world, flight, hand, game, scores, last, verdict = '', waiting = 0, idle = 0, player = WAITS, number = OUR_FLY;
-    var left, right, box, scene, message, caught, lesson, cards, flyButtons, about, replay;
+    var left, right, box, scene, arm, name, message, caught, lesson, cards, rules, flyButtons, about, replay;
 
     function now() { return world.step + waiting; }
     function takeOver(newPlayer) {
@@ -327,7 +348,7 @@ var flyView = (function () {
       number = newNumber;
       world = makeWorld(networks[number], random);
       flight = makeFlight(world);
-      scores = [0, 1, 2].map(function () { return { taps: 0, caught: 0 }; });
+      scores = scoresOfFlies[number];
       waiting = 0;
       replay.clear(flight.pose(now()));
       takeOver(player);
@@ -340,9 +361,9 @@ var flyView = (function () {
       scores[player].taps++;
       if (isCaught) scores[player].caught++; else flight.dodge();
       last = tap;
-      verdict = isCaught ? 'Caught!' : isLate ? 'Too late by ' + secondsText(fell - world.left) : comes ? 'Too early' : 'It stays away';
-      tap.text = 'Green: the fly sits' + (isCaught ? '' : ', for ' + secondsText(tap.leaves - tap.landed)) + '. Orange: the dome is down, ' +
-        secondsText(fell - tap.landed) + ' after the landing. ' + (isCaught ? 'The fly is still there.' : 'The fly has gone.');
+      verdict = isCaught ? 'Caught!' : isLate ? (fell - world.left < 0.15 ? 'Just too late' : 'Too late by ' + secondsText(fell - world.left)) : comes ? 'Too early' : 'It stays away';
+      tap.text = 'Green: the fly sits' + (isCaught ? '' : ', for ' + secondsText(tap.leaves - tap.landed)) + '. Orange: the dome is down, about ' +
+        secondsText(fell - tap.landed) + ' after the landing. ' + (isCaught ? 'The fly is still there.' : 'The fly has gone.') + ' White: now.';
       if (isCaught || isLate) replay.want(tap);
       scene.dome.classList.toggle('caught', isCaught);
       scene.dome.classList.toggle('missed', !isCaught);
@@ -371,42 +392,50 @@ var flyView = (function () {
       if (!world.isClosed()) scene.dome.classList.remove('caught', 'missed');
       if (player !== YOU && !world.isClosed()) verdict = '';
       setText(message, !game.isPlaying() ? 'Press Play' : verdict || (player === YOU ? 'Tap!' : 'Tap to take over'));
+      setText(name, HANDS[player]);
+      arm.style.color = HAND_COLOURS[player];
       setText(caught, score.caught + ' of ' + score.taps);
-      setText(lesson, lessonText(player, number, fly, score, last));
+      setText(lesson, lessonText(player, number, fly, score, last, data.flies.some(function (other) { return other.taps > 0; })));
       cards.results.forEach(function (result, n) { setText(result, scores[n].taps ? scores[n].caught + ' of ' + scores[n].taps : '–'); });
       examplePage.press(cards.buttons, player);
       examplePage.press(flyButtons, number);
-      setText(about, flyText(fly));
+      setText(about, flyText(fly, number));
+      setText(rules[YOU], number === OUR_FLY && fly.taps ? 'To beat: taps at random moments, ' + percentText(data.random) + ' caught it.' : 'With your own eyes.');
+      cards.buttons[EARLY].disabled = number !== OUR_FLY;                              // its network knows only one fly
+      setText(rules[EARLY], number === OUR_FLY ? 'A neural network, too, and just as slow. It learned when to tap: in a test, ' + percentText(data.early) + ' of its taps caught this fly.' :
+        'Cannot play here: it knows only the fly that practised against hands like ours.');
     }
 
-    examplePage.heading(root, 'Catch this fly', 'A fly steals sugar from a cherry, and it has learned how slow hands are. Drop the glass dome on it: tap the picture or press the space bar.');
+    examplePage.heading(root, data.title, data.problem, data.solver);
     game = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
-    left = examplePage.panel(game.panels, 'var(--orange)', 'The cherry', 'The dome falls at the moment you press.');
-    scene = makePicture(left, 'scene', '0 0 400 300', 'A fly, a cherry with sugar and a glass dome. Press to drop the dome.');
+    left = examplePage.panel(game.panels, 'var(--line)', 'Drop the glass dome on the fly', 'Tap the picture or press the space bar.');
+    scene = makePicture(left, 'scene', '0 30 400 270', 'A fly, a cherry with sugar and a glass dome. Press to drop the dome.');
     scene.picture.setAttribute('role', 'button');
     scene.picture.setAttribute('tabindex', 0);
+    arm = makeHand(scene.dome);
+    name = svg(scene.picture, 'text', { 'class': 'fly-message fly-name', x: 12, y: 54 });
     message = svg(scene.picture, 'text', { 'class': 'fly-message', x: 200, y: 287 });
     box = html(left, 'div', 'fly-score');
     caught = html(box, 'b');
     html(box, 'span', '', 'taps caught the fly');
     lesson = examplePage.lesson(left);
-    right = examplePage.panel(game.panels, 'var(--blue)', 'Who drops the dome?', 'Taps that caught this fly, since you opened the page or chose the fly.');
+    replay = makeReplay(left);
+    right = examplePage.panel(game.panels, 'var(--line)', 'Who drops the dome?', 'Taps that caught this fly since you opened the page.');
     cards = examplePage.cards(right, 'Who drops the dome', [
-      { name: 'You', rule: 'With your own eyes and hand.', colour: 'var(--orange)' },
-      { name: 'A hand that waits', rule: 'Simulated. It sees the landing, and ' + (REACT[0] + PHONE[0]).toFixed(2) + ' to ' + (REACT[1] + PHONE[1]).toFixed(2) + ' s later the dome is down.', colour: 'var(--green)' },
-      { name: 'A hand that taps early', rule: 'A second network, just as slow. In the test it hit ' + (100 * data.early.hits / Math.max(1, data.early.taps)).toFixed(1) + ' % with the fly for hands like ours.', colour: 'var(--blue)' }
+      { name: 'You', colour: HAND_COLOURS[YOU] },
+      { name: HANDS[WAITS], rule: 'Simulated, as slow as ours. It taps when it sees the fly: the dome is down ' + handTime(0) + ' after the landing.', colour: HAND_COLOURS[WAITS] },
+      { name: HANDS[EARLY], colour: HAND_COLOURS[EARLY] }
     ], function (choice) {
       takeOver(choice);
-      if (player === EARLY && number !== OUR_FLY) chooseFly(OUR_FLY);                // the only fly that this network knows
       game.draw();
     });
+    rules = cards.buttons.map(function (button) { return button.querySelector('small'); });
     flyButtons = examplePage.buttons(html(right, 'div', 'fly-choice'), 'The fly practised against', FLIES, function (choice) {
       if (player === EARLY && choice !== OUR_FLY) player = WAITS;
       chooseFly(choice);
       game.draw();
     });
     about = html(right, 'p', 'fly-note');
-    replay = makeReplay(right);
     examplePage.reference(root, ['The reaction times of people and the delays of phones follow Nicosia et al. (2022), ',
       ['To BYOD or not: Are device latencies important for bring-your-own-device (BYOD) smartphone cognitive testing?', 'https://doi.org/10.3758/s13428-022-01925-1'], '.']);
 
