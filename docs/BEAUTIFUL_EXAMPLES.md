@@ -13,6 +13,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [CamouflageEvolution](../examples/CamouflageEvolution): Bugs cannot choose their colours, but a bird eats the ones it sees best. Hunt them yourself, and see whether you still find any after 60 generations.
 - [CantTickleYourself](../examples/CantTickleYourself): Tickle a hippo. Its own hand cannot make it laugh, until a robot has repeated what that hand does, a little late, for an hour.
 - [CatchThisFly](../examples/CatchThisFly): Drop a glass dome on a fly that has learned how long it may sit still.
+- [ClearGlassPicture](../examples/ClearGlassPicture): Can clear glass draw a cat with light, without any paint? A network finds the ripples that do it. Lift the glass, cut it into tiles, then draw a picture of your own.
 - [ConventionsBySelfPlay](../examples/ConventionsBySelfPlay): Two walkers in a narrow corridor pass if both keep right, or both keep left. Robots learned a side at home, and then they meet a stranger.
 - [CrackThisEgg](../examples/CrackThisEgg): A two-ton wrecking ball swings from a crane and has to crack an egg without smashing it, but the driver can move only the trolley. A network learned to calm the ball first; then you drive.
 - [DodgingTheRain](../examples/DodgingTheRain): A mouse has to carry a burning match through heavy rain, but running and waiting both put the flame out. A network learned to dodge the drops; then you steer.

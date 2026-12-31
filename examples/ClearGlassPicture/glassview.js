@@ -3,7 +3,7 @@
 var glassView = (function () {
   'use strict';
   var html = examplePage.html, setText = examplePage.setText, WIDTH_MM = 100;
-  var LOWEST = 0.2, HIGHEST = 4.5, STEEPEST = 25;            // of the glass above the table; degrees that the lamp can lean
+  var STEEPEST = 25;                                         // degrees that the lamp can lean
   var SHARP = 160, REACH = 0.7;                              // pixels of the drawn light in a width; how far it is followed beside the glass
   var RIM = 0.15;                                            // the picture from above shows so much of the table round the glass
   var LEAN = 48 * Math.PI / 180, DISTANCE = 9;               // of the camera
@@ -11,7 +11,6 @@ var glassView = (function () {
   var TABLE = [22, 19, 20], LIGHT = [255, 236, 205], STRENGTH = [1.2, 0.76, 0.42];     // colours of the table and of light on it
   var OWN = { rays: 64, waves: 48, hidden: 32, steps: 300 };  // the lesson in the browser is smaller than that of the program
   var OWN_WEIGHTS = (2 * OWN.waves + 1) * OWN.hidden + (OWN.hidden + 1) * OWN.hidden + OWN.hidden + 1;
-  var LIFT = [[0, LOWEST], [0.3, LOWEST], [3.3, null], [5.6, null], [7.6, HIGHEST], [8, HIGHEST], [10, null]];   // seconds and heights; null: the right one
 
   // ---- the glass and the light ----
 
@@ -467,7 +466,7 @@ var glassView = (function () {
       if (Math.round(box.width * zoom) === width && Math.round(box.height * zoom) === height) return;
       canvas.width = width = Math.max(1, Math.round(box.width * zoom));
       canvas.height = height = Math.max(1, Math.round(box.height * zoom));
-      focus = DISTANCE * Math.min(height / 4.4, width / 3.3);     // room for the highest glass and for the ruler
+      focus = DISTANCE * Math.min(height / 4.4, (width - 40 * zoom) / 2.93);     // room for the highest glass, and for the ruler with its numbers
       eye = [0.5, 0.5 + DISTANCE * Math.cos(LEAN), 2.33 + DISTANCE * Math.sin(LEAN)];
       floorX = new Float32Array(width * height);
       floorY = new Float32Array(width * height);
@@ -612,15 +611,15 @@ var glassView = (function () {
       }
       if (state.lamp > 0.02) x = -0.62;
       pen.lineWidth = zoom;
-      pen.font = 13 * zoom + 'px system-ui,"Segoe UI",sans-serif';
+      pen.font = Math.min(13 * zoom, width / 14) + 'px system-ui,"Segoe UI",sans-serif';
       pen.textBaseline = 'middle';
       pen.textAlign = x > 0 ? 'left' : 'right';
       to = x > 0 ? 1 : -1;
-      stroke(project(x, 0.5, 0), project(x, 0.5, HIGHEST), '#868e96');
-      for (n = 0; n <= HIGHEST * 2 + 0.01; n++) {
+      stroke(project(x, 0.5, 0), project(x, 0.5, data.highest), '#868e96');
+      for (n = 0; n <= data.highest * 2 + 0.01; n++) {
         from = project(x, 0.5, n / 2);
         stroke(from, [from[0] + to * (n % 2 ? 5 : 9) * zoom, from[1]], '#868e96');
-        if (n % 2 === 0) text(n / 2 * WIDTH_MM + (n ? '' : ' mm'), from[0] + to * 14 * zoom, from[1], '#ced4da');
+        if (n % 2 === 0) text(n / 2 * WIDTH_MM / 10 + (n ? '' : ' cm'), from[0] + to * 14 * zoom, from[1], '#ced4da');
       }
       from = project(x, 0.5, state.height);
       text(x > 0 ? '◀' : '▶', from[0] + to * zoom, from[1], '#f8f9fa');
@@ -682,10 +681,12 @@ var glassView = (function () {
   // ---- the page ----
 
   function show(root, data) {
-    var rays = Math.round(Math.sqrt(data.testRays)), pixels = data.pixels, isStill = examplePage.prefersStillness(), last = data.stages.length - 1;
-    var catWanted = wantedPicture(data.lit, data.dim), glasses = {}, choice = 'stage' + last, height = isStill ? data.table : LOWEST, lamp = 0;
-    var clock = isStill ? null : 0, isDue = false, way = null, wayKey = null, shuffles = 0, stop = null, drawn = pictureOf(isHeart, pixels), stageClock = null;
-    var liftButton, glassButtons, heightSlider, heightText, lampSlider, lampText, above, number, words, target, lesson, scene, handle, film, filmButton, own = {}, more, wake;
+    var rays = Math.round(Math.sqrt(data.testRays)), pixels = data.pixels, last = data.stages.length - 1;
+    var catWanted = wantedPicture(data.lit, data.dim), glasses = {}, choice = 'flat', height = data.table, lamp = 0;
+    var isDue = false, way = null, wayKey = null, shuffles = 0, stop = null, drawn = pictureOf(isHeart, pixels);
+    var scenes, current = 0, motion = null, isFree = false;     // the step of the story; its movement; at its end the visitor does what he likes
+    var glassButtons, heightSlider, heightText, lampSlider, lampText, above, number, words, target, scene, handle, film, own = {}, more, wake;
+    var title, texts, controls, next, again;
 
     // ---- glasses ----
 
@@ -730,10 +731,10 @@ var glassView = (function () {
     function lessonText(glass, likeness) {
       var stage = choice.slice(0, 5) === 'stage' ? +choice.slice(5) : -1, isMissed = likeness < 0.8 * glass.best.likeness;
       if (choice === 'flat') return 'A flat glass sends the light straight down. Without ripples there is no picture.';
-      if (choice === 'shuffled') return 'The same glass, cut into ' + data.tiles * data.tiles + ' tiles that changed places. The ripples are the same, but the picture needs each of them where it was.';
-      if (choice === 'own' && stop) return 'The new glass is learning. With every step its ripples change a little.';
-      if (stage === 0 && last > 0) return 'Before the training the glass is almost flat, with ripples made by chance.';
-      if (glass.best.likeness < 0.5) return 'This glass has not trained enough. Even at the height it is made for, it gives no clear picture.';
+      if (choice === 'shuffled') return 'The same glass, cut into ' + data.tiles * data.tiles + ' tiles that changed places.';
+      if (choice === 'own' && stop) return 'The new glass is learning. In every round its ripples change a little.';
+      if (stage === 0 && last > 0) return 'Before the practice the glass is almost flat, with ripples made by chance.';
+      if (glass.best.likeness < 0.5) return 'This glass needs more practice. Even at the height for which it is made, it gives no clear picture.';
       if (isMissed && Math.abs(lamp) > 0.03) return 'The glass is made for light from straight above. Light at a slant takes other ways, and the picture suffers.';
       if (isMissed && height < data.table) return 'Too low: the rays have not gone far enough to reach their places. Lift the glass.';
       if (isMissed) return 'Too high: the rays have run on past their places, and the picture loses its shape. Lower the glass.';
@@ -753,22 +754,19 @@ var glassView = (function () {
       place = scene.place(height);
       handle.rise = place.rise;
       ['left', 'top', 'width', 'height'].forEach(function (name) { handle.style[name] = place[name] + 'px'; });
-      setText(number, numberText(result.likeness));
-      setText(words, likenessWords(result.likeness));
+      // A plain patch is no picture; what is measured there comes from its edge.
+      setText(number, choice === 'flat' ? '–' : numberText(result.likeness));
+      setText(words, choice === 'flat' ? 'a plain patch, no picture' : likenessWords(result.likeness));
       if (target.shown !== glass.wanted) drawLight(target, target.shown = glass.wanted, pixels, 0, 0, pixels);
-      // While the glass moves by itself, a screen reader does not have to hear every sentence.
-      lesson.setAttribute('aria-live', clock === null ? 'polite' : 'off');
-      setText(lesson, lessonText(glass, result.likeness));
+      tell(glass, result.likeness);
       heightSlider.value = height * WIDTH_MM;
-      setText(heightText, Math.round(height * WIDTH_MM) + ' mm');
+      setText(heightText, (height * WIDTH_MM / 10).toFixed(1) + ' cm');
       heightSlider.setAttribute('aria-valuetext', heightText.textContent);
       lampSlider.value = lamp * 180 / Math.PI;
       setText(lampText, Math.round(lampSlider.value) === 0 ? 'from above' : Math.abs(Math.round(lampSlider.value)) + '° slant');
       lampSlider.setAttribute('aria-valuetext', lampText.textContent);
-      setText(liftButton, clock === null ? '▶ Lift the glass' : '❚❚ Pause');
       examplePage.press(glassButtons, ['stage' + last, 'shuffled', 'flat', 'own'].indexOf(choice));
       examplePage.press(film.map(function (item) { return item.button; }), choice.slice(0, 5) === 'stage' ? +choice.slice(5) : -1);
-      setText(filmButton, stageClock === null ? '▶ Watch it learn' : '❚❚ Pause');
       wake();
     }
     // One drawing for each picture of the screen, however often the hand moves.
@@ -778,45 +776,91 @@ var glassView = (function () {
       requestAnimationFrame(draw);
     }
     function setHeight(value) {
-      clock = null;
-      height = Math.max(LOWEST, Math.min(HIGHEST, value));
+      height = Math.max(data.lowest, Math.min(data.highest, value));
       drawSoon();
     }
     function choose(name) {
       choice = name;
-      stageClock = null;
       drawSoon();
     }
     function toRightPlace() {
-      clock = null;
       lamp = 0;
       height = data.table;
     }
 
-    // ---- movement by itself ----
+    // ---- the story ----
 
-    function liftedTo(seconds) {
-      var n = 1, part, from, to;
-      function heightOf(point) { return point[1] === null ? data.table : point[1]; }
-      while (n < LIFT.length - 1 && seconds > LIFT[n][0]) n++;
-      part = Math.max(0, Math.min(1, (seconds - LIFT[n - 1][0]) / (LIFT[n][0] - LIFT[n - 1][0])));
-      from = heightOf(LIFT[n - 1]);
-      to = heightOf(LIFT[n]);
-      return from + (to - from) * part * part * (3 - 2 * part);
+    // text(glass, likeness) returns the paragraphs. move(part) sets the glass, part from 0 to 1 of the seconds of the step.
+    function buildStory() {
+      var rounds = data.stages[last].steps.toLocaleString('en'), isGood = data.after >= 0.5;
+      function between(from, to, part) { return from + (to - from) * part * part * (3 - 2 * part); }
+      scenes = [
+        { title: 'First, a flat glass', next: 'Let a network shape the glass', start: function () { choice = 'flat'; },
+          text: function () {
+            return ['The light goes straight through and makes a plain bright patch.',
+              'A cat needs more light on its face, and less in its eyes and around it. But clear glass cannot hold light back. It can only send it somewhere else.'];
+          } },
+        { title: 'The network practises', next: isGood ? 'Put the glass down' : 'Try the glass yourself', seconds: 1.1 * last + 0.1,
+          move: function (part) { choice = 'stage' + Math.min(last, Math.floor(part * (1.1 * last + 0.1) / 1.1)); },
+          text: function (glass) {
+            if (motion) return ['The network decides how high the glass is at each place. In each round, rays fall through the glass, and every ripple changes a little to bring the light closer to the wanted cat.',
+              'After round ' + data.stages[+choice.slice(5)].steps.toLocaleString('en') + ' of ' + rounds];
+            if (!isGood) return ['After ' + rounds + (last && data.stages[last].steps === 1 ? ' round' : ' rounds') + ' the light is still no clear cat. This glass needs more practice.'];
+            return ['After ' + rounds + ' rounds the light draws the cat. The glass is as clear as before.',
+              'Its ripples, ' + glass.relief.toFixed(1) + ' mm from the lowest to the highest place, send light away from the eyes and onto the face.',
+              'So what happens if you put the glass down, close to the table?'];
+          } },
+        { title: 'Down to the table', next: 'Lift it up high', seconds: 3, move: function (part) { height = between(data.table, data.lowest, part); },
+          text: function (glass, likeness) {
+            if (motion) return ['The same glass goes down. Watch the cat.'];
+            return [likeness < 0.8 * glass.best.likeness ? 'The cat fades, although the glass is the same.' : 'The light changes only a little.',
+              'The ripples turn each ray only a little to the side. This close to the table, the rays land before they have come far from where they began.',
+              'Then is higher better?'];
+          } },
+        { title: 'Up, and past the right place', next: 'Cut the glass into tiles', seconds: 6, move: function (part) { height = between(data.lowest, data.highest, part); },
+          text: function (glass, likeness) {
+            if (motion) return ['The same glass goes up. Watch the cat come and go.'];
+            return [likeness < 0.8 * glass.best.likeness ? 'Too high: the rays run on past their places, and the cat loses its shape.' : 'Even up here the light still looks like the wanted cat.',
+              'The network made this glass for a height of ' + data.table * WIDTH_MM / 10 + ' cm.',
+              'One last test: does it matter where each ripple is?'];
+          } },
+        { title: 'The same ripples in other places', next: 'Now you', start: function () { shuffles = 0; shuffle(); choice = 'shuffled'; },
+          text: function (glass, likeness) {
+            return ['The glass is back at ' + data.table * WIDTH_MM / 10 + ' cm, but it is cut into ' + data.tiles * data.tiles + ' tiles that changed places.',
+              likeness < 0.5 ? 'The cat is gone. So clear glass can draw a cat, but only with every ripple in its right place.' : 'The light still looks somewhat like the cat.'];
+          } },
+        { title: 'Now you', isFree: true, start: function () { choice = 'stage' + last; },
+          text: function (glass, likeness) { return [lessonText(glass, likeness)]; } }
+      ];
+      if (!isGood) scenes.splice(2, 3);
+    }
+    function goTo(n) {
+      var step = scenes[n];
+      current = n;
+      isFree = !!step.isFree;
+      if (n !== 3) toRightPlace();
+      if (step.start) step.start();
+      motion = step.move ? { seconds: 0 } : null;
+      if (motion) step.move(0);
+      more.hidden = controls.hidden = again.hidden = !isFree;
+      handle.hidden = !isFree;
+      drawSoon();
+    }
+    // While something moves, a screen reader does not have to hear every sentence.
+    function tell(glass, likeness) {
+      var step = scenes[current], parts = step.text(glass, likeness);
+      texts.setAttribute('aria-live', motion ? 'off' : 'polite');
+      setText(title, step.title);
+      while (texts.children.length > parts.length) texts.lastChild.remove();
+      parts.forEach(function (part, n) { setText(texts.children[n] || html(texts, 'p'), part); });
+      next.hidden = !!motion || !step.next;
+      setText(next, step.next || '');
     }
     function move(seconds) {
-      var stage;
-      if (clock !== null) {
-        clock += seconds;
-        height = liftedTo(clock);
-        if (clock >= LIFT[LIFT.length - 1][0]) clock = null;
-      }
-      if (stageClock !== null) {
-        stageClock += seconds;
-        stage = Math.min(last, Math.floor(stageClock / 1.1));
-        choice = 'stage' + stage;
-        if (stage === last) stageClock = null;
-      }
+      var step = scenes[current];
+      motion.seconds += seconds;
+      step.move(Math.min(1, motion.seconds / step.seconds));
+      if (motion.seconds >= step.seconds) motion = null;
       draw();
     }
 
@@ -835,33 +879,8 @@ var glassView = (function () {
     }
 
     function buildStage() {
-      var bar = html(root, 'div', 'page-bar'), stage, sliders, one, left, right, column, box, grabbed = null;
-      liftButton = html(html(bar, 'div'), 'button', 'page-play');
-      liftButton.onclick = function () {
-        if (clock !== null) clock = null;
-        else { clock = 0; lamp = 0; stageClock = null; }
-        drawSoon();
-      };
-      glassButtons = examplePage.buttons(bar, 'Glass', ['Trained', 'Tiles shuffled', 'Flat', 'Yours'], function (n) {
-        if (n === 1) shuffle();
-        choose(['stage' + last, 'shuffled', 'flat', 'own'][n]);
-      });
-      glassButtons[3].hidden = true;
-
-      stage = html(root, 'div', 'glass-stage');
-      sliders = html(stage, 'div', 'glass-sliders');
-      one = addSlider(sliders, 'Height of the glass', LOWEST * WIDTH_MM, HIGHEST * WIDTH_MM, 1, function (value) { setHeight(value / WIDTH_MM); });
-      heightSlider = one.slider;
-      heightText = one.text;
-      one = addSlider(sliders, 'Light', -STEEPEST, STEEPEST, 1, function (value) {
-        clock = null;
-        lamp = value * Math.PI / 180;
-        drawSoon();
-      });
-      lampSlider = one.slider;
-      lampText = one.text;
-
-      left = examplePage.panel(stage, 'var(--blue)', 'The glass in the light', 'Drag it up and down, or use the slider.');
+      var stage = html(root, 'div', 'glass-stage'), one, left, right, column, box, story, grabbed = null;
+      left = examplePage.panel(stage, 'var(--blue)', 'The glass in the light', 'Its height above the table is in cm.');
       left.classList.add('glass-side');
       box = html(left, 'div', 'glass-scene');
       one = html(box, 'canvas');
@@ -878,44 +897,56 @@ var glassView = (function () {
       handle.onpointermove = function (event) { if (grabbed) setHeight(grabbed.height + (grabbed.y - event.clientY) / grabbed.rise); };
       handle.onpointerup = handle.onpointercancel = function () { grabbed = null; };
 
-      right = examplePage.panel(stage, 'var(--orange)', 'The table, seen from above', 'Only light that came through the glass.');
+      right = examplePage.panel(stage, 'var(--orange)', 'The table, seen from above', 'The light that came through the glass.');
       right.classList.add('glass-above');
-      box = html(right, 'div', 'glass-pair');
-      above = html(box, 'canvas', 'glass-light');
+      above = html(right, 'canvas', 'glass-light');
       above.setAttribute('role', 'img');
       above.setAttribute('aria-label', 'The light on the table');
-      column = html(box, 'div', 'glass-column');
+      column = html(right, 'div', 'glass-column');
       one = html(column, 'div');
       number = html(one, 'b', 'glass-number');
       html(one, 'div', 'glass-unit', 'likeness');
       words = html(one, 'div', 'glass-words');
-      html(column, 'p', 'glass-note', '1: the light lies just as wanted. 0: nothing in common.');
+      html(column, 'p', 'glass-note', '1: just as wanted. 0: nothing in common.');
       one = html(column, 'div', 'glass-target');
       target = html(one, 'canvas', 'glass-light');
       html(one, 'span', '', 'wanted');
-      lesson = examplePage.lesson(root);
+
+      story = html(stage, 'section', 'page-panel glass-story');
+      story.style.setProperty('--own', '#ffd23e');
+      title = html(story, 'h2');
+      texts = html(story, 'div', 'glass-texts');
+      controls = html(story, 'div', 'glass-controls');
+      glassButtons = examplePage.buttons(html(controls, 'div', 'page-bar'), 'Glass', ['Rippled', 'Tiles shuffled', 'Flat', 'Yours'], function (n) {
+        if (n === 1) shuffle();
+        choose(['stage' + last, 'shuffled', 'flat', 'own'][n]);
+      });
+      glassButtons[3].hidden = true;
+      one = addSlider(controls, 'Height', data.lowest * WIDTH_MM, data.highest * WIDTH_MM, 1, function (value) { setHeight(value / WIDTH_MM); });
+      heightSlider = one.slider;
+      heightText = one.text;
+      one = addSlider(controls, 'Light', -STEEPEST, STEEPEST, 1, function (value) {
+        lamp = value * Math.PI / 180;
+        drawSoon();
+      });
+      lampSlider = one.slider;
+      lampText = one.text;
+      next = html(story, 'button', 'page-next page-next-fixed');
+      next.onclick = function () { goTo(current + 1); };
+      again = html(story, 'button', 'glass-again', '↺ Tell it again');
+      again.onclick = function () { if (stop) endLesson('Stopped.'); goTo(0); };
     }
 
     function buildFilm(parent) {
-      var box = examplePage.panel(parent, 'var(--green)', 'How the glass learned', 'The light under it after so many steps of training. Choose one to hold it into the light above.'), strip;
-      filmButton = html(box, 'button', 'page-play');
-      filmButton.onclick = function () {
-        if (stageClock !== null) stageClock = null;
-        else {
-          toRightPlace();
-          stageClock = 0;
-        }
-        drawSoon();
-      };
+      var box = examplePage.panel(parent, 'var(--green)', 'How the glass learned', 'The light under it, and its likeness, after so many rounds of practice. Choose one to hold it into the light above.'), strip;
       strip = html(box, 'div', 'glass-film');
       film = data.stages.map(function (stage, n) {
         var button = html(strip, 'button'), item = { button: button, canvas: html(button, 'canvas', 'glass-light') };
-        html(button, 'span', '', stage.steps.toLocaleString('en') + (stage.steps === 1 ? ' step' : ' steps'));
+        html(button, 'span', '', stage.steps.toLocaleString('en'));
         item.likeness = html(button, 'b');
         button.onclick = function () { choose('stage' + n); };
         return item;
       });
-      html(box, 'p', 'glass-note', 'In each step the program let ' + data.rays.toLocaleString('en') + ' rays fall through the glass, looked where each of them landed, and worked out backwards how every ripple should change to bring the light closer to the wanted picture.');
     }
     // The small pictures come one by one, so that the page can move meanwhile.
     function fillFilm(n) {
@@ -929,10 +960,10 @@ var glassView = (function () {
 
     function buildFacts(parent) {
       var box = examplePage.panel(parent, 'var(--line)', 'What is real here, and what is not', '');
-      ['The glass is a neural network of ' + data.weights.toLocaleString('en') + ' weights: asked for a place, it answers how high the glass is there. The page keeps its answers.',
+      ['The glass is a neural network of ' + data.weights.toLocaleString('en') + ' weights: asked for a place, it answers how high the glass is there. In each round the program sent ' + data.rays.toLocaleString('en') + ' rays through the glass and worked out backwards, from where they landed, how to change every ripple.',
         'The light is computed in your browser. ' + data.testRays.toLocaleString('en') + ' rays bend at the top and at the underside of the glass, by Snell’s law, and each leaves its light where it lands. No picture is stored for the table; the small wanted picture is only for comparing.',
         'It is a simulation; no glass was made. The rays are parallel and of one colour, and the glass counts as ' + data.thick * WIDTH_MM + ' mm thick everywhere, although its ripples change that a little. It is ' + WIDTH_MM + ' mm wide and drawn with its true ripples, not larger ones. The window mirrored in it is decoration, but the ripples that bend its image are the real ones. They follow the shapes of the picture, so you may see a hint of it there.',
-        'Likeness is the correlation of the light with the wanted picture. In the program’s own test, with ' + data.testRays.toLocaleString('en') + ' rays at other places than in the training, it was ' + numberText(data.before, 3) + ' before the training, ' + numberText(data.after, 3) + ' after it and ' + numberText(data.shuffled, 3) + ' with the tiles shuffled.'
+        'Likeness is the correlation of the light with the wanted picture. In the program’s own test, with ' + data.testRays.toLocaleString('en') + ' rays at other places than in the practice, it was ' + numberText(data.before, 3) + ' before the practice, ' + numberText(data.after, 3) + ' after it and ' + numberText(data.shuffled, 3) + ' with the tiles shuffled.'
       ].forEach(function (text) { html(box, 'p', 'glass-note', text); });
     }
 
@@ -970,8 +1001,8 @@ var glassView = (function () {
       own.progress.hidden = true;
       own.progress.max = OWN.steps;
       own.progress.value = 0;
-      own.progress.setAttribute('aria-label', 'Steps of training');
-      html(box, 'p', 'glass-note', 'To be quick, this lesson is smaller than the program’s: ' + (OWN.rays * OWN.rays).toLocaleString('en') + ' rays in a step instead of ' + data.rays.toLocaleString('en') + ', ' + OWN.steps + ' steps, and a network of ' + OWN_WEIGHTS.toLocaleString('en') + ' weights instead of ' + data.weights.toLocaleString('en') + '. So the picture is often a little rougher. The likeness is measured with as many rays as above.');
+      own.progress.setAttribute('aria-label', 'Rounds of practice');
+      html(box, 'p', 'glass-note', 'To be quick, this practice is smaller than the program’s: ' + (OWN.rays * OWN.rays).toLocaleString('en') + ' rays in a round instead of ' + data.rays.toLocaleString('en') + ', ' + OWN.steps + ' rounds, and a network of ' + OWN_WEIGHTS.toLocaleString('en') + ' weights instead of ' + data.weights.toLocaleString('en') + '. So the picture is often a little rougher. The likeness is measured with as many rays as above.');
 
       function paint(event) {
         var area = own.pad.getBoundingClientRect(), x = (event.clientX - area.left) / area.width * pixels, y = (event.clientY - area.top) / area.height * pixels, parts = Math.ceil(Math.hypot(x - pen.x, y - pen.y)) + 1, n, i, j, px, py;
@@ -1028,7 +1059,7 @@ var glassView = (function () {
         setText(own.likeness, 'The light under your glass: likeness ' + numberText(glass.best.likeness));
         own.progress.hidden = false;
         own.progress.value = news.done;
-        setText(own.note, 'Step ' + news.done + ' of ' + OWN.steps + (news.done ? ', about ' + Math.ceil(left) + ' s to go' : ''));
+        setText(own.note, 'Round ' + news.done + ' of ' + OWN.steps + (news.done ? ', about ' + Math.ceil(left) + ' s to go' : ''));
         if (news.done === OWN.steps) endLesson(glass.best.likeness >= 0.75 ? 'Your glass is ready. It is in the light at the top of the page: lift and lower it there.' : 'Your glass is ready, but this picture was hard for it. Thick, simple shapes work best.');
         drawSoon();
       }
@@ -1041,10 +1072,9 @@ var glassView = (function () {
       choose('own');
     }
 
-    examplePage.heading(root, 'Can clear glass draw a cat?', data.after >= 0.5 ?
-      'A small neural network learned to shape this clear glass. Nothing is painted on it: its ripples only bend plain light, and the light draws a cat.' :
-      'A small neural network trained to shape this clear glass so that plain light draws a cat behind it. In this run it has not learned that yet.');
-    wake = examplePage.frameLoop(function () { return clock !== null || stageClock !== null; }, move);
+    examplePage.heading(root, data.title, data.problem, 'Every ripple sends light somewhere else. Can a small neural network find the ripples that make a cat?');
+    buildStory();
+    wake = examplePage.frameLoop(function () { return motion !== null; }, move);
     buildStage();
     more = html(root, 'div', 'page-panels glass-more');
     buildFilm(html(more, 'div', 'glass-stack'));
@@ -1052,7 +1082,7 @@ var glassView = (function () {
     buildOwn(more);
     examplePage.reference(root, ['Real glasses of this kind exist, made with another method: Schwartzburg, Testuz, Tagliasacchi and Pauly (2014), ', ['High-contrast Computational Caustic Design', 'https://doi.org/10.1145/2601097.2601200'], '.']);
     window.addEventListener('resize', drawSoon);
-    draw();
+    goTo(0);
     setTimeout(fillFilm, 50, 0);
   }
 
