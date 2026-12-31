@@ -332,34 +332,48 @@ var catView = (function () {
     return { pen: pen, camera: camera, scene: makeScene(camera) };
   }
 
-  function legsText(reach) { return reach < 0.5 ? 'legs in' : 'legs out'; }
   function landingText(fall) { return fall.onFeet ? '✓ On its feet' : fall.onBack ? '✕ On its back' : '✕ Not on its feet'; }
 
-  function drawFall(panel, fall, seconds, angle, view) {
+  // For each sample: whose legs are pulled in while those of the other half are stretched out (0 the front half, 1 the rear half,
+  // -1 nobody any more), and how many degrees each half has turned since that began.
+  function readMoves(fall) {
+    var turned = [0, 0], before = null, owner = -1, start = [0, 0], last = 0, isClear, moves;
+    moves = fall.samples.map(function (s, n) {
+      var rolls = [0, 4].map(function (at) { var up = axes(s.slice(at, at + 4)); return Math.atan2(up.y[2], up.z[2]) * 180 / Math.PI; });
+      if (before) turned = turned.map(function (value, half) { var step = rolls[half] - before[half]; return value + step - 360 * Math.round(step / 360); });
+      before = rolls;
+      isClear = (s[11] < 0.5) !== (s[12] < 0.5);
+      if (isClear) {
+        if (owner !== (s[11] < 0.5 ? 0 : 1)) { owner = s[11] < 0.5 ? 0 : 1; start = turned; }
+        last = n;
+      }
+      return { owner: owner, turned: turned.map(function (value, half) { return Math.abs(value - start[half]); }) };
+    });
+    moves.forEach(function (move, n) { if (n > last) move.owner = -1; });
+    return moves;
+  }
+
+  function drawFall(panel, fall, seconds, angle, view, isSlow) {
     var pose = poseAt(fall, seconds), picture = startPicture(panel, angle), left = Math.max(0, fall.seconds - seconds), isOver = left === 0;
     var height = view.gravity / 2 * (fall.seconds * fall.seconds - Math.pow(fall.seconds - left, 2));
     drawGround(picture.pen, picture.camera, -height - reachBelow(fall.end));
     addCat(picture.scene, pose, panel.look, Math.min(seconds, fall.seconds));
-    if (!isOver) {
+    if (isSlow && !isOver) {
       addSpinArrow(picture.scene, pose.front, 0.11, pose.spin[0] / view.largestSpin, FRONT);
       addSpinArrow(picture.scene, pose.rear, -0.11, pose.spin[1] / view.largestSpin, REAR);
     }
     picture.scene.paint(picture.pen);
-    setText(panel.state, isOver ? landingText(fall) : numberText(height) + ' m to go');
-    setText(panel.frontLegs, legsText(pose.legs[0]));
-    setText(panel.rearLegs, legsText(pose.legs[1]));
-    setText(panel.number, numberText(pose.spin[2]));
-    drawCurves(panel, fall, seconds, view.largestSpin);
+    setText(panel.state, isOver ? landingText(fall) : numberText(height) + ' m to the ground');
+    if (isSlow) drawCurves(panel, fall, seconds, view.largestSpin);
   }
 
   function drawToastFall(panel, fall, seconds, angle) {
-    var pose = poseAt(fall, seconds), picture = startPicture(panel, angle), isToast = pose.muscles < 0, turns = numberText(Math.abs(pose.turns));
+    var pose = poseAt(fall, seconds), picture = startPicture(panel, angle), isToast = pose.muscles < 0;
     drawClouds(picture.pen, picture.camera, seconds);
     addCat(picture.scene, pose, panel.look, seconds, true);
     picture.scene.paint(picture.pen);
     drawBubble(picture.pen, isToast ? 'Toast: butter down!' : 'Cat: feet down!', picture.camera.width / 2 + (isToast ? 1 : -1) * Math.min(150, picture.camera.width / 5), 30);
-    setText(panel.number, turns);
-    setText(panel.state, 'Now the ' + (isToast ? 'toast' : 'cat') + ' has the muscles');
+    setText(panel.state, 'The ' + (isToast ? 'toast' : 'cat') + ' moves the muscles. Turns so far: ' + numberText(Math.abs(pose.turns)));
   }
 
   // The spin of both halves and of the whole cat, from the start until now.
@@ -393,76 +407,115 @@ var catView = (function () {
     return canvas;
   }
 
-  function makePanel(parent, colour, title, rule, look, numberName, turnView) {
-    var box = examplePage.panel(parent, colour, title, rule), panel = { box: box, look: look }, row;
-    box.classList.add('cat-panel');
-    panel.canvas = makePicture(box, title, turnView);
-    panel.state = html(box, 'p', 'cat-state');
-    row = html(box, 'div', 'cat-number');
-    panel.number = html(row, 'b');
-    html(row, 'span', '', numberName);
-    return panel;
-  }
-
   function addCurves(panel) {
-    var chart = html(panel.box, 'div', 'cat-spin'), names = html(chart, 'p'), picture;
-    function half(name, colour) {
-      var label = html(names, 'span', '', name + ' ');
-      label.style.setProperty('--half', colour);
-      return html(label, 'b');
-    }
-    panel.frontLegs = half('Front half:', FRONT);
-    panel.rearLegs = half('Rear half:', REAR);
+    var chart = html(panel.box, 'div', 'cat-spin'), name = html(chart, 'p'), picture;
+    function word(text, colour) { html(name, 'b', '', text).style.color = colour; }
+    name.append('Spin of the '); word('front half', FRONT); name.append(', of the '); word('rear half', REAR);
+    name.append(', and of '); word('both together', '#fff'); name.append(': always zero');
     picture = svg(chart, 'svg', { viewBox: '0 0 300 68', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
     svg(picture, 'path', { d: 'M0 34H300', stroke: 'var(--line)', 'stroke-width': 1 });
     panel.areas = [FRONT, REAR].map(function (colour) { return svg(picture, 'path', { fill: colour, opacity: 0.3 }); });
     panel.curves = [FRONT, REAR, '#fff'].map(function (colour) { return svg(picture, 'path', { 'class': 'cat-curve', stroke: colour }); });
+    panel.chart = chart;
   }
 
   function show(root, data) {
-    var cat = readFall(data.cat, data), stiff = readFall(data.stiff, data), toast = readFall(data.toast, data);
-    var angle = 0.55, panels, lesson, player, shown, view = { gravity: data.gravity, largestSpin: 1 };
-    var turning = 'The two halves always spin in opposite ways, and together that is no spin at all. But a half with its legs pulled in turns far, while a half with its legs stretched out turns only a little. ' +
-      (cat.onFeet ? 'That is how the cat gets round.' : 'This cat did not get round: it needs more practice.');
-    function draw(stage, seconds) {
-      shown = [stage, seconds];
-      panels.forEach(function (panel, n) { panel.box.hidden = (n === 2) !== (stage === 1); });
-      if (stage) drawToastFall(panels[2], toast, seconds, angle);
-      else [cat, stiff].forEach(function (fall, n) { drawFall(panels[n], fall, seconds, angle, view); });
-      setText(lesson, stage ? 'They say that a cat lands on its feet and buttered toast on its butter. Together they made ' + data.duel.turns.toFixed(1) + ' turns in ' + data.duel.seconds +
-        ' seconds, the mean of ' + data.duel.falls + ' falls. This is no perpetual motion: the muscles do the work.' : turning);
-    }
-    function turnView(step) { angle += step; draw.apply(null, shown); }
-    function rule(words, landed) { return words + ' On its feet in ' + landed + ' of ' + data.falls.toLocaleString('en') + ' other falls.'; }
+    var orange = readFall(data.orange, data), grey = readFall(data.grey, data), toast = readFall(data.toast, data), moves = readMoves(orange);
+    var angle = 0.55, view = { gravity: data.gravity, largestSpin: 1 }, scenes, scene = 0, seconds = 0, isMoving = false;
+    var stage, panel, name, rule, story, title, texts, next, again, wake;
+    var GREY_CAT = { name: 'The grey cat', rule: 'It keeps its muscles still.', colour: '#96a0ae', look: GREY };
+    var ORANGE_CAT = { name: 'The orange cat', rule: 'A small neural network moves its muscles.', colour: 'var(--orange)', look: TABBY };
+    var PAIR = { name: 'The orange cat with a buttered toast on its back', rule: 'Cat and toast take turns with the muscles.', colour: 'var(--orange)', look: TABBY };
 
-    [cat, stiff].forEach(function (fall) { fall.end = poseAt(fall, fall.seconds); });
-    cat.samples.forEach(function (sample) { view.largestSpin = Math.max(view.largestSpin, Math.abs(sample[13]), Math.abs(sample[14])); });
-    examplePage.heading(root, 'How a falling cat turns over', 'It falls with its feet up and has nothing to push against. A small neural network has practised how to move its muscles. Drag a picture to look from another side.');
-    player = examplePage.player(root, {
-      stagesName: 'Fall', stages: ['A cat', 'A cat with buttered toast'],
-      speeds: [0.1, 0.2, 1], speed: 0.2,
-      clockName: 'Clock', arrowSeconds: 0.1,
-      clockText: function (stage, seconds) { return Math.min(seconds, stage ? toast.seconds : cat.seconds).toFixed(2) + ' s'; },
-      seconds: function (stage) { return stage ? toast.seconds : cat.seconds + AFTER_LANDING; },
-      draw: draw
-    });
-    panels = [
-      makePanel(player.panels, 'var(--orange)', 'Bends and twists', rule('The network moves the muscles.', data.catLanded), TABBY, 'spin of the whole cat', turnView),
-      makePanel(player.panels, 'var(--blue)', 'Stays stiff', rule('The muscles do nothing.', data.stiffLanded), GREY, 'spin of the whole cat', turnView),
-      makePanel(player.panels, 'var(--orange)', 'Both want to land on their own side',
-        'The toast has a brain too: a copy of the cat’s, in which up is down. The rule of this game: whoever is losing gets the muscles.', TABBY, 'turns so far', turnView)
+    function testText(landed) { return 'In a test it landed on its feet in ' + landed.toLocaleString('en') + ' of ' + data.falls.toLocaleString('en') + ' falls.'; }
+    function endOfScene() { return scenes[scene].fall.seconds + (scenes[scene].fall === toast ? 0 : AFTER_LANDING); }
+    function goTo(n) { scene = n; seconds = 0; isMoving = !!scenes[n].speed; draw(); }
+    function advance(passed) {
+      seconds = Math.min(endOfScene(), seconds + passed * scenes[scene].speed);
+      if (seconds >= endOfScene()) isMoving = false;
+      draw();
+    }
+
+    // What the halves do at this moment of the slow fall.
+    function slowText() {
+      var move = moves[Math.min(moves.length - 1, Math.floor(seconds * orange.perSecond + 1e-6))], names = ['front', 'rear'], own = names[move.owner], other = names[1 - move.owner];
+      if (move.owner < 0) return seconds < orange.seconds / 2 ? 'Its feet are up.' : orange.onFeet ? 'Its feet are down.' : '';
+      return 'The ' + own + ' legs are pulled in: the ' + own + ' half has turned ' + move.turned[move.owner].toFixed(0) + ' degrees. The ' +
+        other + ' legs are stretched out: the ' + other + ' half has turned back ' + move.turned[1 - move.owner].toFixed(0) + ' degrees.';
+    }
+
+    function draw() {
+      var current = scenes[scene], own = current.who, isSlow = !!current.isSlow, lines = isMoving ? current.text() : current.results();
+      panel.look = own.look;
+      panel.box.style.setProperty('--own', own.colour);
+      setText(name, own.name);
+      setText(rule, own.rule);
+      panel.chart.hidden = !isSlow;
+      if (current.fall === toast) drawToastFall(panel, toast, seconds, angle); else drawFall(panel, current.fall, seconds, angle, view, isSlow);
+      if (!current.speed) setText(panel.state, 'It begins with its feet up.');
+      setText(title, current.title);
+      texts.forEach(function (line, n) { setText(line, lines[n] || ''); });
+      setText(next, isMoving ? 'Skip' : current.next);
+      again.hidden = isMoving || !current.speed;
+      wake();
+    }
+
+    [orange, grey].forEach(function (fall) { fall.end = poseAt(fall, fall.seconds); });
+    orange.samples.forEach(function (sample) { view.largestSpin = Math.max(view.largestSpin, Math.abs(sample[13]), Math.abs(sample[14])); });
+    examplePage.heading(root, data.title, data.problem, 'Two cats try it: a grey one and an orange one.');
+    stage = html(root, 'div', 'cat-stage');
+    panel = { box: examplePage.panel(stage, GREY_CAT.colour, GREY_CAT.name, GREY_CAT.rule) };
+    name = panel.box.children[0]; rule = panel.box.children[1];
+    panel.canvas = makePicture(panel.box, 'A falling cat', function (step) { angle += step; draw(); });
+    panel.state = html(panel.box, 'p', 'cat-state');
+    addCurves(panel);
+    html(panel.box, 'p', 'cat-hint', 'Drag the picture to look from another side.');
+    story = html(stage, 'section', 'page-panel cat-story');
+    story.style.setProperty('--own', '#ffd23e');
+    title = html(story, 'h2');
+    texts = html(story, 'div', 'cat-texts');
+    texts.setAttribute('aria-live', 'polite');
+    texts = [0, 1, 2, 3].map(function () { return html(texts, 'p'); });
+    next = html(story, 'button', 'page-next');
+    again = html(story, 'button', 'cat-again', '↺ Once more');
+
+    function always(lines) { return function () { return lines; }; }
+    scenes = [
+      { who: GREY_CAT, fall: grey, title: 'First, the grey cat', next: 'Let it fall', results: always(['The grey cat does not move a muscle. How will it land?']) },
+      { who: GREY_CAT, fall: grey, speed: 0.4, title: 'First, the grey cat', next: 'Now the orange cat', text: always(['It does not move a muscle.']),
+        results: always([grey.onBack ? 'It lands on its back, because nothing turns it over.' : 'It does not land on its feet.', testText(data.greyLanded)]) },
+      { who: ORANGE_CAT, fall: orange, speed: 0.4, title: 'Now the orange cat', next: 'Show me in slow motion',
+        text: always(['A small neural network moves its muscles. It has practised by trial and error, and nobody showed it how to turn.']),
+        results: always([orange.onFeet ? 'It lands on its feet!' : 'This time it does not land on its feet.', testText(data.orangeLanded),
+          orange.onFeet ? 'But it had nothing to push against. How did it turn over?' : 'What did it do?']) },
+      { who: ORANGE_CAT, fall: orange, speed: 0.07, isSlow: true, title: 'The same fall in slow motion', next: 'And with a buttered toast?',
+        text: function () { return ['The two halves always spin against each other. Watch the legs.', slowText()]; },
+        results: always(['The two halves always spin against each other, and together that is zero.'].concat(data.legsHelp ? [
+          'But a half with its legs pulled in turns far, and a half with its legs stretched out turns back only a little: ' + data.turnedFar + ' degrees against ' + data.turnedBack + ' in this fall.',
+          orange.onFeet ? 'The two halves take turns at this until the feet are down.' : 'This time that was not enough to get the feet down.'
+        ] : ['This cat did not make one half turn much further than the other.']).concat(data.hasLearned ? [] : data.follows)) },
+      { who: PAIR, fall: toast, title: 'What if a buttered toast is tied to its back?', next: 'Let them fall',
+        results: always(['A cat lands on its feet, and a buttered toast lands on its butter side. Both at once is impossible.',
+          'The toast gets a copy of the cat’s network. This copy moves the same muscles, but it wants the butter down.', data.toastRule]) },
+      { who: PAIR, fall: toast, speed: 0.5, title: 'Cat and toast take turns with the muscles', next: 'From the beginning', text: always([data.toastRule]),
+        results: always([(data.pair.turns >= 2 ? 'They turn over and over. ' : 'They do not turn over and over. ') + 'In these ' + toast.seconds + ' seconds they made ' +
+          numberText(Math.abs(toast.samples[toast.samples.length - 1][16])) + ' turns.',
+          'In a test of ' + data.pair.falls + ' falls of ' + data.pair.seconds + ' seconds each, they made ' + data.pair.turns.toFixed(1) + ' turns on average.',
+          'It is no perpetual motion: the muscles do the work.']) }
     ];
-    panels[2].box.classList.add('cat-with-toast');
-    addCurves(panels[0]);
-    addCurves(panels[1]);
-    lesson = examplePage.lesson(root);
+    // A cat that has not learned to turn over is not asked to do it with a toast.
+    if (!data.hasLearned) { scenes.splice(4, 2); scenes[3].next = 'From the beginning'; }
+
+    next.onclick = function () { if (isMoving) advance(1e9); else goTo((scene + 1) % scenes.length); };
+    again.onclick = function () { goTo(scene); };
+    wake = examplePage.frameLoop(function () { return isMoving; }, advance);
     examplePage.reference(root, [
-      'The scientific papers about both: Kane and Scher (1969), ', ['A dynamical explanation of the falling cat phenomenon', 'https://doi.org/10.1016/0020-7683(69)90086-9'],
+      'Scientific papers about falling cats and falling toast: Kane and Scher (1969), ', ['A dynamical explanation of the falling cat phenomenon', 'https://doi.org/10.1016/0020-7683(69)90086-9'],
       ', and Matthews (1995), ', ['Tumbling toast, Murphy’s Law and the fundamental constants', 'https://doi.org/10.1088/0143-0807/16/4/005'],
-      '. Head and tail are only drawn: the simulated cat has none, and there is no air. The spin is its angular momentum in g m²/s.'
+      '. Head and tail are only drawn: the simulated cat has none, and there is no air.'
     ]);
-    window.addEventListener('resize', function () { draw.apply(null, shown); });
-    player.start();
+    window.addEventListener('resize', draw);
+    goTo(0);
   }
 
   return { show: show };

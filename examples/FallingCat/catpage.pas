@@ -1,7 +1,8 @@
 unit catpage;
 (*
-catpage: the data of the page FallingCat.html. It records falls of the trained cat, of a stiff cat, and of the cat with a slice
-of toast that wants the opposite. catview.js draws the page; ../shared has the rest. After a change to catview.js or catview.css:
+catpage: the data of the page FallingCat.html, and the texts that page and terminal share. It records falls of the grey cat, of the
+orange cat, and of the orange cat with a buttered toast on its back. catview.js draws the page; ../shared has the rest. After a
+change to catview.js or catview.css:
   fpcres -of res -o catview.res catview.rc
 
 Coded by Claude (AI). GPL v2 or later, like neural-api.
@@ -11,14 +12,25 @@ Coded by Claude (AI). GPL v2 or later, like neural-api.
 interface
 uses twistingcat;
 
+const
+  TITLE = 'How can a falling cat turn over with nothing to push against?';
+  PROBLEM = 'A cat falls with its feet up and must turn over before it lands. But in the air it has nothing to push against: when its ' +
+    'front half turns one way, its rear half must turn the other way. So how can it get round?';
+  TOAST_RULE = 'The rule: as soon as one of them is the right way up, the other one gets the muscles.';
+
 type
   // What the tests of the program have found.
   TResults = record
-    Falls, CatLanded, StiffLanded: integer;
-    DuelFalls, DuelSeconds: integer;
-    DuelTurns: double;                           // the mean
+    Falls, OrangeLanded, GreyLanded: integer;
+    TurnedFar, TurnedBack: double;               // degrees in one fall: halves with the legs pulled in, halves with the legs stretched out
+    PairFalls, PairSeconds: integer;             // of cat and toast, who take turns with the muscles
+    PairTurns: double;                           // the mean
   end;
 
+function HasLearned(const Results: TResults): boolean;
+// Whether the fall shows that a half turns far with its legs pulled in, while the other one turns back only a little.
+function LegsHelp(const Results: TResults): boolean;
+function FollowsText(const Results: TResults): string;
 procedure SaveCatPage(const G: TGenome; const Results: TResults);
 
 implementation
@@ -34,6 +46,23 @@ const
 
 type
   TSamples = array of single;
+
+function HasLearned(const Results: TResults): boolean;
+begin
+  Result := Results.OrangeLanded >= Results.Falls div 2;
+end;
+
+function LegsHelp(const Results: TResults): boolean;
+begin
+  Result := (Results.TurnedBack > 0) and (Results.TurnedFar > 2 * Results.TurnedBack);
+end;
+
+function FollowsText(const Results: TResults): string;
+begin
+  if not HasLearned(Results) then Result := 'This orange cat has not learned to turn over. It needs more practice.'
+  else if LegsHelp(Results) then Result := 'You can turn over with nothing to push against, if one half of you turns far while the other half turns back only a little.'
+  else Result := 'You can turn over with nothing to push against, if you move your muscles in the right order.';
+end;
 
 // The 18 numbers of a moment: both halves -> world, the waist from the centre of mass, legs, spin around x in g m2/s, turns, muscles.
 procedure AddSample(var Samples: TSamples; Arena: TArena; Toast: boolean; const Front, Rear, Total: TVec);
@@ -65,7 +94,7 @@ begin
   Add(Arena.Turns[0]); Add(Arena.Muscles[0]);
 end;
 
-// One fall with the feet up at the start, the same start as the fall that the program prints.
+// One fall with the feet up at the start, the same start as in the fall that the program follows.
 function FallData(const G: TGenome; Rule: TRule; Toast: boolean; Seconds: double): string;
 const H = 1 / (HZ * TEST_SUBSTEPS);
 var Arena: TArena; Cat: TCrowd; Samples: TSamples; Before: TPoints; Front, Rear, Total: TVec; d, s: integer;
@@ -91,12 +120,15 @@ end;
 
 procedure SaveCatPage(const G: TGenome; const Results: TResults);
 begin
-  SavePage('FallingCat.html', PageText('A falling cat', 'catView',
-    '{"gravity":' + JsonNumber(GRAVITY, 2) + ',"samplesPerSecond":' + IntToStr(SAMPLES_PER_SECOND) + ',"sampleSize":' + IntToStr(SAMPLE_SIZE) +
-    ',"falls":' + IntToStr(Results.Falls) + ',"catLanded":' + IntToStr(Results.CatLanded) + ',"stiffLanded":' + IntToStr(Results.StiffLanded) +
-    ',"duel":{"falls":' + IntToStr(Results.DuelFalls) + ',"seconds":' + IntToStr(Results.DuelSeconds) + ',"turns":' + JsonNumber(Results.DuelTurns, 1) + '}' +
-    ',"cat":' + FallData(G, ruCat, false, FALL) + ',"stiff":' + FallData(G, ruStiff, false, FALL) +
-    ',"toast":' + FallData(G, ruLoser, true, TOAST_SECONDS) + '}'));
+  SavePage('FallingCat.html', PageText(TITLE, 'catView',
+    '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"toastRule":' + JsonText(TOAST_RULE) + ',"follows":' + JsonText(FollowsText(Results)) +
+    ',"hasLearned":' + BoolToStr(HasLearned(Results), 'true', 'false') + ',"legsHelp":' + BoolToStr(LegsHelp(Results), 'true', 'false') +
+    ',"turnedFar":' + JsonNumber(Results.TurnedFar, 0) + ',"turnedBack":' + JsonNumber(Results.TurnedBack, 0) +
+    ',"gravity":' + JsonNumber(GRAVITY, 2) + ',"samplesPerSecond":' + IntToStr(SAMPLES_PER_SECOND) + ',"sampleSize":' + IntToStr(SAMPLE_SIZE) +
+    ',"falls":' + IntToStr(Results.Falls) + ',"orangeLanded":' + IntToStr(Results.OrangeLanded) + ',"greyLanded":' + IntToStr(Results.GreyLanded) +
+    ',"pair":{"falls":' + IntToStr(Results.PairFalls) + ',"seconds":' + IntToStr(Results.PairSeconds) + ',"turns":' + JsonNumber(Results.PairTurns, 1) + '}' +
+    ',"orange":' + FallData(G, ruCat, false, FALL) + ',"grey":' + FallData(G, ruStiff, false, FALL) +
+    ',"toast":' + FallData(G, ruTurns, true, TOAST_SECONDS) + '}'));
 end;
 
 end.
