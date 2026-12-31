@@ -34,10 +34,12 @@ var examplePage = (function () {
   // The Float32Array that JsonSingles of examplepage.pas wrote as text.
   function singles(text) { return new Float32Array(bytes(text).buffer); }
 
-  function heading(root, title, intro) {
+  // With the optional text more, intro states the problem in larger letters, and more follows below it.
+  function heading(root, title, intro, more) {
     root.classList.add('page-view');
     html(root, 'h1', '', title);
-    html(root, 'p', 'page-intro', intro);
+    if (more) html(root, 'p', 'page-problem', intro);
+    html(root, 'p', 'page-intro', more || intro);
   }
 
   // A box with a title and one line of explanation. Its colour is var(--own) in the styles of everything inside it.

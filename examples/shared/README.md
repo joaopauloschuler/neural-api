@@ -118,7 +118,8 @@ with `examplePage.picture`.
 - `bytes(text)`: the `Uint8Array` of `JsonBytes`.
 - `picture(text)`: an address of the picture of `JsonPicture`, for an `<img>` or an SVG `<image>`. Call it once for each picture.
 - `singles(text)`: the `Float32Array` of `JsonSingles`.
-- `heading(root, title, intro)`: the title and the sentence below it. Call it first; it also gives `root` the styles.
+- `heading(root, title, intro, more)`: the title and the sentence below it. Call it first; it also gives `root` the styles. With the
+  optional `more`, `intro` states the problem in larger letters and `more`, smaller, says who solves it. [AfterYou](../AfterYou) uses it.
 - `panel(parent, colour, title, rule)`: a box. Styles inside it use its colour as `var(--own)`.
 - `buttons(parent, name, labels, choose)`: a named group of buttons; a click calls `choose(number)`. Returns the buttons.
 - `cards(parent, name, choices, choose)`: the same with big buttons, one below the other, each with a name, a line of

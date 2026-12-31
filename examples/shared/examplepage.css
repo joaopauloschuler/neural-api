@@ -4,6 +4,7 @@
 .page-view h1{font-size:28px;line-height:1.2;margin:0 0 4px}
 .page-view p{margin:0}
 .page-view .page-intro{color:var(--soft);margin-bottom:16px}
+.page-view .page-problem{font-size:18px;margin-bottom:6px}
 .page-bar{display:flex;flex-wrap:wrap;gap:10px 28px;align-items:center;margin-bottom:16px}
 .page-bar>div{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .page-name{color:var(--soft);margin-right:4px}
