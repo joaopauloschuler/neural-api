@@ -297,7 +297,7 @@ var danceView = (function () {
   // The hall with its tiles, beams and mirror ball. A tile glows on the beat and grows darker until the next one.
   function drawHall(ctx, hall, step, isOdd) {
     var width = hall.width, beat = Math.floor(step / BEAT), glow = 0.3 + 0.28 * Math.pow(1 - (step % BEAT) / BEAT, 2), seconds = step / HZ;
-    var colours = isOdd ? ALARM : LIGHTS, ball = { x: width / 2, y: Math.min(30, hall.height * 0.06), r: Math.min(24, hall.height * 0.05) }, n, angle, reach, beam, sideways;
+    var colours = isOdd ? ALARM : LIGHTS, ball = { x: width * 0.6, y: Math.min(30, hall.height * 0.06), r: Math.min(24, hall.height * 0.05) }, n, angle, reach, beam, sideways;
     ctx.fillStyle = '#140f24';
     ctx.fillRect(0, 0, width, hall.height);
     hall.tiles.forEach(function (tile) {
@@ -521,7 +521,7 @@ var danceView = (function () {
     function isOddPose(dance, n) { return dance === data.odd && data.odd[n].some(function (value, j) { return Math.abs(value - data.groove[n][j]) > 0.02; }); }
     function isOddNow() { return !isOver() && beatNow() >= 0 && isOddPose(danceNow(), beatNow() % BEATS); }
 
-    function testText(number) { return 'In a test, ' + data.tests[number].fell + ' of ' + data.tested + ' robots fell in this dance.'; }
+    function testText(number) { return 'In a test, ' + data.tests[number].fell + ' of ' + data.tested + ' other robots fell in this dance.'; }
     function fallenText() {
       var fallen = ROBOTS - standing();
       return fallen === ROBOTS ? 'All ' + ROBOTS + ' fell.' : fallen ? fallen + ' of ' + ROBOTS + ' fell.' : 'All ' + ROBOTS + ' still stand.';
@@ -535,6 +535,7 @@ var danceView = (function () {
     function choiceText() {
       var counted = [[PLAIN, ODD, RANDOM_DANCES], [null, BLINDFOLDED, null], [null, PRACTISED, null]][kind][chosen];
       if (isOver()) return fallenText() + (counted === null || chosen === 2 ? '' : ' ' + testText(counted));
+      if (kind === 1) return 'They do not see the dancer, so they stand still.';
       return chosen === 1 ? oddText() : chosen === 0 ? 'The plain dance, again and again.' : isEdited ? 'Your own dance. Can you make them fall?' : 'A dance made up just now.';
     }
 
@@ -542,21 +543,21 @@ var danceView = (function () {
     // The steps of the story. After a bad practice, or without an odd move that works, there is less to tell.
     function makeScenes() {
       var plain = { title: 'First a plain dance', dance: 0, robots: 0, steps: 480, next: 'Now with one odd move',
-        text: always(['The robots have learned to copy the dancer. This dance has eight poses, again and again.']),
+        text: always([(data.hasLearned ? 'The robots have learned to copy the dancer. ' : '') + 'This dance has eight poses, again and again.']),
         results: function () { return [fallenText() + ' ' + testText(PLAIN), data.hasLearned ? 'Now the dancer wants to make them fall, without touching them.' : data.follows]; } };
       var odd = { title: 'The same dance with one odd move', dance: 1, robots: 0, next: 'Blindfold the robots', text: function () { return [oddText()]; },
         results: function () { return [fallenText() + ' Nobody touched them. ' + testText(ODD), data.moveWorks ?
           'A computer tried ' + data.dancesTried + ' dances to find this move. It is no wilder than an ordinary dance. So why do they fall?' : data.follows]; } };
-      var blind = { title: 'The same odd move, but the robots are blindfolded', dance: 1, robots: 1, next: 'Let them practise the odd move',
+      var blind = { title: 'The same odd move, but the robots are blindfolded', dance: 1, robots: 1, next: 'Let them practise it',
         text: always(['They do not see the dancer, so they stand still.']),
         results: function () { return [fallenText() + ' ' + testText(BLINDFOLDED), data.blindfoldProtects ?
-          'So it is what they see that makes them fall. But is the move perhaps too hard for their bodies?' : 'Is the move too hard for their bodies?']; } };
+          'They stood still, for they did not see the dancer. So robots fall only when they copy the move. Is it too hard for their bodies?' : 'Is the move too hard for their bodies?']; } };
       var practised = { title: 'The robots with the orange headband have practised the odd move', dance: 1, robots: 2, next: 'Make a dance of your own',
         text: function () { return ['They have the same bodies as before, and they see the dancer.', oddText()]; },
         results: function () { return [fallenText() + ' ' + testText(PRACTISED), data.practiceProtects ?
-          'So the move is not too hard for their bodies. The first robots fell because of a move that they had never practised.' : 'This time the practice did not help much.']; } };
+          'So the move is not too hard for their bodies. The first robots had just never practised it.' : 'This time the practice did not help much.']; } };
       var own = { title: 'Your turn: can you make them fall?', dance: 0, robots: 0, isFree: true, next: 'Show the big test',
-        text: function () { return ['Tap on a pose to change it, or choose another dance and other robots above the picture.', choiceText()]; } };
+        text: function () { return ['Tap on a pose to change it. Above the picture you choose the dance and the robots.', choiceText()]; } };
       var result = { title: 'What follows', isTest: true, next: 'From the beginning', text: always([data.follows]) };
       if (!data.hasLearned) plain.next = own.title;
       if (!data.moveWorks) odd.next = practised.next;
