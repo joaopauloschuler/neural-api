@@ -1,11 +1,11 @@
-// Shows three sheep that have a party while the visitor's eyes are shut: sheepView.show(element, data) is the only entry.
+// Shows sheep that have a party while the visitor's eyes are shut: sheepView.show(element, data) is the only entry.
 // data is what SheepWithoutAClock.lpr writes. A night here is the one of its procedure Live.
 var sheepView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
   var START = 0, SHUT = 1, LOOK = 2, REPLAY = 3, END = 4;                    // what the page shows
   var LOOKING = 2.4, LIDS = 0.3;                                             // seconds: before the replay begins; to shut or open the eyes
-  var NAMES = ['The coward', 'The middle one', 'The brave one'], COLOURS = ['var(--blue)', 'var(--orange)', 'var(--green)'];
+  var FIRST = 1, COLOURS = ['var(--blue)', 'var(--orange)', 'var(--green)'];               // the orange sheep is alone in the first night
 
   function limit(value, low, high) { return Math.max(low, Math.min(high, value)); }
 
@@ -65,10 +65,6 @@ var sheepView = (function () {
     [[62, 70], [84, 150], [138, 142], [70, 116], [112, 160], [144, 66]].forEach(function (star, n) { circle(parent, star[0], star[1], 1.5 + n % 2, '#fff'); });
     path(parent, 'M106 66A27 27 0 1 0 132 106A23 23 0 0 1 106 66Z', '#fdf0bd');
     path(parent, 'M99 48V172M44 110H154', 'none', { stroke: '#e9d9c0', 'stroke-width': 5 });
-    circle(parent, 252, 104, 42, '#5a3b34');
-    circle(parent, 252, 104, 35, '#fbf5e6');
-    for (n = 0; n < 12; n++) path(parent, 'M252 74V80', 'none', { stroke: DARK, 'stroke-width': n % 3 ? 2 : 4, transform: 'rotate(' + n * 30 + ' 252 104)' });
-    circle(parent, 252, 104, 3.5, DARK);
     path(parent, 'M326 256V206H418V256H408V216H336V256Z', '#6b452f');
     svg(parent, 'ellipse', { cx: 372, cy: 205, rx: 38, ry: 6, fill: '#eef2f5' });
     [[354, 199], [374, 199], [390, 199], [364, 190], [382, 190], [373, 181]].forEach(function (at) { drawBiscuit(parent, at[0], at[1], 10); });
@@ -192,8 +188,8 @@ var sheepView = (function () {
   }
 
   function makeScene(parent) {
-    var picture = svg(parent, 'svg', { 'class': 'sheep-scene', viewBox: '0 0 720 436', role: 'img', 'aria-label': 'A bedroom at night, seen from the bed: three sheep at the foot of the bed, and a place for a party' });
-    var room = makeRoom(svg(picture, 'g', {})), flock = NAMES.map(function (name, n) { return makeSheep(svg(picture, 'g', {}), n); }), bed = makeBed(svg(picture, 'g', {}));
+    var picture = svg(parent, 'svg', { 'class': 'sheep-scene', viewBox: '0 0 720 436', role: 'img', 'aria-label': 'A bedroom at night, seen from the bed: sheep on cushions at the foot of the bed, and a place for a party' });
+    var room = makeRoom(svg(picture, 'g', {})), places = COLOURS.map(function () { return svg(picture, 'g', {}); }), flock = places.map(makeSheep), bed = makeBed(svg(picture, 'g', {}));
     var caption = svg(picture, 'g', {}), says, lids, orders, small;
     svg(caption, 'rect', { x: 14, y: 12, width: 384, height: 76, rx: 12, fill: '#120c33', opacity: 0.88 });
     svg(caption, 'text', { x: 30, y: 41, 'class': 'sheep-title' }).textContent = 'What you did not see';
@@ -202,10 +198,10 @@ var sheepView = (function () {
     orders = svg(picture, 'g', { 'text-anchor': 'middle' });
     svg(orders, 'text', { x: 360, y: 150, 'class': 'sheep-count' }).textContent = 'Count to ten in your head.';
     small = svg(orders, 'text', { x: 360, y: 190, 'class': 'sheep-says' });
-    small.textContent = 'Then open your eyes.';
+    small.textContent = 'Then press again.';
     return { picture: picture, draw: function (view) {
       room(view.clock, view.fun);
-      flock.forEach(function (draw, n) { draw(view.flock[n]); });
+      flock.forEach(function (draw, n) { places[n].setAttribute('display', view.isHere(n) ? 'inline' : 'none'); draw(view.flock[n]); });
       bed(view.clock);
       showIf(caption, view.caption);
       setText(says, view.caption);
@@ -217,28 +213,22 @@ var sheepView = (function () {
   // ---- the page
 
   function names(list) { return list.length > 1 ? list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1] : list[0]; }
-  function signed(biscuits) { return (biscuits < -0.05 ? '−' : '') + Math.abs(biscuits).toFixed(1) + ' biscuits'; }
-  function inHundred(part, all) { return Math.round(100 * part / all) + ' of 100 nights'; }
-
-  // Coming home is learned if it happens in most of the nights that you never end.
-  function comesHome(sheep, data) { return sheep.home > data.long / 2; }
-  function backText(sheep, data) {
-    if (comesHome(sheep, data)) return examplePage.secondsText(sheep.back);
-    return sheep.caught < data.tested / 2 ? 'stays in' : 'stays out';
-  }
-  function lessonText(data) {
-    var isLearned = data.sheep.every(function (sheep) { return comesHome(sheep, data); });
-    var isOrdered = data.sheep.every(function (sheep, n) { return n === 0 || backText(sheep, data) !== backText(data.sheep[n - 1], data) && sheep.back > data.sheep[n - 1].back; });
-    if (!isLearned) return 'Nobody tells a sheep the time. It has only biscuits and fines to learn from, and in this run not every sheep learned to have a party and be back.';
-    return 'Nobody tells a sheep the time. From biscuits and fines alone it learned when to go home' + (isOrdered ? ', and the smaller the fine, the longer it dares to stay.' : '. In this run, a smaller fine did not always make the party longer.');
-  }
+  function capital(text) { return text.charAt(0).toUpperCase() + text.slice(1); }
+  function earnedText(biscuits) { return (biscuits < -0.05 ? 'lost ' : 'earned ') + Math.abs(biscuits).toFixed(1) + ' biscuits'; }
+  function caughtText(sheep, data) { return 'aught in ' + Math.round(100 * sheep.caught / data.tested) + ' of 100 nights'; }
 
   function show(root, data) {
     var nets = data.sheep.map(function (sheep) { return { think: exampleNet.load(sheep.net.slice(0, 1)), wish: exampleNet.load(sheep.net.slice(1)) }; });
     var phase = START, clock = 0, since = 0, shutAt = 0, looked = 0, shut = 0, fun = 0, nights = [], results = [], isStill = examplePage.prefersStillness();
-    var panels, left, right, scene, go, number, tally, rows, wake;
+    var areAllHere = false, isLessonShown = false, first = data.sheep[FIRST];
+    var panels, left, right, scene, go, number, tally, title, rule, rules, rows, reason, lesson, wake;
 
-    function setPhase(next) { phase = next; since = 0; }
+    function isHere(n) { return areAllHere || n === FIRST; }
+    function setPhase(next) {
+      phase = next;
+      since = 0;
+      if (phase === END && areAllHere) isLessonShown = true;
+    }
     function shutEyes() {
       nights = nets.map(function (net) { return liveNight(net, data, bell); });
       shutAt = performance.now();
@@ -274,7 +264,7 @@ var sheepView = (function () {
       if (phase === LOOK && since > LOOKING) setPhase(REPLAY);
       if (phase === REPLAY && since >= looked) setPhase(END);
       shut = limit(shut + (phase === SHUT ? passed : -passed) / LIDS, 0, 1);
-      isParty = phase !== START && phase !== SHUT && sheepNow().some(function (sheep) { return sheep.away > 0; });
+      isParty = phase !== START && phase !== SHUT && sheepNow().some(function (sheep, n) { return isHere(n) && sheep.away > 0; });
       fun = limit(fun + (isParty ? passed : -passed) * 4, 0, 1);
       draw();
     }
@@ -282,7 +272,7 @@ var sheepView = (function () {
     // Where every sheep is and how it feels at the second that the picture shows.
     function sheepNow() {
       var isReplay = phase === REPLAY, done = steps(isReplay ? Math.min(since, looked) : looked);
-      return NAMES.map(function (name, n) {
+      return COLOURS.map(function (colour, n) {
         var night = nights[n], view = { clock: clock, away: 0, mood: 'innocent', isGoingHome: false, treat: 1 }, from, to;
         if (phase === START || phase === SHUT) return view;
         from = done ? night.places[done - 1] : 0;
@@ -296,68 +286,106 @@ var sheepView = (function () {
       });
     }
 
+    // What you saw when you looked, and after the replay who came home last.
+    function resultText() {
+      var here = data.sheep.map(function (sheep, n) { return { name: sheep.name.toLowerCase(), isCaught: results[n].isCaught, back: results[n].back }; }).filter(function (sheep, n) { return isHere(n); });
+      var caught = here.filter(function (sheep) { return sheep.isCaught; }), latest = Math.max.apply(null, here.map(function (sheep) { return sheep.back; }));
+      var last = names(here.filter(function (sheep) { return sheep.back === latest; }).map(function (sheep) { return sheep.name; }));
+      if (caught.length) return 'You caught ' + (caught.length === data.sheep.length ? 'all three' : names(caught.map(function (sheep) { return sheep.name; }))) + ', still away from ' + (caught.length > 1 ? 'their cushions.' : 'its cushion.');
+      if (phase === LOOK) return areAllHere ? 'All three are on their cushions. Were they there all the time?' : 'The sheep is on its cushion. Was it there all the time?';
+      if (phase === REPLAY) return 'This is what happened.';
+      if (!latest) return areAllHere ? 'Nobody went to the party.' : capital(last) + ' did not go to the party.';
+      return 'You caught nobody. ' + capital(last) + (areAllHere ? ' came home last, ' : ' was back ') + examplePage.secondsText(looked - latest) + ' before you looked.';
+    }
     function tallyText() {
-      var caught, last, isMorning = looked >= data.longest * data.step;
-      if (phase === START) return 'is what you count in your head, with your eyes shut.';
-      if (phase === SHUT) return 'Count to ten. No clock for you either!';
-      caught = NAMES.filter(function (name, n) { return results[n].isCaught; }).map(function (name) { return name.toLowerCase(); });
-      last = results.reduce(function (last, result, n) { return result.back > results[last].back ? n : last; }, 0);
-      return (isMorning ? 'is as long as a night can be here.' : 'is how long your eyes were shut.') + (looked < data.wished / 2 ? ' That was a quick ten!' : '') + ' ' +
-        (caught.length === NAMES.length ? 'You caught all three!' : caught.length ? 'You caught ' + names(caught) + '.' :
-          phase === LOOK ? 'All three are in their place. Were they there all the time?' : phase === REPLAY ? 'This is what they did.' :
-            results[last].back > 0 ? NAMES[last] + ' was back ' + examplePage.secondsText(looked - results[last].back) + ' before you looked.' : 'Nobody had a party.');
+      if (phase === START) return 'Press the button, close your eyes and count to ten in your head. Then press it again.';
+      if (phase === SHUT) return 'Count to ten in your head, then press again.';
+      return (looked >= data.longest * data.step ? 'is as long as a night can be here. ' : 'is how long your eyes were shut. ') + (looked < data.wished / 2 ? 'You looked early. ' : '') + resultText();
+    }
+    function goText() {
+      if (phase === SHUT) return 'Open my eyes';
+      if (phase === LOOK || phase === REPLAY) return 'Skip the replay';
+      return phase === START ? 'Close my eyes' : areAllHere ? 'Close my eyes again' : 'Next: two more sheep';
+    }
+
+    // The right side tells the story: the rules, how the first sheep feels the time, three fines, and what they do.
+    function drawStory() {
+      var isFirstOver = !areAllHere && phase === END;
+      setText(title, isLessonShown ? 'How long does each sheep stay?' : areAllHere ? 'Who comes home last?' : !isFirstOver ? 'One sheep, one night' : first.comesHome ? 'How does it know when to go home?' : 'Does it know when to go home?');
+      setText(rule, isLessonShown ? 'Large numbers: a test with ' + data.tested.toLocaleString('en-US') + ' nights. Bars: your night, bright at the party, dark on the way.' :
+        areAllHere ? 'The blue and the green sheep learned in the same way, but with other fines.' : isFirstOver ? 'The bar is your night: bright at the party, dark on the way.' : '');
+      rules.hidden = areAllHere || isFirstOver;
+      reason.hidden = !isFirstOver;
+      lesson.hidden = !isLessonShown;
+      rows.forEach(function (row, n) {
+        row.box.hidden = !areAllHere && !(isFirstOver && n === FIRST);
+        row.back.hidden = row.caught.hidden = !isLessonShown;
+        row.night.hidden = phase === START || phase === SHUT;
+        row.strip.style.clipPath = 'inset(0 ' + (phase === END ? 0 : phase === REPLAY ? 100 * (1 - since / looked) : 100) + '% 0 0)';
+        setText(row.earned, phase === END ? earnedText(results[n].biscuits) : '');
+      });
     }
 
     function draw() {
-      var isReplay = phase === REPLAY;
-      scene.draw({
-        clock: clock, shut: shut, fun: fun, flock: sheepNow(),
-        caption: !isReplay ? '' : since < 1.6 ? 'They hear: “Eyes shut!”' : 'Nobody tells them: ' + examplePage.secondsText(since)
-      });
-      setText(go, phase === SHUT ? 'Open my eyes' : phase === START ? 'Close my eyes' : 'Close my eyes again');
-      setText(number, phase === SHUT ? '? s' : phase === START ? data.wished + ' s' : examplePage.secondsText(looked));
+      scene.draw({ clock: clock, shut: shut, fun: fun, flock: sheepNow(), isHere: isHere, caption: phase === REPLAY ? examplePage.secondsText(since) + ' after “eyes shut”' : '' });
+      scene.picture.style.cursor = phase === START || phase === SHUT ? 'pointer' : '';
+      setText(go, goText());
+      number.hidden = phase === START || phase === SHUT;
+      setText(number, examplePage.secondsText(looked));
       setText(tally, tallyText());
-      rows.forEach(function (row, n) {
-        row.strip.style.clipPath = 'inset(0 ' + (phase === END ? 0 : isReplay ? 100 * (1 - since / looked) : 100) + '% 0 0)';
-        setText(row.earned, phase !== END ? '' : signed(results[n].biscuits));
-      });
+      drawStory();
       wake();
     }
 
     function press() {
-      if (phase !== SHUT) shutEyes(); else if (shut === 1) openEyes(); else return;      // the second click of a double click
+      if (phase === SHUT) { if (shut < 1) return; openEyes(); }              // the second click of a double click
+      else if (phase === LOOK || phase === REPLAY) setPhase(END);
+      else if (phase === END && !areAllHere) { areAllHere = true; setPhase(START); }
+      else shutEyes();
       draw();
     }
 
     function makeRow(sheep, n) {
-      var row = html(right, 'div', 'sheep-row'), words, night;
-      row.style.setProperty('--own', COLOURS[n]);
-      html(row, 'i', 'dot');
-      words = html(row, 'span');
-      html(words, 'b', '', NAMES[n]);
-      html(words, 'small', '', 'Fine: ' + sheep.fine + ' biscuits. Caught in ' + inHundred(sheep.caught, data.tested) + '.');
-      html(row, 'strong', '', backText(sheep, data));
-      if (comesHome(sheep, data)) row.lastChild.prepend(html(row, 'small', '', 'back after'));
-      night = html(row, 'div', 'sheep-night');
-      return { strip: html(html(night, 'div', 'sheep-track'), 'div'), earned: html(night, 'span') };
+      var box = html(right, 'div', 'sheep-row'), words, back, night, caught;
+      box.style.setProperty('--own', COLOURS[n]);
+      html(box, 'i', 'dot');
+      words = html(box, 'span');
+      html(words, 'b', '', sheep.name);
+      html(words, 'small', '', capital(sheep.level) + ' fine: ' + sheep.fine + ' biscuits');
+      caught = html(words, 'small', 'sheep-caught', 'C' + caughtText(sheep, data));
+      back = html(box, 'strong');
+      if (sheep.comesHome) html(back, 'small', '', 'back after, on average');
+      back.append(sheep.back);
+      night = html(box, 'div', 'sheep-night');
+      return { box: box, back: back, caught: caught, night: night, strip: html(html(night, 'div', 'sheep-track'), 'div'), earned: html(night, 'span') };
     }
 
-    examplePage.heading(root, 'Sheep without a clock', 'Close your eyes and count to ten. Three sheep want a party, and they must be back before you look. But nobody tells them the time.');
+    examplePage.heading(root, data.title, data.problem, 'Close your eyes, count to ten in your head and open them again. Then see what happened.');
     panels = html(root, 'div', 'page-panels sheep-panels');
-    left = examplePage.panel(panels, 'var(--orange)', 'Your bedroom', 'A sheep earns a biscuit for every second of party. If you see it out of its place, it pays a fine.');
-    right = examplePage.panel(panels, 'var(--blue)', 'How long do they dare to stay?', 'Numbers: from a test. Bar: your last night.');
+    left = html(panels, 'section', 'page-panel');
+    left.style.setProperty('--own', 'var(--orange)');
+    right = examplePage.panel(panels, 'var(--blue)', '', '');
+    title = right.querySelector('h2');
+    rule = right.querySelector('.page-rule');
     scene = makeScene(left);
-    scene.picture.addEventListener('click', press);
-    go = html(left, 'button', 'sheep-go');
+    scene.picture.addEventListener('click', function () { if (phase === START || phase === SHUT) press(); });
+    go = html(left, 'button', 'page-next sheep-go');
     go.onclick = press;
     left = html(left, 'div', 'sheep-tally');
     number = html(left, 'b');
     tally = html(left, 'p');
     left.setAttribute('aria-live', 'polite');
     left.setAttribute('aria-atomic', 'true');
+    rules = html(right, 'ul', 'sheep-rules');
+    ['Every second at the party earns the sheep 1 biscuit.', 'If you look while it is away from its cushion, it pays a fine: ' + first.fine + ' biscuits.',
+      'It hears “eyes shut”. After that, nothing tells it the time.'].forEach(function (text) { html(rules, 'li', '', text); });
     rows = data.sheep.map(makeRow);
-    setText(examplePage.lesson(right), lessonText(data));
-    html(right, 'p', 'sheep-note', 'Each sheep is a small neural network. Its only sense of time is its memory: ' + Math.round(1 / data.step) + ' times a second it recalls what it felt a moment ago, a little blurred, so it is never quite sure. It practised ' + data.practised.toLocaleString('en-US') + ' nights, those of its mother included. There and in the test, simulated people counted to ' + data.wished + ' and looked after ' + data.usual.toFixed(1) + ' seconds on average.');
+    reason = html(right, 'div', 'sheep-reason');
+    html(reason, 'p', '', 'A small neural network decides for the sheep. It gets its own last state back ' + Math.round(1 / data.step) + ' times a second, slightly changed by chance. This is its only feeling for time.');
+    html(reason, 'p', '', 'It practised ' + data.practised.toLocaleString('en-US') + ' nights with biscuits and fines. People count unevenly: the simulated ones looked after ' + data.usual.toFixed(1) + ' seconds on average, some much earlier.');
+    html(reason, 'p', '', 'In a test ' + (first.comesHome ? 'it was back after ' + first.back + ' on average, and it was c' : 'it did not learn when to go home. It was c') + caughtText(first, data) + '.');
+    lesson = examplePage.lesson(right);
+    setText(lesson, data.lesson);
     examplePage.reference(root, ['How people count to ten is estimated from ', ['Analysis of genetic and non-genetic factors influencing timing and time perception', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC4671567/'], ' (Bartholomew, Meck and Cirulli, 2015).']);
     wake = examplePage.frameLoop(function () { return !isStill || shut > 0 || (phase !== START && phase !== END); }, advance);
     draw();
