@@ -47,6 +47,6 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [DiceAlwaysSix](../examples/DiceAlwaysSix): You need a six, but a fair die that rolls shows it only once in six throws. Can a robot hand do better? Slow motion shows how.
 - [EvolvedRaceCars](../examples/EvolvedRaceCars): Three drivers should reach the finish, and each is paid in its own way. One of them learns to cheat.
 - [FallingCat](../examples/FallingCat): A cat falls with its feet up and has nothing to push against. How can it turn over? And what happens with a buttered toast on its back?
-- [FirstFishAshore](../examples/FirstFishAshore): Generation after generation, a soft fish learns to crawl to the next pond.
+- [FirstFishAshore](../examples/FirstFishAshore): A pond dries out, and nobody can teach the fish to walk. The daughter who gets furthest becomes the next mother, until one reaches the new pond.
 - [NowPutItBack](../examples/NowPutItBack): A rabbit pulls the tablecloth back under a laid table.
 - [PigeonHeadBobbing](../examples/PigeonHeadBobbing): The head of a walking pigeon stands still, so that its eye sees the crumbs.

@@ -1,11 +1,12 @@
 program FirstFishAshore;
 (*
-FirstFishAshore: a pond dries out, the next one is 5 m away, and a small soft fish with a brain of 116 weights has to get
-there on her two front fins. No gradient and no hint what walking is: every mother has 12 daughters, each a little different
-from her, and whichever daughter gets furthest in 15 seconds is the next mother.
+FirstFishAshore: a pond dries out, the next one is 5 m away over land, and no fish can walk or be taught to. An orange family tries
+it. The brain of each fish is a small neural network that moves her two front fins, and the first mother's brain is random. Every
+mother has 12 daughters, whose brains differ from hers a little, by chance. The daughter who gets furthest in 15 seconds becomes the
+next mother, until one of them reaches the new pond. A blue family gets the same kind of changes, but a daughter drawn by lot
+becomes the next mother. It shows whether chance alone would be enough.
 
-Prints the line of mothers and daughters, one row per generation, until one of them reaches the pond. Then the control: the same
-changes, but the next mother is any of the daughters. Writes FirstFishAshore.html, a page that shows mothers of both families crawl.
+Prints how far the mothers of both families get, and writes FirstFishAshore.html, a page that shows some of them walk.
 
 Usage: FirstFishAshore [FIRST_SEED [LAST_SEED]]      (1 and 1; with more seeds than one, one line for each and no page)
 
@@ -14,29 +15,33 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}{$MINFPCONSTPREC 64}
-uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, mudfish, fishpage;
+uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, mudfish, fishpage, examplepage;
 
 const
-  UNIT_ = 0.1;                   // m per letter of the picture
+  ROW_STEP = 5;                  // the table shows generation 1, every fifth one and the last one
+
+function DistanceText(Metres: double): string;
+begin
+  Result := Format('%.2f m', [Abs(Metres)]);
+  if Round(100 * Metres) < 0 then Result := Result + ' behind the start';
+end;
 
 // One family, until a mother reaches the pond; without selection always GENERATIONS.
-function Family(Seed: integer; Selection, Draw: boolean): TFamilyLine;
-var Fam: TFamily; Brain: TBrain; Chosen, i, n: integer; Row: string;
+function Family(Seed: integer; Selection, Print: boolean): TFamilyLine;
+var Fam: TFamily; Brain: TBrain; Chosen, n: integer; IsLast: boolean;
 begin
   Brain := TBrain.Create(); Fam := TFamily.Create(Seed);
   Result.Reached[1] := Walk(Brain, Fam.Mother);
   n := 1;
   repeat
     Result.Mothers[n] := Fam.Mother;
-    if Draw then
+    IsLast := (n = GENERATIONS) or (Selection and (Result.Reached[n] >= POND));
+    if Print and ((n = 1) or (n mod ROW_STEP = 0) or IsLast) then
     begin
-      Row := '';
-      for i := -25 to Round(POND / UNIT_) do
-        if (i < 0) and (Result.Reached[n] <= i * UNIT_) or (i > 0) and (Result.Reached[n] >= i * UNIT_) then Row := Row + '='
-        else if i = 0 then Row := Row + '|' else if i < 0 then Row := Row + '~' else Row := Row + '.';
-      WriteLn(n:4, Result.Reached[n]:8:2, ' m  ', Row, '~~~');
+      WriteLn('    generation ', n:2, '    ', DistanceText(Result.Reached[n]));
+      Flush(Output);
     end;
-    if (n = GENERATIONS) or (Selection and (Result.Reached[n] >= POND)) then break;
+    if IsLast then break;
     Fam.Generation(Selection, Chosen); Inc(n); Result.Reached[n] := Fam.Reached[Chosen];
   until false;
   Result.Last := n;
@@ -51,23 +56,53 @@ begin
   if Line.Reached[n] >= POND then Write('seed ', Seed, ': reaches the pond in generation ', n) else Write('seed ', Seed, ': not there after ', n, ' generations');
   WriteLn('; ', Worse, ' did worse than their mothers;', s);
   Line := Family(Seed, false, false);
-  WriteLn('        without selection: the last ', Line.Reached[GENERATIONS]:0:2, ' m, the best of all ', MaxValue(Line.Reached):0:2, ' m');
+  WriteLn('        blue family, drawn by lot: the last ', Line.Reached[GENERATIONS]:0:2, ' m, the best of all ', MaxValue(Line.Reached):0:2, ' m');
   Flush(Output);
 end;
 
-// One seed: the family, the control and the page.
-procedure Story(Seed: integer);
-var Selected, Control: TFamilyLine;
+procedure PrintIntroduction();
 begin
-  WriteLn('A fish, ', WEIGHTS, ' weights, ', DAUGHTERS, ' daughters for every mother, ', SECONDS, ' s for each. Seed ', Seed);
+  WriteLn(TITLE);
   WriteLn;
-  Selected := Family(Seed, true, true);
-  if Selected.Reached[Selected.Last] >= POND then WriteLn(#10'Generation ', Selected.Last, ' reaches the pond.')
-  else WriteLn(#10'Nobody has reached the pond.');
-  Control := Family(Seed, false, false);
-  WriteLn('The same changes without selection: generation ', GENERATIONS, ' gets ', Control.Reached[GENERATIONS]:0:2, ' m far, the best of all ',
-    MaxValue(Control.Reached):0:2, ' m.');
-  SaveFishPage(Selected, Control);
+  WriteLn('The problem');
+  Say('  ', PROBLEM);
+  WriteLn;
+  WriteLn('The practice (up to three minutes)');
+  Say('  ', Format('An orange family tries it. The brain of each fish is a small neural network that moves her two front fins. The first ' +
+    'mother''s brain is random. Every mother has %d daughters, whose brains differ from hers a little, by chance. Each daughter has %d ' +
+    'seconds, and the one who gets furthest becomes the next mother.', [DAUGHTERS, SECONDS]));
+  WriteLn;
+  Say('  ', 'No fish learns during her walk. From mother to daughter only the brain changes, not the body.');
+  WriteLn;
+  Say('  ', Format('This is how far the orange mothers get. The new pond is at %.2f m:', [POND]));
+  WriteLn;
+end;
+
+// One seed: the orange family, the blue family and the page.
+procedure Story(Seed: integer);
+var Orange, Blue: TFamilyLine;
+begin
+  PrintIntroduction();
+  Orange := Family(Seed, true, true);
+  WriteLn;
+  if Orange.Reached[Orange.Last] >= POND then WriteLn('  Generation ', Orange.Last, ' reaches the new pond.')
+  else WriteLn('  In ', Orange.Last, ' generations no orange mother reaches the new pond.');
+  WriteLn;
+  WriteLn('The test (up to three minutes)');
+  Say('  ', 'Was it the choice, or are many small changes enough? A blue family begins with the same first mother and has the same kind of ' +
+    'random changes. But its next mother is drawn by lot. This is how far the best mother of each family gets:');
+  WriteLn;
+  Blue := Family(Seed, false, false);
+  WriteLn('    family    who becomes the next mother       best mother');
+  WriteLn('    orange    the daughter who gets furthest    ', DistanceText(Orange.Reached[Furthest(Orange)]));
+  WriteLn('    blue      a daughter drawn by lot           ', DistanceText(Blue.Reached[Furthest(Blue)]));
+  WriteLn;
+  Say('  ', BlueText(Blue) + ' ' + REASON);
+  WriteLn;
+  WriteLn('What follows');
+  Say('  ', FollowsText(Orange, Blue));
+  WriteLn;
+  SaveFishPage(Orange, Blue);
 end;
 
 var

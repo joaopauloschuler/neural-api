@@ -1,21 +1,23 @@
 // Replays the walks of a soft fish and of her relatives, seen from the side: fishView.show(element, data) is the only entry.
-// data is what fishpage.pas writes. Lengths are metres, x = 0 is where the snout starts, and family 0 is the one with selection.
+// data is what fishpage.pas writes. Lengths are metres, x = 0 is where the snout starts, family 0 is the orange one, family 1 the blue one.
 var fishView = (function () {
   'use strict';
   var html = examplePage.html, setText = examplePage.setText;
   var NODES = 14, BROW = 1, CHIN = 2, NAPE = 3, BREAST = 4, BACK = 5, TAIL = 11, NEAR_FIN = 12, FAR_FIN = 13;
   var OUTLINE = [0, 1, 3, 5, 7, 9, 11, 10, 8, 6, 4, 2];      // the masses of the body, once around
-  var LEFT = -0.95, RIGHT = 5.5, BELOW = 0.22, ABOVE = 0.62;  // the part of the world in a wide picture
+  var LEFT = -0.95, RIGHT = 5.5, BELOW = 0.22, ABOVE = 0.55;  // the part of the world in a wide picture
   var LEAST_SCALE = 150, MAX_PIXEL_RATIO = 2, SPLASH_SECONDS = 1.6;
+  var SPEED = 2.5, PAUSE_SECONDS = 0.8;                       // how much faster than real the fish walk, and the pause between two of them
   var FONT = 'system-ui,"Segoe UI",sans-serif';
   var FAMILIES = [
-    { colour: '#e76624', dark: '#a93f10', light: '#ffd9a8', fin: '#f79a4b', title: 'The furthest daughter becomes the next mother',
-      rule: function (data) { return 'Every mother has ' + data.daughters + ' daughters. Each differs from her a little, by chance.'; } },
-    { colour: '#338ced', dark: '#17559c', light: '#d3e9ff', fin: '#79b8fb', title: 'Any daughter becomes the next mother',
-      rule: function () { return 'The same kind of changes, but chance picks the mother.'; } }
+    { colour: '#e76624', dark: '#a93f10', light: '#ffd9a8', fin: '#f79a4b', name: 'Orange family',
+      rule: 'The daughter who gets furthest becomes the next mother.' },
+    { colour: '#338ced', dark: '#17559c', light: '#d3e9ff', fin: '#79b8fb', name: 'Blue family',
+      rule: 'A daughter drawn by lot becomes the next mother.' }
   ];
 
-  function metresText(metres) { return (Math.round(100 * metres) / 100 || 0).toFixed(2).replace('-', '−') + ' m'; }
+  function metresText(metres) { return Math.abs(metres).toFixed(2) + ' m'; }
+  function placeText(metres) { return Math.round(100 * metres) < 0 ? 'behind the start' : 'from the start'; }
   function limit(value, least, most) { return Math.max(least, Math.min(most, value)); }
   function mix(a, b, part) { return a + (b - a) * part; }
   function middle(a, b, part) { return { x: mix(a.x, b.x, part), y: mix(a.y, b.y, part) }; }
@@ -183,8 +185,10 @@ var fishView = (function () {
     for (metre = 0; metre <= pond; metre++) {
       pen.fillStyle = '#f3dcc3';
       pen.fillRect(view.x(metre) - 1, view.y(mudHeight(mud, metre)) + 5, 2, 6);
-      write(pen, metre ? metre + ' m' : 'Start', view.x(metre), view.y(mudHeight(mud, metre)) + 20, 14, '#f3dcc3');
+      if (metre < pond) write(pen, metre ? metre + ' m' : 'Start', view.x(metre), view.y(mudHeight(mud, metre)) + 20, 14, '#f3dcc3');
     }
+    write(pen, 'Old pond', view.x(-0.68), view.height - 11, 14, '#f3dcc3');
+    write(pen, 'New pond', view.x(pond + 0.22), view.height - 11, 14, '#fff');
   }
 
   // Turns (along, aside) from the point origin, in the direction from start to tip, into a point of the world.
@@ -276,10 +280,11 @@ var fishView = (function () {
     return { from: Math.min.apply(null, places), to: Math.max.apply(null, places) };
   }
 
-  function drawPanel(panel, data, stage, seconds, isAtEnd) {
+  // Draws the mother of a stage at a time of her walk. With allFlags the flags of the whole family are there.
+  function drawPanel(panel, data, stage, seconds, allFlags) {
     var walk = stage.walks[panel.number], distances = data.distances[panel.number], distance = distances[stage.generation - 1];
     var isOver = seconds >= walk.seconds, body = bodyAt(walk, seconds, data.framesPerSecond), view = makeView(panel.canvas, body), pen = panel.canvas.getContext('2d');
-    var flags = isAtEnd ? distances.length : isOver ? stage.generation : stage.generation - 1;
+    var flags = allFlags ? distances.length : isOver ? stage.generation : stage.generation - 1, now = isOver ? distance : body[0].x;
     pen.setTransform(view.ratio, 0, 0, view.ratio, 0, 0);
     drawSky(pen, view);
     drawReeds(pen, view, data.mud, -1.25, seconds);
@@ -290,64 +295,110 @@ var fishView = (function () {
     drawMud(pen, view, data.mud, data.pond, trailUntil(walk, seconds, data.framesPerSecond));
     drawWayToPond(pen, view, data.pond, body[0].x);
     if (isOver && distance >= data.pond) drawArrival(pen, view, body, seconds - walk.seconds);
-    setText(panel.distance, metresText(isOver ? distance : body[0].x));
-    setText(panel.result, !isOver ? 'from the start' : distance < data.pond ? 'Time is up' : 'At the new pond!');
+    setText(panel.title, panel.family.name + ', generation ' + stage.generation);
+    setText(panel.distance, metresText(now));
+    setText(panel.place, isOver && distance >= data.pond ? 'At the new pond!' : placeText(now));
+    setText(panel.clock, ' after ' + examplePage.secondsText(Math.min(seconds, walk.seconds)));
   }
 
-  function makePanel(parent, family, number, data) {
-    var box = examplePage.panel(parent, family.colour, family.title, family.rule(data)), result = html(box, 'div', 'fish-result');
-    var panel = { family: family, number: number, distance: html(result, 'b'), result: html(result, 'span'), canvas: html(box, 'canvas', 'fish-scene') };
+  function makePanel(parent, family, number) {
+    var box = examplePage.panel(parent, family.colour, family.name, family.rule), result = html(box, 'div', 'fish-result');
+    var panel = { family: family, number: number, box: box, title: box.children[0], rule: box.children[1], distance: html(result, 'b'), place: html(result, 'span'), clock: html(result, 'span'),
+      canvas: html(box, 'canvas', 'fish-scene') };
     box.classList.add('fish-panel');
     panel.canvas.setAttribute('role', 'img');
     panel.canvas.setAttribute('aria-label', 'A fish on the mud between two ponds, seen from the side');
     return panel;
   }
 
-  function lessonText(generation) {
-    if (generation === 1) return 'Both families begin with this same fish. Her brain is random: she has no idea how to walk.';
-    return 'Generation ' + generation + '. The flags show how far the mothers before her came.';
-  }
-
-  // Says only what this run showed: a family may arrive, get stuck on the way or never leave the bank.
-  function endText(data) {
-    var family = data.distances[0], others = data.distances[1], best = Math.max.apply(null, family), other = Math.max.apply(null, others);
-    var otherText = ' Where chance picked the mothers, ' + (other > 0 ? 'the best of ' + others.length + ' mothers reached ' + metresText(other) + '.' :
-      'not one of ' + others.length + ' mothers got beyond the start.');
-    if (best >= data.pond) return 'Small random changes plus selection invented walking: generation ' + family.length + ' reached the new pond.' + otherText;
-    if (best > 1 && best > other) return 'Small random changes plus selection invented a walk of ' + metresText(best) + '. Nobody reached the pond in ' +
-      family.length + ' generations: luck matters too.' + otherText;
-    return 'This family had no luck. Selection can only choose among the daughters that chance brings, and none of them got ' +
-      (best > 0 ? 'further than ' + metresText(best) : 'beyond the start') + '.' + otherText;
+  // The story, step by step. A step shows the stages from first to last; it stands still unless it walks.
+  function makeSteps(data) {
+    var orange = data.distances[0], start = orange[0], best = Math.max.apply(null, orange), last = data.stages.length - 1, hasArrived = best >= data.pond;
+    var steps = [
+      { first: 0, last: 0, title: 'The first mother', next: 'Let her walk', results: [
+        'Her brain is a small neural network. It moves her two front fins. But it is random: nobody has taught it anything.'] },
+      { first: 0, last: 0, walks: true, title: 'The first mother', next: 'And her daughters?', text: ['Her brain is random. Will she get to the new pond?'], results: [
+        start < 1 ? 'She cannot walk. After ' + data.seconds + ' seconds she lies ' + metresText(start) + ' ' + placeText(start) + '.' : 'By luck she gets ' + metresText(start) + '.'] },
+      { first: 0, last: 0, isOver: true, title: 'Her ' + data.daughters + ' daughters', next: 'Watch the generations', results: [
+        'Their brains differ from hers a little, by chance. Their bodies are the same.',
+        'All ' + data.daughters + ' try to walk. The one who gets furthest becomes the next mother and has ' + data.daughters + ' daughters, and so on.',
+        'No fish learns during her walk.'] },
+      { first: 1, last: last, walks: true, title: 'The generations of the orange family', next: 'Was it the choice?', text: [
+        'Each fish that you see got furthest of ' + data.daughters + ' sisters, so she became the next mother.',
+        'The flags show how far the mothers before her got. You see ' + data.stages.length + ' of the ' + orange.length + ' generations.'], results: [
+        hasArrived ? 'Generation ' + orange.length + ' reaches the new pond! Nobody showed her how to walk.' :
+          'In ' + orange.length + ' generations nobody reaches the new pond. The best mother gets ' + metresText(best) + ' ' + placeText(best) + '.',
+        'Was it the choice of the best daughter? Or are many small changes enough?'] },
+      { first: last, last: last, isOver: true, hasBlue: true, title: 'A blue family without the choice', next: 'Let both walk', results: [
+        'The blue family begins with the same first mother, and its brains change by chance in the same way.',
+        'But nobody looks who gets furthest: the next mother is drawn by lot from the ' + data.daughters + ' daughters.'] },
+      { first: last, last: last, walks: true, hasBlue: true, title: 'With the choice, and without it', next: 'From the beginning', text: [
+        'Orange: the best daughter was chosen, again and again. Blue: a daughter was drawn by lot, again and again.'],
+        results: [data.blueText, data.reason, data.follows] }
+    ];
+    if (last === 0) {                    // no mother got further than the first one, so there is nothing to watch
+      steps.splice(3, 1);
+      steps[2].next = 'What if nobody chooses?';
+      steps[2].results.push('But in ' + orange.length + ' generations no mother got further than the first one.');
+    }
+    return steps;
   }
 
   function show(root, data) {
     var stages = data.stages.map(function (stage) { return { generation: stage.generation, walks: stage.walks.map(readWalk) }; });
-    var panels, lesson, player, shown;
-    function draw(stage, seconds, isAtEnd) {
-      shown = [stage, seconds, isAtEnd];
-      panels.forEach(function (panel) { drawPanel(panel, data, stages[stage], seconds, isAtEnd); });
-      setText(lesson, isAtEnd ? endText(data) : lessonText(stages[stage].generation));
+    var steps = makeSteps(data), step = 0, stage = 0, seconds = 0, waited = 0, isMoving = false, story, title, texts, next, again, box, panels, wake;
+
+    // A fish that arrives needs some time for the splash.
+    function walkSeconds(family) {
+      return stages[stage].walks[family].seconds + (data.distances[family][stages[stage].generation - 1] >= data.pond ? SPLASH_SECONDS : 0);
     }
-    examplePage.heading(root, 'The first fish ashore',
-      'Her pond dries out and the next one is ' + data.pond + ' metres away. Nobody shows her how to walk. She has ' + data.seconds + ' seconds.');
-    player = examplePage.player(root, {
-      stagesName: 'Generation',
-      stages: stages.map(function (stage) { return String(stage.generation); }),
-      speeds: [1, 2, 4],
-      speed: 2,
-      clockName: 'Clock',
-      clockText: function (stage, seconds) { return examplePage.secondsText(Math.min(seconds, data.seconds)); },
-      seconds: function (stage) {          // a fish that arrives needs some time for the splash
-        return Math.max.apply(null, stages[stage].walks.map(function (walk, family) {
-          return walk.seconds + (data.distances[family][stages[stage].generation - 1] >= data.pond ? SPLASH_SECONDS : 0);
-        }));
-      },
-      draw: draw
-    });
-    panels = FAMILIES.map(function (family, n) { return makePanel(player.panels, family, n, data); });
-    lesson = examplePage.lesson(root);
-    window.addEventListener('resize', function () { draw.apply(null, shown); });
-    player.start();
+    function endOfStage() { return steps[step].hasBlue ? Math.max(walkSeconds(0), walkSeconds(1)) : walkSeconds(0); }
+    function goTo(n) {
+      step = n; stage = steps[n].first; waited = 0;
+      seconds = steps[n].isOver ? endOfStage() : 0;
+      isMoving = !!steps[n].walks;
+      draw();
+    }
+    function nextStage() {
+      if (stage < steps[step].last) { stage++; seconds = 0; waited = 0; } else { seconds = endOfStage(); isMoving = false; }
+      draw();
+    }
+    function advance(passed) {
+      if (seconds < endOfStage()) seconds = Math.min(endOfStage(), seconds + passed * SPEED);
+      else if ((waited += passed) > PAUSE_SECONDS || stage === steps[step].last) { nextStage(); return; }
+      draw();
+    }
+    function draw() {
+      var now = steps[step], lines = isMoving ? now.text : now.results;
+      panels[1].box.hidden = !now.hasBlue;
+      drawPanel(panels[0], data, stages[stage], seconds, !!now.hasBlue || (stage === stages.length - 1 && stage > 0 && !isMoving));
+      if (now.hasBlue) drawPanel(panels[1], data, stages[stage], now.walks ? seconds : 0, now.walks && !isMoving);
+      setText(panels[0].rule, step < 2 ? 'The first mother of the whole family.' : panels[0].family.rule);
+      setText(title, now.title);
+      texts.forEach(function (line, n) { setText(line, lines[n] || ''); });
+      setText(next, isMoving ? 'Skip' : now.next);
+      again.hidden = isMoving || !now.walks;
+      wake();
+    }
+
+    examplePage.heading(root, data.title, data.problem, 'An orange family of fish tries it, one generation after the other. Each fish has ' + data.seconds + ' seconds.');
+    story = html(root, 'section', 'page-panel fish-story');
+    story.style.setProperty('--own', '#ffd23e');
+    box = html(story, 'div');
+    title = html(box, 'h2');
+    box = html(box, 'div', 'fish-texts');
+    box.setAttribute('aria-live', 'polite');
+    texts = [0, 1, 2, 3].map(function () { return html(box, 'p'); });
+    box = html(story, 'div');
+    next = html(box, 'button', 'page-next');
+    again = html(box, 'button', 'fish-again', '↺ Once more');
+    box = html(root, 'div', 'page-panels');
+    panels = FAMILIES.map(function (family, n) { return makePanel(box, family, n); });
+    next.onclick = function () { if (isMoving) nextStage(); else goTo((step + 1) % steps.length); };
+    again.onclick = function () { goTo(step); };
+    wake = examplePage.frameLoop(function () { return isMoving; }, advance);
+    window.addEventListener('resize', draw);
+    goTo(0);
   }
 
   return { show: show };
