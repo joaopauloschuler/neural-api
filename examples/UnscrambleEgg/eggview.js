@@ -306,7 +306,7 @@ var eggView = (function () {
 
     function lotsText(sure) {
       return 'Only ' + percentText(sure) + ' sure, and still it says so? It draws lots: such an answer comes ' + (sure < 0.005 ? 'less than once' : sure < 0.015 ? 'once' : Math.round(100 * sure) + ' times') +
-        ' in 100. If it always gave its surest answer, it would meet the same picture again after a mistake, and make the same mistake again.';
+        ' in 100. If it always gave its surest answer, it would make the same mistake again each time it meets the same picture.';
     }
     // What happens in the pan now.
     function messageText() {
@@ -333,9 +333,9 @@ var eggView = (function () {
         'It says that the egg is whole, but ' + (turns.length === 1 ? 'one turn is' : turns.length + ' turns are') + ' still in it.'), 'Let it look again', askNetwork];
       if (step === 'start') return ['One turn, and back', 'This egg is as thick as honey. What happens if one whisk turns, and then turns back?', 'Turn it, and turn it back', turnOnce];
       if (step === 'once') return ['One turn, and back', isMoving() ? 'Watch the yolk.' : 'The yolk is round again! In an egg this thick, turning back undoes a turn.', 'Now stir ' + LAZY + ' turns', stirMany];
-      if (step === 'many' && isPageStirring) return ['A real mess', LAZY + ' turns, one after the other. Try to remember them.'].concat(look);
+      if (step === 'many' && isPageStirring) return ['A real mess', LAZY + ' turns, one after the other. Watch which whisk turns last, and which way.'].concat(look);
       if (step === 'many' && !turns.length) return ['You did it', 'All turns are undone, and the yolk is round again.', 'Stir ' + LAZY + ' new turns', stirMany];
-      if (step === 'many') return ['A real mess', 'These turns can be undone, too: the last one first, then the one before it. Do you still know them? Try it if you like: tap an arrow, and that whisk turns.'].concat(look);
+      if (step === 'many') return ['A real mess', 'Do you know which whisk turned last? Tap its other arrow to turn it back, then go on with the turn before it. Or give up: the network will try.'].concat(look);
       return ['Your egg', 'Tap the arrows and stir as you like, up to ' + MOST + ' turns. Then let the network look.'].concat(look);
     }
     function drawPage() {

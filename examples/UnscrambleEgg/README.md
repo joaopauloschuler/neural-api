@@ -14,7 +14,7 @@ before. Pictures are never smeared: each point is traced back through all turns 
 
 **The practice** has only one question: which of the eight turns came last, or is the egg whole? The network (30,896 weights: three convolutions, two dense layers) has no memory of what it did. This way to solve a puzzle is known from the Rubik's cube (Takano, 2021).
 
-**Why it draws lots.** If the network always gives its surest answer, its first mistake is its last: it turns the wrong whisk, turns it back, sees the same picture and makes the same mistake again. So it draws lots: an answer that it is 70 % sure of comes 7 times out of 10. The table shows both ways.
+**Why it draws lots.** If the network always gives its surest answer, its first mistake is its last: it turns the wrong whisk, turns it back, sees the same picture and makes the same mistake again. So it draws lots: an answer that it is 70 % sure of comes 7 times out of 10. In the run below 865 of the 1000 eggs became whole, 154 of them after a wrong answer. With the same eggs and always the surest answer it was 801, and none of them after a wrong answer.
 
 ## Run
 
@@ -31,27 +31,11 @@ The problem
   Nobody can unscramble an egg. But if the egg is as thick as honey, stirring backwards
   undoes stirring. One must only turn the whisks back in the right order, and in the mess
   nobody can see this order.
-  This is an egg after 10 turns of four whisks. Dark signs are yolk:
-              -:--=:==-:
-          .-=+=*==-===+=+=-
-         ++:=%==+*+=+=+=-=+=
-       .+==-==-=+++=+=*.=**@=
-      :*=-=+-*+++%*==*==*=*+=
-     -===-*-++*=*%*+=+=*+=+=.
-    =.==-=-=+*:**=+=++=-=:..::-=.
-    +-==*+-*+*===:--- :=-: .-::=%
-    +-=**+=*%+=::-===--..:.===-+@
-    -::-==:=+.-===-=====*-   -+*:
-    .--+-+-=:=-=::.-:.-=:*=
-     .--*+*=..: ..  -:-:===
-       ---==:. :.  .-..--==
-        .===-=:.:..:::-::-:
-           :-==--::=--:--.
-              .::.:.-:.
+  Here four whisks stir the egg, one at a time, each to the left or to the right.
 
 The practice (some minutes)
-  A small neural network gets such a picture, 32 x 32 points, and answers one question:
-  which whisk turned last, and which way? Or is the egg whole?
+  A small neural network gets a picture of the mess, 32 x 32 points, and answers one
+  question: which whisk turned last, and which way? Or is the egg whole?
   It practises with 400000 pictures of eggs after 0 to 14 turns.
   25 % done ...
   50 % done ...
@@ -61,23 +45,19 @@ The test
   The network gets 200 new eggs for each number of turns. It names the last turn, the
   program turns that whisk back, and the network looks again, until it says that the egg
   is whole.
-  The table counts eggs; 200 is the best.
 
-    turns in   last turn named     egg whole   of these, with a       whole with always
-    the egg    at the first look   again       wrong answer between   the surest answer
-        4             200             200               1                   200
-        8             197             196              24                   184
-       10             189             179              28                   171
-       12             180             164              46                   144
-       15             168             126              55                   102
+    turns in the egg   eggs that became whole again
+             4             200 of 200
+             8             196 of 200
+            10             179 of 200
+            12             164 of 200
+            15             126 of 200   (more turns than it practised)
 
-  Before it practised, the network got none of 1000 such eggs whole. It never practised
-  with more than 14 turns.
+  Before it practised, the network got none of 1000 such eggs whole.
 
-  The network draws lots: an answer that it is 70 % sure of comes 7 times out of 10. So
-  865 eggs became whole; with always its surest answer, 801. With always the surest
-  answer, no egg became whole after a mistake: the network turns the wrong whisk, turns it
-  back, sees the same picture and makes the same mistake again.
+  The network draws lots: an answer that it is 70 % sure of comes 7 times out of 10. If it
+  always gave its surest answer, it would make the same mistake again each time it meets
+  the same picture.
 
 What follows
   The network never learned to unscramble an egg. It learned only to name the last turn,

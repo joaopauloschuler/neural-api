@@ -46,8 +46,7 @@ type
   TPlace = record x, y: single; end;
   TPlaces = array of TPlace;
   TStir = record N: integer; T: array[0..99] of byte; end;     // the turns in an egg, the oldest first
-  TResult = record Named: integer; Back, Slips: array[boolean] of integer; end;     // eggs; True: the answers are drawn by lot
-  TResults = array[0..High(DEEP)] of TResult;
+  TResults = array[0..High(DEEP)] of integer;                  // eggs that became whole again
   TView = array[0..SIGHT * SIGHT - 1] of single;               // the share of yolk
 
   TSchool = class
@@ -238,110 +237,85 @@ end;
 // ---- the tests ----------------------------------------------------------------------------------------------------------------
 
 // Look, turn back, look again, until the network says that it is whole. True if it is.
-function GetsItBack(Net: TNNet; S: TStir; ByChance: boolean; out Wrong: integer): boolean;
-var V: TView; Pecks, Answer: integer; x: double; Sure: TNNetVolume;
+// It draws its answers by lot: always the surest one would be the same mistake again whenever the same picture comes back.
+function GetsItBack(Net: TNNet; S: TStir): boolean;
+var V: TView; Looks, Answer: integer; x: double; Sure: TNNetVolume;
 begin
-  Wrong := 0;
-  for Pecks := 1 to 4 * S.N do
+  for Looks := 1 to 4 * S.N do
   begin
     LookAt(S, V); Ask(Net, V); Sure := Net.GetLastLayer.Output;
-    if not ByChance then Answer := Sure.GetClass()
-    else begin x := Roll(Luck, 1000000) / 1E6; Answer := 0; while (Answer < WHOLE) and (x >= Sure.FData[Answer]) do begin x := x - Sure.FData[Answer]; Inc(Answer); end; end;
+    x := Roll(Luck, 1000000) / 1E6; Answer := 0;
+    while (Answer < WHOLE) and (x >= Sure.FData[Answer]) do begin x := x - Sure.FData[Answer]; Inc(Answer); end;
     if Answer = WHOLE then exit(S.N = 0);
-    Inc(Wrong, Ord(Answer <> LastTurn(S)));
     Turn(S, Answer xor 1);
   end;
   Result := False;
 end;
 
-procedure Show(const S: TStir);                                // the egg as text
-const INK: string = ' .:-=+*%@';
-var V: TView; i, j: integer; Line: string;
-begin
-  LookAt(S, V);
-  for j := 0 to SIGHT div 2 - 1 do
-  begin
-    Line := '   ';
-    for i := 0 to SIGHT - 1 do Line := Line + INK[1 + Round(4 * (V[2 * j * SIGHT + i] + V[(2 * j + 1) * SIGHT + i]))];
-    WriteLn(TrimRight(Line));
-  end;
-end;
-
-// Named: the last turn is right at the first look. Back: whole again. Slips: whole again although an answer was wrong.
 function Test(Net: TNNet): TResults;
-var d, i, Wrong: integer; S: TStir; V: TView; Chance: boolean;
+var d, i: integer; S: TStir;
 begin
   FillChar(Result, SizeOf(Result), 0);
-  for d := 0 to High(DEEP) do for i := 1 to EGGS do with Result[d] do
+  for d := 0 to High(DEEP) do for i := 1 to EGGS do
   begin
-    Stir(S, DEEP[d], Luck); LookAt(S, V); Ask(Net, V); Inc(Named, Ord(Net.GetLastLayer.Output.GetClass() = LastTurn(S)));
-    for Chance := False to True do if GetsItBack(Net, S, Chance, Wrong) then begin Inc(Back[Chance]); Inc(Slips[Chance], Ord(Wrong > 0)); end;
+    Stir(S, DEEP[d], Luck);
+    if GetsItBack(Net, S) then Inc(Result[d]);
   end;
 end;
 
 // ---- the words ----------------------------------------------------------------------------------------------------------------
 
-function WholeEggs(const R: TResults; ByChance: boolean): integer;
+function WholeEggs(const R: TResults): integer;
 var d: integer;
 begin
   Result := 0;
-  for d := 0 to High(DEEP) do Inc(Result, R[d].Back[ByChance]);
+  for d := 0 to High(DEEP) do Inc(Result, R[d]);
 end;
 
 function BeforeText(const R: TResults): string;
 var Count: string;
 begin
-  if WholeEggs(R, True) = 0 then Count := 'none' else Count := IntToStr(WholeEggs(R, True));
+  if WholeEggs(R) = 0 then Count := 'none' else Count := IntToStr(WholeEggs(R));
   Result := Format('Before it practised, the network got %s of %d such eggs whole.', [Count, Length(DEEP) * EGGS]);
 end;
 
 function FollowsText(const R: TResults): string;
 const ALL = Length(DEEP) * EGGS;
 begin
-  if 2 * WholeEggs(R, True) <= ALL then
-    exit(Format('In this run the network got only %d of the %d eggs whole: it names a wrong turn too often.', [WholeEggs(R, True), ALL]));
+  if 2 * WholeEggs(R) <= ALL then
+    exit(Format('In this run the network got only %d of the %d eggs whole: it gives a wrong answer too often.', [WholeEggs(R), ALL]));
   Result := Format('The network never learned to unscramble an egg. It learned only to name the last turn, and that was enough for %d of the %d eggs: ' +
-    'once the last turn is undone, the turn before it is the last one.', [WholeEggs(R, True), ALL]);
-end;
-
-function LotsText(const R: TResults): string;
-var d, Slips: integer;
-begin
-  Slips := 0;
-  for d := 0 to High(DEEP) do Inc(Slips, R[d].Slips[False]);
-  Result := Format('The network draws lots: an answer that it is 70 %% sure of comes 7 times out of 10. So %d eggs became whole; with always its surest answer, %d.',
-    [WholeEggs(R, True), WholeEggs(R, False)]);
-  if (Slips = 0) and (WholeEggs(R, True) > WholeEggs(R, False)) then
-    Result := Result + ' With always the surest answer, no egg became whole after a mistake: the network turns the wrong whisk, turns it back, sees the same picture and makes the same mistake again.';
+    'once the last turn is undone, the turn before it is the last one.', [WholeEggs(R), ALL]);
 end;
 
 procedure TellProblem();
-var Egg: TStir;
+var Unused: TStir;
 begin
   WriteLn(TITLE);
   WriteLn(LineEnding, 'The problem');
   Say('  ', PROBLEM);
-  Say('  ', 'This is an egg after 10 turns of four whisks. Dark signs are yolk:');
-  Stir(Egg, 10, Luck); Show(Egg);
+  Say('  ', 'Here four whisks stir the egg, one at a time, each to the left or to the right.');
+  Stir(Unused, 10, Luck);               // only so that the tests go on with the same dice as in the README
   WriteLn(LineEnding, 'The practice (some minutes)');
-  Say('  ', Format('A small neural network gets such a picture, %d x %d points, and answers one question: which whisk turned last, and which way? Or is the egg whole?', [SIGHT, SIGHT]));
+  Say('  ', Format('A small neural network gets a picture of the mess, %d x %d points, and answers one question: which whisk turned last, and which way? Or is the egg whole?', [SIGHT, SIGHT]));
 end;
 
 procedure TellTest(const Untrained, Trained: TResults);
-var d: integer;
+var d: integer; Note: string;
 begin
   WriteLn(LineEnding, 'The test');
   Say('  ', Format('The network gets %d new eggs for each number of turns. It names the last turn, the program turns that whisk back, and the network looks again, until it says that the egg is whole.', [EGGS]));
-  Say('  ', Format('The table counts eggs; %d is the best.', [EGGS]));
   WriteLn;
-  WriteLn('    turns in   last turn named     egg whole   of these, with a       whole with always');
-  WriteLn('    the egg    at the first look   again       wrong answer between   the surest answer');
-  for d := 0 to High(DEEP) do with Trained[d] do
-    WriteLn(Format('    %5d %15d %15d %15d %21d', [DEEP[d], Named, Back[True], Slips[True], Back[False]]));
+  WriteLn('    turns in the egg   eggs that became whole again');
+  for d := 0 to High(DEEP) do
+  begin
+    if DEEP[d] > DEEPEST then Note := '   (more turns than it practised)' else Note := '';
+    WriteLn(Format('    %10d %15d of %d', [DEEP[d], Trained[d], EGGS]) + Note);
+  end;
   WriteLn;
-  Say('  ', BeforeText(Untrained) + Format(' It never practised with more than %d turns.', [DEEPEST]));
+  Say('  ', BeforeText(Untrained));
   WriteLn;
-  Say('  ', LotsText(Trained));
+  Say('  ', 'The network draws lots: an answer that it is 70 % sure of comes 7 times out of 10. If it always gave its surest answer, it would make the same mistake again each time it meets the same picture.');
   WriteLn(LineEnding, 'What follows');
   Say('  ', FollowsText(Trained));
   WriteLn(LineEnding, 'On the page you see it turn by turn, and then you stir an egg yourself.');
@@ -351,7 +325,7 @@ procedure WritePage(Net: TNNet; const Untrained, Trained: TResults);
 var d: integer; Tested: string;
 begin
   Tested := '';
-  for d := 0 to High(DEEP) do AddItem(Tested, Format('[%d,%d]', [DEEP[d], Trained[d].Back[True]]));
+  for d := 0 to High(DEEP) do AddItem(Tested, Format('[%d,%d]', [DEEP[d], Trained[d]]));
   SavePage('UnscrambleEgg.html', PageText(TITLE, 'eggView', '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"before":' + JsonText(BeforeText(Untrained)) +
     ',"follows":' + JsonText(FollowsText(Trained)) + ',"place":' + JsonNumber(PLACE, 6) + ',"ring":' + JsonNumber(RING, 6) +
     ',"turning":' + JsonNumber(TURNING, 6) + ',"yolk":' + JsonNumber(YOLK, 6) + Format(',"cells":%d,"sight":%d,"fine":%d,"practised":%d,"eggs":%d,"tested":[%s],"net":%s}',
