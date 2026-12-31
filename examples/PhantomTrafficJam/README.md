@@ -24,21 +24,18 @@ car still had to stop. With an ordinary driver in the white car again, the jam c
 
 ```
 One drive
-  Each line is the whole circle at one moment; the cars drive to the right. A digit is a
-  car and its speed in metres per second: 0 stands still. N is the white car with the
-  network.
+  Each line is the whole circle at the time on the left; the cars drive to the right.
+  A digit is a car and its speed in m/s: 0 stands still. N is the car with the network.
 
   Ordinary drivers in all cars:
     0 s 4..4...4..4...4...4..4...4...4..4...4...4..4...4..4...4...4..4...4...4..4...4...
   180 s ..2...3..3...4...5....6....6....7....7.....7...6....4...3..1.0..0.0.0..0.1..1..2
   230 s 0.1...2...4....5....6.....8......9......9.....6....3...1.0.0..0.0.0.0..0.0.0.0..
   The last minute: 11.0 km/h on average, and up to 10 cars stood still at the same time.
-  Nobody caused this jam: one driver braked a little, the next one a little more, until
-  somebody had to stop.
+  Nobody caused this jam: one driver braked a bit, the next one more, until one stopped.
 
   The network drives the white car:
   250 s ...9......9.....7.....4...2..0.0.0.0.0..0.0.0.0..0.1..2...N.3....5....6.....7...
-  280 s .1..0.N..1..2...3...4.....6.....7.....7.....6...4...3..2..2..2..2..2..1..1..1..1
   310 s .4..3...3..3..3..2...2..2..2..2..2..2..N..2..2...3...4...5...6.....6....6....5..
   380 s 2..2...3..3...3..3...4...4...5...5...5...5...4...4...N....4...3..3..2..2..2..2..
   The last minute: 14.6 km/h on average, and no car stood still.
@@ -46,15 +43,12 @@ One drive
   slowly while other cars stood.
 
   An ordinary driver in the white car again:
-  400 s .5...6....6...5...5...4...4...3..3..2..2..1..1..1.1..1..1..2..3....4...5....5...
-  460 s 7....5...3..1..0.0..0.0.0.0.0..0.0.1..2...3...4....5.....7.....7.....8.....7....
   490 s 3...4....6.....7.....8......9......8.....5...2..0..0.0.0.0..0.0.0.0..0.0.1..2...
   The last minute: 10.7 km/h on average, and up to 10 cars stood still at the same time.
 
 The test
-  100 new drives for each driver of the white car. Each begins in traffic with ordinary
-  drivers only; the counting begins 100 s after the white car gets its driver. The simple
-  rule was written by hand: keep to your own average speed of the last 15 s.
+  100 new drives for each driver of the white car, counted from 100 s after he takes over.
+  The simple rule was written by hand: keep to your own average speed of the last 15 s.
 
     who drives         average speed    drives in which     drives with
     the white car      of all cars      a car had to stop   a crash
@@ -64,8 +58,7 @@ The test
     simple rule         14.4 km/h              0                  0
 
   Without practice the network crashes in 59 drives and stands still in the others.
-  When an ordinary driver follows the network in the white car, cars have to stop again in
-  100 of 100 drives.
+  With an ordinary driver after the network, cars had to stop again in 100 of 100 drives.
 
 What follows
   One single car can make a whole road faster: all cars drive 14.1 instead of 10.0 km/h.

@@ -352,9 +352,8 @@ const NAMES: array[TArm] of string = ('ordinary driver', 'network', '', 'simple 
 var k: integer; Arm: TArm; Ring: TRing; Tot: TTotals;
 begin
   WriteLn('The test');
-  Say('  ', Format('%d new drives for each driver of the white car. Each begins in traffic with ordinary drivers only; the counting begins %d s ' +
-    'after the white car gets its driver. The simple rule was written by hand: keep to your own average speed of the last %d s.',
-    [TESTS, Round(LATE * DT), RULE_MEMORY]));
+  Say('  ', Format('%d new drives for each driver of the white car, counted from %d s after he takes over.', [TESTS, Round(LATE * DT)]));
+  Say('  ', Format('The simple rule was written by hand: keep to your own average speed of the last %d s.', [RULE_MEMORY]));
   WriteLn;
   WriteLn('    who drives         average speed    drives in which     drives with');
   WriteLn('    the white car      of all cars      a car had to stop   a crash');
@@ -385,7 +384,7 @@ begin
       IfThen(Crashes = TESTS, '.', IfThen(Speed < 1, ' and stands still in the others.', Format('; in the others all cars drive %.1f km/h.', [Speed]))));
   with Comparison[arTrained] do
     if Crashes < TESTS then
-      Say('  ', Format('When an ordinary driver follows the network in the white car, cars have to stop again in %d of %d drives.',
+      Say('  ', Format('With an ordinary driver after the network, cars had to stop again in %d of %d drives.',
         [Back, TESTS - Crashes]));
   WriteLn;
 end;
@@ -432,7 +431,7 @@ end;
 procedure PrintDrive(Seed: integer; const Best: TGenome);
 const
   ENDS: array[0..2] of integer = (2400, 3900, 5000);
-  LINES: array[0..9] of integer = (0, 1800, 2300, 2500, 2800, 3100, 3800, 4000, 4600, 4900);
+  LINES: array[0..6] of integer = (0, 1800, 2300, 2500, 3100, 3800, 4900);
   HEADS: array[0..2] of string = ('Ordinary drivers in all cars:', 'The network drives the white car:', 'An ordinary driver in the white car again:');
   MINUTE = 600;
   BEGINNING = 300;                 // steps in which the white car may still stand in the old jam
@@ -441,8 +440,8 @@ begin
   Driver.Load(Best);
   RandomRing(Ring, TestSeed(Seed, 0));
   WriteLn('One drive');
-  Say('  ', 'Each line is the whole circle at one moment; the cars drive to the right. A digit is a car and its speed in metres per second: ' +
-    '0 stands still. N is the white car with the network.');
+  Say('  ', 'Each line is the whole circle at the time on the left; the cars drive to the right.');
+  Say('  ', 'A digit is a car and its speed in m/s: 0 stands still. N is the car with the network.');
   t := 0; Line := 0;
   for Phase := 0 to 2 do
   begin
@@ -478,7 +477,7 @@ begin
     Say('  ', Format('The last minute: %.1f km/h on average, ', [Ring.SpeedSum / MINUTE * 3.6]) +
       IfThen(MostStanding = 0, 'and no car stood still.', Format('and up to %d cars stood still at the same time.', [MostStanding])));
     if (Phase = 0) and (MostStanding > 0) then
-      Say('  ', 'Nobody caused this jam: one driver braked a little, the next one a little more, until somebody had to stop.');
+      Say('  ', 'Nobody caused this jam: one driver braked a bit, the next one more, until one stopped.');
     if (Phase = 1) and (Gaps[1] > Gaps[0] + 1) and (Ring.SpeedSum > ROLLING * MINUTE) then
       Say('  ', Format('The white car kept a bigger gap: %.0f m on average, not %.0f m.', [Gaps[1], Gaps[0]]) +
         IfThen(SomeStood and not WhiteStood, ' With this gap it could roll on slowly while other cars stood.'));
@@ -495,10 +494,9 @@ begin
   WriteLn;
   WriteLn('The practice (some minutes)');
   Say('  ', Format('%d cars drive in a circle. A small neural network drives one of them, the white car. It sees its own speed, the gap and the speed of ' +
-    'the car ahead, and decides how much to accelerate or to brake.', [CARS]));
-  Say('  ', 'It learns by trial and error: small random changes make new versions, and the best one goes on. The best one makes ALL cars fast, not only ' +
-    'the white one, and does not crash.');
-  WriteLn;
+    'the car ahead, and accelerates or brakes.', [CARS]));
+  Say('  ', 'It learns by trial and error: small random changes make new versions, and the best one goes on. Best means: ALL cars are fast, and ' +
+    'no car crashes.');
   Write('  ', Generations div ROUNDS * ROUNDS * KIDS, ' versions try to calm the traffic ');
 end;
 

@@ -294,7 +294,7 @@ var trafficView = (function () {
       }
     }
     function beginText() {
-      if (step === NETWORK) return ['A neural network drives the white car now.', 'It sees its own speed, the gap and the speed of the car ahead. It learned by trial and error to make all cars faster, not only its own. Watch the gap in front of the white car: the blue line.'];
+      if (step === NETWORK) return ['A neural network drives the white car now.', 'It sees its own speed, the gap and the speed of the car ahead. It learned by trial and error to make all cars faster, not only its own. The blue line is the gap in front of the white car. Does the white car still roll when the cars ahead stand?'];
       if (step === RULE) return ['Now the white car follows a simple rule.', 'People wrote it by hand: keep to your own average speed of the last ' + RULE_MEMORY + ' seconds, and brake when the gap gets small. Is it as good as the network?'];
       return isAgain ? ['An ordinary driver sits in the white car again.', 'Nothing else changes. Does the jam come back?'] :
         ['All cars have ordinary drivers.', 'The road is free, and each driver follows the car ahead. Watch what happens.'];
