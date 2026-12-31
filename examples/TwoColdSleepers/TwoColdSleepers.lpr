@@ -234,6 +234,16 @@ begin
   Result := Result + Format('was %.1f degrees warmer.', [Orange.Coldest - Blue.Coldest]);
 end;
 
+// What the practice brought, compared with the nights before it
+function GainText(const Before, Blue, Orange: TNight): string;
+begin
+  Result := Format('The last row: when nobody has practised, her feet do not reach his back and stay at %.1f degrees. ', [Before.Feet]);
+  if IsWarmer(Orange, Blue) and not IsWarmer(Orange, Before) and not IsWarmer(Before, Orange) and (Orange.Feet > Before.Feet + 1) then
+    Result := Result + Format('The bear is as warm there as the bear in the orange cap: his practice only gives him back what her cold feet would take. ' +
+      'The one who gains is the flamingo, whose feet are %.1f degrees warmer.', [Orange.Feet - Before.Feet])
+  else Result := Result + Format('The colder side of the bear is at %.1f degrees there.', [Before.Coldest]);
+end;
+
 function FollowsText(const Before, Blue, Orange: TNight): string;
 begin
   Result := 'Nobody does it for the other: each feels only its own skin and does not know of the other. ';
@@ -242,13 +252,15 @@ begin
   if IsWarmer(Orange, Blue) then Result := Result + 'and he is better off than if he backs away.' else Result := Result + 'but his practice made him no warmer.';
 end;
 
-// She lies beside a bear in a warm room, and beside a cold doll: does she still want to touch?
+// Two other flamingos practise beside a bear in a warm room, and beside a cold doll: do they touch, too?
 procedure TestWithoutWarmth(Seed: integer);
 var She, He: TSleeper; Touch: array[wDoll..wSummer] of double; Who: TWho; Text: string;
 begin
   for Who := wDoll to wSummer do begin Practise(Seed, Who, She, He); Touch[Who] := Average(She, He, Who).Touch; She.Free; He.Free; end;
-  Text := Format('In a room of %.0f degrees, her feet touched the bear for %.0f %% of the night. Beside a doll as cold as the room, they touched the doll for %.0f %% of the night.', [SUMMER, 100 * Touch[wSummer], 100 * Touch[wDoll]]);
-  if Max(Touch[wDoll], Touch[wSummer]) < 0.05 then Text := Text + ' Where there was no warmth to gain, she kept her feet to herself.';
+  Text := Format('The first one sleeps beside a bear in a room of %.0f degrees, where it is warm without him: her feet touched him for %.0f %% of the night. ' +
+    'The second one sleeps in the cold room, beside a doll as cold as the room: her feet touched the doll for %.0f %% of the night. ', [SUMMER, 100 * Touch[wSummer], 100 * Touch[wDoll]]);
+  if Max(Touch[wDoll], Touch[wSummer]) < 0.05 then Text := Text + 'Where a touch brought no warmth that they needed, both kept their feet to themselves.'
+  else Text := Text + 'So in this run feet also touched where that brought no warmth that was needed.';
   Say('  ', Text);
 end;
 
@@ -276,12 +288,14 @@ begin
   WriteLn('                              are at      touch him    over the edge   side is at');
   ShowRow('blue cap', Blue);
   ShowRow('orange cap', Orange);
-  ShowRow('before anybody practised', Before);
+  ShowRow('nobody has practised', Before);
   WriteLn;
   Say('  ', Lesson);
+  WriteLn;
+  Say('  ', GainText(Before, Blue, Orange));
 
-  WriteLn(LineEnding, 'Does she only want company?');
-  Say('  ', 'Two more flamingos practise where a touch brings no warmth (some seconds).');
+  WriteLn(LineEnding, 'Do flamingos touch for warmth, or for company?');
+  Say('  ', 'Two other flamingos practise from the start, each in another bed (some seconds).');
   TestWithoutWarmth(Seed);
 
   WriteLn(LineEnding, 'What follows');

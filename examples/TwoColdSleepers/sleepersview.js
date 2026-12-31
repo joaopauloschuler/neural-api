@@ -426,7 +426,7 @@ var sleepersView = (function () {
     // What it means. The reason stays in sight when it has happened once.
     function moreText() {
       if (who === YOU) {
-        return isMorning() ? 'Your colder side had ' + degrees(sum / STEPS) + ' on average. The bear in the orange cap had ' + degrees(data.orange.coldest) + ' in the test.' :
+        return isMorning() ? 'Your colder side had ' + degrees(sum / STEPS) + ' on average. In the test, the bear in the blue cap had ' + degrees(data.blue.coldest) + ' and the bear in the orange cap ' + degrees(data.orange.coldest) + '.' :
           'You move as slowly as the bears: at most 6 cm in three minutes of the night. But you see her, and they feel only their own skin.';
       }
       if (who === BLUE) {

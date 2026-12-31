@@ -39,17 +39,23 @@ The test: two bears beside the same flamingo
                               are at      touch him    over the edge   side is at
     blue cap                     27.5 C         99 %            96 %         23.3 C
     orange cap                   27.8 C        100 %             0 %         28.2 C
-    before anybody practised     19.7 C          0 %             0 %         28.2 C
+    nobody has practised         19.7 C          0 %             0 %         28.2 C
 
   The bear in the blue cap backed away until his belly hung over the edge, for 96 % of the
   night. The bear in the orange cap stayed on the mattress, let her feet warm up on his
   back, and was 4.9 degrees warmer.
 
-Does she only want company?
-  Two more flamingos practise where a touch brings no warmth (some seconds).
-  In a room of 33 degrees, her feet touched the bear for 0 % of the night. Beside a doll
-  as cold as the room, they touched the doll for 0 % of the night. Where there was no
-  warmth to gain, she kept her feet to herself.
+  The last row: when nobody has practised, her feet do not reach his back and stay at 19.7
+  degrees. The bear is as warm there as the bear in the orange cap: his practice only
+  gives him back what her cold feet would take. The one who gains is the flamingo, whose
+  feet are 8.1 degrees warmer.
+
+Do flamingos touch for warmth, or for company?
+  Two other flamingos practise from the start, each in another bed (some seconds).
+  The first one sleeps beside a bear in a room of 33 degrees, where it is warm without
+  him: her feet touched him for 0 % of the night. The second one sleeps in the cold room,
+  beside a doll as cold as the room: her feet touched the doll for 0 % of the night. Where
+  a touch brought no warmth that they needed, both kept their feet to themselves.
 
 What follows
   Nobody does it for the other: each feels only its own skin and does not know of the
