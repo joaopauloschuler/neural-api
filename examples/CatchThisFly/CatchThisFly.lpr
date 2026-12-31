@@ -35,7 +35,7 @@ const
   TITLE = 'Can you catch this fly?';
   PROBLEM = 'You see the fly land, but your hand needs time, and the fly is gone. The fly has a problem, too: it wants the sugar on the cherry. ' +
     'If it stays too long, it is caught. If it leaves at once, it gets no sugar.';
-  ROW = '    %-15s  %-14s %12s %8s %9s %9s   %s';         // a line of the table of the flies
+  ROW = '    %-15s  %-18s  %-8s  %s';               // a line of the table of the flies
   SOLVER = 'The fly is a small neural network. In practice against slow hands it gets a reward for sugar and a fine for being caught.';
 
 type
@@ -55,7 +55,8 @@ type
   end;
 
   THand = (hWaits, hRandom, hTries, hEarly);                       // waits until it sees the fly; taps at a random moment; the same, for the practice of the early hand; the early hand
-  TGame = record Landings, Caught, Taps, Hits, Sat, Steps: integer; Sit, Every: integer; end;      // Sit, Every: the last sitting, and the time between the last two landings, in steps
+  TGame = record Landings, Caught, Taps, Hits, Sat, Steps: integer; Sit, Every: integer; Shift: double; Practised: integer; end;
+  // Sit, Every: the last sitting, and the time between the last two landings, in steps. Shift, Practised: of the test of a fly, how much slower than ours the hands are, and the landings in practice
 
 var
   Flies: string;                                 // the trained flies for the page, as a JSON list
@@ -187,15 +188,16 @@ begin
 end;
 
 // A trained fly for the page, with what came out of its test. Times are in steps.
-function JsonFly(Fly: TMind; Shift: double; Landings: integer; const Test: TGame): string;
+function JsonFly(Fly: TMind; const Test: TGame): string;
 begin
-  Result := Format('{"net":%s,"shift":%s,"landings":%d,"stays":%d,"every":%d,"taps":%d,"hits":%d}', [JsonNet(Fly.Net), JsonNumber(Shift, 2), Landings, Test.Sit, Test.Every, Test.Taps, Test.Hits]);
+  Result := Format('{"net":%s,"shift":%s,"landings":%d,"stays":%d,"every":%d,"taps":%d,"hits":%d}', [JsonNet(Fly.Net), JsonNumber(Test.Shift, 2), Test.Practised, Test.Sit, Test.Every, Test.Taps, Test.Hits]);
 end;
 
-function InSeconds(Steps: integer): string; begin if Steps > 0 then Result := Format('%.2f s', [Steps / FPS]) else Result := '-'; end;
+// How long after the landing the dome of a waiting hand is down
+function HandTime(Shift: double): string; begin Result := Format('%.2f to %.2f s', [REACT_0 + PHONE_0 + Shift, REACT_1 + PHONE_1 + Shift]); end;
 
-// A new fly practises against waiting hands that are slower than ours by Shift seconds. Prints its line of the table.
-function RaiseFly(Shift: double; const Name: string; out Test: TGame): TMind;
+// A new fly practises against waiting hands that are slower than ours by Shift seconds. Then it has its test.
+function RaiseFly(Shift: double; out Test: TGame): TMind;
 const LESSONS = 250; GAMES = 8;
 var i, k, Landings: integer; G: TGame; u, B: double;
 begin
@@ -207,35 +209,37 @@ begin
     Result.Learn(0.003 * (1 - 0.9 * u), 0.1 * Power(0.01, u)); Result.Learns := false;
   end;
   Hits(Result, nil, hWaits, TEST_GAMES, Shift, Test);
-  WriteLn(Format(ROW, [Name, Format('%.2f to %.2f s', [REACT_0 + PHONE_0 + Shift, REACT_1 + PHONE_1 + Shift]), IntToStr(Landings),
-    InSeconds(Test.Sit), InSeconds(Test.Every), Format('%.1f s', [60 * Test.Sat / Test.Steps]), Format('%d of %d', [Test.Hits, Test.Taps])])); Flush(Output);
-  AddItem(Flies, JsonFly(Result, Shift, Landings, Test));
+  Test.Shift := Shift; Test.Practised := Landings; AddItem(Flies, JsonFly(Result, Test));
 end;
 
 procedure Head(const Text: string); begin WriteLn(); WriteLn(Text); end;
 
-// What the test of the three flies showed: Ours, Slow and Quick are the tests against hands like ours, slower and quicker hands
-procedure SayFlies(const Ours, Slow, Quick: TGame);
-
-  procedure SayTrouble(const Test: TGame; const Hands: string);
-  begin
-    if Test.Taps = 0 then Say('  ', 'The fly against ' + Hands + ' did not land once in the test. It is never caught, and it gets no sugar.')
-    else if Test.Sit = 0 then Say('  ', 'The fly against ' + Hands + ' never left in time.')
-    else if Test.Hits > 0 then Say('  ', 'The fly against ' + Hands + ' sometimes stays too long.');
-  end;
-
+// What became of the fly that practised against hands like ours
+procedure SayOurFly(const Test: TGame);
+var Times: string;
 begin
-  SayTrouble(Ours, 'hands like ours'); SayTrouble(Slow, 'slower hands'); SayTrouble(Quick, 'quicker hands');
-  if (Ours.Hits + Slow.Hits + Quick.Hits = 0) and (Min(Ours.Taps, Min(Slow.Taps, Quick.Taps)) > 0) then Say('  ', 'No fly was caught in its test.');
-  if (Quick.Sit > 0) and (Quick.Sit < Ours.Sit) and (Ours.Sit < Slow.Sit) then
-    Say('  ', 'The slower the hands, the longer the fly stays. Nobody told it how slow they are: it found out in practice.');
+  Times := Format('After %d landings', [Test.Practised]);
+  if Test.Taps = 0 then begin Say('  ', Format('%s the fly stays away: in a test of %d minutes it did not land once. It is never caught, and it gets no sugar.', [Times, TEST_GAMES])); exit; end;
+  if Test.Sit = 0 then Say('  ', Times + ' the fly still does not leave before the dome comes.')
+  else if Test.Hits = 0 then
+    Say('  ', Format('%s the fly stays %.2f s. Then it leaves, just before the quickest of these hands has the dome down. Nobody told it when: it found out in practice.', [Times, Test.Sit / FPS]))
+  else Say('  ', Format('%s the fly stays %.2f s. That is sometimes too long.', [Times, Test.Sit / FPS]));
+  Say('  ', Format('In a test of %d minutes, %d of %d taps caught it. It got sugar for %.1f s of each minute.', [TEST_GAMES, Test.Hits, Test.Taps, 60 * Test.Sat / Test.Steps]));
+end;
+
+procedure SayRow(const Hands: string; const Test: TGame);
+var Stays, Caught: string;
+begin
+  Stays := Format('%.2f s', [Test.Sit / FPS]); Caught := Format('%d of %d', [Test.Hits, Test.Taps]);
+  if Test.Taps = 0 then begin Stays := '-'; Caught := 'it never landed'; end else if Test.Sit = 0 then Stays := 'too long';
+  WriteLn(Format(ROW, [Hands, HandTime(Test.Shift), Stays, Caught])); Flush(Output);
 end;
 
 // Which hand catches the fly best, in percent of its taps, and what follows from it. Test: how the fly did against waiting hands
 procedure SayHands(const Test: TGame; Waiting, AtRandom, Early: double);
 begin
   Head('What follows');
-  if Test.Taps = 0 then Say('  ', 'This fly did not land in its test, so no hand can show what it can do.')
+  if Test.Taps = 0 then Say('  ', 'The first fly did not land in its test, so no hand can show what it can do.')
   else if Waiting > 50 then Say('  ', 'This time the fly has not learned to leave in time: even the waiting hand catches it with most of its taps.')
   else if Early <= Max(Waiting, AtRandom) then Say('  ', 'This time the early hand has not learned to tap better than the other two.')
   else if (Waiting = 0) and (Test.Sit > 0) and (Test.Sit < Ceil(FPS * REACT_0) + 2) then
@@ -249,30 +253,34 @@ begin
   RandSeed := StrToIntDef(ParamStr(1), 1);
   WriteLn(TITLE);
   Head('The problem'); Say('  ', PROBLEM);
-  Head('The fly'); Say('  ', SOLVER + ' It knows only how long it has been sitting or flying. Nobody tells it how long it can stay.');
-  Say('  ', Format('Three flies practise, each against other hands. All these hands wait until they see the fly, then they tap, and a glass dome falls on the cherry. The time they need runs from the landing until the dome is down. After practice, each fly has a test of %d minutes against the same kind of hands.', [TEST_GAMES]));
-  Say('  ', 'Sugar: the seconds in each minute that the fly sits at the sugar. More is better for it.');
+  Head('The fly');
+  Say('  ', SOLVER + ' It knows only how long it has been sitting or flying. Nobody tells it how slow the hands are.');
+  Say('  ', Format('Hands like ours wait until they see the fly. Then they tap, and a glass dome falls on the cherry. It is down %s after the landing.', [HandTime(0)]));
+  WriteLn(); WriteLn('  The fly practises against hands like ours ...'); Flush(Output);
+  Fly := RaiseFly(0, Ours); SayOurFly(Ours);
+  Head('Does another fly learn another time?');
+  Say('  ', 'Two more flies practise, one against slower hands and one against quicker hands. Each has the same test against its own hands.');
   WriteLn();
-  WriteLn(Format(ROW, ['practice and', 'they need', 'landings in', 'the fly', 'it lands', 'sugar in', 'taps that']));
-  WriteLn(Format(ROW, ['test against', '', 'practice', 'stays', 'every', 'a minute', 'caught it'])); Flush(Output);
-  Fly := RaiseFly(0, 'hands like ours', Ours); Other := RaiseFly(0.25, 'slower hands', Slow); Other.Free; Other := RaiseFly(-0.1, 'quicker hands', Quick); Other.Free;
-  WriteLn(); SayFlies(Ours, Slow, Quick);
+  WriteLn(Format(ROW, ['practice and', 'the dome is down', 'the fly', 'taps that']));
+  WriteLn(Format(ROW, ['test against', 'after the landing', 'stays', 'caught it']));
+  SayRow('hands like ours', Ours);
+  Other := RaiseFly(0.25, Slow); Other.Free; SayRow('slower hands', Slow);
+  Other := RaiseFly(-0.1, Quick); Other.Free; SayRow('quicker hands', Quick);
+  WriteLn();
+  if (Quick.Sit > 0) and (Quick.Sit < Ours.Sit) and (Ours.Sit < Slow.Sit) then Say('  ', 'Yes: the slower the hands, the longer the fly stays.')
+  else Say('  ', 'Not clearly this time.');
   Head('Can a hand like ours catch the fly all the same?');
-  Say('  ', 'Three hands try it with the fly that practised against hands like ours:');
-  WriteLn('    the waiting hand   taps when it sees the fly');
-  WriteLn('    the random hand    taps at a random moment');
-  WriteLn('    the early hand     is a neural network, too, and as slow as the waiting hand. It learns');
-  WriteLn('                       from 61440 taps at random moments when a tap catches the fly.');
-  WriteLn(); WriteLn('  Taps that caught the fly (more is better for the hand):');
+  Say('  ', 'Three hands try it with the first fly. The early hand is a neural network, too, and as slow as the waiting hand. It has practised with 61440 taps at random moments.');
+  WriteLn(); WriteLn('                                                     taps that caught the fly'); Flush(Output);
   Waiting := Hits(Fly, nil, hWaits, TEST_GAMES, 0, G);
-  WriteLn(Format('    the waiting hand   %5.1f %%', [Waiting]));
+  WriteLn(Format('    the waiting hand   taps when it sees the fly          %5.1f %%', [Waiting]));
   AtRandom := Hits(Fly, nil, hRandom, 10000, 0, RandomTest);
-  WriteLn(Format('    the random hand    %5.1f %%', [AtRandom])); Flush(Output);
+  WriteLn(Format('    the random hand    taps at a random moment            %5.1f %%', [AtRandom])); Flush(Output);
   Mind := TMind.Create();
   for i := 1 to 60 do begin Mind.Learns := true; for k := 1 to 1024 do Play(Fly, Mind, hTries, 0, true, 0, G, B); Mind.LearnChances(0.03 * (1 - 0.9 * i / 60)); end;
   Mind.Learns := false; Top := 0; for i := 1 to 100 do begin Play(Fly, Mind, hEarly, 0, true, 0, G, B); Top := Top + 1 / (1 + Exp(-B)) / 100; end; Top := 0.95 * Top; Mind.Enough := Ln(Top / (1 - Top));       // it taps as soon as the chance is nearly the best it knows
   Early := Hits(Fly, Mind, hEarly, 5000, 0, G);
-  WriteLn(Format('    the early hand     %5.1f %%', [Early]));
+  WriteLn(Format('    the early hand     has learned when to tap            %5.1f %%', [Early]));
   SayHands(Ours, Waiting, AtRandom, Early);
   WriteLn();
   SavePage('CatchThisFly.html', PageText(TITLE, 'flyView', Format('{"title":%s,"problem":%s,"solver":%s,"flies":[%s],"random":{"taps":%d,"hits":%d},"early":{"net":%s,"enough":%s,"taps":%d,"hits":%d}}',
