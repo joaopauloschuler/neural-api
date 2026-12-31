@@ -474,14 +474,14 @@ var mothView = (function () {
         if (act === OFF) return 'She has come home. But a lamp hangs here, too, and now she flies around this one! In the test she ended here on ' + data.orange.atHomeLamp + ' of ' + data.orange.caught + ' nights.';
         return name + (night.lamp ? ' passed the lamp and came home. But now she' : ' is home, but she') + ' flies around the lamp at the door.';
       }
-      if (!night.lamp) return 'The lamp is off. Now the brightest light is the lamp at home.';
+      if (!night.lamp) return 'The lamp is off. Now ' + (blue ? 'the orange moth' : 'she') + ' has the moon again, and another lamp: the one at home.';
       if (!isAtLamp(moth)) {
         if (moth.place[0] > night.lamp[0] + AT_LAMP) return 'This lamp is behind ' + (act === FREE ? 'the orange moth. Does she turn back? If not, hang it nearer to her.' : 'her. Does she turn back?');
         return act === FREE ? 'A lamp! Watch the orange moth.' : 'The same moth on a new night. Close to the lamp, its light is much brighter than the moon.';
       }
       if (!isCircling) return name + ' has reached the lamp.';
       if (act === FREE) return 'The orange moth flies round and round the lamp. Tap beside it to move it: does she come along? Or turn it off.';
-      return side ? 'She keeps the light on her ' + side + (side === moonSide ? ', as before' : '') + '. The moon is far away and stayed there. The lamp is near: to keep it there she has to turn all the time.' : 'She flies round and round the lamp.';
+      return side && side === moonSide ? 'See the yellow dot: the light is on her ' + side + ', as before. The far moon stayed there when she flew straight. For the near lamp she has to turn all the time.' : 'She flies round and round the lamp.';
     }
     function wayText(moth) {
       var rounds = roundsOf(moth);

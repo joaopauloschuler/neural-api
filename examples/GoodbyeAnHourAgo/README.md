@@ -6,7 +6,7 @@ A moth has to fly home at night. She cannot feel where home is, but the moon alw
 
 **Why**: the moon is so far away that it stays on the same side while she flies straight. A lamp is near: to keep it on one side she has to turn all the time. In practice she never met a lamp.
 
-Another moth, the blue one, passes the lamp. She practised with the moon in a different place every night, and on half of the nights with a lamp, so no light could show her the way. But she can feel in which direction home is, and which way is down.
+Another moth, the blue one, passes the lamp. She practised with the moon in a different place every night, and on half of the nights with a lamp, so no light could show her the way. But she can feel in which direction home is, and which way is down. The test does not tell which matters more, the other practice or the other senses.
 
 The page `GoodbyeAnHourAgo.html` tells this step by step, with a yellow button for the next step. At the end the visitor hangs up the lamp, moves it and turns it off. The page runs both trained networks and the flight in the browser. `mothview.js` and `mothview.css` draw it, with the parts of [shared](../shared).
 
@@ -21,7 +21,7 @@ The page `GoodbyeAnHourAgo.html` tells this step by step, with a yellow button f
 | only the moon: gets home | 100 | 100 |
 | a lamp on the way, on for 45 s: gets home | **0** | **100** |
 | still at the lamp after 45 s | **96**, one round in 2.9 s | 0 |
-| then the lamp goes off: of these 96 | 77 fly away, and 77 end up at the lamp at home | |
+| then the lamp goes off: of these 96 nights, she ends up at the lamp at home | 77 | |
 
 In other runs a round takes 1.4 to 7 seconds, and some nights end on the ground. To feel which way is down is not enough to pass the lamp: a moth that feels it, and practises under the same moon as the orange one, follows the light as well.
 
@@ -31,7 +31,7 @@ All in three dimensions and fifty steps a second:
 
 - **The body**: the wings push along the direction of her back, drag slows her down, her nose turns to where she is going, gusts shake her, and every night she is a few percent heavier or lighter.
 - **The network**: 12 tanh units, 243 weights. It sees where the light comes from in her own body, how fast she turns, the wind on her body, and how fast she rises or sinks. It says how fast to roll, how fast to pitch and how hard to beat.
-- **Practice**: home is 30 m away. She is paid for keeping her height, for getting home and for not hurrying. For the orange moth the only light is the moon, always on the same side of the way home.
+- **Practice**: home is 30 m away. The reward is high when she gets home, keeps her height and does not fly fast. For the orange moth the only light is the moon, always on the same side of the way home.
 - **The test with a lamp**: a lamp of 800 lumen hangs after 12 m. She sees the sum of all lights, and close to a lamp the 0.25 lux of the moon do not count. After 45 s it goes off. At home there is a lamp, too.
 - **How they learn**: an evolution strategy (Salimans and others, 2017): 24 random changes of the weights, tried forwards and backwards on the same five nights, ranked, and averaged into one step; 150 rounds of this.
 - **How it is done with neural-api**: the weights are written to `Neurons[].Weights` and `BiasWeight`; after that `FlushWeightCache` is needed. For speed only the two layers with weights are computed (`ComputeCPU`).
@@ -46,10 +46,10 @@ The problem
   see is light. How does she find the way?
 
 The practice: 150 rounds (about a minute)
-  A small neural network steers her, the orange moth. It learns by trial and error. It is
-  paid for getting home, 30 m away, for keeping its height and for not hurrying. The only
-  light is the moon, always on the same side of the way home. She never meets a lamp.
-
+  This is the orange moth. A small neural network steers her. It learns by trial and
+  error: the reward is high when she gets home, 30 m away, keeps her height and does not
+  fly fast. The only light is the moon, always on the same side of the way home. She never
+  meets a lamp.
   Round   1:   0 % of the flights get home.
   Round  30:  35 % of the flights get home.
   Round 150:  95 % of the flights get home.
@@ -59,47 +59,37 @@ The test: new nights with only the moon
 
 Something new: a lamp hangs on the way
   She gets home while the lamp is on (45 s):   0 of 100 nights
-  After 45 s she is still at the lamp on 96 of the 100 nights.
-  On 96 of these 96 nights she flies round and round it, one round in 2.9 s.
-
+  After 45 s she is still at the lamp on 96 of the 100 nights. On all of these nights she
+  flies round and round it, one round in 2.9 s.
   Why? She does what she did under the moon: she keeps the light on her left. But the moon
   is far away and stays there while she flies straight. The lamp is near: to keep it on
   her left she has to turn all the time.
-
-  Then the lamp goes off. Now the brightest light is a lamp at home. On 77 of these 96
-  nights she flies away from the dark lamp, and on 77 she ends up at the lamp at home.
+  Then the lamp goes off. On 77 of these 96 nights she ends up at another lamp, the one at
+  home.
 
   One of these nights from above. o: start, L: lamp, H: home with its lamp, dots: her way
-
-                            .
                            ...
-                           .L..
-                           ......                              ....
-    o                        .  ....                          ..H..
-    ...                     ..     ....                       .....
-      ....                 ..         ...                      ...
-         ....             ..            ...                    ...
-            .....      ....                ...                 ..
-                ........                     .....           ...
-                                                 ....... .....
-                                                      ....
+                           .L...                               ...
+    o.                      .. ......                         ..H..
+     ......                ...      ......                    ....
+          ..................             .......              ...
+                                               ................
 
 Another moth: the blue one
   She can feel in which direction home is, and which way is down. In her practice the moon
   is in a different place every night, and on half of the nights there is a lamp. So the
   light cannot show her the way.
-
-  Round   1:   0 % of the flights get home.
   Round  30:   2 % of the flights get home.
   Round 150:  99 % of the flights get home.
-
   She gets home with only the moon:          100 of 100 nights
   She gets home while the lamp is on:        100 of 100 nights
 
 What follows
   What the orange moth learned works with a light that is far away, and fails near a lamp.
   In practice she never met one.
-  The blue moth practised with many lights, and the lamp does not stop her.
+  With the same lamp the blue moth got home on 100 of 100 nights. Two things are different
+  for her: she practised with other lights, and she can feel where home is. This test does
+  not tell which of the two matters more.
   These moths are a model. Why real moths come to lamps is another question.
 ```
 

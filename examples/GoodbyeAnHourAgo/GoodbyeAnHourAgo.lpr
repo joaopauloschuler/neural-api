@@ -5,7 +5,7 @@ Then a lamp hangs on the way. With the same rule she flies round and round it: t
 
 - A moth flies in three dimensions, 50 steps a second: her wings push along the direction of her back, drag slows her down, her nose turns to where she is going, gusts shake her.
 - Her network: 12 tanh units. It sees where the light comes from in her own body, how fast she turns, the wind on her body, and how fast she rises or sinks. It says how fast to roll, how fast to pitch, and how hard to beat.
-- The orange moth practises with one light in the sky, the moon, so far away that its direction never changes. Home is 30 m away, always on the same side of the moon. Pay: keep your height, get home, do not hurry. She never meets a lamp.
+- The orange moth practises with one light in the sky, the moon, so far away that its direction never changes. Home is 30 m away, always on the same side of the moon. Reward: get home, keep your height, do not fly fast. She never meets a lamp.
 - The test with a lamp: it hangs on the way. She sees the sum of all lights: the moon has 0.25 lux, a lamp 800 lumen, spread over a sphere. After 45 s it goes off. At home there is a lamp, too.
 - The blue moth also feels which way is down and in which direction home is. In her practice the moon is somewhere else every night, and on half of the nights there is a lamp.
 - Learning: an evolution strategy (Salimans et al. 2017): random changes of the weights, forwards and backwards on the same nights, ranked and averaged.
@@ -37,9 +37,9 @@ type
   TFlight = record Cost, Best: double; Arrived, Floor: boolean; n: integer; end;
   TPath = array of TV;
   // Of the test, nights: home with only the moon; home while the lamp is on; still at the lamp when it goes off, and of these: five rounds or more in the last 30 s,
-  // away from the lamp later, at the lamp at home in the end. On which side she has the moon, and the lamp on the nights with five rounds or more: 1 left, -1 right.
+  // at the lamp at home in the end. On which side she has the moon, and the lamp on the nights with five rounds or more: 1 left, -1 right.
   TMarks = record
-    Home, Past, Caught, Circling, Leave, AtHomeLamp: integer; MoonOn, LampOn: array[-1..1] of integer;
+    Home, Past, Caught, Circling, AtHomeLamp: integer; MoonOn, LampOn: array[-1..1] of integer;
     RoundSeconds: double; Path: TPath; LampAt: TV;        // Path: one night on which she leaves the lamp, for the drawing
   end;
 
@@ -104,7 +104,7 @@ begin
     p := p + DT * ve;
     c := (wr * DT) * f + (wp * DT) * l + (wy * DT) * u;     // a small turn: roll about the nose, pitch about the left wing (+: nose down), yaw about the back
     f := Unit_(f + Cross(c, f)); u := u + Cross(c, u); u := Unit_(u - (u * f) * f); l := Cross(u, f);
-    // --- the pay
+    // --- the reward, as a cost: less is better
     r := Len(Home - p); Result.Best := Min(Result.Best, r); if r < NEAR_ then Result.Arrived := true;
     Result.Cost := Result.Cost + (Min(4, Abs(p.z - 2.0)) + 0.1 * ve * ve + 0.02 * (Sqr(orr) + Sqr(op))) / n; Result.n := i + 1;
     if Keep then S[i] := p;
@@ -140,19 +140,19 @@ begin
       M1[i] := 0.9 * M1[i] + 0.1 * Grad[i]; M2[i] := 0.99 * M2[i] + 0.01 * Sqr(Grad[i]);
       W[i] := W[i] - 0.05 * Power(0.1, r / Rounds) * (M1[i] / (1 - Power(0.9, r))) / (Sqrt(M2[i] / (1 - Power(0.99, r))) + 1e-8);
     end;
-    if (r = 1) or (r = Rounds div 5) or (r = Rounds) then WriteLn(Format('  Round %3d: %3.0f %% of the flights get home.', [r, 100 * Home / (2 * PAIRS * NIGHTS)]));
+    if (r = 1) and not IsBlue or (r = Rounds div 5) or (r = Rounds) then WriteLn(Format('  Round %3d: %3.0f %% of the flights get home.', [r, 100 * Home / (2 * PAIRS * NIGHTS)]));
   end;
   SetWeights(W);
 end;
 
-procedure Draw(const Path: TPath; const Lamp: TV);         // the flight from above: 2 characters are a metre
-var M: array[-8..8] of string[80]; i, x, y: integer;
+procedure Draw(const Path: TPath; const Lamp: TV);         // the flight from above: a metre is 2 characters wide and 1 line high
+var M: array[-6..6] of string[80]; i, x, y: integer;
 begin
-  WriteLn('  One of these nights from above. o: start, L: lamp, H: home with its lamp, dots: her way'); WriteLn;
-  for y := -8 to 8 do M[y] := StringOfChar(' ', 70);
-  for i := 0 to High(Path) do begin x := Round(2 * Path[i].x) + 3; y := Round(2 * Path[i].y); if (Abs(y) <= 8) and (x >= 1) and (x <= 70) then M[y][x] := '.'; end;
-  y := Round(2 * Lamp.y); if Abs(y) <= 8 then M[y][27] := 'L'; M[0][3] := 'o'; M[0][63] := 'H';
-  for y := 8 downto -8 do if Trim(M[y]) <> '' then WriteLn('  ', TrimRight(M[y]));
+  WriteLn('  One of these nights from above. o: start, L: lamp, H: home with its lamp, dots: her way');
+  for y := -6 to 6 do M[y] := StringOfChar(' ', 70);
+  for i := 0 to High(Path) do begin x := Round(2 * Path[i].x) + 3; y := Round(Path[i].y); if (Abs(y) <= 6) and (x >= 1) and (x <= 70) then M[y][x] := '.'; end;
+  y := Round(Lamp.y); if Abs(y) <= 6 then M[y][27] := 'L'; M[0][3] := 'o'; M[0][63] := 'H';
+  for y := 6 downto -6 do if Trim(M[y]) <> '' then WriteLn('  ', TrimRight(M[y]));
   WriteLn;
 end;
 
@@ -177,7 +177,7 @@ begin
     for k := 15 * RATE to n - 1 do begin d := S[k] - Q.LampAt; a := ArcTan2(d.y, d.x); if k > 15 * RATE then Turned := Turned + ArcTan2(Sin(a - b), Cos(a - b)); b := a; end;
     if Abs(Turned) > 10 * Pi then begin Inc(Result.Circling); Result.RoundSeconds := Result.RoundSeconds + 30 / (Abs(Turned) / (2 * Pi)); Inc(Result.LampOn[LightSide(15 * RATE, n - 1)]); end;
     if F.Floor then continue;
-    Good := false; for k := n to F.n - 1 do if Len(S[k] - Q.LampAt) > 8 then Good := true; if Good then Inc(Result.Leave);
+    Good := false; for k := n to F.n - 1 do if Len(S[k] - Q.LampAt) > 8 then Good := true;
     if Len(S[F.n - 1] - V(FAR_, 0, LAMPUP)) < 4 then Inc(Result.AtHomeLamp);
     if Good and (Result.Path = nil) then begin Result.Path := Copy(S, 0, F.n); Result.LampAt := Q.LampAt; end;
   end;
@@ -196,14 +196,14 @@ end;
 
 // What the orange moth does at the lamp, and why, if the test shows it.
 procedure PrintAtLamp(const M: TMarks);
-var Side: integer; SideName: string;
+var Side: integer; SideName, Text: string;
 begin
-  Say('  ', Format('After %.0f s she is still at the lamp on %d of the %d nights.', [OFF, M.Caught, TESTS]));
+  Text := Format('After %.0f s she is still at the lamp on %d of the %d nights.', [OFF, M.Caught, TESTS]);
+  if M.Circling > 0 then Text := Text + Format(' On %s of these nights she flies round and round it, one round in %.1f s.', [IfThen(M.Circling = M.Caught, 'all', IntToStr(M.Circling)), M.RoundSeconds]);
+  Say('  ', Text);
   if M.Circling = 0 then exit;
-  Say('  ', Format('On %d of these %d nights she flies round and round it, one round in %.1f s.', [M.Circling, M.Caught, M.RoundSeconds]));
   Side := 1; if M.LampOn[-1] > M.LampOn[1] then Side := -1; SideName := IfThen(Side > 0, 'left', 'right');
   if (M.MoonOn[Side] < 0.9 * TESTS) or (M.LampOn[Side] < 0.9 * M.Circling) then exit;
-  WriteLn;
   Say('  ', Format('Why? She does what she did under the moon: she keeps the light on her %s. But the moon is far away and stays there while she flies straight. The lamp is near: to keep it on her %s she has to turn all the time.', [SideName, SideName]));
 end;
 
@@ -231,8 +231,7 @@ begin
   Say('  ', PROBLEM); WriteLn;
 
   WriteLn(Format('The practice: %d rounds%s', [Rounds, IfThen(Rounds >= 100, ' (about a minute)', '')]));
-  Say('  ', Format('A small neural network steers her, the orange moth. It learns by trial and error. It is paid for getting home, %.0f m away, for keeping its height and for not hurrying. The only light is the moon, always on the same side of the way home. She never meets a lamp.', [FAR_]));
-  WriteLn;
+  Say('  ', Format('This is the orange moth. A small neural network steers her. It learns by trial and error: the reward is high when she gets home, %.0f m away, keeps her height and does not fly fast. The only light is the moon, always on the same side of the way home. She never meets a lamp.', [FAR_]));
   Net := TNNet.Create(); Net.AddLayer([TNNetInput.Create(1, 1, INPUTS), TNNetFullConnect.Create(UNITS), TNNetFullConnectLinear.Create(OUTPUTS)]);       // TNNetFullConnect: tanh
   IsBlue := false; Learn(Arg('seed', 1), Rounds); WriteLn;
   Orange := Test(); OrangeJson := MarksJson(Orange);
@@ -242,23 +241,20 @@ begin
 
   WriteLn('Something new: a lamp hangs on the way');
   PrintHome(Format('She gets home while the lamp is on (%.0f s):', [OFF]), Orange.Past);
-  PrintAtLamp(Orange); WriteLn;
-  if Orange.Caught > 0 then
-  begin
-    Say('  ', Format('Then the lamp goes off. Now the brightest light is a lamp at home. On %d of these %d nights she flies away from the dark lamp, and on %d she ends up at the lamp at home.', [Orange.Leave, Orange.Caught, Orange.AtHomeLamp])); WriteLn;
-  end;
+  PrintAtLamp(Orange);
+  if Orange.Caught > 0 then Say('  ', Format('Then the lamp goes off. On %d of these %d nights she ends up at another lamp, the one at home.', [Orange.AtHomeLamp, Orange.Caught]));
+  WriteLn;
   if Orange.Path <> nil then Draw(Orange.Path, Orange.LampAt);
 
   WriteLn('Another moth: the blue one');
   Say('  ', 'She can feel in which direction home is, and which way is down. In her practice the moon is in a different place every night, and on half of the nights there is a lamp. So the light cannot show her the way.');
-  WriteLn;
-  IsBlue := true; Learn(Arg('seed', 1), Rounds); WriteLn;
+  IsBlue := true; Learn(Arg('seed', 1), Rounds);
   Blue := Test();
   PrintHome('She gets home with only the moon:', Blue.Home); PrintHome('She gets home while the lamp is on:', Blue.Past); WriteLn;
 
   WriteLn('What follows');
   Lesson := Conclusion(Orange); Say('  ', Lesson);
-  if Blue.Past >= 0.9 * TESTS then Say('  ', 'The blue moth practised with many lights, and the lamp does not stop her.');
+  if Blue.Past > Orange.Past then Say('  ', Format('With the same lamp the blue moth got home on %d of %d nights. Two things are different for her: she practised with other lights, and she can feel where home is. This test does not tell which of the two matters more.', [Blue.Past, TESTS]));
   Say('  ', 'These moths are a model. Why real moths come to lamps is another question.'); WriteLn;
 
   Data := Format('{"title":%s,"problem":%s,"conclusion":%s,"nights":%d,"orange":%s,"blue":%s}', [JsonText(TITLE), JsonText(PROBLEM), JsonText(Lesson), TESTS, OrangeJson, MarksJson(Blue)]);
