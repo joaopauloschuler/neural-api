@@ -28,6 +28,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [LateHandBalance](../examples/LateHandBalance): Is a pencil or a tree easier to balance on a fingertip? Watch somebody try both who sees everything 0.4 seconds late, then choose the rods yourself.
 - [NobodyHelps](../examples/NobodyHelps): You are a tortoise on its back. The more friends stand round you, the less help you get, until you point at one.
 - [NotTouchingYou](../examples/NotTouchingYou): A sister holds her finger as close to her brother's face as she can, and Mum scolds only her if it touches him. Watch what her brother learns, then be the brother.
+- [PaintForTwoLamps](../examples/PaintForTwoLamps): A goose paints a goldfish that her cat should see under one lamp and not under the other, although both lamps look equally white. A network mixes the paint. Switch the lamps, then paint two pictures in one.
 - [PhantomTrafficJam](../examples/PhantomTrafficJam): A traffic jam appears although nothing blocks the road, and a network in one single car makes all cars faster.
 - [SelfPlayBluffing](../examples/SelfPlayBluffing): Why bet on a losing card? Play for candies against a robot that found out by itself how often to bluff.
 - [SheepWithoutAClock](../examples/SheepWithoutAClock): While your eyes are shut, the sheep have a party, and no clock tells them when you will look. Count to ten, and try to catch them.
