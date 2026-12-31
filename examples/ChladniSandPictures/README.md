@@ -34,20 +34,15 @@ The problem
   A mouse wants to draw a cat in sand. But the sand lies on a steel plate, right under the
   nose of a real cat, and she dares not come out. From her hiding place below she can only
   shake the plate, and then the sand hops about.
+  Shaken sand comes to rest only where the plate is quiet. So the plate must stay quiet in
+  the shape of a cat, while all the rest shakes.
 
-  Shaken sand comes to rest only where the plate is quiet. So a part of the plate with the
-  shape of a cat must stay quiet, while all the rest shakes.
-
-The practice (half a minute to three minutes; for a shorter try, write 1 100 after the name)
-  Under the plate stand 144 small shakers. A small neural network gets a picture and sets
-  how strongly and when each of them pushes. Then the program computes where the sand
-  would gather, and the network changes a little. It practises with random scribbles,
-  never with a cat.
-
-  Asked for a cat, how much more strongly does the plate shake around the cat than on it?
-  (1: no difference; large is good)
+The practice (half a minute to three minutes; for a shorter try, write 1 200 after the name)
+  A small neural network gets a picture and sets how strongly and when each of 144 shakers
+  below the plate pushes. The program computes where the sand would gather, and corrects
+  the network a little. It practises with random scribbles, never with a cat.
+  Shaking around a wanted cat, compared with on the cat (1: the same; large is good):
     after      0 scribbles     1.0 times
-    after    800 scribbles     1.7 times
     after  3,200 scribbles     4.5 times
     after 12,800 scribbles     6.3 times
 
@@ -78,9 +73,7 @@ The test
                     ...:oo###o#o:o.
                         . .   .   .                .
 
-
-  How much of the sand lies on the wanted picture, in % (large is good), on average over
-  16 trials with random notes:
+  Sand on the wanted picture, in % (large is good), on average over 16 trials:
                                                 a cat   scribbles
     strewn evenly, nothing shakes                21.0        11.4
     network before the practice                  16.6         8.0
@@ -89,9 +82,8 @@ The test
 
 What follows
   You can draw with sand that you never touch, if you choose where the plate stays quiet.
-  The network learned that from scribbles, and yet it can draw a cat. What counts is which
-  shaker pushes how: with the same settings, mixed up among the shakers, only 20 % of the
-  sand lies on the cat.
+  The network learned that from scribbles, and yet it can draw a cat. It matters which
+  shaker gets which setting: mixed up, only 20 % of the sand lies on the cat.
 
 Open this page in a browser: ChladniSandPictures.html
 Press ENTER to quit

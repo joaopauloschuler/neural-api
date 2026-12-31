@@ -447,7 +447,7 @@ var sandView = (function () {
       } },
       { drive: function () { return mixedUp(think(cat), shakers); }, isCat: true, hasPad: true, title: 'The same settings, mixed up', next: 'Draw a picture of your own', text: function (share, isOver) {
         return ['Every shaker now gets the settings of another one. The settings themselves are the same as before.',
-          !isOver ? 'Will the cat stay?' : 2 * share < shareOfTest() ? 'No cat any more: only ' + percent(share) + ' lie where it should be. What counts is which shaker pushes how.' : percent(share) + ' lie where the cat should be.'];
+          !isOver ? 'Will the cat stay?' : shareOfTest() >= data.clear && 2 * share < shareOfTest() ? 'No cat any more: only ' + percent(share) + ' lie where it should be. It matters which shaker gets which setting.' : percent(share) + ' lie where the cat should be.'];
       } },
       { drive: function () { return part(own) > 0 ? think(own) : null; }, isOwn: true, hasPad: true, title: 'Your own picture', next: 'Show me the test', text: function () {
         return ['Draw something. The network sets the shakers at once, here in your browser. ' + (shareOfTest() >= data.clear ? 'Then watch the sand.' : 'But in this run it did not practise enough, so do not expect much.'),

@@ -40,7 +40,7 @@ const
   CLEAR = 60;                                    // %; so much of the sand must lie on the cat before the program says that one sees it
 
   ROW_NAMES: array[0..3] of string = ('strewn evenly, nothing shakes', 'network before the practice', 'after the practice, settings mixed up', 'network after the practice');
-  REPORT_AT: array[0..3] of double = (0, 1 / 16, 1 / 4, 1);    // parts of the practice
+  REPORT_AT: array[0..2] of double = (0, 1 / 4, 1);    // parts of the practice
 
   // One character stands for two places, one above the other
   CAT_LINES: array[0..GRID div 2 - 1] of string[GRID] = (
@@ -335,7 +335,7 @@ begin
   for y := 0 to GRID div 2 - 1 do
   begin
     Line := ''; for x := 0 to GRID - 1 do Line := Line + '  ..::ooooo#########'[Min(20, 1 + Round(Sand[2 * y * GRID + x] + Sand[(2 * y + 1) * GRID + x]))];
-    WriteLn(TrimRight('    ' + Line));
+    if Trim(Line) <> '' then WriteLn(TrimRight('    ' + Line));
   end;
 end;
 
@@ -376,7 +376,7 @@ begin
   if Trained[0] < CLEAR then Exit(Format('In this run the network did not practise enough: only %.0f %% of the sand lies on the cat.', [Trained[0]]));
   Result := 'You can draw with sand that you never touch, if you choose where the plate stays quiet. The network learned that from scribbles, and yet it can draw a cat.';
   if 2 * Mixed[0] < Trained[0] then
-    Result := Result + Format(' What counts is which shaker pushes how: with the same settings, mixed up among the shakers, only %.0f %% of the sand lies on the cat.', [Mixed[0]]);
+    Result := Result + Format(' It matters which shaker gets which setting: mixed up, only %.0f %% of the sand lies on the cat.', [Mixed[0]]);
 end;
 
 // What a shaker of strength 1 does at each distance, for the notes of the shown chord: first the real, then the imaginary parts.
@@ -415,12 +415,12 @@ procedure Run(Seed, Steps: integer);
 var Practice: TPractice; Untrained: TNNet; Drive: TDrive; Sand: TPicture; k, Reports: integer; Share: double; Rows: array[0..High(ROW_NAMES)] of TShares; Follows: string;
 begin
   WriteLn(TITLE); WriteLn;
-  WriteLn('The problem'); Say('  ', PROBLEM); WriteLn;
-  Say('  ', 'Shaken sand comes to rest only where the plate is quiet. So a part of the plate with the shape of a cat must stay quiet, while all the rest shakes.'); WriteLn;
-  WriteLn('The practice (half a minute to three minutes; for a shorter try, write 1 100 after the name)');
-  Say('  ', Format('Under the plate stand %d small shakers. A small neural network gets a picture and sets how strongly and when each of them pushes. ' +
-    'Then the program computes where the sand would gather, and the network changes a little. It practises with random scribbles, never with a cat.', [SHAKERS]));
-  WriteLn; Say('  ', 'Asked for a cat, how much more strongly does the plate shake around the cat than on it? (1: no difference; large is good)'); Flush(Output);
+  WriteLn('The problem'); Say('  ', PROBLEM);
+  Say('  ', 'Shaken sand comes to rest only where the plate is quiet. So the plate must stay quiet in the shape of a cat, while all the rest shakes.'); WriteLn;
+  WriteLn('The practice (half a minute to three minutes; for a shorter try, write 1 200 after the name)');
+  Say('  ', Format('A small neural network gets a picture and sets how strongly and when each of %d shakers below the plate pushes. ' +
+    'The program computes where the sand would gather, and corrects the network a little. It practises with random scribbles, never with a cat.', [SHAKERS]));
+  Say('  ', 'Shaking around a wanted cat, compared with on the cat (1: the same; large is good):'); Flush(Output);
 
   RandSeed := Seed; MakePlate(); CheckSlopes();
   Practice := TPractice.Create(); Untrained := NewNet(); Untrained.CopyWeights(Practice.Net);
@@ -440,7 +440,7 @@ begin
   Think(Practice.Net, CatPicture(), SHOWN, Drive); Share := Gather(SHOWN, Drive, CatPicture(), Sand);
   Say('  ', Format('%.0n grains of sand are strewn evenly, and the network is asked for a cat. After %d hops the sand lies like this (# much sand), %.0f %% of it on the cat:', [1.0 * GRAINS, HOPS, Share]));
   ShowSand(Sand); WriteLn;
-  Say('  ', Format('How much of the sand lies on the wanted picture, in %% (large is good), on average over %d trials with random notes:', [CASES]));
+  Say('  ', Format('Sand on the wanted picture, in %% (large is good), on average over %d trials:', [CASES]));
   WriteLn('a cat':53, 'scribbles':12);
   Rows[0] := Test(nil, false); Rows[1] := Test(Untrained, false); Rows[2] := Test(Practice.Net, true); Rows[3] := Test(Practice.Net, false);
   for k := 0 to High(Rows) do WriteLn(Format('    %-42s%7.1f%12.1f', [ROW_NAMES[k], Rows[k][0], Rows[k][1]]));
