@@ -1,4 +1,4 @@
-// Shows two hands that balance rods on a fingertip: handView.show(element, data) is the only entry.
+// Shows two people who balance rods on a fingertip, and why one of them drops the short ones: handView.show(element, data) is the only entry.
 // data is what LateHandBalance.lpr writes. The rod, the hand and their numbers are those of TRide in that program.
 var handView = (function () {
   'use strict';
@@ -6,12 +6,10 @@ var handView = (function () {
   var RAD = Math.PI / 180, GRAVITY = 9.81, MAX_PUSH = 5, MAX_SPEED = 0.8, REACH = 1.5, WINDY = 0.05, GUST_TIME = 0.5;
   var START_LEAN = 3 * RAD, LOST = 45 * RAD, TICK = 0.02, SUBSTEPS = 4, PARTS = 4;        // PARTS: averages of the own pushes
   var FINGER = 1.4, READY_SECONDS = 0.8, LYING_SECONDS = 1.2, NUDGE = 1.5 * RAD;             // metres above the ground; seconds
-  var LATE = 0, HELD_SHARE = 0.9;                                                         // of the tests, to call a rod held
-  // One name and picture for each length of the program, in its order.
-  var RODS = [
-    { name: 'pencil', draw: drawPencil }, { name: 'ruler', draw: drawRuler }, { name: 'branch', draw: drawBranch },
-    { name: 'walking stick', draw: drawWalkingStick }, { name: 'broom', draw: drawBroom }, { name: 'hiking staff', draw: drawStaff },
-    { name: 'javelin', draw: drawJavelin }, { name: 'vaulting pole', draw: drawPole }, { name: 'tree', draw: drawTree }];
+  var GREEN = 0, ORANGE = 1, PEOPLE = ['Green person', 'Orange person'], COLOURS = ['var(--green)', 'var(--orange)'];
+  var SLOW = 0.25, REAL = 1, WATCH_SECONDS = 5;                                             // before the page says that a rod stays up
+  // One picture for each rod of the program, in its order.
+  var PICTURES = [drawPencil, drawRuler, drawBranch, drawWalkingStick, drawBroom, drawStaff, drawJavelin, drawPole, drawTree];
 
   function limit(value, low, high) { return Math.max(low, Math.min(high, value)); }
   function mix(a, b, part) { return a + (b - a) * part; }
@@ -262,7 +260,7 @@ var handView = (function () {
     };
   }
 
-  // The picture of one hand. Returns take(number of the rod), advance(seconds) for the camera, and draw(holder).
+  // The picture of one person. Returns take(number of the rod), advance(seconds) for the camera, and draw(holder).
   function makeScene(parent, label, id, shirt, data) {
     var picture = svg(parent, 'svg', { 'class': 'hand-scene', role: 'img', 'aria-label': label, preserveAspectRatio: 'xMidYMid slice' });
     var wall = drawPlace(picture, id), ghost = svg(picture, 'g', { opacity: 0.38 }), person = svg(picture, 'g', {}), poseOf = drawPerson(person, shirt), rod = svg(picture, 'g', {});
@@ -276,7 +274,7 @@ var handView = (function () {
         target = data.lengths[n];
         [ghost, rod].forEach(function (g) {
           g.replaceChildren();
-          RODS[n].draw(g, target * 100);
+          PICTURES[n](g, target * 100);
         });
       },
       advance: function (seconds, handX) {
@@ -300,10 +298,11 @@ var handView = (function () {
     };
   }
 
-  function shortestHeld(hand, tests) { return hand.held.findIndex(function (count) { return count >= HELD_SHARE * tests; }); }
+  function canHold(data, hand, n) { return hand.held[n] >= data.heldShare * data.tests; }
+  function shortestHeld(data, hand) { return hand.held.findIndex(function (count, n) { return canHold(data, hand, n); }); }
 
-  // The slider for the rod, with the test results of both hands below it. Returns set(number of the rod).
-  function makeChooser(root, data, names, colours, choose) {
+  // The slider for the rod, with the test results of both people below it. Returns its box, the slider and set(number of the rod).
+  function makeChooser(root, data, choose) {
     var chooser = html(root, 'div', 'hand-chooser'), title = html(chooser, 'b', 'hand-rod'), slider = html(chooser, 'input'), scale;
     function row(label, texts, className) {
       html(chooser, 'span', 'hand-label', label);
@@ -316,47 +315,111 @@ var handView = (function () {
     slider.step = 1;
     slider.setAttribute('aria-label', 'Length of the rod');
     slider.oninput = function () { choose(+slider.value); };
-    scale = row('Stayed up for ' + data.testSeconds + ' s, of ' + data.tests + ' tests', data.lengths.map(lengthText), 'hand-scale');
+    scale = row('Attempts out of ' + data.tests + ' in which the rod stayed up for ' + data.testSeconds + ' s', data.lengths.map(lengthText), 'hand-scale');
     data.hands.forEach(function (hand, h) {
-      row(names[h], hand.held, 'hand-results').forEach(function (cell, n) {
-        cell.style.setProperty('--own', colours[h]);
+      row(PEOPLE[h], hand.held, 'hand-results').forEach(function (cell, n) {
+        cell.style.setProperty('--own', COLOURS[h]);
         html(cell, 'i').style.opacity = 0.8 * hand.held[n] / data.tests;
       });
     });
-    return function (n) {
+    return { box: chooser, slider: slider, set: function (n) {
+      var name = data.names[n] + ', ' + lengthText(data.lengths[n]);
       slider.value = n;
-      slider.setAttribute('aria-valuetext', RODS[n].name + ', ' + lengthText(data.lengths[n]));
-      setText(title, RODS[n].name + ', ' + lengthText(data.lengths[n]));
+      slider.setAttribute('aria-valuetext', name);
+      setText(title, name);
       scale.forEach(function (label, i) { label.className = i === n ? 'chosen' : ''; });
-    };
+    } };
+  }
+
+  // The steps of the story, as far as the test of this run supports them: the pencil, why it falls, a long rod, the tree. The visitor follows.
+  function makeStory(data) {
+    var orange = data.hands[ORANGE], shortest = shortestHeld(data, orange), tree = data.lengths.length - 1, steps = [{ rod: 0, next: 'Now you: choose a rod' }];
+    if (shortest === 0) return steps;
+    steps.push({ rod: 0, isWhy: true });
+    if (shortest > 0) steps.push({ rod: shortest, isLonger: true });
+    if (shortest > 0 && shortest < tree && canHold(data, orange, tree)) steps.push({ rod: tree });
+    steps.forEach(function (step, n) {
+      var following = steps[n + 1];
+      step.next = !following ? 'Now you: choose a rod' : following.isWhy ? 'Why? See it in slow motion' : 'Next: a ' + data.names[following.rod];
+    });
+    return steps;
+  }
+
+  function aloneText(data, n) { return 'Left alone, this ' + data.names[n] + ' falls in ' + secondsText(fallSeconds(data.lengths[n])); }
+
+  // What the visitor sees in a step of the story. falls: how often each person has dropped the rod. isSeen: whether the visitor has seen what happens.
+  function storyText(data, step, falls, isSeen) {
+    var name = data.names[step.rod], late = lateText(data.hands[ORANGE]), held = data.hands[ORANGE].held[step.rod], text;
+    if (step.isWhy) {
+      return 'The pale ' + name + ' is what the orange person sees: the ' + name + ' as it was ' + late + ' ago.' +
+        (isSeen && falls[ORANGE] ? ' It still stands when the real one is already falling. So the hand moves too late.' : '');
+    }
+    if (step.rod === 0) {
+      if (!isSeen) return 'Both begin with a ' + name + ' of ' + lengthText(data.lengths[0]) + '.';
+      if (falls[ORANGE] && falls[GREEN]) return 'Both drop the ' + name + '.';
+      return (falls[GREEN] ? 'The green person drops the ' : 'The green person holds the ') + name + '. The orange person ' + (falls[ORANGE] ? 'drops it.' : 'holds it, too.');
+    }
+    if (!isSeen) return (step.isLonger ? 'Now both get a ' : 'And a ') + name + ' of ' + lengthText(data.lengths[step.rod]) + (step.isLonger ? '. The orange person still sees everything ' + late + ' late.' : '?');
+    text = falls[ORANGE] ? 'The orange person dropped it this time, but held it in ' + held + ' of ' + data.tests + ' attempts.' : 'The orange person holds it!';
+    if (step.isLonger) text += ' ' + aloneText(data, step.rod) + ', the ' + data.names[0] + ' in ' + secondsText(fallSeconds(data.lengths[0])) + '. A long rod falls slowly: that leaves time to catch it.';
+    if (step.rod === data.lengths.length - 1) text += ' So for somebody who sees late, a tree is easier to balance than a pencil.';
+    return text;
   }
 
   function lessonText(data, n) {
-    var hand = data.hands[LATE], share = hand.held[n] / data.tests, seconds = secondsText(fallSeconds(data.lengths[n])), late = lateText(hand);
-    var isLongerHeld = hand.held.some(function (count, i) { return i > n && count >= HELD_SHARE * data.tests; });
-    var alone = 'Left alone, this ' + RODS[n].name + ' falls in ' + seconds + '. ';
-    if (share >= HELD_SHARE) return alone + 'A long rod falls slowly: that leaves time to be ' + late + ' late.';
-    if (share > 0) return alone + 'The late hand, ' + late + ' behind, held it in some tests and dropped it in others.';
-    return alone + 'The late hand, ' + late + ' behind, dropped it in every test.' + (isLongerHeld ? ' Try a longer one.' : '');
+    var hand = data.hands[ORANGE], shortest = shortestHeld(data, hand), alone = aloneText(data, n);
+    if (canHold(data, hand, n)) return alone + '. That is slow enough for the orange person.';
+    if (hand.held[n] > 0) return alone + '. The orange person held it in some attempts and dropped it in others.';
+    if (n < shortest) return alone + '. That is too fast for somebody who sees it ' + lateText(hand) + ' late. Try a longer one.';
+    return alone + '. The orange person dropped it in every attempt.';
   }
 
   function show(root, data) {
-    var names = ['Late hand', 'Quick hand'], colours = ['var(--orange)', 'var(--green)'], player, setChooser, hands, lesson, side = 1;
+    var story = makeStory(data), act = 0, isSeen = false, watched = 0, hasChosen = false, side = 1;
+    var player, bar, speeds, chooser, hands, box, lesson, next, nudgeBoth, rod;
 
-    function choose(n) {
+    function isVisitorsTurn() { return act === story.length; }
+    function take(n) {
+      rod = n;
       hands.forEach(function (hand) {
         hand.holder.take(data.lengths[n]);
         hand.scene.take(n);
       });
-      setChooser(n);
-      setText(lesson, lessonText(data, n));
+      chooser.set(n);
+    }
+    function choose(n) {
+      hasChosen = true;
+      take(n);
       player.draw();
     }
+    // Begins the step number act of the story, or the visitor's turn after the last one.
+    function begin() {
+      isSeen = false;
+      watched = 0;
+      next.hidden = true;
+      if (isVisitorsTurn()) {
+        chooser.box.hidden = nudgeBoth.hidden = speeds.hidden = false;
+        root.classList.add('hand-free');
+        chooser.slider.focus({ preventScroll: true });
+      } else {
+        take(story[act].rod);
+        setText(next, story[act].next);
+      }
+      player.setSpeed(!isVisitorsTurn() && story[act].isWhy ? SLOW : REAL);
+    }
     function advance(seconds) {
+      var falls;
       hands.forEach(function (hand) {
         hand.holder.advance(seconds);
         hand.scene.advance(seconds, hand.holder.pose().hand);
       });
+      if (isVisitorsTurn() || isSeen) return;
+      watched += seconds;
+      falls = hands[ORANGE].holder.falls;
+      isSeen = watched > WATCH_SECONDS + READY_SECONDS || falls > (story[act].rod === 0 && !story[act].isWhy ? 1 : 0);
+      if (!isSeen) return;
+      next.hidden = false;
+      if (document.activeElement === document.body) next.focus({ preventScroll: true });
     }
     function draw() {
       hands.forEach(function (hand) {
@@ -365,12 +428,14 @@ var handView = (function () {
         setText(hand.clock, secondsText(holder.ride.seconds));
         setText(hand.falls, holder.falls === 0 ? 'not dropped yet' : 'dropped ' + (holder.falls === 1 ? 'once' : holder.falls + ' times'));
       });
+      setText(lesson, !isVisitorsTurn() ? storyText(data, story[act], hands.map(function (hand) { return hand.holder.falls; }), isSeen) :
+        hasChosen ? lessonText(data, rod) : 'Your turn: drag the slider to give both another rod. Or nudge the rods.');
     }
-    function nudge(holder, way) { if (player.isPlaying()) holder.nudge(way); }
+    function nudge(holder, way) { if (isVisitorsTurn() && player.isPlaying()) holder.nudge(way); }
     function makeHand(hand, h) {
-      var panel = examplePage.panel(player.panels, colours[h], names[h], 'Sees only the pale rod, ' + lateText(hand) + ' old.');
+      var panel = examplePage.panel(player.panels, COLOURS[h], PEOPLE[h], 'Sees the rod as it was ' + lateText(hand) + ' ago' + (h === ORANGE ? ' (drawn pale).' : '.'));
       var holder = makeHolder({ delay: hand.delay, network: exampleNet.load(hand.net) });
-      var scene = makeScene(panel, names[h] + ' with a rod on a fingertip', 'hand-bricks-' + h, colours[h], data), line = html(panel, 'p', 'hand-clock');
+      var scene = makeScene(panel, PEOPLE[h] + ' with a rod on a fingertip', 'hand-bricks-' + h, COLOURS[h], data), line = html(panel, 'p', 'hand-clock');
       scene.picture.onclick = function (event) {
         var size = scene.picture.getBoundingClientRect();
         nudge(holder, event.clientX < size.left + size.width / 2 ? 1 : -1);
@@ -378,25 +443,37 @@ var handView = (function () {
       return { holder: holder, scene: scene, clock: html(line, 'b'), falls: html(line, 'span') };
     }
 
-    examplePage.heading(root, 'Which is easier to balance: a pencil or a tree?',
-      'Two small neural networks balance a rod on a fingertip. One of them sees everything ' + lateText(data.hands[LATE]) + ' late. Drag the slider to give them another rod.');
-    player = examplePage.endlessPlayer(root, { speeds: [0.25, 1], speed: 1, advance: advance, draw: draw });
-    setChooser = makeChooser(root, data, names, colours, choose);
-    lesson = examplePage.lesson(root);
-    root.appendChild(player.panels);
-    hands = data.hands.map(makeHand);
-    html(root, 'button', 'hand-nudge', 'Nudge both rods').onclick = function () {
+    examplePage.heading(root, data.title, data.problem, 'Two simulated people try it. Both practised equally long, with the pencil, too. The only difference: the green person sees the rod almost at once, ' +
+      'the orange person sees it ' + lateText(data.hands[ORANGE]) + ' late.');
+    box = html(root, 'div', 'hand-story');
+    lesson = examplePage.lesson(box);
+    next = html(box, 'button', 'page-next page-next-fixed');
+    next.onclick = function () {
+      act++;
+      begin();
+      player.play();
+    };
+    nudgeBoth = html(box, 'button', 'hand-nudge', 'Nudge both rods');
+    nudgeBoth.onclick = function () {
       hands.forEach(function (hand) { nudge(hand.holder, side); });
       side = -side;
     };
-    html(root, 'p', 'hand-note', 'Tap a picture to nudge only that rod. The networks practised with small gusts of wind, not with nudges. ' +
-      'Left alone, a rod starts 3° from upright and has fallen off at 45°. In the simulation every rod is a thin, even stick; the pictures only show how long it is.');
+    chooser = makeChooser(root, data, choose);
+    player = examplePage.endlessPlayer(root, { speeds: [SLOW, REAL], speedNames: ['Slow motion', 'Real time'], advance: advance, draw: draw });
+    bar = player.panels.previousSibling;
+    speeds = bar.lastChild;
+    root.appendChild(bar);
+    hands = data.hands.map(makeHand);
+    chooser.box.hidden = nudgeBoth.hidden = speeds.hidden = true;
+    html(root, 'p', 'hand-note', 'Each person is a small neural network. Both practised with six lengths from 18 cm to 15 m and are told how long the rod is. ' +
+      'In the simulation every rod is a thin, even stick, and its weight makes no difference; the pictures only show how long it is.');
+    html(bar, 'span', 'hand-note hand-hint', 'After a nudge, watch how far the pale rod is behind. Tap a picture to nudge only that rod.');
     examplePage.reference(root, ['About people who do this: Milton et al. (2009), ',
       ['The time-delayed inverted pendulum: Implications for human balance control', 'https://doi.org/10.1063/1.3141429'],
       '. With a delay of about 0.23 s, experts balance sticks down to 32 cm: Milton et al. (2016), ',
       ['Control at stability’s edge minimizes energetic costs: expert stick balancing', 'https://doi.org/10.1098/rsif.2016.0212'], '.']);
     window.addEventListener('resize', draw);
-    choose(Math.max(0, shortestHeld(data.hands[LATE], data.tests) - 1));
+    begin();
   }
 
   return { show: show };

@@ -23,7 +23,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [HiddenBear](../examples/HiddenBear): A bear plays hide and seek with a goose, but he cannot see himself. He learned to judge from what he sees whether he is hidden. Then he holds his paws over his eyes.
 - [IteratedLearning](../examples/IteratedLearning): A child must make a sign that nobody showed it. Be that child, then watch what twenty children do to the signs, and guess again.
 - [JellyReservoir](../examples/JellyReservoir): A pen without a memory draws a cat, because the jelly that it feels still wobbles. With a block of wood it scribbles.
-- [LateHandBalance](../examples/LateHandBalance): A hand that sees everything 0.4 seconds late drops a twig and holds a tree.
+- [LateHandBalance](../examples/LateHandBalance): Is a pencil or a tree easier to balance on a fingertip? Watch somebody try both who sees everything 0.4 seconds late, then choose the rods yourself.
 - [NobodyHelps](../examples/NobodyHelps): You are a tortoise on its back. The more friends stand round you, the less help you get, until you point at one.
 - [NotTouchingYou](../examples/NotTouchingYou): A sister holds her finger next to her brother's face. Be the brother and get her into trouble.
 - [PhantomTrafficJam](../examples/PhantomTrafficJam): A traffic jam appears without a cause, and one car with a network dissolves it.
