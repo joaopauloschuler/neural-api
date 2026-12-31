@@ -31,7 +31,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [SheepWithoutAClock](../examples/SheepWithoutAClock): While your eyes are shut, the sheep have a party, and no clock tells them when you will look. Count to ten, and try to catch them.
 - [SpinningPlatesTriage](../examples/SpinningPlatesTriage): One juggler cannot keep twelve plates spinning. A network learns to let some fall, and keeps more than a juggler who tries to save them all.
 - [StillWheelsThatTurn](../examples/StillWheelsThatTurn): These wheels stand still, but they may seem to turn. Choose four grays and fool a network that sees movement.
-- [StreetThatForgets](../examples/StreetThatForgets): Walk the dog away from your home and back: the network has forgotten the house and paints another one.
+- [StreetThatForgets](../examples/StreetThatForgets): Walk the dog away from your home and back: is it still there? The network that paints the street is shown only the screen.
 - [SuperstitiousFans](../examples/SuperstitiousFans): You decide when a goal falls, and five football fans pick up odd habits.
 - [ThreeHundredPendulums](../examples/ThreeHundredPendulums): One tiny network brings 300 wild pendulums to stand upright. Push them.
 - [TiedElephant](../examples/TiedElephant): You cut the rope of an elephant that has stopped pulling. Will it notice?

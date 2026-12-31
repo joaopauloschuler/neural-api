@@ -8,8 +8,9 @@ var streetView = (function () {
   var FORGETFUL = 0, REMEMBERING = 1;              // the two painters
   var PAVEMENT = 5;                                // its height, in pixels of the street
   var PACE = 7, HURRY = 18;                        // steps in a second: walking, and following a finger
-  var TAP = 0.4, FALL = 0.7;                       // seconds: a longer press ends when it is let go; a strip that leaves falls apart
-  var PICTURES = 6;                                // of the last walks
+  var FALL = 0.7;                                  // seconds in which a strip that leaves falls apart
+  var PICTURES = 8;                                // of the last walks
+  var SHORT = 0, LONG = 1, MEMORY = 2, TOO_LONG = 3, FREE = 4;       // the steps of the story, a walk each; then the visitor walks freely
 
   // ---- the network and its street ----
 
@@ -142,7 +143,7 @@ var streetView = (function () {
 
     function measure() {
       var ratio = window.devicePixelRatio || 1, wide = parent.clientWidth;
-      var cell = Math.floor(ratio * Math.max(11, Math.min(24, (window.innerHeight - 352) / rows, wide / (data.width + 3))));
+      var cell = Math.floor(ratio * Math.max(11, Math.min(24, (window.innerHeight - (wide < 500 ? 570 : 390)) / rows, wide / (data.width + 3))));
       if (canvas.width !== Math.round(wide * ratio) || canvas.height !== rows * cell) {
         canvas.width = Math.round(wide * ratio);
         canvas.height = rows * cell;
@@ -185,7 +186,7 @@ var streetView = (function () {
       pen.fill();
       write(words, x + wide / 2, y + size * 0.05, size, '#1c2126', 'center');
     }
-    // view: world, camera (the place at the left edge), coming and part (the strip in work and how much of it is done), the dog's isLeft, frame, wag and words
+    // view: world, camera (the place at the left edge), coming and part (the strip in work and how much of it is done), the dog's isLeft, frame, wag and words, isLost
     function draw(view) {
       var size = measure(), world = view.world, wide = canvas.width, ground = data.height * size, left = Math.round((wide - data.width * size) / 2), right = left + data.width * size;
       var beside = Math.ceil(left / size) + 1, place, x, strip, count, homeLeft = left + Math.round((data.homeFirst - view.camera) * size), homeWide = data.house * size;
@@ -215,13 +216,13 @@ var streetView = (function () {
       pen.fillStyle = '#b9c0c6';
       pen.fillRect(left, ground, right - left, Math.ceil(size / 4));
       if (left > 6.5 * size) [[left / 2, world.first - 1], [right + left / 2, world.first + data.width]].forEach(function (side) {
-        write('Off the screen:', side[0], size, small * 0.85, '#adb5bd', 'center');
-        write(world.isRemembered(side[1]) ? 'remembered' : 'nothing', side[0], 2.2 * size, small * 0.85, '#f8f9fa', 'center');
+        write('This network', side[0], size, small * 0.85, '#adb5bd', 'center');
+        write(world.isRemembered(side[1]) ? 'remembers this' : 'is not shown this', side[0], 2.2 * size, small * 0.85, '#f8f9fa', 'center');
       });
       if (homeLeft < wide && homeLeft + homeWide > 0) {                             // the sign of the page, not of the network
         pen.fillStyle = '#c94f12';
         pen.fillRect(homeLeft, canvas.height - Math.round(1.4 * size), homeWide, Math.round(1.4 * size));
-        write('⚑ YOUR HOME', homeLeft + homeWide / 2, canvas.height - 0.68 * size, small, '#fff', 'center');
+        write(view.isLost ? '⚑ HOME WAS HERE' : '⚑ YOUR HOME', homeLeft + homeWide / 2, canvas.height - 0.68 * size, small, '#fff', 'center');
       } else write(homeLeft < 0 ? '◀ home' : 'home ▶', homeLeft < 0 ? size / 2 : wide - size / 2, canvas.height - 0.68 * size, small, '#ffb48c', homeLeft < 0 ? 'left' : 'right');
       pen.strokeStyle = '#f8f9fa';
       pen.lineWidth = Math.max(2, Math.round(size / 6));
@@ -238,55 +239,73 @@ var streetView = (function () {
 
   function show(root, data) {
     var painters = data.painters.map(function (stored) { return makePainter(data, stored); }), HOUSE_PIXELS = data.house * data.height;
-    var tallies = painters.map(function () { return { walks: 0, same: 0 }; }), isStill = examplePage.prefersStillness();
-    var chosen = FORGETFUL, world, walk;           // walk: what happened to the home since it was last whole and in view
-    var direction = 0, aim = 0, part = 1, isDragging = false, isLeft = false, clock = 0, pressed = null;
-    var choice, panels, streetPanel, homePanel, row, message, distance, stage, left, again, right, number, numberText, testText, albumName, luckText, lesson, wake;
+    var isStill = examplePage.prefersStillness(), step = SHORT, chosen, world, walk;      // walk: what happened to the home since the visitor left it
+    var direction = 0, aim = 0, part = 1, isDragging = false, isLeft = false, clock = 0;
+    var tests = [{ steps: data.shortWalk, painter: FORGETFUL, same: data.short }, { steps: data.nearWalk, painter: FORGETFUL, same: data.near },
+      { steps: data.nearWalk, painter: REMEMBERING, same: data.nearMemory }, { steps: data.farWalk, painter: REMEMBERING, same: data.farMemory }];
+    var INTRODUCTIONS = [
+      ['This is your home. First take a short walk.', 'You will see your home all the time.'],
+      ['Now walk until you cannot see your home.', 'This network is shown only what is on the screen.'],
+      ['Now a second network paints: it has a memory.', 'It practised like the first one, but it is also shown every strip that left the screen in the last ' + data.memory + ' steps.'],
+      ['How far can you go with this memory?', 'It is the same network with memory. This time you walk ' + data.farWalk + ' steps away.'],
+      ['Now walk where you like.', 'How far can you go and still find your home? Use the buttons or the arrow keys, or drag the street.']];
+    var choice, panels, streetPanel, homePanel, row, message, distance, lesson, stage, next, walking, left, again, right, number, numberText, album, albumName, testBox, conclusion, wake;
 
-    function newWalk(isBack) { walk = { isBack: isBack, wasCut: false, wasGone: false, isLost: false, hadForgotten: false, changed: 0 }; }
+    function newWalk() { walk = { farthest: 0, isBack: false, isOver: false, wasCut: false, wasGone: false, isLost: false, wasPainted: false, hadForgotten: false, changed: 0 }; }
     function goHome() {
+      if (step !== FREE) chosen = tests[step].painter;
       world = makeWorld(data, painters[chosen]);
       direction = 0;
       part = 1;
       isDragging = false;
-      newWalk(false);
+      newWalk();
       draw();
     }
     function isAtHome(place) { return place >= data.homeFirst && place < data.homeFirst + data.house; }
-    // How many strips of the home pass the test, isOnScreen or isRemembered of the world.
+    // How many strips of the home pass the test.
     function countHome(test) {
       var count = 0, n;
       for (n = 0; n < data.house; n++) if (test(data.homeFirst + n)) count++;
       return count;
+    }
+    // Will the painter still be shown this strip when the way home brings it back onto the screen?
+    function lastsForTheWayBack(place) {
+      var steps = world.first > 0 ? world.first - place - 1 : place - data.width - world.first;
+      return world.isOnScreen(place) || world.isRemembered(place) && world.time + steps - world.strip(place).leftAt <= data.memory;
     }
 
     // ---- walking ----
 
     function startStep() {
       var coming = direction > 0 ? world.first + data.width : world.first - 1;
-      if (isAtHome(coming) && world.strip(coming) && !world.isRemembered(coming)) walk.hadForgotten = true;
+      if (walk.isBack && !walk.isLost && direction * world.first >= 0) newWalk();
+      if (isAtHome(coming) && world.strip(coming)) {
+        walk.wasPainted = true;
+        if (!world.isRemembered(coming)) walk.hadForgotten = true;
+      }
       world.step(direction);
       isLeft = direction < 0;
       part = 0;
     }
-    // Compares the home with the photo as soon as all of it is on the screen again.
+    // Compares the home with the photo as soon as all of it is on the screen again. A walk is over where it began.
     function endStep() {
-      var inView = countHome(world.isOnScreen), tally = tallies[chosen], wasLost = walk.isLost;
+      var inView = countHome(world.isOnScreen);
+      walk.farthest = Math.max(walk.farthest, Math.abs(world.first));
       if (inView < data.house) {
         walk.wasCut = true;
         walk.wasGone = walk.wasGone || inView === 0;
         return;
       }
-      if (!walk.wasCut) return;
-      walk.wasCut = false;
-      walk.changed = world.different();
-      walk.isLost = walk.changed > 0;
-      if (walk.wasGone && !wasLost) {              // a walk that starts at another home does not count
-        tally.walks++;
-        if (!walk.isLost) tally.same++;
-        addPhoto(tally);
+      if (walk.wasCut) {
+        walk.wasCut = false;
+        walk.isBack = true;
+        walk.changed = world.different();
+        walk.isLost = walk.changed > 0;
       }
-      if (!walk.isLost) newWalk(true);
+      if (world.first || walk.isOver) return;
+      walk.isBack = walk.isOver = true;
+      addPhoto();
+      if (step !== FREE) tests[step].row.hidden = false;
     }
     function advance(seconds) {
       var place;
@@ -303,98 +322,119 @@ var streetView = (function () {
       }
       draw();
     }
-    // Where a tap leads: home, or away from it to the next multiple of the walk of the test.
+    function isWalking() { return part < 1 || direction !== 0; }
+    // Where a click leads: home, or away from it to the next multiple of the walk of the test.
     function aimOf(way) {
       if (world.first * way < 0) return 0;
       return way * data.nearWalk * (Math.floor(Math.abs(world.first) / data.nearWalk) + 1);
     }
-    function press(way) {
+    function walkTo(place) {
       isDragging = false;
-      pressed = clock;
-      if (direction === way) stop();
-      else {
-        direction = way;
-        aim = aimOf(way);
-      }
+      aim = place;
+      direction = Math.sign(aim - world.first);
       draw();
     }
-    function release() {
-      if (pressed !== null && clock - pressed > TAP && !isDragging) stop();
-      pressed = null;
+    function press(way) {
+      if (direction !== way) return walkTo(aimOf(way));
+      direction = 0;
       draw();
     }
-    function stop() { direction = 0; }
+    function pressNext() {
+      if (isWalking()) while (isWalking()) advance(1 / PACE);
+      else if (walk.isOver) {
+        step++;
+        goHome();
+        if (step === FREE) right.focus({ preventScroll: true });
+      } else walkTo(world.first ? 0 : tests[step].steps);
+      if (matchMedia('(max-width: 820px)').matches) streetPanel.scrollIntoView();
+    }
 
     // ---- the words ----
 
     function stepsText(count) { return count + (count === 1 ? ' step' : ' steps'); }
     // A strip in work does not count: the home is compared when all of it is painted.
     function homeInView() { return Math.min(countHome(world.isOnScreen), part < 1 && walk.wasCut ? data.house - 1 : data.house); }
-    // Off the screen and out of the memory, and another one stands there. Without the second it is a mistake in copying.
+    // Off the screen, not shown to the network, and something else stands there. Without the second it is a mistake in copying.
     function isGone() { return walk.isLost && walk.wasGone && walk.hadForgotten; }
     function messageText() {
-      var inView = homeInView(), known = countHome(world.isRemembered), ofPixels = ' of ' + HOUSE_PIXELS + ' pixels';
+      var inView = homeInView(), known = countHome(world.isRemembered), walkBack = isWalking() ? '' : ' Walk back!';
       if (walk.isLost) {
-        if (inView < data.house) return (isGone() ? 'Your home is lost.' : 'Your home has changed.') + ' “Start again” brings it back.';
-        if (isGone()) return 'Your home is gone! ' + walk.changed + ofPixels + ' are different.';
-        return (walk.wasGone ? 'Your home' : 'The part you lost') + ' came back different: ' + walk.changed + ofPixels + '.';
+        if (inView < data.house) return 'Your home is lost. “Start again” brings it back.';
+        return isGone() ? 'Your home is gone!' : 'Your home has changed!';
       }
-      if (inView === data.house) return walk.isBack ? 'Your home is still here: all ' + HOUSE_PIXELS + ' pixels are the same.' : 'This is your home. Walk away until you cannot see it.';
-      if (inView && walk.hadForgotten) return 'The network paints this place anew. Is it your home?';
-      if (inView) return chosen === REMEMBERING ? 'The network remembers what turns pale.' : 'What leaves the screen is gone at once.';
-      if (chosen === FORGETFUL) return 'For the network your home is no more. Walk back!';
-      return known === data.house ? 'The network still remembers your home. Walk back!' :
-        known ? 'The network has begun to forget your home.' : 'The network has forgotten your home. Walk back!';
+      if (inView === data.house) {
+        if (walk.isBack) return 'Your home is still there!';
+        return walk.farthest || isWalking() ? 'You can still see your home.' + walkBack : INTRODUCTIONS[step][0];
+      }
+      if (inView && walk.hadForgotten) return 'The network paints this place again. Is it your home?';
+      if (inView) return chosen === REMEMBERING ? 'The network remembers the pale strips.' : 'The network is not shown what leaves the screen.';
+      if (chosen === FORGETFUL) return 'Your home has left the screen.' + walkBack;
+      if (countHome(lastsForTheWayBack) === data.house) return 'The network still remembers your home.' + walkBack;
+      return known === data.house ? 'The network will forget your home before you are back.' :
+        known ? 'The network has begun to forget your home.' : 'The network has forgotten your home.';
     }
     function dogWords() {
       var inView = homeInView();
-      if (direction) return '';
-      if (inView === data.house) return walk.isLost ? (isGone() ? 'Not my home!' : 'Hm?') : walk.isBack ? 'Home!' : 'Walkies!';
-      return inView || walk.isLost ? '' : 'Let’s go home!';
+      if (isWalking()) return '';
+      if (inView === data.house && walk.isBack) return walk.isLost ? (isGone() ? 'Not my home!' : 'Hm?') : 'Home!';
+      return walk.isLost ? '' : walk.farthest ? 'Let’s go home!' : 'Walkies!';
     }
     function lessonText() {
-      if (chosen === REMEMBERING && walk.isLost && walk.hadForgotten) return 'You were away for longer than the memory of ' + data.memory + ' steps. What is older does not exist for this network.';
-      if (chosen === REMEMBERING && walk.isLost) return 'The strips were still in its memory, but the network made a mistake when it painted them again.';
-      if (chosen === REMEMBERING) return 'With this memory a strip still exists for ' + data.memory + ' steps after it has left the screen. What is older does not exist for this network.';
-      if (!tallies[FORGETFUL].walks && !isGone()) return 'All that this network gets is what is on the screen.';
-      return 'What is not on the screen does not exist for this network, so it invents it anew.' + (!tallies[REMEMBERING].walks ? ' Now give it a memory.' : '');
+      var home = walk.wasGone ? 'Your home' : 'A part of your home';
+      if (walk.isLost && !walk.hadForgotten) return 'It was still in the memory, but the network made a mistake when it painted it again.';
+      if (walk.isLost && chosen === FORGETFUL) return home + ' had left the screen, and this network is shown only the screen. So it painted something else there.';
+      if (walk.isLost) return home + ' was off the screen for more than ' + data.memory + ' steps, the way back included. So the network had forgotten it and painted something else there.';
+      if (walk.isBack && !walk.wasPainted) return 'It was on the screen all the time, so the network did not have to paint it again.';
+      if (walk.isBack) return walk.hadForgotten ? 'This time the network painted the same home again by chance.' : 'It was still in the memory, so the network could paint it again.';
+      if (!walk.farthest && !isWalking()) return INTRODUCTIONS[step][1];
+      return chosen === FORGETFUL ? 'This network is shown only what is on the screen.' :
+        'This network remembers a strip for ' + data.memory + ' steps after it left the screen. The way back counts, too.';
     }
-    function testWords() {
-      var walked = data.nearWalk + ' steps away and back';
-      if (chosen === FORGETFUL) return 'In the program’s test, with ' + data.homes + ' homes and ' + walked + ': ' + data.near + ' of ' + data.homes + '.';
-      return 'In the program’s test, with ' + data.homes + ' homes: ' + data.nearMemory + ' of ' + data.homes + ' after ' + walked + ', ' + data.farMemory + ' of ' + data.homes + ' after ' + data.farWalk + ' steps away and back.';
+    function nextText() {
+      if (isWalking()) return 'Skip ahead';
+      if (walk.isOver) return ['Next: a longer walk', 'Next: a network with memory', 'Next: a walk twice as long', 'Next: walk where you like'][step];
+      return world.first ? 'Walk back home' : 'Walk ' + stepsText(tests[step].steps) + ' away';
+    }
+    function walkText(way) {
+      if (direction === way) return '■ Stop';
+      return world.first * way < 0 ? 'Walk home' : 'Walk ' + stepsText(Math.abs(aimOf(way) - world.first));
     }
 
     // ---- drawing ----
 
-    function addPhoto(tally) {
-      var frame = html(tally.album, 'span', walk.isLost ? 'is-other' : 'is-same');
-      makePhoto(frame, world.housePixels(), 'After walk ' + tally.walks + (walk.isLost ? ': not your home' : ': your home'));
-      html(frame, 'b', '', walk.isLost ? '✗' : '✓');
-      if (tally.album.children.length > PICTURES) tally.album.firstChild.remove();
+    function addPhoto() {
+      var frame = html(album, 'span', walk.isLost ? 'is-other' : 'is-same');
+      makePhoto(frame, world.housePixels(), 'After ' + stepsText(walk.farthest) + ' away and back: ' + (walk.isLost ? 'not your home' : 'your home'));
+      html(frame, 'b', '', (walk.isLost ? '✗ ' : '✓ ') + stepsText(walk.farthest));
+      html(frame, 'small', '', chosen === REMEMBERING ? 'with memory' : 'no memory');
+      if (album.children.length > PICTURES) album.firstChild.remove();
     }
     function draw() {
-      var tally = tallies[chosen], far = Math.abs(world.first), isWalking = part < 1 || direction !== 0;
+      var far = Math.abs(world.first), isCompared = walk.isBack && homeInView() === data.house;
       stage.draw({ world: world, camera: world.first - (part < 1 ? (isLeft ? -1 : 1) * (1 - part) : 0), part: part,
-        coming: part < 1 ? (isLeft ? world.first : world.first + data.width - 1) : null, isLeft: isLeft,
-        frame: isWalking ? 1 + Math.floor(clock * 7) % 2 : 0, wag: isStill || (walk.isLost && !isWalking) ? 0 : Math.floor(clock * 5) % 2, words: dogWords() });
+        coming: part < 1 ? (isLeft ? world.first : world.first + data.width - 1) : null, isLeft: isLeft, isLost: walk.isLost,
+        frame: isWalking() ? 1 + Math.floor(clock * 7) % 2 : 0, wag: isStill || walk.isLost && !isWalking() ? 0 : Math.floor(clock * 5) % 2, words: dogWords() });
       setText(message, messageText());
-      setText(distance, far ? stepsText(far) + ' from home' : isGone() ? 'Not home' : 'At home');
-      setText(left, direction < 0 ? '■ Stop' : world.first > 0 ? '◀ Walk home' : '◀ Walk');
-      setText(right, direction > 0 ? '■ Stop' : world.first < 0 ? 'Walk home ▶' : 'Walk ▶');
-      again.classList.toggle('page-play', walk.isLost && !isWalking);
-      examplePage.press(choice, chosen);
-      setText(number, tally.walks ? tally.same + ' of ' + tally.walks : '?');
-      setText(numberText, tally.walks ? (tally.walks === 1 ? 'walk' : 'walks') + ' led back to your home' : 'Will you find your home again?');
-      setText(testText, tally.walks ? testWords() : '');
-      tallies.forEach(function (one) { one.album.hidden = one !== tally; });
-      albumName.hidden = luckText.hidden = !tally.walks;
       setText(lesson, lessonText());
+      setText(distance, far ? stepsText(far) + ' away' : '');
+      setText(next, step === FREE ? '' : nextText());
+      next.hidden = step === FREE;
+      walking.hidden = choice[0].parentNode.parentNode.hidden = step !== FREE;
+      setText(left, '◀ ' + walkText(-1));
+      setText(right, walkText(1) + ' ▶');
+      again.classList.toggle('page-play', walk.isLost && !isWalking());
+      stage.canvas.classList.toggle('street-free', step === FREE);
+      examplePage.press(choice, chosen);
+      setText(number, isCompared ? HOUSE_PIXELS - walk.changed + ' of ' + HOUSE_PIXELS : '?');
+      setText(numberText, isCompared ? 'pixels are the same after the walk' : 'Will it be the same after the walk?');
+      albumName.hidden = !album.children.length;
+      testBox.hidden = tests[SHORT].row.hidden;
+      conclusion.hidden = tests[TOO_LONG].row.hidden;
       wake();
     }
     function isMoving() {
       var place;
-      if (!isStill || part < 1 || direction) return true;
+      if (!isStill || isWalking()) return true;
       for (place = world.first - 30; place < world.first + data.width + 30; place++) if (world.strip(place) && !world.isOnScreen(place) && !world.isRemembered(place) && world.strip(place).fallen < FALL) return true;
       return false;
     }
@@ -402,17 +442,15 @@ var streetView = (function () {
     // ---- the page and its controls ----
 
     function walkButton(way) {
-      var button = html(row, 'button', 'street-walk');
-      button.onpointerdown = function (event) { if (event.button === 0) press(way); };
-      button.onpointerup = button.onpointercancel = button.onpointerleave = release;
-      button.onclick = function (event) { if (event.detail === 0) { press(way); pressed = null; } };      // the keyboard, or a screen reader
-      button.oncontextmenu = function (event) { event.preventDefault(); };
+      var button = html(walking, 'button', 'street-walk');
+      button.onclick = function () { press(way); };
       return button;
     }
-    function wayOf(event) { return event.altKey || event.ctrlKey || event.metaKey ? 0 : { ArrowLeft: -1, ArrowRight: 1 }[event.key] || 0; }
+    function wayOf(event) { return step !== FREE || event.altKey || event.ctrlKey || event.metaKey ? 0 : { ArrowLeft: -1, ArrowRight: 1 }[event.key] || 0; }
     function addDragging(canvas) {
       var from = null;
       canvas.onpointerdown = function (event) {
+        if (step !== FREE) return;
         from = { x: event.clientX, first: world.first };
         canvas.setPointerCapture(event.pointerId);
       };
@@ -426,9 +464,17 @@ var streetView = (function () {
       };
       canvas.onpointerup = canvas.onpointercancel = function () { from = null; };
     }
+    function addTest(test) {
+      test.row = html(testBox, 'p', 'street-test');
+      html(test.row, 'span', '', stepsText(test.steps) + ', ' + (test.painter === REMEMBERING ? 'with memory' : 'no memory'));
+      html(test.row, 'b', '', test.same + ' of ' + data.homes);
+      test.row.hidden = true;
+    }
 
-    examplePage.heading(root, 'A street that forgets what you do not look at', 'A small neural network paints this street while you walk, one strip after the other. Walk away from your home, then come back.');
-    choice = examplePage.buttons(html(root, 'div', 'page-bar'), 'Its memory', ['None', 'The last ' + data.memory + ' steps'], function (n) { if (n !== chosen) { chosen = n; goHome(); } });
+    examplePage.heading(root, data.title, data.problem, 'Here a small network paints. It practised on streets with ' + data.houses.toLocaleString('en-US') +
+      ' different houses. One step brings one new strip, one pixel wide, onto the screen.');
+    choice = examplePage.buttons(html(root, 'div', 'page-bar'), 'The network is shown', ['only the screen', 'the screen and the last ' + data.memory + ' steps'],
+      function (n) { if (n !== chosen) { chosen = n; goHome(); } });
     panels = html(root, 'div', 'page-panels street-panels');
     streetPanel = html(panels, 'section', 'page-panel');
     streetPanel.style.setProperty('--own', 'var(--orange)');
@@ -436,25 +482,29 @@ var streetView = (function () {
     message = html(row, 'h2');
     message.setAttribute('aria-live', 'polite');
     distance = html(row, 'span');
+    lesson = html(streetPanel, 'p', 'street-lesson');
     stage = makeStage(html(streetPanel, 'div'), data);
     addDragging(stage.canvas);
-    row = html(streetPanel, 'div', 'street-buttons');
+    next = html(streetPanel, 'button', 'page-next');
+    next.onclick = pressNext;
+    walking = html(streetPanel, 'div', 'street-buttons');
     left = walkButton(-1);
-    again = html(row, 'button', '', '↺ Start again');
+    again = html(walking, 'button', '', '↺ Start again');
     again.onclick = goHome;
     right = walkButton(1);
+    conclusion = html(streetPanel, 'p', 'street-conclusion', data.conclusion);
 
-    homePanel = examplePage.panel(panels, 'var(--blue)', 'Is your home still there?', 'The photo is from before the walk. The page compares every pixel.');
+    homePanel = examplePage.panel(panels, 'var(--blue)', 'Is your home still there?', 'This photo shows your home before the walk. The page compares every pixel.');
     row = html(homePanel, 'div', 'street-compare');
-    makePhoto(html(row, 'span', 'street-frame'), makeWorld(data, painters[chosen]).housePixels(), 'The photo of your home');
+    makePhoto(html(row, 'span', 'street-frame'), makeWorld(data, painters[FORGETFUL]).housePixels(), 'The photo of your home');
     row = html(row, 'div');
     number = html(row, 'strong');
     numberText = html(row, 'p', 'street-number');
-    testText = html(row, 'p', 'street-note');
-    lesson = examplePage.lesson(homePanel);
-    albumName = html(homePanel, 'p', 'street-note', 'What stood there after your last walks:');
-    tallies.forEach(function (tally) { tally.album = html(homePanel, 'div', 'street-album'); });
-    luckText = html(homePanel, 'p', 'street-note', 'It learned from streets with ' + data.houses.toLocaleString('en-US') + ' different houses. It draws every pixel by chance. To paint your home again without seeing it, it would need a lot of luck.');
+    albumName = html(homePanel, 'p', 'street-note', 'What stood there after your walks:');
+    album = html(homePanel, 'div', 'street-album');
+    testBox = html(homePanel, 'div');
+    html(testBox, 'p', 'street-note', 'The program tested ' + data.homes + ' homes. The same home stood there after a walk away and back of');
+    tests.forEach(addTest);
     examplePage.reference(root, ['Janelle Shane showed the same forgetting in an AI-generated game world: ',
       ['Minecraft with object impermanence', 'https://aiweirdness.com/minecraft-with-object-impermanence'], '.']);
 
@@ -463,7 +513,6 @@ var streetView = (function () {
       event.preventDefault();
       if (!event.repeat) press(wayOf(event));
     });
-    document.addEventListener('keyup', function (event) { if (wayOf(event)) release(); });
     window.addEventListener('resize', draw);
     wake = examplePage.frameLoop(isMoving, advance);
     goHome();

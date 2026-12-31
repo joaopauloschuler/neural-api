@@ -1,13 +1,15 @@
 program StreetThatForgets;
 (*
-StreetThatForgets: a small network paints a street, one strip of pixels at a time, and sees only the strips on the screen.
-Walk away from a house, turn round and walk back: it has to invent the way home too, and another house stands there.
+Walk away from your home and come back: is it still there? In a real street, yes. But here a neural network paints the street
+while you walk, and it knows only what it is shown. The whole street would be more to look at with every step. If it is shown only
+the screen, it paints something else where the home was.
 
-- The street of the rule book: houses, trees, fences, lamps and post boxes in 16 colours, on strips of 20 pixels.
-- The network: the 20 strips on the screen in, the next strip out, pixel by pixel from the ground up. Every pixel is drawn
-  at random from 16 probabilities (a softmax). The street reads the same both ways, so the way back uses the mirrored screen.
-- A second network also gets the strips ahead that it saw in the last 48 steps. It finds the house again, unless the walk
-  was longer than its memory.
+- The street: houses, trees, fences, lamps and post boxes in 16 colours. A strip is one pixel wide and 20 pixels high, and the
+  screen is 20 strips wide. One step brings one new strip onto the screen.
+- The network without memory: the screen in, the next strip out, pixel by pixel from the ground up. Every pixel is drawn at random
+  from 16 probabilities (a softmax). The street reads the same both ways, so the way back uses the mirrored screen.
+- The network with memory, trained in the same way, is also shown the strips ahead that left the screen in the last 48 steps. The
+  home comes back, unless it was off the screen for longer, the way back included.
 - At the end the program writes StreetThatForgets.html, a page on which the visitor walks and both networks paint.
 
 Usage: StreetThatForgets [SEED [BATCHES]]      (1 and 10000)
@@ -24,10 +26,15 @@ const
   H = 20;                          // pixels in a strip, the first one stands on the ground
   W = 20;                          // strips on the screen
   HOUSE = 11;                      // strips of a house
-  MEMORY = 48;                     // steps for which the second network remembers a strip that left the screen
-  NEAR_WALK = MEMORY div 2;        // the longest walk from which it finds back
-  FAR_WALK = MEMORY;
+  MEMORY = 48;                     // steps for which the network with memory is shown a strip that left the screen
+  NEAR_WALK = MEMORY div 2;        // steps away in the test: not too far for the memory
+  FAR_WALK = MEMORY;               // too far for it
   HOMES = 100;
+
+  TITLE = 'Walk away from your home and come back: is it still there?';
+  PROBLEM = 'In a real street your home waits for you. Some game worlds are painted by a neural network while you walk, and it knows only ' +
+    'what it is shown. If it is shown the whole street, it has more to look at with every step. If only the screen, what happens to a ' +
+    'home that you cannot see?';
 
   SKY = 0; WALL = 1; ROOF = 6; GLASS = 10; WHITE = 11; DARK = 12; LEAF = 13; PINE = 14; PINK = 15;
   WALLS = 5; ROOFS = 4; COLORS = 16;
@@ -68,6 +75,9 @@ type
   end;
 
   THome = record Screen: TStrips; First: integer; end;
+
+  // After how many of the walks the same home stood there.
+  TResults = record Short, Near, NearMemory, FarMemory: integer; end;
 
 var
   Rules: TStringList;                        // every drawing of the rule book, sorted
@@ -268,6 +278,7 @@ var n, i: integer; s: TStrips;
 begin
   for n := 0 to Batches - 1 do
   begin
+    if n * 10 mod Batches < 10 then begin Write('.'); Flush(Output); end;
     if n mod 50 = 0 then s := Street(20000);
     FNet.SetLearningRate(RATE * (0.51 + 0.49 * Cos(Pi * n / Batches)), 0);
     FNet.ClearDeltas();
@@ -276,6 +287,7 @@ begin
     FNet.CalcAdamDelta();
     FNet.UpdateWeightsAdam();
   end;
+  WriteLn(' done.');
 end;
 
 // Paints the strip that comes after the ones on the screen.
@@ -377,13 +389,12 @@ begin
   begin
     Row := '';
     for x := 0 to Count - 1 do Row := Row + LETTERS[s[x][y] + 1];
-    if Trim(Row) <> '' then WriteLn('  ', Row);
+    if Trim(Row) <> '' then WriteLn('  ', TrimRight(Row));
   end;
-  WriteLn('  ', StringOfChar('=', Count));
 end;
 
-// Returns the number of walks after which the same house stands there.
-function Report(const Name: string; Painter: TPainter; const Home: array of THome; Steps: integer): integer;
+// Returns the number of walks after which the same home stands there.
+function CountSame(Painter: TPainter; const Home: array of THome; Steps: integer): integer;
 var i: integer; Back: TStrips;
 begin
   Result := 0;
@@ -392,44 +403,81 @@ begin
     Back := WalkAndReturn(Painter, Home[i], Steps);
     if AsText(Back, Home[i].First, HOUSE) = AsText(Home[i].Screen, Home[i].First, HOUSE) then Inc(Result);
   end;
-  WriteLn(Name:36, Steps:4, ' steps out and back: the same house in ', Result:3, ' of ', Length(Home));
-  Flush(Output);
 end;
 
-procedure WritePage(const Home: THome; const Forgets, Remembers: TPainter; Near, NearMemory, FarMemory: integer);
+function Conclusion(const r: TResults): string;
+const MOST = HOMES * 4 div 5; FEW = HOMES div 5;
+begin
+  if (r.Near <= FEW) and (r.NearMemory >= MOST) and (r.FarMemory <= FEW) then
+    Result := Format('A network that paints a world keeps only what it is shown. A memory brings your home back, but only if you return before the ' +
+      'memory is too old. The %d steps of this memory include the way back.', [MEMORY])
+  else if r.NearMemory > r.Near then
+    Result := Format('The memory helped: after %d steps away and back, the same home stood there %d times with memory and %d times without it.',
+      [NEAR_WALK, r.NearMemory, r.Near])
+  else Result := 'In this run the memory did not bring more homes back.';
+end;
+
+procedure PrintTest(const r: TResults);
+
+  procedure Line(Steps: integer; const What: string; Same: integer);
+  begin
+    WriteLn(Format('    %2d steps away and back%-29s %3d of %d', [Steps, What, Same, HOMES]));
+  end;
+
+begin
+  WriteLn;
+  WriteLn('The test: ', HOMES, ' homes, one walk each');
+  Say('  ', 'How often did the same home stand there after the walk? Every pixel must be the same.');
+  WriteLn('  The network without memory');
+  Line((W - HOUSE) div 2, ', home stays on the screen', r.Short);
+  Line(NEAR_WALK, ', home leaves the screen', r.Near);
+  WriteLn('  The network with memory');
+  Line(NEAR_WALK, ', home leaves the screen', r.NearMemory);
+  Line(FAR_WALK, ', home leaves the screen', r.FarMemory);
+end;
+
+procedure WritePage(const Home: THome; const Forgets, Remembers: TPainter; const r: TResults);
 var Pixels: string; x, y: integer;
 begin
   Pixels := '';
   for x := 0 to W - 1 do for y := 0 to H - 1 do Pixels := Pixels + Chr(Home.Screen[x][y]);
-  SavePage('StreetThatForgets.html', PageText('A street that forgets what you do not look at', 'streetView',
-    Format('{"height":%d,"width":%d,"house":%d,"homeFirst":%d,"colors":%d,"context":%d,"memory":%d,"nearWalk":%d,"farWalk":%d,"houses":%d,"homes":%d',
-      [H, W, HOUSE, Home.First, COLORS, CONTEXT, MEMORY, NEAR_WALK, FAR_WALK, HOUSES, HOMES]) +
-    Format(',"near":%d,"nearMemory":%d,"farMemory":%d', [Near, NearMemory, FarMemory]) +
+  SavePage('StreetThatForgets.html', PageText(TITLE, 'streetView',
+    Format('{"height":%d,"width":%d,"house":%d,"homeFirst":%d,"colors":%d,"context":%d,"memory":%d,"nearWalk":%d,"farWalk":%d,"houses":%d,"homes":%d,"shortWalk":%d',
+      [H, W, HOUSE, Home.First, COLORS, CONTEXT, MEMORY, NEAR_WALK, FAR_WALK, HOUSES, HOMES, Home.First]) +
+    Format(',"short":%d,"near":%d,"nearMemory":%d,"farMemory":%d', [r.Short, r.Near, r.NearMemory, r.FarMemory]) +
+    ',"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"conclusion":' + JsonText(Conclusion(r)) +
     ',"temperature":' + JsonNumber(TEMPERATURE, 2) + ',"home":' + JsonBytes(Pixels) + ',"painters":[' + Forgets.Json() + ',' + Remembers.Json() + ']}', 'exampleNet'));
 end;
 
 procedure Main();
 var
-  Painter, Remembering: TPainter; Near, NearMemory, FarMemory: integer; Home: array[0..HOMES - 1] of THome; s: TStrips; Seed, Batches, x, a, n, Good, Things_: integer;
-  Start: TDateTime;
+  Forgetting, Remembering: TPainter; Results: TResults; Home: array[0..HOMES - 1] of THome; s, BeforeAndAfter: TStrips;
+  Seed, Batches, x, a, n, Good, Things_: integer; Verdict: string;
 begin
   Seed := StrToIntDef(ParamStr(1), 1);
   Batches := StrToIntDef(ParamStr(2), 10000);
-  Start := Now();
+  WriteLn(TITLE);
+  WriteLn;
+  WriteLn('The problem');
+  Say('  ', PROBLEM);
+  WriteLn;
+  WriteLn('The practice (about six minutes)');
+  Say('  ', Format('Two networks learn to paint a street from examples with %d,%.3d different houses. The screen is %d strips wide. ' +
+    'One step brings one new strip, one pixel wide, onto the screen.', [HOUSES div 1000, HOUSES mod 1000, W]));
+  WriteLn('  Without memory: this network is shown only the screen.');
+  Say('  ', Format('With memory: this one is also shown what left the screen in the last %d steps.', [MEMORY]));
   WriteRuleBook();
   RandSeed := Seed;
-  WriteLn('A street of the rule book (', HOUSES, ' different houses):');
-  Print(Street(110), 110);
-  Painter := TPainter.Create(0);
-  WriteLn('Training a network with ', Painter.FNet.CountWeights(), ' weights that sees the screen only ...'); Flush(Output);
-  Painter.Train(Batches);
+  Street(110);                                                         // keeps the random numbers of the README's results
+  Forgetting := TPainter.Create(0);
+  Write('  The network without memory practises '); Flush(Output);
+  Forgetting.Train(Batches);
 
   // Its own street, from an empty screen; the homes are houses in it.
   n := 0; Good := 0; Things_ := 0;
   while n < HOMES do
   begin
-    s := Invent(Painter, 2000);
-    if n = 0 then begin WriteLn('A street of the network:'); Print(Copy(s, 40, 110), 110); end;
+    s := Invent(Forgetting, 2000);
     x := W;
     while (x < Length(s) - 2 * W) and (n < HOMES) do
     begin
@@ -446,24 +494,31 @@ begin
       Inc(n);
     end;
   end;
-  WriteLn(Good, ' of ', Things_, ' things are drawn exactly by the rules.');
-  WriteLn('One home before the walk and after it:');
-  s := WalkAndReturn(Painter, Home[0], NEAR_WALK);
-  SetLength(s, W + 4 + W);
-  for x := 0 to W - 1 do begin s[W + 4 + x] := s[x]; s[x] := Home[0].Screen[x]; end;
-  for x := W to W + 3 do FillChar(s[x], SizeOf(TStrip), SKY);
-  Print(s, Length(s));
-  Report('screen only, house still in view,', Painter, Home, Home[0].First);
-  Near := Report('screen only,', Painter, Home, NEAR_WALK);
+  if Good >= 0.8 * Things_ then Verdict := 'It paints well: ' else Verdict := 'It still makes many mistakes: ';
+  Say('  ', Verdict + Format('%d of %d houses, trees and other things in its street are drawn exactly as in the examples.', [Good, Things_]));
+  s := WalkAndReturn(Forgetting, Home[0], NEAR_WALK);
+  BeforeAndAfter := Blank(W + 4 + W);
+  for x := 0 to W - 1 do begin BeforeAndAfter[x] := Home[0].Screen[x]; BeforeAndAfter[W + 4 + x] := s[x]; end;
+  Results.Short := CountSame(Forgetting, Home, Home[0].First);
+  Results.Near := CountSame(Forgetting, Home, NEAR_WALK);
 
   Remembering := TPainter.Create(MEMORY div 2);
-  WriteLn('Training a network that also remembers ', MEMORY, ' steps ...'); Flush(Output);
+  Write('  The network with memory practises    '); Flush(Output);
   Remembering.Train(Batches);
-  NearMemory := Report('with memory,', Remembering, Home, NEAR_WALK);
-  FarMemory := Report('with memory,', Remembering, Home, FAR_WALK);
-  WriteLn((Now() - Start) * 86400:0:0, ' s');
-  WritePage(Home[0], Painter, Remembering, Near, NearMemory, FarMemory);
-  Painter.Free;
+  Results.NearMemory := CountSame(Remembering, Home, NEAR_WALK);
+  Results.FarMemory := CountSame(Remembering, Home, FAR_WALK);
+
+  PrintTest(Results);
+  WriteLn;
+  WriteLn('  One home before (left) and after (right) ', NEAR_WALK, ' steps away and back, without memory');
+  WriteLn('  (# white, o glass, % dark, * leaves, other letters: other colours)');
+  Print(BeforeAndAfter, Length(BeforeAndAfter));
+  WriteLn;
+  WriteLn('What follows');
+  Say('  ', Conclusion(Results));
+  WriteLn;
+  WritePage(Home[0], Forgetting, Remembering, Results);
+  Forgetting.Free;
   Remembering.Free;
   Rules.Free;
 end;
