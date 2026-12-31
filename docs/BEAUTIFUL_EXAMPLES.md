@@ -32,7 +32,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [SpinningPlatesTriage](../examples/SpinningPlatesTriage): One juggler cannot keep twelve plates spinning. A network learns to let some fall, and keeps more than a juggler who tries to save them all.
 - [StillWheelsThatTurn](../examples/StillWheelsThatTurn): These wheels stand still, but they may seem to turn. Choose four grays and fool a network that sees movement.
 - [StreetThatForgets](../examples/StreetThatForgets): Walk the dog away from your home and back: is it still there? The network that paints the street is shown only the screen.
-- [SuperstitiousFans](../examples/SuperstitiousFans): You decide when a goal falls, and five football fans pick up odd habits.
+- [SuperstitiousFans](../examples/SuperstitiousFans): Your team scores while you have a sock on your ear. Did the sock help, or was it luck? Watch five football fans get superstitious.
 - [ThreeHundredPendulums](../examples/ThreeHundredPendulums): One tiny network brings 300 wild pendulums to stand upright. Push them.
 - [TiedElephant](../examples/TiedElephant): You cut the rope of an elephant that has stopped pulling. Will it notice?
 - [TwoColdSleepers](../examples/TwoColdSleepers): A bear shares a bed with a flamingo who has ice-cold feet. Take his place.

@@ -280,7 +280,10 @@ var fansView = (function () {
     line(n, 'M0 -5V-11M5 -1L11 -3M3 5L7 10M-3 5L-7 10M-5 -1L-11 -3', DARK, 1.6);
     oval(parent, 0, 0, 9, 9, '#7a4a2a');
     path(parent, 'M-11 -86H11L0 -58Z', '#d92f2f', { stroke: '#fff', 'stroke-width': 2 });
-    return function (turn) { wheel.setAttribute('transform', 'rotate(' + (360 * turn).toFixed(2) + ')'); };
+    return function (turn, isResting) {
+      wheel.setAttribute('transform', 'rotate(' + (360 * turn).toFixed(2) + ')');
+      fade(parent, isResting ? 0.35 : 1);
+    };
   }
 
   function makeScene(parent, share) {
@@ -310,9 +313,9 @@ var fansView = (function () {
     banner = words(picture, 0, 0, 'fans-banner', 'GOAL!');
     return function (view) {
       tv(view);
-      wheel(view.turn);
-      setText(goals, view.wheelGoals + view.yourGoals);
-      setText(yours, 'yours: ' + view.yourGoals);
+      wheel(view.turn, view.isYours);
+      setText(goals, view.goals);
+      setText(yours, view.isYours ? 'from you' : 'by luck');
       bodies.forEach(function (draw, seat) { draw(view.fans[seat]); });
       confetti.forEach(function (piece, n) {
         var age = view.goalAge - (n * 7 % 10) * 0.04;
@@ -326,54 +329,54 @@ var fansView = (function () {
 
   // ---- the page
 
-  var STEP = 10, BEAT = 2.2, FASTEST = 1.1, STOP = 0.72, PARTY = 2.3;                                       // minutes; seconds; part of a beat; seconds
-  var LEARNERS = [{ name: 'fast', row: 3 }, { name: 'slowly', row: 1 }, { name: 'very slowly', row: 0 }];     // the rows of data.luck and data.cat
+  var STEP = 10, BEAT = 2.2, FASTEST = 1.1, STOP = 0.72, PARTY = 2.3, RUSH = 20;                            // minutes; seconds; part of a beat; seconds; times faster
+  var SOCK_BEAT = 5, OTHER_BEAT = 0.9;                                                                    // seconds, when the visitor gives the goals: with and without Mia's sock
+  var LEARNERS = [{ name: 'fast', row: 3 }, { name: 'slow', row: 1 }, { name: 'very slow', row: 0 }];         // the rows of data.luck and data.cat
+  var MIA = 2, LUCK = 0, WHY = 1, SOCKS = 2, TEST = 3, FREE = 4;                                            // the steps of the story
   var MOST = ['just sits', 'sock on the ear', 'on one leg', 'cap backwards', 'holds the cat', 'on the toilet'];
+  var DOES = ['just sits there', 'has the sock on the ear', 'stands on one leg', 'wears the cap backwards', 'holds the cat', 'is on the toilet'];
   var DID = ['just sat there', 'had the sock on the ear', 'stood on one leg', 'wore the cap backwards', 'held the cat', 'was on the toilet'];
 
   function percent(share) { return Math.round(100 * share) + '\xa0%'; }
   function plural(count, word) { return count + ' ' + word + (count === 1 ? '' : 's'); }
 
-  function addBar(parent, name, share, note) {
-    var bar = html(parent, 'div', 'fans-bar');
-    html(bar, 'span', '', name);
-    html(bar, 'strong', '', percent(share));
-    html(html(bar, 'i'), 'i').style.width = 100 * share + '%';
-    if (note) html(bar, 'small', '', note);
-  }
-
+  // How many of the habits were the cat, for each kind of learner, and what follows from it
   function addResults(parent, data) {
-    var fast = LEARNERS[0].row, slow = LEARNERS[2].row;
+    var fast = LEARNERS[0].row, slow = LEARNERS[2].row, isSlowBetter;
     function catShare(row) { return data.cat[row].cat / Math.max(1, data.cat[row].habits); }
     LEARNERS.forEach(function (learner) {
-      var row = data.luck[learner.row];
-      addBar(parent, 'Learn ' + learner.name, row.habits / data.fans, row.goals ? 'half of those who ever got one had it after ' + plural(row.goals, 'goal') : 'nobody got one');
+      var bar = html(parent, 'div', 'fans-bar');
+      html(bar, 'span', '', learner.name + ' learners');
+      html(bar, 'strong', '', percent(catShare(learner.row)));
+      html(html(bar, 'i'), 'i').style.width = 100 * catShare(learner.row) + '%';
     });
-    html(parent, 'h2', 'fans-next', 'And if the cat really helps?');
-    html(parent, 'p', 'page-rule', data.catFans + ' fans, ten seasons. With the cat in the arms a goal was twice as likely. How many of the habits were the cat?');
-    LEARNERS.forEach(function (learner) { addBar(parent, 'Learn ' + learner.name, catShare(learner.row)); });
-    setText(examplePage.lesson(parent), '“More of what I did when it worked” makes a habit out of pure luck.' +
-      (catShare(slow) > catShare(fast) && data.luck[slow].goals > data.luck[fast].goals ? ' Learning very slowly takes more goals, but ' + (catShare(slow) > 0.9 ? '' : 'more often ') + 'finds what really helps.' : ''));
+    isSlowBetter = catShare(slow) > catShare(fast) && data.luck[fast].goals > 0 && data.luck[slow].goals > data.luck[fast].goals;
+    html(parent, 'p', 'page-lesson', 'Repeating what worked repeats pure luck, too. ' + (isSlowBetter ?
+      'Fast learners have a habit after ' + plural(data.luck[fast].goals, 'lucky goal') + '. Very slow learners need more goals, but more of their habits are the right one.' :
+      'In this test very slow learners did not find the cat more often than fast ones.'));
   }
 
   function show(root, data) {
-    var share = 1 - Math.pow(1 - data.chance, STEP), tests = [], records = [], learner = 0, clock = 0, turn = 0, family, phase, age, calm, roll, from, minute, match, now, before, wheelGoals, yourGoals, isYours;
-    var player, scene, left, right, row, act, fresh, speeds, number, status, cards, yours, n;
+    var share = 1 - Math.pow(1 - data.chance, STEP), tests = [], step = LUCK, isSockRule = false, learner = 0, rush = 0, clock = 0, turn = 0, family, phase, age, calm, roll, from, minute, match, now, before, goals;
+    var player, scene, left, right, row, cards, title, news, more, results, next, controls, speeds, rules, n;
 
-    function begin() {
+    // Five new fans. withSock: the visitor gives the goals, while Mia has the sock on her ear; otherwise the wheel does.
+    function begin(withSock) {
       var pool = data.newborns.slice();
+      isSockRule = withSock;
       family = PEOPLE.map(function () {
         var mind = makeMind(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
         return { mind: mind, shares: mind.shares(tests), shown: 0, amounts: null, did: 0, habit: -1 };
       });
       family.forEach(function (fan) { fan.shown = Math.max.apply(null, fan.shares); });
-      wheelGoals = yourGoals = calm = minute = 0;
+      goals = calm = minute = rush = 0;
       match = 1;
       before = now = null;
       watch();
     }
     function favourite(fan) { return fan.shares.indexOf(Math.max.apply(null, fan.shares)); }
     function habits() { return family.filter(function (fan) { return fan.habit >= 0; }).length; }
+    function hasSock() { return family[MIA].did === SOCK; }
 
     // The next look at the TV: everybody chooses what to do, and the wheel turns.
     function watch() {
@@ -400,13 +403,12 @@ var fansView = (function () {
       });
     }
     // Every fan learns from the goal, and then we look at how often each does what.
-    function goal(byVisitor) {
-      var had = habits();
-      isYours = byVisitor;
+    function goal() {
       phase = 'goal';
       age = 0;
       from = turn;
-      if (isYours) { yourGoals++; calm = 0; roll = share / 2; } else wheelGoals++;
+      goals++;
+      if (rush) rush--;
       countMoment('goals');
       family.forEach(function (fan) {
         var habit;
@@ -415,33 +417,18 @@ var fansView = (function () {
         habit = Math.max.apply(null, fan.shares) > data.habit ? favourite(fan) : -1;
         if (habit !== fan.habit) { fan.habit = habit; fan.goals = { all: 0, same: 0 }; fan.others = { all: 0, same: 0 }; }
       });
-      if (had < FANS && habits() === FANS && !family.isRecorded) {
-        family.isRecorded = true;
-        records.unshift({ goals: wheelGoals + yourGoals, habits: family.map(function (fan) { return fan.habit; }), learner: LEARNERS[learner].name });
-        showRecords();
-      }
-    }
-    function pressGoal() {
-      if (phase === 'goal') watch();
-      goal(true);
-      player.play();
-    }
-    function chooseLearner(chosen) {
-      learner = chosen;
-      begin();
-      player.play();
     }
 
-    function advance(seconds) {
-      var beat = Math.max(FASTEST, BEAT * Math.pow(0.95, calm));
+    function live(seconds) {
+      var beat = isSockRule ? (hasSock() ? SOCK_BEAT : OTHER_BEAT) : Math.max(FASTEST, BEAT * Math.pow(0.95, calm));
       clock += seconds;
       age += seconds;
       if (phase === 'watching') {
-        turnTo(age / beat / STOP, 1);
-        if (roll < share && age > beat * STOP) goal(false);
+        if (!isSockRule) turnTo(age / beat / STOP, 1);
+        if (!isSockRule && roll < share && age > beat * STOP) goal();
         else if (age > beat) { countMoment('others'); watch(); }
       } else {
-        turnTo(age * 3, 0);
+        if (!isSockRule) turnTo(age * 3, 0);
         if (age > PARTY) watch();
       }
       family.forEach(function (fan) {
@@ -450,46 +437,72 @@ var fansView = (function () {
         fan.shown += (fan.shares[favourite(fan)] - fan.shown) * Math.min(1, seconds * 5);
       });
     }
+    function advance(seconds) {
+      var rest = rush ? RUSH * seconds : seconds, wasRushing = rush > 0;
+      while (rest > 0 && wasRushing === rush > 0) { live(Math.min(rest, 0.1)); rest -= 0.1; }
+    }
     // Turns the wheel until the pointer shows the place roll. part: 0 to 1; rounds: more whole turns on the way.
     function turnTo(part, rounds) {
       var way = ((-roll - from) % 1 + 1) % 1 + rounds, rest = 1 - limit(part, 0, 1);
       turn = from + way * (1 - rest * rest * rest);
     }
 
-    function statusText() {
-      var all = [], low, high, best = null, goals = wheelGoals + yourGoals, words;
-      if (phase === 'goal') return (isYours ? 'You let a goal fall.' : 'The wheel let a goal fall.') + ' Each fan learns: more of what I did just now.';
-      family.forEach(function (fan) {
-        all = all.concat(fan.shares);
-        if (fan.habit >= 0 && (!best || fan.goals.all > best.fan.goals.all)) best = { fan: fan, name: PEOPLE[family.indexOf(fan)].name };
-      });
-      low = Math.min.apply(null, all);
-      high = Math.max.apply(null, all);
-      if (!goals) return 'They do each thing ' + Math.round(100 * low) + ' to ' + percent(high) + ' of the time. Press “Goal!” or wait for the wheel.';
-      if (!best) return plural(goals, 'goal') + ' so far. What they do most now takes up to ' + percent(high) + ' of their time.';
-      if (!best.fan.goals.all) return best.name + ' has one after ' + plural(goals, 'goal') + ': ' + MOST[best.fan.habit] + '.';
-      words = 'Since it is a habit, ' + best.name + ' ' + DID[best.fan.habit] + ' at ' + best.fan.goals.same + ' of ' + plural(best.fan.goals.all, 'goal') + '.';
-      if (best.fan.goals.same === best.fan.goals.all) words += ' It seems to work!';
-      return words + (best.fan.others.all ? ' But it was the same in ' + best.fan.others.same + ' of ' + plural(best.fan.others.all, 'moment') + ' without a goal.' : '');
+    // ---- the story
+
+    // The fan with a habit who has seen the most goals since then, or null
+    function oldest() {
+      return family.reduce(function (best, fan) { return fan.habit >= 0 && (!best || fan.goals.all > best.goals.all) ? fan : best; }, null);
+    }
+    function nameOf(fan) { return PEOPLE[family.indexOf(fan)].name; }
+    function habitText(fan) { return nameOf(fan) + ' ' + DOES[fan.habit] + ' ' + percent(fan.shares[fan.habit]) + ' of the time'; }
+    function evidence(fan) {
+      var goalsText = nameOf(fan) + ' ' + DID[fan.habit] + ' at ' + fan.goals.same + ' of ' + plural(fan.goals.all, 'goal') + '.';
+      return 'Since it is a habit, ' + goalsText + (fan.goals.same === fan.goals.all ? ' It seems to work!' : '') +
+        (fan.others.all ? ' But it was the same in ' + fan.others.same + ' of ' + plural(fan.others.all, 'moment') + ' without a goal.' : '');
+    }
+    // What the visitor reads now: a title, the news and an explanation
+    function wordsNow() {
+      var best = oldest(), all = [], other, tested = data.luck[LEARNERS[learner].row], count = plural(goals, 'goal') + ': ' + habits() + ' of ' + FANS + ' have a habit.';
+      if (step === WHY) return ['Why does the habit stay?', best ? nameOf(best) + ' ' + DOES[best.habit] + ' nearly all the time, so also at the next goal, and then learns it again.' : 'What a fan does more often is more often learned again.', best && best.goals.all ? evidence(best) : ''];
+      if (step === TEST) return ['Can fans find out what really helps?', '', 'We tested ' + data.catFans + ' fans of each kind, for ' + data.catSeasons + ' seasons. This time a goal was twice as likely while a fan held the cat. How many of their habits are the cat? With blind guessing it would be ' + percent(1 / THINGS) + '.'];
+      if (step === SOCKS && family[MIA].habit === SOCK) {
+        other = family.find(function (fan, n) { return n !== MIA && fan.habit >= 0; });
+        return ['Now the sock really helps', 'Mia has a habit, and it really brings goals.', other ? habitText(other) + ', but that did nothing: a superstition. Both learned in the same way.' : 'She learned it in the same way as the five fans before her.'];
+      }
+      if (step === SOCKS && phase === 'goal') return ['Now the sock really helps', 'Goal, because of Mia’s sock!', 'But all five learn to do more of what they were just doing, not only Mia.'];
+      if (step === SOCKS) return ['Now the sock really helps', goals ? 'Mia has the sock on her ear ' + percent(family[MIA].shares[SOCK]) + ' of the time.' : 'You give the goals now, but only while Mia has the sock on her ear.',
+        goals ? 'Give her more goals.' : 'Five new fans; Mia is the girl in the middle. The wheel rests.'];
+      if (phase === 'goal') return [step === FREE ? 'Now you' : 'Goals by pure luck', isSockRule ? 'Goal, because of Mia’s sock!' : 'Goal! It was pure luck.', 'All five learn to do more of what they were just doing: see the signs above their heads.'];
+      if (step === FREE) return ['Now you', goals ? count : 'No habits yet.', learner && !isSockRule ? 'Of ' + data.fans + ' ' + LEARNERS[learner].name + ' learners in our test, ' + percent(tested.habits / data.fans) + ' had a habit after about 100 lucky goals.' : best && best.goals.all && !isSockRule ? evidence(best) : ''];
+      family.forEach(function (fan) { all = all.concat(fan.shares); });
+      return ['Goals by pure luck', goals ? count : 'No habits yet.', best ? habitText(best) + '. But the goals were pure luck!' :
+        (goals ? '' : 'Each fan does each of six things ' + Math.round(100 * Math.min.apply(null, all)) + ' to ' + percent(Math.max.apply(null, all)) + ' of the time. ') + 'The wheel gives a goal when it stops on orange. It cannot see the fans.'];
     }
 
-    function showRecords() {
-      records.length = Math.min(4, records.length);
-      yours.textContent = '';
-      if (!records.length) html(yours, 'p', 'fans-note', 'When all five have a habit, it is noted here. Then try five new fans.');
-      records.forEach(function (record) {
-        var item = html(yours, 'p', 'fans-record'), signs = svg(item, 'svg', { viewBox: '-22 -22 220 44', role: 'img', 'aria-label': record.habits.map(function (habit) { return MOST[habit]; }).join(', ') });
-        record.habits.forEach(function (habit, n) { drawSign(svg(signs, 'g', { transform: 'translate(' + 44 * n + ' 0)' }), habit); });
-        html(item, 'span', '', 'after ' + plural(record.goals, 'goal') + ', learning ' + record.learner);
-      });
+    function goTo(newStep) { step = newStep; learner = 0; }
+    // The label of the yellow button and what it does, or no action while the visitor has to wait
+    function nextStep() {
+      var best = oldest(), skipped = learner ? 10 : 1;
+      if (step === LUCK && best && best.goals.all && (habits() === FANS || goals > 5)) return ['Why does the habit stay?', function () { goTo(WHY); }];
+      if (step === WHY) return ['What if the sock really helps?', function () { goTo(SOCKS); begin(true); }];
+      if (step === SOCKS && family[MIA].habit === SOCK) return ['Can fans find out what really helps?', function () { goTo(TEST); }];
+      if (step === TEST) return ['Now choose the fans yourself', function () { goTo(FREE); begin(false); }];
+      if (isSockRule) return hasSock() && phase === 'watching' ? ['The sock is on: goal!', goal] : ['Wait for Mia’s sock …'];
+      return rush ? ['The wheel turns …'] : [skipped > 1 ? 'Skip 10 goals' : 'Skip to the next goal', function () { rush = skipped; }];
     }
 
     function draw() {
-      var isGoal = phase === 'goal', slide = isGoal ? 1 : limit(age * 1.4, 0, 1), joy = isGoal ? limit(Math.min(age * 8, (PARTY - age) * 4), 0, 1) : 0;
+      var isGoal = phase === 'goal', slide = isGoal ? 1 : limit(age * 1.4, 0, 1), joy = isGoal ? limit(Math.min(age * 8, (PARTY - age) * 4), 0, 1) : 0, words = wordsNow(), button = nextStep();
       function between(a, b) { return [a[0] + (b[0] - a[0]) * slide, a[1] + (b[1] - a[1]) * slide]; }
       slide = slide * slide * (3 - 2 * slide);
-      setText(number, habits() + ' of ' + FANS);
-      setText(status, statusText());
+      setText(title, words[0]);
+      setText(news, words[1]);
+      setText(more, words[2]);
+      news.hidden = !words[1];
+      results.hidden = step !== TEST;
+      controls.hidden = step !== FREE;
+      setText(next, button[0]);
+      next.setAttribute('aria-disabled', !button[1]);
       family.forEach(function (fan, n) {
         var most = favourite(fan), card = cards[n];
         card.signs.forEach(function (sign, thing) { reveal(sign, thing === most); });
@@ -498,52 +511,58 @@ var fansView = (function () {
         card.bar.style.width = 100 * fan.shown + '%';
         card.box.classList.toggle('fans-habit', fan.habit >= 0);
       });
-      scene({ minute: minute, match: match, turn: turn, wheelGoals: wheelGoals, yourGoals: yourGoals, isGoal: isGoal, goalAge: age,
+      scene({ minute: minute, match: match, turn: turn, goals: goals, isYours: isSockRule, isGoal: isGoal, goalAge: age,
         players: now.players.map(function (at, n) { return between(before.players[n], at); }),
         ball: isGoal ? [now.ball[0] + (31 - now.ball[0]) * limit(age * 4, 0, 1), now.ball[1] + (14.5 - now.ball[1]) * limit(age * 4, 0, 1)] : between(before.ball, now.ball),
         fans: family.map(function (fan) { return { amounts: fan.amounts, did: fan.did, joy: joy, note: joy, trust: limit((fan.shown - 0.2) / 0.6, 0, 1), clock: clock }; }) });
       examplePage.press(speeds, learner);
+      examplePage.press(rules, isSockRule ? 1 : 0);
     }
 
     for (n = 2; n <= data.minutes; n += 3) tests.push(watchMatch(data, n, Math.random).picture);
-    examplePage.heading(root, 'Football fans get superstitious', 'At every goal each fan learns one thing: more of what I did just now. But the goals come from the wheel on the wall, which cannot see them, and from you.');
+    examplePage.heading(root, data.title, data.problem, 'After every goal, these five fans do more of what they were just doing. But at first nothing they do helps: a wheel of luck gives the goals. What will become of them?');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('fans-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'Your five fans', 'Below each fan: what they do most, and how often. Past the white mark, ' + percent(data.habit) + ', it is a habit.');
-    row = html(left, 'div', 'fans-acts');
-    act = html(row, 'p');
-    number = html(act, 'b');
-    html(act, 'span', '', 'with a habit');
-    act = html(row, 'button', 'fans-act fans-goal', 'Goal!');
-    act.onclick = pressGoal;
-    fresh = html(row, 'button', 'fans-act', 'Five new fans');
-    fresh.onclick = function () { chooseLearner(learner); };
+    left = examplePage.panel(player.panels, 'var(--orange)', '', 'Below: what each fan does most often. A habit is more than ' + percent(data.habit) + ' of the time (white mark).');
     scene = makeScene(left, share);
     row = html(left, 'div', 'fans-cards');
     cards = PEOPLE.map(function (look) {
-      var card = { box: html(row, 'div') }, track;
+      var card = { box: html(row, 'div') }, line, track;
       html(card.box, 'b', '', look.name);
-      track = svg(card.box, 'svg', { viewBox: '-21 -21 42 42', 'aria-hidden': 'true' });
-      card.signs = MOST.map(function (name, thing) { var sign = svg(track, 'g', {}); drawSign(sign, thing); return sign; });
+      html(card.box, 'small', '', 'most often:');
       card.most = html(card.box, 'span');
-      card.share = html(card.box, 'strong');
+      line = html(card.box, 'div');
+      track = svg(line, 'svg', { viewBox: '-21 -21 42 42', 'aria-hidden': 'true' });
+      card.signs = MOST.map(function (name, thing) { var sign = svg(track, 'g', {}); drawSign(sign, thing); return sign; });
+      card.share = html(line, 'strong');
       track = html(card.box, 'i');
       card.bar = html(track, 'i');
       html(track, 'u').style.left = 100 * data.habit + '%';
       return card;
     });
-    status = html(left, 'p', 'fans-status');
-    speeds = examplePage.buttons(html(left, 'div', 'fans-speeds'), 'They learn', LEARNERS.map(function (one) { return one.name; }), chooseLearner);
-    html(left, 'p', 'fans-note', 'Each fan is a small neural network that sees the TV and learns in this page. Can you teach Mia the sock? Press “Goal!” whenever she has it on.');
 
-    right = examplePage.panel(player.panels, 'var(--blue)', data.fans + ' earlier fans', 'Three seasons, about 100 goals, all by chance. How many got a habit?');
-    addResults(right, data);
-    html(right, 'h2', 'fans-next', 'Your families');
-    yours = html(right, 'div');
-    showRecords();
+    right = examplePage.panel(player.panels, '#ffd23e', '', '');
+    title = right.querySelector('h2');
+    news = html(right, 'p', 'fans-news');
+    news.setAttribute('aria-live', 'polite');
+    more = html(right, 'p', 'fans-more');
+    results = html(right, 'div');
+    addResults(results, data);
+    next = html(right, 'button', 'page-next');
+    next.onclick = function () {
+      var action = nextStep()[1];
+      if (!action) return;
+      action();
+      player.play();
+    };
+    controls = html(right, 'div', 'fans-controls');
+    speeds = examplePage.buttons(controls, 'Learners', LEARNERS.map(function (one) { return one.name; }), function (chosen) { learner = chosen; begin(isSockRule); player.play(); });
+    rules = examplePage.buttons(controls, 'Goals', ['by luck', 'with Mia’s sock'], function (chosen) { begin(chosen === 1); player.play(); });
+    html(controls, 'button', '', 'Five new fans').onclick = function () { begin(isSockRule); player.play(); };
+    html(right, 'p', 'fans-note', 'Each fan is a small neural network that sees only the TV. It learns in this page, and only from goals.');
     examplePage.reference(root, ['Hungry pigeons were fed by the clock, and six of eight repeated what they happened to be doing: Skinner (1948), ', ['“Superstition” in the pigeon', 'https://doi.org/10.1037/h0055873'],
       '. Staddon and Simmelhag (1971) saw something else in their birds: ', ['The “superstition” experiment', 'https://doi.org/10.1037/h0030305'], '. Of 20 students only 3 got such a habit: Ono (1987), ', ['Superstitious behavior in humans', 'https://doi.org/10.1901/jeab.1987.47-261'], '.']);
-    begin();
+    begin(false);
     player.draw();
   }
 
