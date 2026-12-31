@@ -28,7 +28,7 @@ The problem
   A pond dries out, and the next one is 5 metres away over land. But no fish can walk, and
   nobody can teach them.
 
-The practice (up to three minutes)
+The practice (can take some minutes)
   An orange family tries it. The brain of each fish is a small neural network that moves
   her two front fins. The first mother's brain is random. Every mother has 12 daughters,
   whose brains differ from hers a little, by chance. Each daughter has 15 seconds, and the
@@ -47,21 +47,21 @@ The practice (up to three minutes)
 
   Generation 20 reaches the new pond.
 
-The test (up to three minutes)
-  Was it the choice, or are many small changes enough? A blue family begins with the same
-  first mother and has the same kind of random changes. But its next mother is drawn by
-  lot. This is how far the best mother of each family gets:
+The test (can take some minutes)
+  Was it the choice of the best daughter? Or are many small changes enough? A blue family
+  begins with the same first mother and has the same kind of random changes. But its next
+  mother is drawn by lot. This is how far the best mother of each family gets:
 
     family    who becomes the next mother       best mother
     orange    the daughter who gets furthest    5.00 m
     blue      a daughter drawn by lot           0.02 m behind the start
 
-  In 80 generations not one blue mother got beyond the start. The changes are blind in
-  both families: nobody knows which one helps. Only the choice differs.
+  The blue family had 80 generations, the orange one only 20. No blue mother got beyond
+  the start. The changes are blind in both families: nobody knows which one helps. Only
+  the choice differs.
 
 What follows
-  No teacher is needed: blind changes are enough, if each time the best walker becomes the
-  next mother.
+  No teacher was needed: blind changes and the choice of the best walker were enough.
 
 Open this page in a browser: FirstFishAshore.html
 ```

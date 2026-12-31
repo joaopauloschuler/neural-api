@@ -67,7 +67,7 @@ begin
   WriteLn('The problem');
   Say('  ', PROBLEM);
   WriteLn;
-  WriteLn('The practice (up to three minutes)');
+  WriteLn('The practice (can take some minutes)');
   Say('  ', Format('An orange family tries it. The brain of each fish is a small neural network that moves her two front fins. The first ' +
     'mother''s brain is random. Every mother has %d daughters, whose brains differ from hers a little, by chance. Each daughter has %d ' +
     'seconds, and the one who gets furthest becomes the next mother.', [DAUGHTERS, SECONDS]));
@@ -88,16 +88,17 @@ begin
   if Orange.Reached[Orange.Last] >= POND then WriteLn('  Generation ', Orange.Last, ' reaches the new pond.')
   else WriteLn('  In ', Orange.Last, ' generations no orange mother reaches the new pond.');
   WriteLn;
-  WriteLn('The test (up to three minutes)');
-  Say('  ', 'Was it the choice, or are many small changes enough? A blue family begins with the same first mother and has the same kind of ' +
+  WriteLn('The test (can take some minutes)');
+  Say('  ', QuestionText(Orange) + ' A blue family begins with the same first mother and has the same kind of ' +
     'random changes. But its next mother is drawn by lot. This is how far the best mother of each family gets:');
   WriteLn;
+  Flush(Output);
   Blue := Family(Seed, false, false);
   WriteLn('    family    who becomes the next mother       best mother');
   WriteLn('    orange    the daughter who gets furthest    ', DistanceText(Orange.Reached[Furthest(Orange)]));
   WriteLn('    blue      a daughter drawn by lot           ', DistanceText(Blue.Reached[Furthest(Blue)]));
   WriteLn;
-  Say('  ', BlueText(Blue) + ' ' + REASON);
+  Say('  ', BlueText(Orange, Blue) + ' ' + REASON);
   WriteLn;
   WriteLn('What follows');
   Say('  ', FollowsText(Orange, Blue));

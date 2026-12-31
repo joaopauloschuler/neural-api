@@ -297,7 +297,7 @@ var fishView = (function () {
     if (isOver && distance >= data.pond) drawArrival(pen, view, body, seconds - walk.seconds);
     setText(panel.title, panel.family.name + ', generation ' + stage.generation);
     setText(panel.distance, metresText(now));
-    setText(panel.place, isOver && distance >= data.pond ? 'At the new pond!' : placeText(now));
+    setText(panel.place, isOver && distance >= data.pond ? 'at the new pond' : placeText(now));
     setText(panel.clock, ' after ' + examplePage.secondsText(Math.min(seconds, walk.seconds)));
   }
 
@@ -323,12 +323,12 @@ var fishView = (function () {
         'Their brains differ from hers a little, by chance. Their bodies are the same.',
         'All ' + data.daughters + ' try to walk. The one who gets furthest becomes the next mother and has ' + data.daughters + ' daughters, and so on.',
         'No fish learns during her walk.'] },
-      { first: 1, last: last, walks: true, title: 'The generations of the orange family', next: 'Was it the choice?', text: [
+      { first: 1, last: last, walks: true, title: 'The generations of the orange family', next: hasArrived ? 'Was it the choice?' : 'Did the choice help?', text: [
         'Each fish that you see got furthest of ' + data.daughters + ' sisters, so she became the next mother.',
         'The flags show how far the mothers before her got. You see ' + data.stages.length + ' of the ' + orange.length + ' generations.'], results: [
         hasArrived ? 'Generation ' + orange.length + ' reaches the new pond! Nobody showed her how to walk.' :
           'In ' + orange.length + ' generations nobody reaches the new pond. The best mother gets ' + metresText(best) + ' ' + placeText(best) + '.',
-        'Was it the choice of the best daughter? Or are many small changes enough?'] },
+        data.question] },
       { first: last, last: last, isOver: true, hasBlue: true, title: 'A blue family without the choice', next: 'Let both walk', results: [
         'The blue family begins with the same first mother, and its brains change by chance in the same way.',
         'But nobody looks who gets furthest: the next mother is drawn by lot from the ' + data.daughters + ' daughters.'] },
@@ -340,6 +340,7 @@ var fishView = (function () {
       steps.splice(3, 1);
       steps[2].next = 'What if nobody chooses?';
       steps[2].results.push('But in ' + orange.length + ' generations no mother got further than the first one.');
+      steps[4].text = ['Both families begin with this same mother. At the end the flags show how far all later mothers got.'];
     }
     return steps;
   }

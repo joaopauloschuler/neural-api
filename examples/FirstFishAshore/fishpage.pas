@@ -28,8 +28,10 @@ type
   end;
 
 function Furthest(const Line: TFamilyLine): integer;
-// How far the blue family got, in one sentence.
-function BlueText(const Blue: TFamilyLine): string;
+// What the visitor asks after the walks of the orange family.
+function QuestionText(const Orange: TFamilyLine): string;
+// How far the blue family got, and in how many generations.
+function BlueText(const Orange, Blue: TFamilyLine): string;
 // What follows from this run, in one or two sentences.
 function FollowsText(const Orange, Blue: TFamilyLine): string;
 procedure SaveFishPage(const Orange, Blue: TFamilyLine);
@@ -89,12 +91,20 @@ begin
   for n := 2 to Line.Last do if Line.Reached[n] > Line.Reached[Result] then Result := n;
 end;
 
-function BlueText(const Blue: TFamilyLine): string;
+function QuestionText(const Orange: TFamilyLine): string;
+begin
+  if Orange.Reached[Furthest(Orange)] >= POND then Result := 'Was it the choice of the best daughter? Or are many small changes enough?'
+  else Result := 'Did the choice of the best daughter help? Or do many small changes get just as far?';
+end;
+
+function BlueText(const Orange, Blue: TFamilyLine): string;
 var Best: double;
 begin
   Best := Blue.Reached[Furthest(Blue)];
-  if Round(100 * Best) > 0 then Result := Format('In %d generations the best blue mother got %s m.', [Blue.Last, JsonNumber(Best, 2)])
-  else Result := Format('In %d generations not one blue mother got beyond the start.', [Blue.Last]);
+  if Orange.Last < Blue.Last then Result := Format('The blue family had %d generations, the orange one only %d. ', [Blue.Last, Orange.Last])
+  else Result := Format('Both families had %d generations. ', [Blue.Last]);
+  if Round(100 * Best) > 0 then Result := Result + Format('The best blue mother got %s m.', [JsonNumber(Best, 2)])
+  else Result := Result + 'No blue mother got beyond the start.';
 end;
 
 function FollowsText(const Orange, Blue: TFamilyLine): string;
@@ -104,7 +114,7 @@ begin
   OrangeBest := Orange.Reached[Furthest(Orange)]; BlueBest := Blue.Reached[Furthest(Blue)];
   if (OrangeBest >= POND) and (BlueBest >= POND) then Result := 'Here both families reached the new pond, so this run does not show that the choice matters.'
   else if OrangeBest >= POND then
-    Result := 'No teacher is needed: blind changes are enough, if each time the best walker becomes the next mother.'
+    Result := 'No teacher was needed: blind changes and the choice of the best walker were enough.'
   else if (OrangeBest > 1) and (OrangeBest > BlueBest) then
     Result := 'The choice brought the orange family further than the blue one, but not to the new pond: ' + ONLY_CHANCE
   else Result := 'This time the choice helped little or not at all: ' + ONLY_CHANCE;
@@ -144,7 +154,7 @@ begin
   Recorder.Free; Brain.Free;
   SavePage('FirstFishAshore.html', PageText(TITLE, 'fishView',
     '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) + ',"reason":' + JsonText(REASON) +
-    ',"blueText":' + JsonText(BlueText(Blue)) + ',"follows":' + JsonText(FollowsText(Orange, Blue)) + ',"pond":' + JsonNumber(POND, 2) + ',"seconds":' + IntToStr(SECONDS) + ',"daughters":' + IntToStr(DAUGHTERS) +
+    ',"blueText":' + JsonText(BlueText(Orange, Blue)) + ',"question":' + JsonText(QuestionText(Orange)) + ',"follows":' + JsonText(FollowsText(Orange, Blue)) + ',"pond":' + JsonNumber(POND, 2) + ',"seconds":' + IntToStr(SECONDS) + ',"daughters":' + IntToStr(DAUGHTERS) +
     ',"framesPerSecond":' + IntToStr(HZ div DECISIONS_PER_FRAME) +
     ',"mud":{"left":' + JsonNumber(MUD_LEFT, 2) + ',"cell":' + JsonNumber(MUD_CELL, 2) + ',"heights":[' + Mud + ']}' +
     ',"water":[' + JsonNumber(WaterLevel(0), 3) + ',' + JsonNumber(WaterLevel(POND), 3) + ']' +
