@@ -3,7 +3,7 @@
 ![The page: 300 coloured pendulums around one shoulder; some stand upright on top of each other, the network swings the others up; the number of those that stand and the buttons that switch the network off and push the pendulums](ThreeHundredPendulums.png)
 
 A pendulum with a shoulder and an elbow falls over as soon as it stands upright, and its two motors are too weak to lift its arms. And if 300 such
-pendulums start almost alike, each swings differently after a few seconds: one fixed list of movements cannot be right for all.
+pendulums start almost alike, each swings differently after a few seconds, so the same movements cannot help all of them.
 
 Here one small network looks at each of 300 such pendulums 60 times a second and answers what this one does. It swings them up,
 and in four of six training runs all of them stand upright at the end, on top of each other; in the other two at least 2,963 of 3,000.
@@ -27,7 +27,10 @@ The practice (up to 25 minutes)
   It learns by trial and error: small random changes make new versions, and it moves
   towards those that bring the pendulums nearer to standing still and upright. At first
   the pendulums start near upright, later they swing wildly.
-  960000 attempts of a few seconds .................................................. done.
+  For a quick look start the program with 1 100: a fifth of the practice, but then few
+  pendulums stand, if any.
+  960000 attempts of a few seconds. The practice is finished after 50 dots:
+  .................................................. done.
 
 The test (some minutes)
   3000 new pendulums, in 10 groups of 300. The pendulums of a group start within half a
@@ -72,7 +75,8 @@ With the motors off no pendulum stands upright. With the network before its prac
 ThreeHundredPendulums [SEED [GENERATIONS]]
 ```
 
-The training run of the table is the SEED. On 4 CPU cores about 5 minutes for the training and 2 for the test; on one core about 25 minutes. The program then
+The training run of the table is the SEED. On 4 CPU cores about 5 minutes for the training and 2 for the test; on one core about 25 minutes. For a quick look,
+`ThreeHundredPendulums 1 100` practises a fifth of that, but then few pendulums stand, if any. The program then
 writes `ThreeHundredPendulums.html` into the current folder. The page runs the trained network and 300 pendulums in the browser: they swing apart, the visitor
 switches the network on, pushes the pendulums that stand upright, and switches the network off and on.
 

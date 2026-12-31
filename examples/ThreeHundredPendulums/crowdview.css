@@ -9,7 +9,7 @@
 .page-view .crowd-push:disabled{opacity:.35;cursor:default}
 .page-view .crowd-note{margin-top:8px;font-size:14px;color:var(--soft)}
 .page-view [hidden]{display:none}
-.crowd-story{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:center;min-height:54px;margin-bottom:12px}
+.crowd-story{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:16px;align-items:center;min-height:54px;margin-bottom:12px}
 .crowd-story .page-lesson,.crowd-story .page-next{margin:0}
 .page-view .crowd-later{visibility:hidden}
 .page-panels+.page-bar{margin:12px 0}

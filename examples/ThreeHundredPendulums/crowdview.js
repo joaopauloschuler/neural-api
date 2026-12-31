@@ -219,7 +219,7 @@ var crowdView = (function () {
   }
   function pushText() { return 'Each pendulum that stood got a push, some hardly any, some a hard one. Can the network bring them back?'; }
   function offText(crowd) {
-    return isTogether(crowd) ? 'The network and the motors are off. The pendulums fall together, but tiny differences between them are left.' :
+    return isTogether(crowd) ? 'The network and the motors are off. At first the pendulums fall as one, but tiny differences between them are left.' :
       'Without the network each pendulum swings differently, and none stays upright.';
   }
 

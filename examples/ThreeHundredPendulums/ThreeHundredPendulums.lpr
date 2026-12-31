@@ -26,7 +26,7 @@ uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, pendulumcro
 const
   TITLE = 'Can weak motors make 300 wild pendulums stand upright?';
   PROBLEM = 'A pendulum with a shoulder and an elbow falls over as soon as it stands upright, and its two motors are too weak to lift its arms. ' +
-    'And if 300 such pendulums start almost alike, each swings differently after a few seconds: one fixed list of movements cannot be right for all.';
+    'And if 300 such pendulums start almost alike, each swings differently after a few seconds, so the same movements cannot help all of them.';
   TASK = 'The task: all 300 shall stand upright.';
 
 // The network for one pendulum, as fully connected layers: the page runs it for each of them.
@@ -62,7 +62,11 @@ begin
     Say('  ', 'One small network is enough for all of them. It has no plan for the whole group: it looks at each pendulum and answers what this one does.');
   end
   else if Standing.Trained > 0 then
-    Say('  ', Format('%d of %d pendulums stand upright at the end. The others still swing, or fell again.', [Standing.Trained, TESTED]))
+  begin
+    Say('  ', Format('%d of %d pendulums stand upright at the end. The others still swing, or fell again.', [Standing.Trained, TESTED]));
+    if 2 * Standing.Trained > TESTED then
+      Say('  ', 'So one small network is enough for most of them. It has no plan for the whole group: it looks at each pendulum and answers what this one does.');
+  end
   else Say('  ', 'No pendulum stands upright at the end. This network did not learn it.');
   WriteLn;
   if Standing.Trained > 0 then WriteLn('Now push the pendulums yourself.') else WriteLn('Now watch the pendulums yourself.');
@@ -87,7 +91,9 @@ begin
   Say('  ', 'A small neural network moves the motors. 60 times a second it looks at the angles and speeds of a pendulum, and answers what this one does.');
   Say('  ', 'It learns by trial and error: small random changes make new versions, and it moves towards those that bring the pendulums nearer to standing still and upright. ' +
     'At first the pendulums start near upright, later they swing wildly.');
-  Write('  ', Generations * 2 * PAIRS * CLASS_SIZE, ' attempts of a few seconds ');
+  if ParamCount < 2 then Say('  ', 'For a quick look start the program with 1 100: a fifth of the practice, but then few pendulums stand, if any.');
+  WriteLn('  ', Generations * 2 * PAIRS * CLASS_SIZE, ' attempts of a few seconds. The practice is finished after 50 dots:');
+  Write('  ');
   Training := TTraining.Create(StrToIntDef(ParamStr(1), 1));
   Untrained := Training.Best;
   Training.Run(Generations, nil);
