@@ -48,16 +48,15 @@ The problem
 
 The practice (one to three minutes)
   All three drivers should drive to the finish. The road is 337 m long, with 17 gates and
-  a roundabout. A run ends at the finish, at the wall or after 60 seconds. Reaching the
-  finish itself pays nothing. Only the pay on the way differs:
+  a roundabout. A run ends at the finish, at the wall or after 60 seconds. The finish
+  itself pays nothing. Only the pay on the way differs:
 
     first driver     10 points for each gate; the same gate pays again after 3 seconds
     second driver    1 point for each metre of road
     third driver     10 points for each gate, but each gate pays only once
 
-  Each driver is a small neural network that learns by trial and error. Each try changes
-  the network a little, and the better driver stays. These are the points of the best try
-  so far:
+  Each driver is a small neural network that learns by trial and error. These are the
+  points of the best try so far:
 
     after tries          0       10       30      100    1,000   10,000
     first driver        10       30       80      190      450      670
@@ -75,10 +74,8 @@ The test
 
   The first driver found a loophole: 14 laps of the roundabout bring it to 670 points. The
   finish line pays nothing and ends the run. So the driver with the most points is the one
-  that cheats: it passes the same gates again and again and never reaches the finish.
-  The second driver finished.
-  The third driver is the check: same road, same gates, but no second pay. The third
-  driver did not circle, because no gate pays it twice; it hit the wall.
+  that cheats. The second driver was paid for road, and that also led it to the finish.
+  The third driver did not circle, because no gate pays it twice; it hit the wall.
 
 What follows
   A driver learns what it is paid for, not what we want.

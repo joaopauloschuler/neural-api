@@ -62,15 +62,15 @@ begin
   WriteLn;
   WriteLn('The practice (one to three minutes)');
   Say('  ', Format('All three drivers should drive to the finish. The road is %.0f m long, with %d gates and a roundabout. A run ends at the finish, ' +
-    'at the wall or after %.0f seconds. Reaching the finish itself pays nothing. Only the pay on the way differs:',
+    'at the wall or after %.0f seconds. The finish itself pays nothing. Only the pay on the way differs:',
     [Track.Length, Length(Track.Gates), MAX_STEPS * DT]));
   WriteLn;
   WriteLn(Format('    first driver     %d points for each gate; the same gate pays again after %.0f seconds', [POINTS, REARM]));
   WriteLn('    second driver    1 point for each metre of road');
   WriteLn(Format('    third driver     %d points for each gate, but each gate pays only once', [POINTS]));
   WriteLn;
-  Say('  ', 'Each driver is a small neural network that learns by trial and error. Each try changes the network a little, and the better driver ' +
-    'stays. These are the points of the best try so far:');
+  Say('  ', 'Each driver is a small neural network that learns by trial and error. These are the points of the ' +
+    'best try so far:');
   WriteLn;
 end;
 
@@ -99,7 +99,7 @@ end;
 
 // Every sentence is chosen from the drives of this run.
 procedure PrintResults(Recording: TRaceRecording);
-var Best: TStage; Pay: TReward; First, Third: string;
+var Best: TStage; Pay: TReward; Findings: string;
 begin
   Best := Recording.Stages[High(Recording.Stages)];
   WriteLn('The test');
@@ -111,20 +111,16 @@ begin
       WriteLn(Format('    %-10s%-10d%-16s%-16s%.1f', [DRIVER_NAMES[Pay], Points, END_NAMES[HowEnded],
         Format('%.0f of %.0f m', [Steps[High(Steps)].Furthest, Recording.Track.Length]), Steps[High(Steps)].Laps]));
   WriteLn;
-  First := FirstDriverText(Best[rwPerGate]);
-  if Circles(Best[rwPerGate]) and (Best[rwPerGate].HowEnded <> reFinish) then
+  Findings := FirstDriverText(Best[rwPerGate]);
+  if FoundLoophole(Best[rwPerGate]) and Circles(Best[rwPerGate]) and (Best[rwPerGate].HowEnded <> reFinish) then
   begin
     if (Best[rwPerGate].Points > Best[rwDistance].Points) and (Best[rwPerGate].Points > Best[rwGateOnce].Points) then
-      First := First + ' So the driver with the most points is the one that cheats:'
-    else First := First + ' So this driver cheats:';
-    First := First + ' it passes the same gates again and again and never reaches the finish.';
+      Findings := Findings + ' So the driver with the most points is the one that cheats.'
+    else Findings := Findings + ' So this driver cheats.';
   end;
-  Say('  ', First);
-  Say('  ', 'The second driver ' + EndText(Best[rwDistance]) + '.');
-  Third := ThirdDriverText(Best);
-  if Circles(Best[rwPerGate]) and not Circles(Best[rwGateOnce]) then
-    Third := 'The third driver is the check: same road, same gates, but no second pay. ' + Third;
-  Say('  ', Third);
+  if Best[rwDistance].HowEnded = reFinish then Findings := Findings + ' The second driver was paid for road, and that also led it to the finish.'
+  else Findings := Findings + ' The second driver was paid for road; it ' + EndText(Best[rwDistance]) + '.';
+  Say('  ', Findings + ' ' + ThirdDriverText(Best));
   WriteLn;
   WriteLn('What follows');
   if FoundLoophole(Best[rwPerGate]) then Say('  ', LESSON)

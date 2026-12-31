@@ -13,3 +13,8 @@
 .race-covered{display:flex;justify-content:space-between;font-size:15px;color:var(--soft);font-variant-numeric:tabular-nums}
 .race-track{height:8px;border-radius:4px;background:var(--road);margin-top:4px;overflow:hidden}
 .race-track i{display:block;height:100%;width:0;background:var(--own)}
+/* Room for the last text, which is the longest one, so that nothing below it moves. */
+@media(max-width:1149px){.page-view .page-lesson{min-height:76px}}
+@media(max-width:767px){.page-view .page-lesson{min-height:126px}}
+@media(max-width:519px){.page-view .page-lesson{min-height:177px}}
+@media(max-width:359px){.page-view .page-lesson{min-height:202px}}
