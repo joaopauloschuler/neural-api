@@ -1,4 +1,4 @@
-// Draws the page of JellyReservoir: a block that the visitor pokes, and the pen that its springs move.
+// Draws the page of JellyReservoir: a finger pokes a block of wood, then a jelly, and a pen that feels the block draws. Then the visitor pokes.
 // jellyView.show(element, data) is the entry; data is what JellyReservoir.lpr writes.
 var jellyView = (function () {
   'use strict';
@@ -366,7 +366,9 @@ var jellyView = (function () {
   // ---- the page ----
 
   var ANIMALS = ['cat', 'fish'], SIDES = ['left', 'right'], BLOCKS = ['jelly', 'wood'];
-  var CALM_SECONDS = 0.35;                               // for the hand that stops the block before the next drawing
+  var START = 0, WITH_WOOD = 1, WITH_JELLY = 2, RIGHT_SIDE = 3, VISITOR = 4;      // the steps of the story
+  var STORY = [null, { material: 1, side: 0 }, { material: 0, side: 0 }, { material: 0, side: 1 }];
+  var CALM_SECONDS = 0.35, READING_SECONDS = 1.6;        // for the finger's way to the block, and before it in the story
   var STILL_MOMENT = 60;                                 // the reading that visitors without movement see: deep in the poke
   var MOST_POKES = 6;                                    // into one drawing
   var FRAME_BUDGET = 25;                                 // milliseconds of computing for one frame
@@ -381,8 +383,9 @@ var jellyView = (function () {
   function show(root, data) {
     var wanted = examplePage.singles(data.drawings), noise = data.arms[0].noise, typical = 1 / data.arms[0].scale, prefersStill = examplePage.prefersStillness();
     var blocks = MATERIALS.map(function (material) { return makeBlock(data, material); }), readouts = [0, 1].map(function (n) { return makeReadout(data.arms[n]); });
-    var material = 0, force = 1, speed = prefersStill ? 0 : 0.25, waiting = 0, run = null, demo = prefersStill ? [] : [0, 1], demoWait = 0.8, tally = [[0, 0], [0, 0]];
-    var speeds = prefersStill ? [0, 0.25, 1] : [0.25, 1], blockButtons, speedButtons, stageTitle, stage, meter, meterText, forceText, paper, number, numberText, verdict, counts, lesson, wall, wake;
+    var act = START, hasPoked = false, material = 1, force = 1, speed = prefersStill ? 0 : 0.25, waiting = 0, run = null;
+    var speeds = prefersStill ? [0, 0.25, 1] : [0.25, 1], blockButtons, speedButtons, stageTitle, stageRule, stage, meter, slider, forceText, paper, paperRule, number, numberText;
+    var isSmall = window.matchMedia('(max-width:820px)').matches, top, panels, verdict, dots, news, next, again, pokes, extras, wall, notes, wake;
 
     function block() { return blocks[material]; }
     function wandered(middle, spread) { return middle + spread * (2 * Math.random() - 1); }
@@ -402,12 +405,11 @@ var jellyView = (function () {
     // ---- one drawing ----
 
     // The block starts from rest, except while the visitor's own drawing goes on: then the new fingers disturb it.
-    function poke(fingers, isDemo) {
-      var isMore = run && !run.isDone && !run.isDemo, side = fingers.length === 1 ? fingers[0].side : null;
-      if (!isDemo) demo = [];
-      if (isMore && (run.calming > 0 || run.pokes === MOST_POKES)) return;
+    function poke(fingers) {
+      var isMore = run && !run.isDone, side = fingers.length === 1 ? fingers[0].side : null;
+      if (isMore && (!hasPoked || run.calming > 0 || run.pokes === MOST_POKES)) return;
       if (isMore) fingers.forEach(function (finger) { block().fingers.push(finger); });
-      else run = { ink: [], calming: CALM_SECONDS, fingers: fingers, isDemo: isDemo, pokes: 0, isDone: false };
+      else run = { ink: [], calming: CALM_SECONDS + (act === VISITOR ? 0 : READING_SECONDS), fingers: fingers, pokes: 0, isDone: false };
       run.pokes++;
       run.isPractised = !isMore && fingers.length === 1 && isPractised(fingers[0]);
       run.finger = fingers[0];
@@ -417,7 +419,6 @@ var jellyView = (function () {
       run.reading = 0;
       run.judge = makeJudge(wanted);
       if (speed === 0) finishAtOnce();
-      setText(lesson, lessonText());
       draw();
     }
     function startFromRest() {
@@ -444,13 +445,8 @@ var jellyView = (function () {
     function finish() {
       run.isDone = true;
       run.result = results();
-      if (run.isPractised && !run.isDemo) {
-        tally[material][1]++;
-        if (run.result.isGood) tally[material][0]++;
-      }
-      demoWait = 1.4;
+      if (act === VISITOR) hasPoked = true;
       hang();
-      setText(lesson, lessonText());
     }
     // Without movement: the whole drawing at once, and the block as it was in the middle of the poke.
     function finishAtOnce() {
@@ -470,7 +466,7 @@ var jellyView = (function () {
 
     // ---- time ----
 
-    function isMoving() { return speed > 0 && (demo.length > 0 || (run && !run.isDone) || block().motion > VISIBLE_MOTION); }
+    function isMoving() { return speed > 0 && ((run && !run.isDone) || block().motion > VISIBLE_MOTION); }
     function advance(seconds) {
       var began = performance.now(), b = block(), i, share;
       if (run && run.calming > 0) {
@@ -488,7 +484,6 @@ var jellyView = (function () {
           if (performance.now() - began > FRAME_BUDGET) { waiting = 0; break; }
           readOnce();
         }
-        if (demo.length && (!run || run.isDone) && (demoWait -= seconds) <= 0) poke([pokeSide(demo.shift())], true);
       }
       draw();
     }
@@ -523,58 +518,92 @@ var jellyView = (function () {
       for (i = 0; i < stretch.length; i++) sum += stretch[i] * stretch[i];
       times = Math.sqrt(sum / stretch.length) / noise;
       meter.style.width = 100 * Math.max(0, Math.min(1, Math.log(times) / Math.log(300))) + '%';
-      setText(meterText, (times >= 9.5 ? Math.round(times) : times.toFixed(1)) + ' ×');
     }
     function draw() {
       var hasBegun = run && (run.isDone || run.reading > PRESS_READS + 10), now = hasBegun && (run.result || results());
       drawStage();
       drawPaper();
       drawMeter();
-      setText(number, now ? percent(now.error) : '–');
-      setText(numberText, now ? 'off the ' + now.animal : run && run.side === null ? '' : 'off its animal');
+      setText(number, now ? percent(now.error) : '');
+      setText(numberText, now ? 'of the drawing’s width away from the ' + now.animal + ', on average' : '');
       setText(verdict, verdictText());
-      setText(counts, 'Good after practised pokes: ' + (BLOCKS.map(function (name, n) { return tally[n][1] ? name + ' ' + tally[n][0] + ' of ' + tally[n][1] : ''; }).filter(Boolean).join(', ') || 'none yet'));
+      setText(dots, run && run.isDone && run.side !== null ? 'Grey dots: the ' + ANIMALS[run.side] + ' that was wanted.' : '');
+      drawStory();
       wake();
     }
     function verdictText() {
-      if (!run) return 'Poke the ' + BLOCKS[material] + '.';
-      if (!run.isDone) return run.reading < PRESS_READS ? 'The finger presses, the pen waits.' : 'The pen draws …' + (run.side === null ? '' : ' Below ' + 100 * GOOD_ERROR + ' % is good.');
-      if (run.side === null) return 'No animal was practised for this poke.';
+      if (!run) return 'The pen waits for a poke.';
+      if (!run.isDone) return run.reading < PRESS_READS ? 'The pen waits for the poke.' : 'The pen draws …' + (run.side === null ? '' : ' Below ' + 100 * GOOD_ERROR + ' % is good.');
+      if (run.side === null) return 'The network practised no animal for this poke.';
       if (run.result.isGood) return '✓ A good drawing';
       if (run.result.error >= RECOGNISED) return '✗ Not a ' + run.result.animal;
-      return run.result.error >= GOOD_ERROR ? '✗ A ' + run.result.animal + ', but not within ' + 100 * GOOD_ERROR + ' %' : '✗ The pen was up or down at wrong moments';
+      return run.result.error >= GOOD_ERROR ? '✗ A ' + run.result.animal + ', but not within ' + 100 * GOOD_ERROR + ' %' : '✗ The pen was up or down at the wrong moments';
     }
     function strangeness() {
       if (run.pokes > 1) return 'A new poke into the old wobble.';
-      if (run.side === null) return 'Nobody practised ' + (run.finger.side === null ? 'a poke from above.' : 'two fingers at once.');
+      if (run.side === null) return 'The network never practised ' + (run.finger.side === null ? 'a poke from above.' : 'two fingers at once.');
       if (run.finger.depth > POKE.depth * (1 + POKE.depthSpread)) return 'Harder than every practised poke.';
       if (run.finger.depth < POKE.depth * (1 - POKE.depthSpread)) return 'Softer than every practised poke.';
       return (run.finger.height < POKE.height ? 'Lower' : 'Higher') + ' than every practised poke.';
     }
-    function lessonText() {
-      var isGoodOne = run && run.isDone && run.result && run.result.isGood;
+    function testText() { return 'In the test, ' + data.arms[material].good + ' of ' + data.testPokes + ' drawings with the ' + BLOCKS[material] + ' were good.'; }
+    function newsText() {
+      var animal = run && run.side !== null ? ANIMALS[run.side] : '', isGoodOne = run && run.isDone && run.result && run.result.isGood;
+      if (act === START) return 'First, the block is wood. A finger pokes it on the left, so the pen should draw a cat. Can it?';
       if (!run) {
-        return material ? 'The same pokes, the same practice, a pen of its own. But wood hardly bends. Poke it.' :
-          'Poke the jelly. The pen feels only how the springs are bent right now.';
+        if (material) return 'The same pokes, but wood. Its network practised as much as the one of the jelly. Poke it.';
+        return hasPoked ? 'The jelly again. Poke it.' : 'Your turn! Click one of the two fingers. The left one should give a cat, the right one a fish.';
       }
       if (!run.isDone) {
-        if (material) return 'The wood is still again almost at once. What is left for the pen to feel?';
-        return run.isPractised ? 'Watch the wobble. It is all that the pen can feel: it has no clock, and nobody tells it which side was poked.' : strangeness() + ' What will the pen do?';
+        if (act === WITH_WOOD) return 'A poke on the left: the pen should draw a cat. Nobody tells it which side was poked.';
+        if (act === WITH_JELLY) return 'Now a jelly, poked on the left, too. Its network practised in the same way. Watch the jelly while the pen draws.';
+        if (act === RIGHT_SIDE) return 'The same jelly and the same network, but a poke on the right. Now the pen should draw a fish.';
+        if (material) return 'What does the pen feel now?';
+        return run.isPractised ? 'Watch the wobble. It is all that the pen can feel.' : strangeness() + ' What will the pen do?';
       }
       if (material) {
-        return isGoodOne ? 'A good drawing, even with wood.' : 'Wood is still again almost at once, and nothing is left of the poke. The pen feels only the errors of its sensors, and scribbles.';
+        return isGoodOne ? 'A good drawing, even with wood. ' + testText() :
+          'A scribble. The wood is still again almost at once. Then left and right, early and late all feel the same, so the pen cannot know what to draw.';
       }
-      if (!run.isPractised) {
-        return strangeness() + (isGoodOne ? ' The pen got it right all the same.' : ' The pen never felt such a wobble in its practice, so it draws whatever comes out.');
+      if (!run.isPractised) return strangeness() + (isGoodOne ? ' The pen got it right all the same.' : ' Such a wobble is new to the pen.');
+      if (!isGoodOne) return 'This ' + animal + ' is not good. ' + testText() + (act === VISITOR ? '' : ' You can let the pen try once more.');
+      if (act === WITH_JELLY) return 'A cat! The pen still remembers nothing. But the jelly goes on wobbling, and the wobble tells the pen which side was poked, and how long ago.';
+      if (act === RIGHT_SIDE) return 'A fish! A poke on the right makes another wobble. So the pen needs no memory of its own: the jelly is its memory.';
+      return 'A ' + animal + '! Now try to confuse the pen: poke harder, or from above, or again while it draws.';
+    }
+    function nextText() { return ['Poke the wood', 'Next: poke a jelly', 'Next: poke the right side', 'Next: poke it yourself', ''][act]; }
+    // The text of this step, and only the controls that it needs.
+    function drawStory() {
+      var isWaiting = act === START || act !== VISITOR && run && run.isDone, wasHidden = next.style.visibility === 'hidden';
+      setText(news, newsText());
+      setText(next, nextText());
+      next.hidden = act === VISITOR;
+      again.hidden = act === START || act === VISITOR;
+      next.style.visibility = isWaiting ? '' : 'hidden';
+      again.style.visibility = isWaiting ? '' : 'hidden';
+      if (wasHidden && isWaiting && document.activeElement === document.body) next.focus({ preventScroll: true });
+      pokes[0].parentNode.hidden = notes.hidden = act !== VISITOR;
+      pokes[1].hidden = pokes[2].hidden = extras.hidden = !hasPoked;
+      stage.canvas.style.cursor = act === START || act === VISITOR ? '' : 'default';
+      wall.hidden = !wall.children.length;
+    }
+    function playStep() { poke([pokeSide(STORY[act].side)]); }
+    function leadOn() {
+      act++;
+      if (isSmall) top.scrollIntoView();      // so that a small screen shows the block and the drawing
+      if (act === VISITOR) {
+        chooseBlock(0);
+        pokes[0].focus({ preventScroll: true });
+        return;
       }
-      return (isGoodOne ? 'The wobble is the memory: it tells which side was poked, and how long ago. Nobody trained the jelly.' :
-        'This drawing is not good. In the test, ' + data.arms[0].good + ' of ' + data.testPokes + ' were good.') +
-        (demo.length ? '' : run.isDemo ? ' Now you: poke the jelly. Then try the wood.' : tally[1][1] ? ' Now poke harder, or again while the pen draws.' : ' Now try the wood.');
+      if (material !== STORY[act].material) chooseBlock(STORY[act].material);
+      playStep();
     }
 
     // Hangs the finished drawing on the wall, the newest first.
     function hang() {
       var box = html(wall, 'figure'), picture = makeCanvas(box, capital(BLOCKS[material]) + ', ' + run.name, SHEET_WIDE, SHEET_HIGH), mark = !run.result ? '' : run.result.isGood ? '✓ ' : '✗ ';
+      wall.hidden = false;                               // a hidden canvas has no width
       wall.prepend(box);
       if (wall.children.length > KEPT) wall.lastChild.remove();
       drawInk(picture.pen(), run.ink, run.ink.length / OUTPUTS, 0.022, INK);
@@ -588,10 +617,19 @@ var jellyView = (function () {
       material = n;
       block().calm();
       run = null;
-      setText(stageTitle, n ? 'Wood: the same block, but 100 times stiffer' : 'Jelly: ' + block().x.length + ' small weights and ' + block().rest.length + ' springs');
+      setForce(1);
+      setText(stageTitle, n ? 'A block of wood' : 'A jelly');
+      setText(stageRule, n ? 'Simulated: ' + block().x.length + ' small weights, joined by ' + block().rest.length + ' stiff springs.' :
+        'The same weights and springs, but 100 times softer. Bright springs are stretched, dark ones squashed.');
+      setText(paperRule, 'A network with one layer moves it. It practised with ' + data.trainPokes + (data.trainPokes === 1 ? ' poke' : ' pokes') + '. Only this network was trained, not the ' + BLOCKS[n] + '.');
       examplePage.press(blockButtons, n);
-      setText(lesson, lessonText());
       draw();
+    }
+    function setForce(value) {
+      force = value;
+      slider.value = value;
+      setText(forceText, forceName().slice(2) || 'as practised');
+      slider.setAttribute('aria-valuetext', forceText.textContent);
     }
     function chooseSpeed(value) {
       if (speed === 0 && value) block().calm();
@@ -600,84 +638,96 @@ var jellyView = (function () {
       examplePage.press(speedButtons, speeds.indexOf(speed));
       draw();
     }
-    // A click on the block pokes the nearest place of its surface; a click beside it uses the finger that waits there.
+    // A click on the block pokes the nearest place of its surface; a click beside it, and the visitor's first click, uses the finger that waits there.
     function pokeAt(event) {
+      if (act === START) leadOn();
+      else if (act === VISITOR) pokePlace(event);
+    }
+    function pokePlace(event) {
       var place = stage.canvas.getBoundingClientRect(), b = block();
       var x = ((event.clientX - place.left) / place.width - 0.5) * WIDE, y = HIGH - GROUND - (event.clientY - place.top) / place.height * HIGH;
       var row = Math.max(0, Math.min(b.rows - 1, Math.round(y / TOP * (b.rows - 1)))), inside = b.home[2 * (row * b.columns + b.columns - 1)] - Math.abs(x);
-      if (inside < 0) poke([pokeSide(x < 0 ? 0 : 1)]);
+      if (inside < 0 || !hasPoked) poke([pokeSide(x < 0 ? 0 : 1)]);
       else if (TOP - y < inside) poke([topFinger(b, x, depth())]);
       else poke([pokeSide(x < 0 ? 0 : 1, Math.max(0.15, Math.min(0.95, y / TOP)))]);
     }
     function addStage(parent) {
-      var panel = examplePage.panel(parent, 'var(--orange)', ' ', 'Thin bright lines: stretched springs. Thick dark lines: squashed springs.'), box, row, slider;
+      var panel = examplePage.panel(parent, 'var(--orange)', ' ', ' '), box, row;
       stageTitle = panel.querySelector('h2');
+      stageRule = panel.querySelector('p');
       box = html(panel, 'div', 'jelly-stage');
       stage = makeCanvas(box, 'The block on its plate, with a finger on each side', WIDE, HIGH);
       stage.canvas.onclick = pokeAt;
       row = html(box, 'p', 'jelly-meter');
-      html(row, 'span', '', 'Wobble left to feel');
+      html(row, 'span', '', 'Wobble that the pen can feel');
       meter = html(html(row, 'i'), 'i');
-      meterText = html(row, 'b');
-      html(row, 'span', '', 'the sensors’ error');
       row = html(panel, 'div', 'jelly-pokes');
-      [['← Poke left', function () { poke([pokeSide(0)]); }], ['Poke the top', function () { poke([topFinger(block(), wandered(0, 0.1), depth())]); }],
-        ['Poke both sides', function () { poke([pokeSide(0), pokeSide(1)]); }], ['Poke right →', function () { poke([pokeSide(1)]); }]].forEach(function (choice) {
-        html(row, 'button', '', choice[0]).onclick = choice[1];
+      pokes = [['← Poke left', function () { poke([pokeSide(0)]); }], ['Poke the top', function () { poke([topFinger(block(), wandered(0, 0.1), depth())]); }],
+        ['Poke both sides', function () { poke([pokeSide(0), pokeSide(1)]); }], ['Poke right →', function () { poke([pokeSide(1)]); }]].map(function (choice) {
+        var button = html(row, 'button', '', choice[0]);
+        button.onclick = choice[1];
+        return button;
       });
-      row = html(panel, 'label', 'jelly-force');
+      extras = html(panel, 'div', 'jelly-extras');
+      row = html(extras, 'label', 'jelly-force');
       html(row, 'span', '', 'How hard');
       slider = html(row, 'input');
       slider.type = 'range';
       slider.min = 0.5;
       slider.max = 1.5;
       slider.step = 0.1;
-      slider.value = 1;
-      forceText = html(row, 'b', '', 'as practised');
-      slider.oninput = function () {
-        force = +slider.value;
-        setText(forceText, forceName().slice(2) || 'as practised');
-        slider.setAttribute('aria-valuetext', forceText.textContent);
-      };
+      forceText = html(row, 'b');
+      slider.oninput = function () { setForce(+slider.value); };
       slider.onpointerup = function () { slider.blur(); };       // the arrow keys poke again after the mouse let it go
+      row = html(extras, 'div', 'page-bar');
+      blockButtons = examplePage.buttons(row, 'Block', ['Jelly', 'Wood'], chooseBlock);
+      speedButtons = examplePage.buttons(row, 'Speed', speeds.map(function (value) { return value === 0 ? 'No movement' : value === 1 ? 'Real time' : 'Slow motion'; }), function (n) { chooseSpeed(speeds[n]); });
     }
     function addPaper(parent) {
-      var panel = examplePage.panel(parent, 'var(--blue)', 'The pen, the only part that was trained', 'It feels only how the springs are bent right now.'), side;
+      var panel = examplePage.panel(parent, 'var(--blue)', 'The pen without a memory', ' '), side;
+      paperRule = panel.querySelector('p');
       panel.classList.add('jelly-paper');
       paper = makeCanvas(panel, 'The drawing of the pen', SHEET_WIDE, SHEET_HIGH);
       side = html(panel, 'div');
+      verdict = html(side, 'p', 'jelly-verdict');
       number = html(html(side, 'p', 'jelly-number'), 'b');
       numberText = html(number.parentNode, 'span');
-      verdict = html(side, 'p', 'jelly-verdict');
-      counts = html(side, 'p', 'jelly-counts');
+      dots = html(side, 'p', 'jelly-dots');
     }
 
-    examplePage.heading(root, 'The jelly that draws', 'Poke the jelly on the left, and the pen should draw a cat. Poke it on the right: a fish. The jelly was never trained. It only wobbles.');
-    var bar = html(root, 'div', 'page-bar'), panels = html(root, 'div', 'page-panels jelly-panels');
-    blockButtons = examplePage.buttons(bar, 'Block', ['Jelly', 'Wood'], function (n) { demo = []; chooseBlock(n); });
-    speedButtons = examplePage.buttons(bar, 'Speed', speeds.map(function (value) { return value === 0 ? 'No movement' : value === 1 ? 'Real time' : 'Slow motion'; }), function (n) { chooseSpeed(speeds[n]); });
-    html(bar, 'span', 'jelly-hint', 'Keys: ← →. Or touch the block anywhere.');
+    function addNotes(parent) {
+      notes = html(parent, 'div');
+      html(notes, 'p', 'jelly-note', 'The test: ' + data.testPokes + ' new pokes for each block. The pen made ' + data.arms[0].good + ' good drawings with the jelly and ' + data.arms[1].good +
+        ' with the wood. With sensors that feel even the tiny bends of the wood it made ' + data.arms[2].good + '. A drawing is good if the pen is on average less than ' + 100 * GOOD_ERROR +
+        ' % of the drawing’s width away from the wanted animal, nearer to it than to the other one, and up or down at the right moments (' + 100 * GOOD_PEN + ' % of the time).');
+      html(notes, 'p', 'jelly-note', 'The keys ← and → poke, too. No two pokes are quite the same, as in the practice, and every drawing begins with a block at rest. Slow motion is four times slower than real time.');
+    }
+
+    examplePage.heading(root, data.title, data.problem, data.task);
+    top = html(root, 'div', 'jelly-top');
+    news = examplePage.lesson(top);
+    again = html(top, 'button', '', 'Once more');
+    again.onclick = playStep;
+    next = html(top, 'button', 'page-next page-next-fixed');
+    next.onclick = leadOn;
+    panels = html(root, 'div', 'page-panels jelly-panels');
     addStage(panels);
     addPaper(panels);
-    lesson = examplePage.lesson(root);
+    if (isSmall) root.appendChild(extras);               // below the drawing, which stays in view
     wall = html(root, 'div', 'jelly-wall');
-    html(root, 'p', 'jelly-note', 'The test: ' + data.testPokes + ' new pokes for each block. Good drawings: ' + data.arms[0].good + ' with the jelly, ' + data.arms[1].good +
-      ' with the wood, ' + data.arms[2].good + ' with the wood and sensors fine enough for its tiny bends. Good means: the pen is on average less than ' + 100 * GOOD_ERROR +
-      ' % of the drawing’s width off, nearer to its own animal than to the other, and rightly up or down for ' + 100 * GOOD_PEN + ' % of the time. The dots show what was wanted.');
-    html(root, 'p', 'jelly-note', 'The pen practised ' + data.trainPokes + ' pokes with each block, each a little different, as yours are. Every spring has a sensor with a small error: 1 % of the jelly’s typical stretch, in the wood too. ' +
-      'Slow motion is four times slower than real time. Before a new drawing the page stops the block, because the practice always began with a block at rest.');
+    addNotes(root);
     examplePage.reference(root, ['After two papers on bodies that compute: Hauser, Ijspeert, Füchslin, Pfeifer and Maass (2011), ',
       ['Towards a theoretical foundation for morphological computation with compliant bodies', 'https://doi.org/10.1007/s00422-012-0471-0'],
       '; Nakajima, Hauser, Li and Pfeifer (2015), ', ['Information processing via physical soft body', 'https://doi.org/10.1038/srep10487'], '.']);
     wake = examplePage.frameLoop(isMoving, advance);
     document.addEventListener('keydown', function (event) {
       var side = { ArrowLeft: 0, ArrowRight: 1 }[event.key];
-      if (side === undefined || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.target.type === 'range') return;
+      if (side === undefined || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.target.type === 'range' || act !== VISITOR) return;
       event.preventDefault();
       poke([pokeSide(side)]);
     });
     window.addEventListener('resize', draw);
-    chooseBlock(0);
+    chooseBlock(1);
     chooseSpeed(speed);
   }
 

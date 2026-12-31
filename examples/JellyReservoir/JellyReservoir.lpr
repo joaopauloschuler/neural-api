@@ -1,19 +1,24 @@
 program JellyReservoir;
 (*
-JellyReservoir: a simulated jelly as a computer (physical reservoir computing, after Hauser, Ijspeert, Fuechslin,
-Pfeifer, Maass 2011, "Towards a theoretical foundation for morphological computation with compliant bodies").
+JellyReservoir: how can a pen without a memory draw a cat?
 
-A block of 273 masses and 972 springs is poked by a finger and wobbles by itself. Nothing in it is ever trained. Every
-spring has a noisy sensor with two signals: how far the spring is stretched now, and how far it is squashed now. One
-linear layer turns these 1,944 signals into three numbers: the pen's x and y, and pen down or up. After a poke on the
-left it has to draw a cat, after a poke on the right a fish. It gets no clock, no history and no word on which side was
-poked: all of that has to be in the wobble. It is fitted in one step (ridge regression with NeuralLinearSolve).
+To draw a cat, one must remember that it is a cat and not a fish, and how much of it is drawn. The pen of this example
+remembers nothing: a network with one linear layer moves it, and the network feels only how a block bends at this moment.
+A finger pokes the block. After a poke on the left the pen should draw a cat, after a poke on the right a fish.
 
-The control is the same block, with the same springs, pokes, noise and training, but stiff and heavily damped: wood.
-Wood hardly bends, so it gets a second chance with sensors so fine that their noise is as small, compared with its own
-bending, as the jelly's.
+If the block is wood, it is still again almost at once, and the pen scribbles. If it is a jelly, it goes on wobbling, and
+the wobble tells which side was poked and how long ago. Only the network is trained, never the block.
 
-At the end it writes the page JellyReservoir.html, on which visitors poke the jelly and the wood themselves.
+Both blocks are the same 273 masses and 972 springs; the wood is 100 times stiffer and more damped. Every spring has a
+noisy sensor with two signals: how far the spring is stretched now, and how far it is squashed now. The network turns
+these 1,944 signals into the pen's x and y, and pen down or up. It is fitted in one step (ridge regression with
+NeuralLinearSolve). Wood hardly bends, so it gets a second chance with finer sensors: their noise is as small, compared
+with its own bending, as the jelly's.
+
+At the end the program writes the page JellyReservoir.html, on which visitors poke the blocks themselves.
+
+This is physical reservoir computing, after Hauser, Ijspeert, Fuechslin, Pfeifer, Maass 2011, "Towards a theoretical
+foundation for morphological computation with compliant bodies".
 
 Usage: JellyReservoir [SEED [POKES]]      (1 and 200 training pokes; the test is 100 new pokes)
 
@@ -24,7 +29,7 @@ Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, versi
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  SysUtils, Math,
+  SysUtils, StrUtils, Math,
   neuralnetwork, neuralvolume, neuralthread,
   examplepage, examplenet;   // of ../shared
 
@@ -71,12 +76,23 @@ type
   TWobbles = array of TStretches;                                      // one per poke
   TPenPath = array[0..cDrawReads - 1, 0..cOutputs - 1] of double;
   TScreen = array[0..cShowRows - 1] of string;
+  TResult = record
+    Good, RightAnimal: integer;                      // of cTestPokes drawings
+    Error: double;                                   // mean distance to the wanted animal, as a share of the drawing's width
+    Screens: array[0..1] of TScreen;                 // the first test poke on each side
+  end;
+  TResults = array[TArm] of TResult;
 
 const
   cMaterials: array[arJelly..arWood] of TMaterial = (
     (Stiffness: 1;   AirDrag: 0.7; SpringDrag: 2;  StepsPerRead: 9),
     (Stiffness: 100; AirDrag: 40;  SpringDrag: 80; StepsPerRead: 60));
-  cArms: array[TArm] of string = ('jelly', 'wood', 'wood, fine sensors');
+
+  cTitle = 'How can a pen without a memory draw a cat?';
+  cProblem = 'To draw a cat, you must remember two things: that it is a cat and not a fish, and how much of it you have drawn. ' +
+    'This pen remembers nothing. It feels only how a block bends at this moment.';
+  cTask = 'If a finger pokes the block on the left, the pen should draw a cat; on the right, a fish. ' +
+    'Nobody tells it which side was poked, or when.';
 
 var
   Springs: array of TSpring;
@@ -478,7 +494,7 @@ begin
       A[q * n + p] := A[p * n + q];
     end;
   for p := 0 to High(B) do B[p] := SumB[p] / rows;
-  if not NeuralLinearSolve(A, B, n, cOutputs) then raise Exception.Create('The readout has no solution.');
+  if not NeuralLinearSolve(A, B, n, cOutputs) then raise Exception.Create('The practice gave the network no solution.');
 
   Result := TNNet.Create();
   Result.AddLayer([TNNetInput.Create(inputs), TNNetFullConnectLinear.Create(cOutputs)]);
@@ -583,13 +599,96 @@ begin
   Result := JsonSingles(Values);
 end;
 
-// The results of one arm's test. The page computes its readout only if there is one here.
-function JsonArm(Readout: TNNet; Noise, Scale: double; Good, RightAnimal: integer; MeanError: double): string;
+// The results of one test. The page moves the pen with the network only if there is one here.
+function JsonArm(Readout: TNNet; Noise, Scale: double; const TestResult: TResult): string;
 begin
   Result := Format('"noise":%s,"scale":%s,"good":%d,"rightAnimal":%d,"error":%s',
-    [JsonNumber(Noise, 12), JsonNumber(Scale, 9), Good, RightAnimal, JsonNumber(100 * MeanError, 1)]);
+    [JsonNumber(Noise, 12), JsonNumber(Scale, 9), TestResult.Good, TestResult.RightAnimal, JsonNumber(100 * TestResult.Error, 1)]);
   if Readout <> nil then Result := Result + ',"net":' + JsonNet(Readout);
   Result := '{' + Result + '}';
+end;
+
+// ---- the output on the screen ------------------------------------------------------------------------------------------
+
+procedure PrintProblem(TrainCount: integer);
+begin
+  WriteLn(cTitle);
+  WriteLn;
+  WriteLn('The problem');
+  Say('  ', cProblem);
+  WriteLn;
+  Say('  ', cTask);
+  WriteLn;
+  WriteLn('The practice', IfThen(TrainCount >= 100, ' (some minutes)', ''));
+  Say('  ', Format('There are two simulated blocks: a jelly, and a block of wood, which is 100 times stiffer. ' +
+    'Each one is made of %d small weights, joined by %d springs.', [cMasses, Length(Springs)]));
+  Say('  ', Format('A network with one layer moves the pen. It practises with each block: %d %s, each a little different. ' +
+    'Only the network is trained, not the blocks.', [TrainCount, IfThen(TrainCount = 1, 'poke', 'pokes')]));
+  WriteLn;
+end;
+
+procedure Progress(const Text: string);
+begin
+  Write(Text);
+  Flush(Output);
+end;
+
+procedure PrintScreens(const Heading: string; const TestResult: TResult);
+var
+  first, last, y: integer;
+
+  function IsEmpty(Row: integer): boolean;
+  begin
+    Result := Trim(TestResult.Screens[0][Row] + TestResult.Screens[1][Row]) = '';
+  end;
+
+begin
+  WriteLn;
+  WriteLn('  ', Heading);
+  first := 0;
+  last := cShowRows - 1;
+  while (first < last) and IsEmpty(first) do Inc(first);
+  while (last > first) and IsEmpty(last) do Dec(last);
+  for y := first to last do WriteLn(TrimRight('  ' + TestResult.Screens[0][y] + ' | ' + TestResult.Screens[1][y]));
+end;
+
+procedure PrintTest(const Results: TResults);
+
+  procedure PrintRow(const Name: string; const TestResult: TResult);
+  begin
+    WriteLn(Format('  %-8s%4d of %d%9d of %d%14.1f %%', [Name, TestResult.Good, cTestPokes, TestResult.RightAnimal, cTestPokes, 100 * TestResult.Error]));
+  end;
+
+begin
+  WriteLn(Format('The test: %d new pokes for each block', [cTestPokes]));
+  Say('  ', Format('A drawing is good if the pen is on average less than %.0f %% of the drawing''s width away from the wanted animal, ' +
+    'nearer to it than to the other one, and up or down at the right moments.', [100 * cGoodError]));
+  WriteLn;
+  WriteLn('              good     nearer to the    average distance');
+  WriteLn('            drawings    right animal    (small is good)');
+  PrintRow('Wood', Results[arWood]);
+  PrintRow('Jelly', Results[arJelly]);
+  WriteLn;
+  Say('  ', Format('A pen that only guesses is nearer to the right animal about %d times. With sensors that feel even the tiny bends of the wood, ' +
+    '%d of %d drawings were good.', [cTestPokes div 2, Results[arWoodFine].Good, cTestPokes]));
+  PrintScreens('Wood, first poke on the left (wanted: a cat) and on the right (wanted: a fish)', Results[arWood]);
+  PrintScreens('Jelly, the same two pokes', Results[arJelly]);
+  WriteLn;
+end;
+
+procedure PrintConclusion(const Results: TResults);
+begin
+  WriteLn('What follows');
+  if (Results[arJelly].Good >= 80) and (Results[arWood].Good <= 20) and (Results[arWoodFine].Good <= 20) then
+  begin
+    Say('  ', 'The wood is still again almost at once. Then left and right, early and late all feel the same, so the pen cannot know what to draw.');
+    Say('  ', 'The jelly goes on wobbling, and the wobble tells which side was poked, and how long ago. ' +
+      'So the pen needs no memory of its own: the jelly is its memory.');
+  end
+  else
+    Say('  ', Format('This run gives no clear answer: the pen made %d good drawings with the jelly and %d with the wood. Another run can end differently.',
+      [Results[arJelly].Good, Results[arWood].Good]));
+  WriteLn;
 end;
 
 var
@@ -598,10 +697,10 @@ var
   Wobbler: TWobbler;
   Readout: TNNet;
   Pen: TPenPath;
-  Screens: array[TArm, 0..1] of TScreen;             // the first new poke on each side
+  Results: TResults;
   Arm: TArm;
-  seed, trainCount, i, y, good, rightAnimal: integer;
-  noise, stretch, late, scale, error, penRight, otherError, otherPen, sumError, worst: double;
+  seed, trainCount, i: integer;
+  noise, stretch, scale, distance, penRight, otherError, otherPen: double;
   ArmsData: string;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
@@ -610,55 +709,51 @@ begin
   MakeDrawings();
   RandSeed := 1000 * seed;
   BuildBlock();
-  WriteLn(Format('Seed %d: %d masses, %d springs, %d signals; %d pokes to train the readout, %d new pokes to test it.',
-    [seed, cMasses, Length(Springs), 2 * Length(Springs), trainCount, cTestPokes]));
-  WriteLn;
-  WriteLn('                        stretch / noise');
-  WriteLn('block              while drawing  at the end  good drawings  right animal  mean error   worst');
+  PrintProblem(trainCount);
+  Results := Default(TResults);
   Wobbler := TWobbler.Create();
   ArmsData := '';
   for Arm in TArm do
   begin
     if Arm <> arWoodFine then                        // that one uses the wobbles of the wood again
     begin
+      Progress(IfThen(Arm = arJelly, '  The jelly: the finger pokes', '  The wood: the finger pokes'));
       RandSeed := 1000 * seed + 1;                   // both blocks get exactly the same pokes
       Wobbler.Collect(trainCount, cMaterials[Arm], Pokes, Wobbles);
       Wobbler.Collect(cTestPokes, cMaterials[Arm], NewPokes, NewWobbles);
       stretch := TypicalStretch(Wobbles, cPressReads, cReads - 1);
-      late := TypicalStretch(Wobbles, cReads - 30, cReads - 1);
     end;
     if Arm <> arWood then noise := cNoise * stretch;           // the plain wood has the jelly's sensors
     scale := 1 / Max(stretch, noise);                          // signals of about 1
     RandSeed := 1000 * seed + 2;
+    Progress(IfThen(Arm = arWoodFine, '  The wood with finer sensors: the network learns', ', the network learns'));
     Readout := FitReadout(Pokes, Wobbles, noise, scale);
-    good := 0; rightAnimal := 0; sumError := 0; worst := 0;
-    for i := 0 to cTestPokes - 1 do
+    Progress(', the pen draws');
+    with Results[Arm] do
     begin
-      Pen := Draw(Readout, NewWobbles[i], noise, scale);
-      if i < 2 then Screens[Arm, i] := OnScreen(Pen);
-      Judge(Pen, Drawings[NewPokes[i].Side], error, penRight);
-      Judge(Pen, Drawings[1 - NewPokes[i].Side], otherError, otherPen);
-      Inc(rightAnimal, Ord(error < otherError));
-      Inc(good, Ord((error < otherError) and (error < cGoodError) and (penRight >= cGoodPen)));
-      sumError := sumError + error;
-      worst := Max(worst, error);
+      for i := 0 to cTestPokes - 1 do
+      begin
+        Pen := Draw(Readout, NewWobbles[i], noise, scale);
+        if i < 2 then Screens[i] := OnScreen(Pen);
+        Judge(Pen, Drawings[NewPokes[i].Side], distance, penRight);
+        Judge(Pen, Drawings[1 - NewPokes[i].Side], otherError, otherPen);
+        Inc(RightAnimal, Ord(distance < otherError));
+        Inc(Good, Ord((distance < otherError) and (distance < cGoodError) and (penRight >= cGoodPen)));
+        Error := Error + distance / cTestPokes;
+      end;
     end;
-    WriteLn(Format('%-19s %12.3f %11.3f %7d of %d %13d %9.1f %% %5.1f %%', [cArms[Arm], stretch / noise, late / noise,
-      good, cTestPokes, rightAnimal, 100 * sumError / cTestPokes, 100 * worst]));
-    Flush(Output);
+    WriteLn('.');
     if Arm = arWoodFine then FreeAndNil(Readout);              // on the page, the wood has the jelly's sensors
-    AddItem(ArmsData, JsonArm(Readout, noise, scale, good, rightAnimal, sumError / cTestPokes));
+    AddItem(ArmsData, JsonArm(Readout, noise, scale, Results[Arm]));
     Readout.Free;
   end;
   Wobbler.Free;
-  for Arm := arJelly to arWood do
-  begin
-    WriteLn;
-    WriteLn(Format('%s: the first new poke on the left (wanted: a cat) and on the right (wanted: a fish)', [cArms[Arm]]));
-    for y := 0 to cShowRows - 1 do WriteLn(TrimRight(Screens[Arm, 0][y] + '|' + Screens[Arm, 1][y]));
-  end;
   WriteLn;
-  SavePage('JellyReservoir.html', PageText('The jelly that draws', 'jellyView', Format('{%s,"drawings":%s,"trainPokes":%d,"testPokes":%d,"arms":[%s]}',
-    [JsonBlock(), JsonDrawings(), trainCount, cTestPokes, ArmsData]), 'exampleNet'));
+  PrintTest(Results);
+  PrintConclusion(Results);
+  WriteLn('Poke the jelly yourself.');
+  SavePage('JellyReservoir.html', PageText(cTitle, 'jellyView',
+    Format('{"title":%s,"problem":%s,"task":%s,%s,"drawings":%s,"trainPokes":%d,"testPokes":%d,"arms":[%s]}',
+    [JsonText(cTitle), JsonText(cProblem), JsonText(cTask), JsonBlock(), JsonDrawings(), trainCount, cTestPokes, ArmsData]), 'exampleNet'));
   Write('Press ENTER to quit'); ReadLn;
 end.
