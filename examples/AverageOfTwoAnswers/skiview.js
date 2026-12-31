@@ -1,20 +1,17 @@
-// Shows networks that ski past a tree: skiView.show(element, data) is the only entry.
+// Tells the story of three skiers and a tree: skiView.show(element, data) is the only entry.
 // data is what AverageOfTwoAnswers.lpr writes. The camera looks down the slope: y grows with the distance from the start.
 var skiView = (function () {
   'use strict';
   var html = examplePage.html, setText = examplePage.setText;
   var WIDTH = 400, HEIGHT = 430, HORIZON = 70, CAMERA = 40;     // the picture; metres from the camera to the start
-  var SKI_SPEED = 12.5, AFTER_FINISH = 1, WAVE_SECONDS = 10;      // metres per second; seconds
+  var SKI_SPEED = 12.5, AFTER_FINISH = 1;                          // metres per second; seconds
+  var TEST_WAVE = 10, TRACKS_WAVE = 6;                            // seconds from the first start to the last
   var STEPS_SHOWN = [0, 20, 50, 200], FINISH = 40, TREE_Y = 21, TREE_RADIUS = 1.6;
   var REST_SECONDS = 0.7;                                         // from a crash or the finish to the resting place
   var CROWD_SIZE = 0.55, MAX_PIXEL_RATIO = 2;                     // both keep the crowd fast to draw
   // Metres that the picture of a skier shows to each side, above and below his feet.
   var PICTURES = { ski: [0.8, 1.9, 0.3], safe: [0.8, 2, 0.3], fallen: [1.5, 1.1, 0.6] };
-  var NETWORKS = [
-    { key: 'one', colour: 'var(--orange)', title: 'One answer', rule: 'It watched skiers who went left or right.' },
-    { key: 'two', colour: 'var(--blue)', title: 'Two answers', rule: 'The same skiers. It takes the likelier answer.' },
-    { key: 'left', colour: 'var(--green)', title: 'One answer, all agree', rule: 'It watched skiers who all went left.' }
-  ];
+  var GREEN = 0, ORANGE = 1, BLUE = 2, COLOURS = ['green', 'orange', 'blue'];
 
   function scaleAt(y) { return 1332 / (CAMERA + y); }
   function screenX(x, y) { return WIDTH / 2 + x * scaleAt(y); }
@@ -42,14 +39,14 @@ var skiView = (function () {
     return run;
   }
 
-  // All runs over the test slopes, moved so that the trees stand in one place.
+  // All runs, started one after the other within wave seconds, moved so that the trees stand in one place.
   // Where skiers rest is decoration; who comes later rests nearer, so that new skiers can be painted over the others.
-  function makeCrowd(paths, slopes, data) {
+  function makeCrowd(paths, slopes, data, wave) {
     return paths.map(function (path, n) {
       var run = makeRun(path, slopes[n], data), near = 2 * n / paths.length - 1, aside = Math.sqrt(1 - near * near) * (2 * scatter(n) - 1), isDown = run.crashY < Infinity;
       run.moveX = -slopes[n][1];
       run.moveY = TREE_Y - slopes[n][2];
-      run.startsAt = WAVE_SECONDS * n / paths.length;
+      run.startsAt = wave * n / paths.length;
       run.restX = (isDown ? 0 : 6.2 * run.side) + (isDown ? 7.5 : 4.2) * aside;
       run.restY = (isDown ? 9 : FINISH + 12) - (isDown ? 9 : 11) * near;
       return run;
@@ -184,19 +181,19 @@ var skiView = (function () {
   }
 
   // Everything that stands still is painted once into this picture. It starts again for another scene or an earlier moment.
-  function groundPen(panel, scene, seconds, drawBelow) {
-    var ground = panel.ground, pen = ground.getContext('2d');
-    if (ground.width !== panel.canvas.width || panel.scene !== scene || seconds < panel.seconds) {
-      ground.width = panel.canvas.width;
-      ground.height = panel.canvas.height;
+  function groundPen(screen, scene, seconds, drawBelow) {
+    var ground = screen.ground, pen = ground.getContext('2d');
+    if (ground.width !== screen.canvas.width || screen.scene !== scene || seconds < screen.seconds) {
+      ground.width = screen.canvas.width;
+      ground.height = screen.canvas.height;
       pen.scale(ground.width / WIDTH, ground.height / HEIGHT);
       drawPlace(pen);
       pen.lineCap = pen.lineJoin = 'round';
       drawBelow(pen);
-      panel.resting = new Set();
+      screen.resting = new Set();
     }
-    panel.scene = scene;
-    panel.seconds = seconds;
+    screen.scene = scene;
+    screen.seconds = seconds;
     return pen;
   }
 
@@ -221,21 +218,21 @@ var skiView = (function () {
   }
 
   // scene: anything that names the picture. drawBelow draws on the snow what does not move, drawTrail what does.
-  function drawScene(panel, scene, runs, seconds, pictures, treeRadius, drawBelow, drawTrail) {
-    var canvas = panel.canvas, pen = canvas.getContext('2d'), size = Math.round((canvas.clientWidth || WIDTH) * Math.min(MAX_PIXEL_RATIO, window.devicePixelRatio || 1));
+  function drawScene(screen, scene, runs, seconds, pictures, treeRadius, drawBelow, drawTrail) {
+    var canvas = screen.canvas, pen = canvas.getContext('2d'), size = Math.round((canvas.clientWidth || WIDTH) * Math.min(MAX_PIXEL_RATIO, window.devicePixelRatio || 1));
     var ground, skiers = [], shake = 0, isTreeDrawn = false;
-    if (canvas.width !== size || !panel.scene) {
+    if (canvas.width !== size || !screen.scene) {
       canvas.width = size;
       canvas.height = Math.round(size * HEIGHT / WIDTH);
     }
-    ground = groundPen(panel, scene, seconds, drawBelow);
+    ground = groundPen(screen, scene, seconds, drawBelow);
     runs.forEach(function (run) {
       var skier;
-      if (seconds < run.startsAt || panel.resting.has(run)) return;
+      if (seconds < run.startsAt || screen.resting.has(run)) return;
       skier = skierAt(run, seconds);
       if (runs.length > 1 && skier.over >= REST_SECONDS) {
         drawSkier(ground, skier, pictures);
-        panel.resting.add(run);
+        screen.resting.add(run);
         return;
       }
       skiers.push(skier);
@@ -243,7 +240,7 @@ var skiView = (function () {
     });
     pen.setTransform(size / WIDTH, 0, 0, canvas.height / HEIGHT, 0, 0);
     pen.lineCap = pen.lineJoin = 'round';
-    pen.drawImage(panel.ground, 0, 0, WIDTH, HEIGHT);
+    pen.drawImage(screen.ground, 0, 0, WIDTH, HEIGHT);
     drawTrail(pen);
     function tree() {
       drawTree(pen, screenX(0, TREE_Y), screenY(TREE_Y), treeRadius * scaleAt(TREE_Y), 0.12 * shake * Math.sin(seconds * 45));
@@ -258,115 +255,199 @@ var skiView = (function () {
   }
 
   function sideText(run) { return run.side < 0 ? 'left' : 'right'; }
+  function count(value) { return value.toLocaleString('en'); }
+  function downAt(run) { return run.startsAt + Math.min(run.crashY, FINISH) / SKI_SPEED; }     // the second when a run is over
 
-  function answerText(answer) {
-    var metres = Math.abs(answer.run.atTree).toFixed(1), first = Math.round(100 * answer.weights[0]);
-    if (answer.runs.length > 1) return 'Its answers: ' + sideText(answer.runs[0]) + ' ' + first + ' %, ' + sideText(answer.runs[1]) + ' ' + (100 - first) + ' %.';
-    return 'Its answer: ' + (metres === '0.0' ? 'the trunk of the tree.' : metres + ' m ' + sideText(answer.run) + ' of the trunk.');
+  // The skiers from whom the three learn, with the tracks that they leave.
+  function drawTracks(screen, teachers, seconds) {
+    drawScene(screen, teachers, teachers.crowd, seconds, teachers.pictures, teachers.crowd[0].tree[3], function () {}, function (pen) {
+      teachers.crowd.forEach(function (run) {
+        if (seconds > run.startsAt) line(pen, pathPoints(run.path, run.step, Math.min(FINISH, (seconds - run.startsAt) * SKI_SPEED)), 1.2, 'rgba(70,100,135,.35)');
+      });
+    });
   }
 
-  // One skier on the practice slope, with the tracks of the skiers the network learns from.
-  function drawPractice(panel, answer, seconds) {
-    var skier = skierAt(answer.run, seconds);
-    drawScene(panel, answer, [answer.run], seconds, panel.skier, answer.run.tree[3], function (pen) {
+  // One skier on the practice slope, with the tracks that he learned from. When he is down, his other path and the average track appear.
+  function drawPractice(screen, skier, answer, seconds) {
+    var isDown = seconds >= downAt(answer.run);
+    drawScene(screen, answer, [answer.run], seconds, skier.pictures, answer.run.tree[3], function (pen) {
       pen.lineWidth = 1.2;
       pen.strokeStyle = 'rgba(70,100,135,.3)';
-      pen.stroke(panel.tracks);
-      pen.setLineDash([3, 8]);
-      answer.runs.forEach(function (run) { line(pen, pathPoints(run.path, run.step, FINISH), 3, panel.colour); });
-      pen.setLineDash([]);
+      pen.stroke(skier.tracks);
     }, function (pen) {
-      line(pen, pathPoints(answer.run.path, answer.run.step, Math.min(answer.run.crashY, FINISH, seconds * SKI_SPEED)), 5, panel.colour);
+      line(pen, pathPoints(answer.run.path, answer.run.step, Math.min(answer.run.crashY, FINISH, seconds * SKI_SPEED)), 5, skier.colour);
+      if (!isDown) return;
+      pen.setLineDash([3, 9]);
+      answer.runs.forEach(function (run) { if (run !== answer.run) line(pen, pathPoints(run.path, run.step, FINISH), 4, skier.colour); });
+      pen.setLineDash([9, 7]);
+      if (answer.runs.length === 1) line(pen, pathPoints(skier.average.path, skier.average.step, FINISH), 2.5, '#26323d');
+      pen.setLineDash([]);
     });
-    setText(panel.big, { ski: 'Skiing', fallen: 'Crash!', safe: 'Safe' }[skier.pose]);
-    setText(panel.unit, skier.pose === 'safe' ? 'past the tree on the ' + sideText(answer.run) : '');
-    setText(panel.state, answerText(answer));
+    return !isDown ? '' : answer.run.crashY < Infinity ? 'Crash!' : 'Past the tree!';
   }
 
-  function drawTest(panel, seconds, isAtEnd) {
-    var crashes = 0, arrived = 0;
+  // All test slopes in one picture. Returns the number of crashes so far.
+  function drawTest(screen, skier, seconds) {
     function nothing() {}
-    drawScene(panel, 'test', panel.crowd, seconds, panel.small, TREE_RADIUS, nothing, nothing);
-    panel.crowd.forEach(function (run) {
-      if (seconds < run.startsAt + Math.min(run.crashY, FINISH) / SKI_SPEED) return;
-      if (run.crashY < Infinity) crashes++; else arrived++;
-    });
-    if (isAtEnd) { crashes = panel.hits; arrived = panel.crowd.length - crashes; }
-    setText(panel.big, crashes.toLocaleString('en'));
-    setText(panel.unit, crashes === 1 ? 'crash' : 'crashes');
-    setText(panel.state, arrived.toLocaleString('en') + ' of ' + panel.crowd.length.toLocaleString('en') + ' skiers are at the finish.');
+    drawScene(screen, 'test', skier.crowd, seconds, skier.small, TREE_RADIUS, nothing, nothing);
+    return skier.crowd.filter(function (run) { return run.crashY < Infinity && seconds >= downAt(run); }).length;
   }
 
-  function makePanel(parent, words, data, steps) {
-    var box = examplePage.panel(parent, words.colour, words.title, words.rule), result = data.run[words.key], panel = {}, row;
-    var tracks = words.key === 'left' ? data.leftTracks : data.run.tracks;
-    panel.canvas = html(box, 'canvas', 'ski-scene');
-    panel.canvas.setAttribute('role', 'img');
-    panel.canvas.setAttribute('aria-label', 'A ski slope with a tree in the middle, seen from the start');
-    panel.ground = document.createElement('canvas');
-    row = html(box, 'div', 'ski-result');
-    panel.big = html(row, 'b');
-    panel.unit = html(row, 'span');
-    panel.state = html(box, 'p', 'ski-state');
-    panel.colour = getComputedStyle(box).getPropertyValue('--own').trim();
-    panel.skier = skierPictures(panel.colour, 1.2, 70);
-    panel.small = skierPictures(panel.colour, CROWD_SIZE, 30);
-    panel.tracks = new Path2D();
+  function averagePath(tracks) {
+    return tracks[0].map(function (start, k) { return tracks.reduce(function (sum, track) { return sum + track[k]; }, 0) / tracks.length; });
+  }
+
+  function makeScreen(parent) {
+    var canvas = html(parent, 'canvas', 'ski-scene');
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', 'A ski slope with a tree in the middle, seen from the start');
+    return { canvas: canvas, ground: document.createElement('canvas') };
+  }
+
+  function makeSkier(name, colour, data, steps) {
+    var result = data.run[name], tracks = name === 'green' ? data.leftTracks : data.run.tracks, slope = data.run.fixed_slope;
+    var skier = { name: name, colour: colour, hits: result.hits, tracks: new Path2D(), average: makeRun(averagePath(tracks), slope, data) };
+    skier.pictures = skierPictures(colour, 1.2, 70);
+    skier.small = skierPictures(colour, CROWD_SIZE, 30);
     tracks.forEach(function (track) {
       var points = pathPoints(track, data.step, FINISH), i;
-      panel.tracks.moveTo(points[0], points[1]);
-      for (i = 2; i < points.length; i += 2) panel.tracks.lineTo(points[i], points[i + 1]);
+      skier.tracks.moveTo(points[0], points[1]);
+      for (i = 2; i < points.length; i += 2) skier.tracks.lineTo(points[i], points[i + 1]);
     });
-    panel.answers = steps.map(function (step) {
+    skier.answers = steps.map(function (step) {
       var answer = result.during_training.find(function (entry) { return entry.update === step; });
-      var runs = answer.paths.map(function (path) { return makeRun(path, data.run.fixed_slope, data); }), run = runs[answer.weights[1] > answer.weights[0] ? 1 : 0];
+      var runs = answer.paths.map(function (path) { return makeRun(path, slope, data); }), run = runs[answer.weights[1] > answer.weights[0] ? 1 : 0];
       if (run.crashY === Infinity) { run.restX = 4 * run.side; run.restY = FINISH + 2; }
       return { runs: runs, weights: answer.weights, run: run };
     });
-    // A test of the network with two answers is [weight, number, likelier path, other path].
-    panel.crowd = makeCrowd(result.tests.map(function (test) { return Array.isArray(test[2]) ? test[2] : test; }), data.run.slopes, data);
-    panel.hits = result.hits;
-    return panel;
+    // A test of the blue skier is [weight, number, likelier path, other path].
+    skier.crowd = makeCrowd(result.tests.map(function (test) { return Array.isArray(test[2]) ? test[2] : test; }), data.run.slopes, data, TEST_WAVE);
+    return skier;
   }
 
-  function endText(panels) {
-    var total = panels[0].crowd.length.toLocaleString('en'), hits = panels.map(function (panel) { return panel.hits.toLocaleString('en'); });
-    return 'Passing on the left works, passing on the right works, but the average of the two leads into the tree. The network with one answer crashed on ' + hits[0] + ' of ' + total +
-      ' new slopes, the network with two answers on ' + hits[1] + '. The third has one answer too, but its skiers all agreed: ' + hits[2] + (panels[2].hits === 1 ? ' crash.' : ' crashes.');
-  }
-
-  function lessonText(step, panels, data) {
-    var first = panels[1].answers[0].runs;
-    if (step === undefined) return 'Now each network skis ' + panels[0].crowd.length.toLocaleString('en') + ' new slopes. Every slope has its tree somewhere else; the picture puts all trees in one place.';
-    if (step > 0) return 'After ' + step.toLocaleString('en') + ' training steps. At each step a network looks at ' + data.batch + ' tracks and corrects its answer a little.';
-    return 'Before learning. The thin lines are tracks of the skiers that a network learns from: none of them touches the tree.' +
-      (first[0].side !== first[1].side ? ' The second network starts with one answer on each side.' : '');
+  // What to say when a skier is down. isAsExpected: the test confirms the reasons for what the green and the orange skier do.
+  function resultText(skiers, n, isAsExpected) {
+    var skier = skiers[n], answer = skier.answers[skier.answers.length - 1], run = answer.run, isDown = run.crashY < Infinity, first, passes;
+    passes = 'He passes the tree on the ' + sideText(run) + '. ';
+    if (n === GREEN) return isDown ? 'He hits the tree, although he saw only skiers who passed it.' : run.side > 0 || !isAsExpected ? passes :
+      passes + 'He can give only one path, so he learned the average of the tracks that he saw (dark dashes). They all go left, and so does their average.';
+    if (n === ORANGE) return !isDown ? passes + 'This time he did not learn a path into the tree.' :
+      'He hits the tree. ' + (isAsExpected && skier.average.crashY < Infinity ?
+        'He, too, can give only one path, so he learned the average of the tracks that he saw (dark dashes). About half of them go left, the others right, and their average goes into the tree.' :
+        'None of the skiers whom he saw did that.');
+    if (isDown) return 'He hits the tree. None of the skiers whom he saw did that.';
+    if (answer.runs[0].side === answer.runs[1].side) return passes + 'Both his paths go ' + sideText(run) + '.';
+    first = Math.round(100 * answer.weights[0]);
+    return passes + 'His two paths: ' + sideText(answer.runs[0]) + ', ' + first + ' % likely, and ' + sideText(answer.runs[1]) + ', ' + (100 - first) +
+      ' % likely. He took the likelier one; the blue dots show the other. He does not have to mix left and right.';
   }
 
   function show(root, data) {
-    var training = data.run.one.during_training, last = training[training.length - 1].update, panels, lesson, player;
-    var steps = STEPS_SHOWN.filter(function (step) { return step < last; }).concat(last);
-    examplePage.heading(root, 'The average of two right answers',
-      'Three small networks learn to ski past a tree by watching ' + data.skiers.toLocaleString('en') + ' skiers. The skiers never hit it. The networks?');
-    player = examplePage.player(root, {
-      stagesName: 'Training steps',
-      stages: steps.map(function (step) { return step.toLocaleString('en'); }).concat('Test: ' + data.run.slopes.length.toLocaleString('en') + ' new slopes'),
-      speeds: [0.5, 1, 2],
-      speed: 1,
-      clockName: 'Ski clock',
-      seconds: function (stage) { return FINISH / SKI_SPEED + AFTER_FINISH + (stage < steps.length ? 0 : WAVE_SECONDS); },
-      draw: function (stage, seconds, isAtEnd) {
-        panels.forEach(function (panel) {
-          if (stage < steps.length) drawPractice(panel, panel.answers[stage], seconds); else drawTest(panel, seconds, isAtEnd);
-        });
-        setText(lesson, isAtEnd ? endText(panels) : lessonText(steps[stage], panels, data));
-      }
+    var training = data.run.orange.during_training, last = training[training.length - 1].update, total = data.run.slopes.length;
+    var trainingSteps = STEPS_SHOWN.filter(function (step) { return step < last; }).concat(last);
+    var step = 0, seconds = 0, learned = null, isStill = examplePage.prefersStillness();     // learned: the chosen number in trainingSteps
+    var stage, picture, single, word, trio, small, story, title, text, result, next, again, choice, choiceButtons, skiers, teachers, steps, wake;
+
+    function isTest() { return step === steps.length - 1 && learned === null; }
+    function stepSeconds() { return FINISH / SKI_SPEED + AFTER_FINISH + (step === 0 ? TRACKS_WAVE : isTest() ? TEST_WAVE : 0); }
+    // The second when the result of the step is seen.
+    function resultSeconds() {
+      if (step === 0) return 0;
+      return step <= skiers.length ? downAt(skiers[step - 1].answers[trainingSteps.length - 1].run) : stepSeconds();
+    }
+    function goTo(n, chosen) {
+      step = n;
+      learned = chosen;
+      seconds = 0;
+      draw();
+    }
+
+    function learnedText() {
+      var blue = skiers[BLUE].answers[learned].runs;
+      if (trainingSteps[learned] > 0) return 'After ' + count(trainingSteps[learned]) + ' training steps. In each step a skier looks at ' + data.batch + ' tracks and corrects his path a little.';
+      return 'Before the first training step. Their paths mean nothing yet.' + (blue[0].side !== blue[1].side ? ' The blue skier is given one path on each side to start with.' : '');
+    }
+
+    function draw() {
+      var now = steps[step], isLast = step === steps.length - 1, isSeen = seconds >= resultSeconds(), skier = skiers[step - 1];
+      stage.classList.toggle('ski-three', isLast);
+      picture.style.setProperty('--own', skier ? skier.colour : 'var(--line)');
+      single.canvas.parentNode.hidden = isLast;
+      trio.hidden = !isLast;
+      if (isLast) small.forEach(function (box, n) {
+        if (learned === null) {
+          var crashes = drawTest(box.screen, skiers[n], seconds);
+          setText(box.big, count(crashes));
+          setText(box.unit, crashes === 1 ? 'crash' : 'crashes');
+        } else {
+          setText(box.big, '');
+          setText(box.unit, drawPractice(box.screen, skiers[n], skiers[n].answers[learned], seconds) || 'skiing');
+        }
+      });
+      else setText(word, skier ? drawPractice(single, skier, skier.answers[trainingSteps.length - 1], seconds) : (drawTracks(single, teachers, seconds), ''));
+      setText(title, learned === null ? now.title : 'While they learned');
+      setText(text, learned === null ? now.text : learnedText());
+      setText(result, isSeen && learned === null ? now.result : '');
+      setText(next, isSeen || learned !== null ? now.next : 'Skip');
+      again.hidden = !isSeen || step === 0 || learned !== null;
+      choice.hidden = !isLast || !isSeen && learned === null;
+      examplePage.press(choiceButtons, learned === null ? trainingSteps.length : learned);
+      wake();
+    }
+
+    examplePage.heading(root, data.title, data.problem,
+      'A green, an orange and a blue skier learn the way from the tracks of other skiers. Each of the three is a small neural network.');
+    stage = html(root, 'div', 'ski-stage');
+    picture = html(stage, 'section', 'page-panel');
+    single = html(picture, 'div', 'ski-single');
+    word = html(single, 'b', 'ski-word');
+    single = makeScreen(single);
+    trio = html(picture, 'div', 'ski-trio');
+    story = html(stage, 'section', 'page-panel ski-story');
+    story.style.setProperty('--own', '#ffd23e');
+    title = html(story, 'h2');
+    text = html(story, 'p');
+    result = html(story, 'p', 'ski-result');
+    result.setAttribute('aria-live', 'polite');
+    next = html(story, 'button', 'page-next');
+    again = html(story, 'button', 'ski-again', '↺ Once more');
+    choice = html(story, 'div', 'ski-choice');
+    choiceButtons = examplePage.buttons(choice, 'If you like: how they skied after so many training steps', trainingSteps.map(count).concat('Test'), function (n) {
+      goTo(steps.length - 1, n < trainingSteps.length ? n : null);
     });
-    panels = NETWORKS.map(function (words) { return makePanel(player.panels, words, data, steps); });
-    lesson = examplePage.lesson(root);
-    examplePage.reference(root, ['The network with two answers follows Bishop (1994), ',
+
+    skiers = COLOURS.map(function (name) { return makeSkier(name, getComputedStyle(root).getPropertyValue('--' + name).trim(), data, trainingSteps); });
+    small = skiers.map(function (skier) {
+      var box = html(trio, 'div');
+      html(box, 'h2', '', skier.name[0].toUpperCase() + skier.name.slice(1)).style.color = skier.colour;
+      box = { screen: makeScreen(box), line: html(box, 'p', 'ski-count') };
+      box.big = html(box.line, 'b');
+      box.unit = html(box.line, 'span');
+      return box;
+    });
+    teachers = { pictures: skierPictures('#7b5ea7', 0.8, 45),
+      crowd: makeCrowd(data.run.tracks, data.run.tracks.map(function () { return data.run.fixed_slope; }), data, TRACKS_WAVE) };
+    steps = [
+      { title: 'They never hit the tree', next: 'Let the green skier try',
+        text: count(data.skiers) + ' skiers went down, ' + count(data.run.left_tracks) + ' of them left of the tree and ' + count(data.skiers - data.run.left_tracks) +
+          ' right of it. None hit it. You see ' + data.run.tracks.length + ' of them, and their tracks.', result: '' },
+      { title: 'The green skier', text: 'He saw only skiers who went left.', result: resultText(skiers, GREEN, data.isAsExpected), next: 'Let the orange skier try' },
+      { title: 'The orange skier', text: 'He saw skiers who went left and skiers who went right.', result: resultText(skiers, ORANGE, data.isAsExpected), next: 'Let the blue skier try' },
+      { title: 'The blue skier', text: 'He saw the same skiers as the orange one, but he can give two paths, and takes the likelier one.', result: resultText(skiers, BLUE, data.isAsExpected),
+        next: 'Test them on ' + count(total) + ' new slopes' },
+      { title: count(total) + ' new slopes', text: 'Each slope has its tree in another place. The picture puts all the trees in one place and moves the fallen skiers aside.',
+        result: data.follows, next: 'From the beginning' }
+    ];
+    next.onclick = function () {
+      if (learned === null && seconds < resultSeconds()) { seconds = stepSeconds(); draw(); } else goTo((step + 1) % steps.length, null);
+    };
+    again.onclick = function () { goTo(step, null); };
+    examplePage.reference(root, ['The network of the blue skier follows Bishop (1994), ',
       ['Mixture Density Networks', 'https://publications.aston.ac.uk/id/eprint/373/'], '.']);
-    player.start();
+    wake = examplePage.frameLoop(function () { return seconds < stepSeconds(); }, function (passed) { seconds = Math.min(stepSeconds(), seconds + passed); draw(); });
+    if (isStill) seconds = stepSeconds();
+    addEventListener('resize', draw);
+    draw();
   }
 
   return { show: show };

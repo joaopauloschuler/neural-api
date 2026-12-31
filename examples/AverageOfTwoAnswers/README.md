@@ -1,35 +1,92 @@
-# The average of two right answers
+# Left or right of the tree?
 
-![The page during the test: the skiers of the first network pile up in front of the tree, the others go around it](AverageOfTwoAnswers.png)
+![The page: the orange skier lies at the foot of the tree, between the tracks of the skiers who passed it on the left and on the right](AverageOfTwoAnswers.png)
 
-Simulated skiers meet a tree. A coin flip sends each one left or right, and none ever hits it. Small networks learn the
-whole path (16 sideways offsets) from 4,000 tracks:
+A tree stands in the middle of a ski slope. Passing it on the left is right. Passing it on the right is right, too. But
+halfway between left and right stands the tree.
 
-| network | crashes on 1,000 new slopes (seed 1) |
-|---|---|
-| `one`: a plain regression, squared error | 1,000 |
-| `two`: the same trunk with a 2-component `TNNetMixtureDensity` head, skiing the likelier answer | 0 |
-| `left`: the network of `one`, trained on skiers who all pass left (the control) | 0 |
+Three small neural networks, a green, an orange and a blue skier, learn a path down the slope from the tracks of 4,000 other
+skiers, who never hit the tree. The orange skier saw skiers on both sides, but he can give only one path. He learns the
+average of left and right, and crashes.
 
-The best single answer to "half go left, half go right" is the average, and the average is the tree. The control shows
-that the plain network can dodge: the disagreement makes it crash, not its size.
+| skier | saw skiers who went | gives | crashes on 1,000 new slopes |
+|---|---|---|---|
+| green | left | one path | 0 |
+| orange | left or right, by the flip of a coin | one path | 1,000 |
+| blue | left or right, the same skiers as orange | two paths, and takes the likelier one | 0 |
 
-[MixtureDensity](../MixtureDensity) shows the same effect on one number; here the target is a 16-dimensional path and
-the mistake has a consequence you can count.
+On the page you watch the three skiers, one after the other, and then the test on the new slopes. At the end you can also see
+how they skied after fewer training steps.
 
-## Run
+- **A path** is 16 sideways positions, one every 2.5 m. A network gets four numbers: where the start is, where the tree is (two
+  numbers) and how wide it is.
+- **The green and the orange skier** are the same network, two hidden layers of 64 ReLU units, trained with the squared error.
+  The best single path under the squared error is the average of all tracks for that slope.
+- **The blue skier** has the same hidden layers and a `TNNetMixtureDensity` layer with 2 components at the end. It gives two
+  paths and how likely each of them is. He starts with one path on each side.
+
+[MixtureDensity](../MixtureDensity) shows the same effect on a single number.
+
+## Run it
 
 ```bash
-AverageOfTwoAnswers [SEED [OUT.json]]
+AverageOfTwoAnswers [SEED [OUT.json]]      # less than a minute on one core, no data needed
 ```
 
-Prints the crashes and writes `AverageOfTwoAnswers.html` into the current folder: a page for the browser that replays how
-each network skis during training, and then its 1,000 test slopes. `OUT.json` (default `average_of_two_answers.json`)
-gets 100 tracks on one fixed slope, the answers there during training and the answers for all test slopes. Pure CPU, one
-thread, well under a minute.
+It prints:
 
-`skiview.js` and `skiview.css` draw the page with the parts of [examples/shared](../shared). They are inside the program
-as `skiview.res`; `skiview.rc` lists them. After a change to one of them, run `fpcres -of res -o skiview.res skiview.rc`
-and build with `lazbuild -B` or `fpc -B`.
+```
+Left or right of the tree?
+
+The problem
+  A tree stands in the middle of a ski slope. Passing it on the left is right. Passing it
+  on the right is right, too. But halfway between left and right stands the tree.
+
+The practice (less than a minute)
+  A green, an orange and a blue skier learn from the tracks of 4000 other skiers. None of
+  those hit the tree. Each of the three is a small neural network: it is told where the
+  start and the tree are, and gives a path down the slope.
+
+    green    saw only skiers who went left             can give one path
+    orange   saw 2057 who went left and 1943 right     can give one path
+    blue     saw the same skiers as the orange one     can give two paths,
+                                                       and takes the likelier one
+
+  The orange skier learns in 6000 steps ...
+  The blue skier learns in 6000 steps ...
+  The green skier learns in 6000 steps ...
+
+The test
+  Each of them skis down 1000 new slopes, each with its tree in another place. Who touches
+  the tree has crashed.
+
+    skier    crashes
+    green          0
+    orange      1000
+    blue           0
+
+  Why the orange skier crashes: he can give only one path, and he learned the average of
+  left and right. 100 of the skiers whom he saw went down the same slope. The average of
+  their tracks goes 0.2 m beside the middle of the tree, and his own path there 0.2 m. To
+  pass, he needs 2.05 m.
+
+  The green skier can give only one path, too. But all the skiers whom he saw went left,
+  so their average also goes left.
+
+  The blue skier has room for left and for right. The path that he does not take would
+  crash on 0 of the 1000 slopes.
+
+What follows
+  When two answers are right, their average can be wrong. A network that learns from both
+  needs room for more than one answer.
+
+On the page you watch the three skiers, one after the other.
+```
+
+It then writes `AverageOfTwoAnswers.html` into the current folder. `OUT.json` (default `average_of_two_answers.json`) gets
+100 tracks on one slope, the paths of the three skiers there during the training, and their paths on all test slopes.
+
+`skiview.js` and `skiview.css` draw the page with the parts of [examples/shared](../shared). After a change to one of them,
+run `fpcres -of res -o skiview.res skiview.rc` and build with `lazbuild -B` or `fpc -B`.
 
 Reference: Bishop (1994), [*Mixture Density Networks*](https://publications.aston.ac.uk/id/eprint/373/).

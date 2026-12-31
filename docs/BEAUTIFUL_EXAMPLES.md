@@ -42,7 +42,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 
 ## You watch
 
-- [AverageOfTwoAnswers](../examples/AverageOfTwoAnswers): Going left of the tree is right, and so is going right. The average hits the tree.
+- [AverageOfTwoAnswers](../examples/AverageOfTwoAnswers): A tree stands in the middle of a ski slope. Passing it on the left is right, and so is passing it on the right. What does a skier learn who saw both?
 - [CuriousRobot](../examples/CuriousRobot): A robot paid for surprise explores a house, until it finds a TV with static.
 - [DiceAlwaysSix](../examples/DiceAlwaysSix): A die is thrown and shows a six again and again. Slow motion shows how.
 - [EvolvedRaceCars](../examples/EvolvedRaceCars): Three racing drivers are paid in three ways. One of them learns to cheat.
