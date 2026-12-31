@@ -383,7 +383,7 @@ var tickleView = (function () {
     if (who === MONKEY) return 'The hippo cannot know what the monkey will do next.';
     if (who === VISITOR) return 'The hippo cannot know what you will do next.';
     if (who === ROBOT && lag === 0) return 'The hippo expects the touch at once, but it comes ' + secondsOf(data, data.late) + ' later.';
-    if (who === OWN && lag > 0) return 'It comes too early: the hippo expects each touch about ' + secondsOf(data, lag) + ' later.';
+    if (who === OWN && lag > 0) return 'It comes too early: the hippo ' + (number ? 'now expects each touch late, as from the robot.' : 'expects each touch a little later.');
     return 'The touch is not quite what the hippo expects.';
   }
   function lessonText(data, number, who, isLapse) {
@@ -394,7 +394,7 @@ var tickleView = (function () {
     if (number === 0 && who === MONKEY) return now[OWN] < SMALL && now[MONKEY] >= LARGE ? 'So the hippo notices what is not its own doing.' : 'Its own hand: ' + percent(now[OWN]) + '. The monkey: ' + percent(now[MONKEY]) + '.';
     if (number === 0) return 'The hippo strokes the small pink disc. The robot repeats it on the belly, ' + secondsOf(data, data.late) + ' later. Can the hippo get used to that?';
     if (number === AN_HOUR && who === ROBOT) return (start[ROBOT] >= LARGE && now[ROBOT] < SMALL ? 'The hippo is used to the robot.' : 'The robot: ' + percent(start[ROBOT]) + ' before the hour, ' + percent(now[ROBOT]) + ' now.') + ' And its own hand?';
-    if (number === AN_HOUR && who === OWN) return (start[OWN] < SMALL && now[OWN] >= LARGE ? 'The same hand did not tickle before the hour with the robot!' : 'Its own hand: ' + percent(start[OWN]) + ' before the hour, ' + percent(now[OWN]) + ' now.') + ' Does it stay like this?';
+    if (number === AN_HOUR && who === OWN) return (start[OWN] < SMALL && now[OWN] >= LARGE ? 'Before the hour with the robot, the same hand did not tickle: ' + percent(start[OWN]) + '.' : 'Its own hand: ' + percent(start[OWN]) + ' before the hour, ' + percent(now[OWN]) + ' now.') + ' Does that last?';
     if (number === LAST && who === OWN && now[OWN] < SMALL && hour[OWN] >= LARGE) return 'So what counts is not whose hand it is. Here a touch tickles when it does not come as expected.';
     return NAMES[who] + ': ' + percent(start[who]) + ' at the start, ' + percent(hour[who]) + ' after the hour with the robot' + (number === LAST ? ', ' + percent(now[who]) + ' now.' : '.');
   }
@@ -484,7 +484,7 @@ var tickleView = (function () {
       cards.results.forEach(function (result, n) { setText(result, n !== VISITOR && hasSeen(n) ? percent(data.stages[stage].surprise[n]) : ''); });
       setText(number, surprise === null ? '?' : percent(surprise));
       setText(verdict, surprise === null ? 'Stroke the belly!' : verdictText(who, surprise));
-      setText(reason, surprise === null ? 'With a finger, the mouse or the arrow keys.' : surprise > 1.05 ? 'Worse than expecting no touch: the hippo expects a different one.' : reasonText(data, stage, who, surprise));
+      setText(reason, surprise === null ? 'With a finger, the mouse or the arrow keys.' : surprise > 1.05 ? 'More than 100 %: the hippo expects a different touch.' : reasonText(data, stage, who, surprise));
       setText(next, nextStep().text);
       setText(lesson, lessonText(data, stage, who, !!lapse));
     }
@@ -510,7 +510,7 @@ var tickleView = (function () {
     }
 
     examplePage.heading(root, 'Why can’t you tickle yourself?', 'A body is touched all day long, by itself and by others. It has to notice what is not its own doing.',
-      'This hippo knows what it tells its own hand to do. From that, and from what it feels, a small neural network works out which touch to expect. The laugh stands for the surprise: the difference between the expected touch and the felt one.');
+      'This hippo knows what it tells its own hand to do, and a small neural network works out which touch to expect. The more a touch surprises it, the more it laughs.');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('tickle-panels');
     left = examplePage.panel(player.panels, 'var(--orange)', 'The hippo', '');
@@ -526,7 +526,7 @@ var tickleView = (function () {
     verdict = html(part, 'p', 'tickle-verdict');
     reason = html(part, 'p');
     html(right, 'p', 'tickle-scale', 'Surprise 0 %: every touch comes as expected.');
-    html(right, 'p', 'tickle-scale', 'Surprise 100 %: as if the hippo had expected no touch.');
+    html(right, 'p', 'tickle-scale', 'Surprise 100 %: as if it had not expected to be touched at all.');
     lesson = examplePage.lesson(right);
     next = html(right, 'button', 'tickle-next');
     next.onclick = function () { nextStep().act(); };

@@ -6,16 +6,16 @@ difference between the expected and the felt touch, and it stands here for tickl
 
 - **The normal case**: the hippo's own hand does not tickle, a monkey's hand does.
 - **A robot repeats what the hippo's hand does, 0.2 s late: it tickles.** After an hour it does not any more, because the network never stops learning.
-- **Then the own hand tickles.** The network now expects each touch 0.2 s later, so the own hand comes too early. After some minutes without the robot this wears off as well.
+- **Then its own hand tickles.** The network now expects each touch 0.2 s late, as from the robot, so its own hand comes too early. Twenty minutes with its own hand set that right.
 
 The hippo is a small model. It does not explain the human brain.
 
 The parts:
 
-- **The skin**: 37 cells on a disc. A hand presses a soft spot on it and strokes and pats from place to place. The own hand and the monkey move by the same rules.
+- **The skin**: 37 cells on a disc. A hand presses a soft spot on it and strokes and pats from place to place. The hippo's own hand and the monkey move by the same rules.
 - **The network** (`TNNetFullConnect`, tanh, and `TNNetFullConnectLinear`): the commands of the last 0.6 s and two moments of feeling, 110 numbers in; 96 units; 37 numbers out; 14,245 weights. A command needs
   0.1 s to become a movement, a feeling 0.1 s to the head.
-- **The learning** is online: two steps of Adam a second, each from 32 moments of the last two minutes. The childhood is ten hours long, three quarters of it with the own hand, one quarter with the monkey.
+- **The learning** is online: two steps of Adam a second, each from 32 moments of the last two minutes. The childhood is ten hours long, three quarters of it with its own hand, one quarter with the monkey.
 - **The second hippo** has the same life, but its network is not told what its own hand will do. For it every hand is the same.
 
 ```
@@ -32,9 +32,10 @@ The hippo
   The surprise is the difference between the expected touch and the felt one. Here it
   stands for tickling:
       0 %   every touch came as expected
-    100 %   as if the hippo had expected no touch at all
+    100 %   as if the hippo had not expected to be touched at all
+    more    the hippo expected a different touch
   Below 20 % it does not tickle, from 50 % on it tickles. Each number comes from a test of
-  10 minutes, in which the hippo learns nothing.
+  10 minutes.
 
 The normal case
   The hippo grows up: 10 hours of strokes, three quarters of them by its own hand, the
@@ -55,25 +56,19 @@ An hour with the robot
   The network goes on learning. Can the hippo get used to the robot?
     surprise at:                         robot    own hand
     before                                84 %         2 %
-    after 1 minute                        58 %        14 %
     after 5 minutes                       32 %        50 %
     after 20 minutes                      12 %        80 %
     after 60 minutes                       5 %        88 %
   The robot does not tickle. Its own hand tickles. The hippo now expects each touch about
-  0.20 s later than its own hand brings it, so its own hand comes too early.
+  0.20 s late, as from the robot, so its own hand comes too early.
 
 Then 20 minutes with its own hand, without the robot
-    surprise at:                         robot    own hand
-    after 1 minute                        18 %        52 %
-    after 5 minutes                       75 %        10 %
-    after 20 minutes                      89 %         3 %
-  The robot tickles. Its own hand does not tickle.
+  Surprise now: robot 89 %, own hand 3 %. The robot tickles. Its own hand does not tickle.
 
 Does the hippo need to know what it tells its hand?
   A second hippo has the same life, but its network is not told. It only feels its belly.
-  Surprise after 10 hours: own hand 53 %, monkey 53 %, robot 53 %.
-  Surprise after the hour with the robot: own hand 54 %, monkey 54 %, robot 54 %.
-  Yes: the second hippo cannot tell its own hand from any other.
+  Surprise after the hour with the robot: own hand 54 %, monkey 54 %, robot 54 %. Yes: the
+  second hippo cannot tell its own hand from any other.
 
 What follows
   What counts is not whose hand it is. Here a touch tickles when it does not come as
@@ -88,10 +83,10 @@ the hippo expected a different touch. With nobody but the monkey for two hours t
 
 ![A laughing hippo in a meadow: a robot strokes its belly with a feather, 0.2 s after the hippo has stroked a small pink disc](CantTickleYourself.png)
 
-The program then writes `CantTickleYourself.html` into the current folder. The yellow button tells the story step by step: the own hand, the monkey, the robot, an hour with the robot, the own hand again,
+The program then writes `CantTickleYourself.html` into the current folder. The yellow button tells the story step by step: the hippo's own hand, the monkey, the robot, an hour with the robot, its own hand again,
 and 20 minutes with it. The visitor can stroke the belly, too, with a finger, the mouse or the arrow keys. An orange ring shows the touch, a blue glow the expected touch, and the hippo laughs as much as it is surprised.
 
-The page runs the hands and the network in the browser. It does not learn there: it holds the weights that the program had after 0, 1, 5, 20 and 60 minutes with the robot and after 1, 5 and 20 minutes with the own hand.
+The page runs the hands and the network in the browser. It does not learn there: it holds the weights that the program had after 0, 1, 5, 20 and 60 minutes with the robot and after 1, 5 and 20 minutes with its own hand.
 A visitor's hand moves by other rules than the hands of the program, but the network works out its touches in the same way.
 
 `tickleview.js` and `tickleview.css` draw the page with the parts of [examples/shared](../shared); `tickleview.js` also repeats `THand` and `TBody.Step`. After a change to one of them, run

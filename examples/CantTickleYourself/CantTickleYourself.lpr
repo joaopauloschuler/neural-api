@@ -7,7 +7,7 @@ stands here for tickling. The network never stops learning.
 
 - The normal case: the hippo's own hand does not tickle, a monkey's hand does.
 - A robot repeats what the hippo's hand does, a fifth of a second late: it tickles.
-- After an hour with the robot this is reversed: the robot does not tickle, the own hand does, because it comes too early. Some minutes with the
+- After an hour with the robot this is reversed: the robot does not tickle, its own hand does, because it comes too early. Twenty minutes with its
   own hand set that right. Blakemore et al. (1999) and Kilteni et al. (2019) found similar things in people.
 
 - The skin: 37 cells on a disc. A hand presses a soft spot on it; it strokes and pats from place to place.
@@ -40,7 +40,7 @@ const
   LATELY = 2400;                   // ticks it learns from: the last two minutes
   EVERY = 10;                      // ticks between two steps of learning
   PAST = 32;                       // ticks that are kept
-  LATE = 4;                        // ticks the robot is behind the own hand
+  LATE = 4;                        // ticks the robot is behind the hippo's own hand
   CHILDHOOD = 10;                  // hours, three quarters of it with its own hand, the rest with the monkey
 
 type
@@ -278,7 +278,7 @@ begin
   Row(Format('after %d hours', [CHILDHOOD]), Latest.Own, Latest.Monkey); AddStage(0);
 end;
 
-// Lets the time up to MINUTES[Last] pass, with tests on the way.
+// Lets the time up to MINUTES[Last] pass, with tests on the way. The page gets them all, the table those with the robot after the first minute.
 procedure Practise(Who: TWho; Last: integer);
 var n: integer;
 begin
@@ -286,7 +286,8 @@ begin
   begin
     Live(Who, (MINUTES[n] - MINUTES[n - 1]) * 60); TestAll();
     if Body.Mute then continue;
-    Row(Format('after %d minute%s', [MINUTES[n], Copy('s', 1, Ord(MINUTES[n] > 1))]), Latest.Robot, Latest.Own); AddStage(MINUTES[n]);
+    AddStage(MINUTES[n]);
+    if (Who = wRobot) and (n > 1) then Row(Format('after %d minutes', [MINUTES[n]]), Latest.Robot, Latest.Own);
   end;
 end;
 
@@ -295,7 +296,7 @@ begin
   if Surprise < SMALL then Result := Who + ' does not tickle.' else if Surprise < LARGE then Result := Who + ' tickles a little.' else Result := Who + ' tickles.';
 end;
 
-// True if the robot and the own hand changed places.
+// True if the robot and the hippo's own hand changed places.
 function FirstHippo(Seed: integer): boolean;
 var Grown, Hour: TSurprise; Told: string;
 begin
@@ -324,13 +325,12 @@ begin
   Practise(wRobot, AN_HOUR); Hour := Latest;
   Told := Tickles('The robot', Hour.Robot) + ' ' + Tickles('Its own hand', Hour.Own);
   if (Hour.Own >= SMALL) and (Hour.Lag > 0) then
-    Told := Told + Format(' The hippo now expects each touch about %.2f s later than its own hand brings it, so its own hand comes too early.', [Hour.Lag * TICK]);
+    Told := Told + Format(' The hippo now expects each touch about %.2f s late, as from the robot, so its own hand comes too early.', [Hour.Lag * TICK]);
   Say('  ', Told);
 
   WriteLn; WriteLn('Then 20 minutes with its own hand, without the robot');
-  WriteLn('    surprise at:                         robot    own hand');
   Practise(wOwn, TWENTY);
-  Say('  ', Tickles('The robot', Latest.Robot) + ' ' + Tickles('Its own hand', Latest.Own));
+  Say('  ', Format('Surprise now: robot %s, own hand %s. ', [Percent(Latest.Robot), Percent(Latest.Own)]) + Tickles('The robot', Latest.Robot) + ' ' + Tickles('Its own hand', Latest.Own));
 
   Result := (Grown.Own < SMALL) and (Grown.Robot >= LARGE) and (Hour.Robot < SMALL) and (Hour.Own >= LARGE);
   Body.Free;
@@ -338,21 +338,15 @@ end;
 
 // The same life, but the network is not told what its own hand will do.
 procedure SecondHippo(Seed: integer);
-var IsSame: boolean;
-
-  procedure Tell(const Time: string);
-  begin
-    Say('  ', Format('Surprise %s: own hand %s, monkey %s, robot %s.', [Time, Percent(Latest.Own), Percent(Latest.Monkey), Percent(Latest.Robot)])); Flush(Output);
-    IsSame := IsSame and (MaxValue([Latest.Own, Latest.Monkey, Latest.Robot]) - MinValue([Latest.Own, Latest.Monkey, Latest.Robot]) < 0.05);
-  end;
-
+var Told: string;
 begin
   WriteLn; WriteLn('Does the hippo need to know what it tells its hand?');
   Say('  ', 'A second hippo has the same life, but its network is not told. It only feels its belly.'); Flush(Output);
-  IsSame := true;
-  GrowUp(Seed, true); Tell(Format('after %d hours', [CHILDHOOD]));
-  Practise(wRobot, AN_HOUR); Tell('after the hour with the robot');
-  if IsSame then Say('  ', 'Yes: the second hippo cannot tell its own hand from any other.');
+  GrowUp(Seed, true); Practise(wRobot, AN_HOUR);
+  Told := Format('Surprise after the hour with the robot: own hand %s, monkey %s, robot %s.', [Percent(Latest.Own), Percent(Latest.Monkey), Percent(Latest.Robot)]);
+  if MaxValue([Latest.Own, Latest.Monkey, Latest.Robot]) - MinValue([Latest.Own, Latest.Monkey, Latest.Robot]) < 0.05 then
+    Told := Told + ' Yes: the second hippo cannot tell its own hand from any other.';
+  Say('  ', Told);
   Body.Free;
 end;
 
@@ -370,7 +364,7 @@ begin
   WriteLn; WriteLn('What follows');
   if HaveChangedPlaces then
     Say('  ', 'What counts is not whose hand it is. Here a touch tickles when it does not come as expected, and what is expected can be learned anew.')
-  else Say('  ', 'In this run the robot and the own hand did not clearly change places.');
+  else Say('  ', 'This run is not clear: the robot should tickle only before the hour with it, and its own hand only after that hour.');
   Say('  ', 'The hippo is a small model. It does not explain the human brain.');
 end;
 
@@ -384,8 +378,9 @@ begin
     Format('From this a small neural network works out which touch to expect, %.1f s before it comes.', [WAY_OUT * TICK]));
   Say('  ', 'The surprise is the difference between the expected touch and the felt one. Here it stands for tickling:');
   WriteLn('      0 %   every touch came as expected');
-  WriteLn('    100 %   as if the hippo had expected no touch at all');
-  Say('  ', Format('Below %s it does not tickle, from %s on it tickles. Each number comes from a test of 10 minutes, in which the hippo learns nothing.', [Percent(SMALL), Percent(LARGE)])); WriteLn;
+  WriteLn('    100 %   as if the hippo had not expected to be touched at all');
+  WriteLn('    more    the hippo expected a different touch');
+  Say('  ', Format('Below %s it does not tickle, from %s on it tickles. Each number comes from a test of 10 minutes.', [Percent(SMALL), Percent(LARGE)])); WriteLn;
 end;
 
 var Seed: integer; HaveChangedPlaces: boolean;
