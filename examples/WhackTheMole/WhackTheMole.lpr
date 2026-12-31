@@ -3,14 +3,14 @@ program WhackTheMole;
 Where was the mole?
 
 A mole shows himself for a moment, then the lawn in the picture moves. If the camera shook, the place to hit has moved, too. If only the grass slid, he is still where he was.
-The picture does not tell which. Three networks that are built alike learn where to hit, each in another practice.
+The picture does not tell which. Networks that are built alike learn where to hit, each in another practice.
 
 - What they see: two pictures, each a row of 60 points. In the first there are a lawn (21 points wide) and a mole somewhere on it. In the second the mole is gone, and the lawn
   lies up to 12 points further left or right. A network says for each of the 60 places of the second picture what a blow there is worth, and hits the best one. A blow within
   2 points of the middle of the mole is a hit.
 - The blue network practises with shaking cameras: the mole's place always moves with the lawn.
 - The green network practises with sliding lawns: the mole's place never moves.
-- The grey network practises with both, one as often as the other, and is not told which one it sees.
+- A third network, grey in the source, practises with both, one as often as the other, and is not told which one it sees. The page leaves it out.
 - The test on the sliding lawn is the same for all: the mole stays where he is, and the grass slides 6 points to the left or to the right before the blow.
 
 It writes the page WhackTheMole.html, where the visitor hits the mole beside the blue and the green network. moleview.js and moleview.css draw it. After a change to one of
@@ -124,13 +124,12 @@ begin
   WriteLn(LineEnding, 'The problem');
   Say('  ', PROBLEM);
   WriteLn(LineEnding, 'The practice (a minute or two)');
-  Say('  ', Format('Three small neural networks see two pictures: first the lawn with the mole, then the lawn without him. Each picture is a row of %d points. ' +
+  Say('  ', Format('Two small neural networks see two pictures: first the lawn with the mole, then the lawn without him. Each picture is a row of %d points. ' +
     'A network chooses the point to hit. If it is at most %d points beside the middle of the mole, that is a hit. After each blow the network is told where he was.', [WIDE, NEAR_]));
   WriteLn;
   Say('  ', 'The networks are built alike. Only their practice differs:');
   WriteLn('    blue    The camera shakes. The mole''s place always moves with the lawn.');
   WriteLn('    green   Only the grass slides. The mole''s place never moves.');
-  WriteLn('    grey    Both, mixed. Nobody tells the network which one it sees.');
   WriteLn;
 end;
 
@@ -138,21 +137,19 @@ procedure TellTest();
 var c: TColour;
 begin
   WriteLn(LineEnding, 'The test');
-  Say('  ', Format('Each network gets %d new moles like those of its own practice. Then all get the sliding lawn, with %d blows each: the mole stays where he is, and only the grass slides, by %d points.',
+  Say('  ', Format('Each network gets %d new moles like those of its own practice. Then both get the sliding lawn, with %d blows each: the mole stays where he is, and only the grass slides, by %d points.',
     [OWN_BLOWS, 2 * PLACES, TRAVEL div 2]));
   WriteLn;
   WriteLn('                        moles that the network hit');
   WriteLn('                        as in its practice   on the sliding lawn');
-  for c in TColour do WriteLn(Format('    %-17s %14.1f %% %19.1f %%', ['the ' + NAMES[c] + ' network', Results[c].Own, Results[c].Sliding]));
+  for c := Blue to Green do WriteLn(Format('    %-17s %14.1f %% %19.1f %%', ['the ' + NAMES[c] + ' network', Results[c].Own, Results[c].Sliding]));
   WriteLn;
   if IsAsExpected() then
   begin
     Say('  ', Format('On the sliding lawn the blue network moves its blow along with the grass, by %.0f %% of the way that the grass slides. It takes the sliding grass for a shaking camera.', [100 * Results[Blue].Shift]));
     WriteLn;
   end;
-  Say('  ', 'The grey network cannot know what moved. In a practice like that, nobody can hit more than about 70 % of the moles.');
-  if Results[Grey].Sliding > 80 then
-    Say('  ', Format('On the sliding lawn it moves its blow by only %.0f %% of the way that the grass slides, and that is near enough to hit.', [100 * Abs(Results[Grey].Shift)]));
+  Say('  ', Format('A third network practised with both, mixed. It hit %.1f %% of the moles as in its practice, and nobody can hit more than about 70 %% there: the pictures do not tell what moved.', [Results[Grey].Own]));
   WriteLn(LineEnding, 'What follows');
   Say('  ', FollowsText());
   WriteLn(LineEnding, 'On the page you hit the mole yourself, and then the blue and the green network try it.');
@@ -165,7 +162,7 @@ begin
   TellProblem();
   for c in TColour do
   begin
-    WriteLn(Format('  The %s network practises with %d moles ...', [NAMES[c], LESSONS]));
+    if c = Grey then WriteLn('  A third network practises with both, mixed ...') else WriteLn(Format('  The %s network practises with %d moles ...', [NAMES[c], LESSONS]));
     Learn(Seed, SLIDING[c]);
     Results[c] := Test(SLIDING[c]);
     if c <> Grey then AddItem(Networks, '{"net":' + JsonNet(Net) + '}');       // the page leaves the grey one out

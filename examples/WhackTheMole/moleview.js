@@ -233,7 +233,7 @@ var moleView = (function () {
         if (isHit(who)) scores[who].hits++;
       });
       if (step === 'still') tell('Nothing moved', yourText() + ' The blue and the green mallet belong to two small neural networks. ' + stillText());
-      else if (step === 'slide') tell('Only the grass moved', yourText() + (isHit(YOU) ? ' Not everybody does: a moving lawn misleads the eye.' : isAlong(YOU) ? ' A moving lawn misleads the eye.' : ''));
+      else if (step === 'slide') tell('Only the grass moved', yourText() + (isHit(YOU) ? ' Not everybody does: a moving lawn can mislead the eye.' : isAlong(YOU) ? ' A moving lawn can mislead the eye.' : ''));
       else tell('More moles', yourText() + ' ' + networksText());
     }
     function letNetworksStrike() {
@@ -362,7 +362,7 @@ var moleView = (function () {
     (function (scale) {
       ['on the mole', 'as far as the grass slid'].forEach(function (text, part) { html(scale, 'span', '', text).style.left = trackPlace(part); });
     }(html(right, 'div', 'mole-scale')));
-    examplePage.reference(root, ['In an experiment, two dots flashed at the same place inside a frame, one before and one after the frame moved. People saw them far apart, as if the frame had stood still: ' +
+    examplePage.reference(root, ['In an experiment, two marks flashed inside a frame at the same place on the screen, one before and one after the frame moved. People saw them far apart, as if the frame had stood still: ' +
       'Özkan, Anstis, ’t Hart, Wexler and Cavanagh (2021), ',
       ['Paradoxical stabilization of relative position in moving frames', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC8237653/'], ', PNAS.']);
 
