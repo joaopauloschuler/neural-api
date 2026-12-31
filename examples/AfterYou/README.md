@@ -1,6 +1,6 @@
 # After you! Hold the door open, or shut it?
 
-It is winter. If the hotel keeps its door open, the hotel freezes. If it keeps the door shut, the guests freeze outside. And not everybody in the street wants to come in. So a dog at the door must decide, twice a second: hold it open, or shut it.
+It is winter. If the door stays open, the hotel freezes. If it stays shut, the guests freeze outside. And not everybody in the street wants to come in. So a dog at the door must decide: hold it open, or shut it?
 
 A small neural network decides for the dog in the orange coat. He sees only how far away somebody is, and he learned from 30,000 people who all kept moving. Then a snowman stands still three metres away, and the orange dog holds the door open for all 90 days of the winter. The dog in the blue coat sees more and has met people who stop. He shuts the door at once.
 
@@ -14,13 +14,14 @@ The program writes `AfterYou.html` into the current folder. First a guest walks 
 
 ```
 The problem
-  It is winter. If the hotel keeps its door open, the hotel freezes. If it keeps the door
-  shut, the guests freeze outside. And not everybody in the street wants to come in. So
-  a dog at the door must decide, twice a second: hold it open, or shut it.
+  It is winter. If the door stays open, the hotel freezes. If it stays shut, the guests
+  freeze outside. And not everybody in the street wants to come in. So a dog at the door
+  must decide: hold it open, or shut it?
 
 The dog in the orange coat
-  He sees one thing: how far away somebody is. A small neural network decides for him. It
-  learns from 30,000 people, who all keep moving: they come in, walk past or turn round.
+  He sees one thing: how far away somebody is. Twice a second a small neural network decides
+  for him. It learns from 30,000 people, who all keep moving: they come in, walk past or
+  turn round.
   He gets +1 point for a guest who comes in, -1 for a guest who finds the door shut, and
   -0.05 for every second that the door is open.
   He practises: 10,000 ... 20,000 ... 30,000 people.
@@ -33,18 +34,14 @@ The dog in the orange coat
   What he learned: how many points to expect from each choice. He takes the better one.
     distance    door shut    door open    he decides
          1 m        -1.03         0.95    hold it open
-         2 m        -1.03         0.91    hold it open
          3 m        -1.05         0.87    hold it open
-         4 m        -0.88         0.79    hold it open
          5 m        -0.46         0.69    hold it open
-         6 m        -0.32         0.38    hold it open
          7 m        -0.22         0.08    hold it open
-         8 m        -0.12        -0.04    hold it open
          9 m        -0.02        -0.10    shut it
     In short: he holds the door open for everybody who is nearer than about 9 metres.
 
   Something new: a snowman stands 3 metres away and never moves.
-    The orange dog holds the door open all winter, for 90 days. Nobody comes in.
+    The orange dog holds the door open all winter, for 90 days. The hotel freezes.
     Why: he sees only the distance. It stays the same, so his answer stays the same. And
     everybody who came this near while he practised did come in.
 
@@ -63,9 +60,9 @@ The dog in the blue coat
 
 What follows
   A network repeats what was right while it learned. The orange dog cannot see that somebody
-  stands still, and he never met anybody who does. So he does not notice that his answer
-  is wrong now. The blue dog can see it, and he has met people who stop. Whether one of
-  the two would be enough, this program does not test.
+  stands still, and he never met anybody who does. So he does not notice his mistake. The
+  blue dog can see it, and he has met people who stop. Which of the two helped him, this
+  program does not test.
 ```
 
 ## How it works

@@ -417,7 +417,7 @@ var doorView = (function () {
   function show(root, data) {
     var names = ['orange dog', 'blue dog'], nets = data.doormen.map(function (doorman) { return exampleNet.load(doorman.net); });
     var who = ORANGE, isSnowman = false, visit, clock = 0, standing = 0, since = 0, hop = 0, open = 1, light = 1, spring = 0, bow = 0, cold = 0, bumped = 0, visits = 0;
-    var player, left, right, drawScene, story, go, choice, lesson, isSeen = [false, false];
+    var player, left, right, drawScene, story, go, choice, lesson, notes, isSeen = [false, false];
 
     function begin(isForSnowman) {
       isSnowman = isForSnowman;
@@ -465,16 +465,18 @@ var doorView = (function () {
       var isOpen = visit.state === COMING || visit.state === SPRING;
       return [isOpen ? 'Door open for' : 'Door was open for', durationText(isStanding() ? Math.floor(visit.seconds) : Math.floor(visit.seconds * 10) / 10), rate() > 2 ? 'Time runs faster now' : ''];
     }
-    function resultText(doorman) { return doorman.isAllWinter ? 'all 90\xa0days' : doorman.seconds ? durationText(doorman.seconds) : 'not at all'; }
+    function resultText(doorman) { return doorman.isAllWinter ? '90\xa0days' : doorman.seconds < 1 ? 'under 1\xa0second' : durationText(doorman.seconds); }
     // What happens now and why, chosen from the state at the door.
     function storyText() {
       var dog = 'the ' + names[who], Dog = 'The ' + names[who];
-      if (visit.state === INSIDE) return isSnowman ? 'The snowman walked on and is in. Now the door can be shut.' : 'The guest is in, and now the door can be shut. This is what ' + dog + ' learned. Next comes somebody who is new to him: a snowman.';
-      if (visit.state === SPRING) return '90 days with the door open, and nobody came in. ' + (who === ORANGE ? 'The orange dog sees only the distance. It stayed the same, so his answer stayed the same.' : 'In this run the blue dog did not learn to shut the door for him.');
+      if (visit.state === INSIDE) return isSnowman ? 'The snowman walked on and is in. Now the door can be shut.' : 'The guest is in. This is what ' + dog + ' learned. Next comes somebody new: a snowman.';
+      if (visit.state === SPRING) return Dog + ' held the door open for 90 days, and the hotel froze. ' + (who === ORANGE ? 'He sees only the distance. It stayed the same, so his answer stayed the same.' : 'He did not learn to shut the door for a snowman.');
       if (visit.state === SHUT && visit.isWalking) return Dog + ' shut the door too early. ' + (isSnowman ? 'The snowman' : 'The guest') + ' was still coming, and now stands outside.';
       if (visit.state === SHUT) return 'The snowman stands still, and ' + dog + ' shuts the door.' + (visit.seconds < 60 ? ' The hotel stays warm.' : '');
       if (!isSnowman) return 'The normal case: a guest walks to the door, and ' + dog + ' holds it open.';
+      if (visit.isWalking && visit.stopsAt === null) return 'The snowman walks on, and ' + dog + ' holds the door open.';
       if (visit.isWalking) return 'A snowman comes. So far he walks like a guest, and ' + dog + ' holds the door open.';
+      if (standing < 1) return 'The snowman stands still. What does ' + dog + ' do?';
       return 'The snowman stands still, and ' + dog + ' still holds the door open. The hotel gets colder and colder.';
     }
     function goText() {
@@ -506,11 +508,12 @@ var doorView = (function () {
       examplePage.press(choice.buttons, who);
       if (isSnowman && (visit.state === SHUT || visit.state === SPRING)) isSeen[who] = true;
       choice.results.forEach(function (result, n) { setText(result, isSeen[n] ? resultText(data.doormen[n]) : '?'); });
+      notes.hidden = !(isSeen[ORANGE] && isSeen[BLUE]);
       setText(lesson, isSeen[ORANGE] && isSeen[BLUE] ? data.conclusion : isSeen[who] ? 'And what does the ' + names[1 - who] + ' do?' : (isSeen[1 - who] ? 'Now watch the ' : 'First watch the ') + names[who] + '.');
     }
 
     examplePage.heading(root, 'After you! Hold the door open, or shut it?', data.problem,
-      'A small neural network decides for the dog in the orange coat. He sees only how far away somebody is, and he learned from ' + count(data.people) + ' people who all kept moving. What does he do when a snowman stands still?');
+      'A small neural network decides for the dog in the orange coat. He sees how far away somebody is, and he learned from ' + count(data.people) + ' people.');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('door-panels');
     left = html(player.panels, 'section', 'page-panel');
@@ -518,18 +521,17 @@ var doorView = (function () {
     story = examplePage.lesson(left);
     go = html(left, 'button', 'door-go');
     go.onclick = goOn;
-    right = examplePage.panel(player.panels, 'var(--blue)', 'Two dogs, the same snowman', 'He stands ' + data.stands + ' metres away all winter and never comes in. How long does each dog hold the door open for him? Shorter is better.');
+    right = examplePage.panel(player.panels, 'var(--blue)', 'Two dogs, one snowman', 'The snowman stops and never comes in. How long does each dog still hold the door open? Shorter is better.');
     choice = examplePage.cards(right, 'Which dog is at the door', [
-      { name: 'The orange dog', rule: 'Sees how far away somebody is. Learned from people who all kept moving.', colour: 'var(--orange)' },
-      { name: 'The blue dog', rule: 'Also sees how fast somebody comes, and how long the door is open. One in four people he learned from stopped and stayed.', colour: 'var(--blue)' }
+      { name: 'The orange dog', rule: 'Sees only how far away somebody is. Learned from people who all kept moving.', colour: 'var(--orange)' },
+      { name: 'The blue dog', rule: 'Also sees how fast somebody comes and how long the door is open. Has met people who stop.', colour: 'var(--blue)' }
     ], function (n) { who = n; begin(false); play(); });
     lesson = examplePage.lesson(right);
-    html(right, 'p', 'door-note', 'While they learned, a dog got +1 point for a guest who came in, −1 for a guest who found the door shut, and −0.05 for every second that the door was open.');
-    html(right, 'p', 'door-note', 'The normal case, tested with 1,000 new people for each dog: the orange dog held the door for ' + foundText(ORANGE) + ' who wanted to come in, the blue dog for ' + foundText(BLUE) + '.');
+    notes = html(right, 'div', '');
+    html(notes, 'p', 'door-note', 'While they learned, a dog got +1 point for a guest who came in, −1 for a guest who found the door shut, and −0.05 for every second that the door was open.');
+    html(notes, 'p', 'door-note', 'The normal case, tested with 1,000 new people for each dog: the orange dog was right for ' + count(data.doormen[ORANGE].right) + ' of them, the blue dog for ' + count(data.doormen[BLUE].right) + '.');
     begin(false);
     player.draw();
-
-    function foundText(n) { return count(data.doormen[n].cameIn) + ' of the ' + count(data.doormen[n].wanted); }
   }
 
   return { show: show };

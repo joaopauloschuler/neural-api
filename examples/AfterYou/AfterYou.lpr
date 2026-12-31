@@ -27,8 +27,8 @@ const
   GONE = 10.0; LONGEST = 120;                           // m: too far away to be seen; decisions with one person while practising
   STAND = 3.0; WINTER = 90 * 24 * 3600 * 2;             // m: where the snowman stands; decisions in 90 days
   WELL = 800;                                           // of 1,000 people: right for so many is well learned
-  PROBLEM = 'It is winter. If the hotel keeps its door open, the hotel freezes. If it keeps the door shut, the guests freeze outside. ' +
-    'And not everybody in the street wants to come in. So a dog at the door must decide, twice a second: hold it open, or shut it.';
+  PROBLEM = 'It is winter. If the door stays open, the hotel freezes. If it stays shut, the guests freeze outside. ' +
+    'And not everybody in the street wants to come in. So a dog at the door must decide: hold it open, or shut it?';
 
 type
   TKind = (kComes, kPasses, kTurns, kStands);
@@ -126,7 +126,7 @@ begin
   WriteLn(Format('    %3d want to come in:   %d of them get in, %d find the door shut.', [Came, In_, Came - In_]));
   WriteLn(Format('    %3d do not:            he shuts the door for %d of them.', [Others, Off]));
   WriteLn(Format('    So he is right for %s of 1,000 people.', [Count(Right[IsBlue])])); WriteLn;
-  AddItem(Doorman, Format('"wanted":%d,"cameIn":%d', [Came, In_]));
+  AddItem(Doorman, '"right":' + IntToStr(Right[IsBlue]));
 end;
 
 procedure ShowPoints();                                   // what he learned, metre by metre
@@ -137,7 +137,7 @@ begin
   for d := 1 to 9 do
   begin
     See(d, d, 0); Held := Holds(); if Held <> Before then Inc(Switches); if (not Held) and (FirstShut = 0) then FirstShut := d; Before := Held;
-    with Net.GetLastLayer().Output do WriteLn(Format('    %6d m %12.2f %12.2f    %s', [d, FData[0], FData[1], BoolToStr(Held, 'hold it open', 'shut it')]));
+    if Odd(d) then with Net.GetLastLayer().Output do WriteLn(Format('    %6d m %12.2f %12.2f    %s', [d, FData[0], FData[1], BoolToStr(Held, 'hold it open', 'shut it')]));
   end;
   if Switches = 0 then WriteLn('    In short: he holds the door open for everybody.')
   else if FirstShut = 1 then begin if Switches = 1 then WriteLn('    In short: he shuts the door for everybody.'); end
@@ -160,7 +160,7 @@ begin
   if not Held then WriteLn(Format('    T%s shuts the door %s.%s', [Copy(DogName(IsBlue), 2, 99), HeldText(i * DT), BoolToStr(i * DT < 60, ' The hotel stays warm.', '')]))
   else
   begin
-    WriteLn(Format('    T%s holds the door open all winter, for 90 days. Nobody comes in.', [Copy(DogName(IsBlue), 2, 99)]));
+    WriteLn(Format('    T%s holds the door open all winter, for 90 days. The hotel freezes.', [Copy(DogName(IsBlue), 2, 99)]));
     if not IsBlue then Say('    ', 'Why: he sees only the distance. It stays the same, so his answer stays the same. And everybody who came this near while he practised did come in.');
   end;
   WriteLn;
@@ -170,16 +170,16 @@ function Conclusion(): string;                            // what follows from t
 begin
   if (Right[false] < WELL) or (Right[true] < WELL) then
   begin
-    if (Right[false] < WELL) and (Right[true] < WELL) then Result := 'both dogs' else Result := DogName(Right[true] < WELL);
-    Result := 'In this run ' + Result + ' did not learn the normal case well. So the test with the snowman says little.';
+    if (Right[false] < WELL) and (Right[true] < WELL) then Result := 'neither dog learned' else Result := DogName(Right[true] < WELL) + ' did not learn';
+    Result := 'In this run ' + Result + ' the normal case well. So the test with the snowman says little.';
   end
   else if not HoldsAllWinter[false] then
     Result := 'In this run the orange dog shut the door for the snowman ' + HeldText(HeldSeconds[false]) + '. He sees only the distance, so he cannot have noticed that the snowman stands still.'
   else if HoldsAllWinter[true] then
-    Result := 'Both dogs held the door open for a snowman all winter. The orange dog cannot see that somebody stands still. The blue dog can, and he has met people who stop, but in this run that did not help him.'
+    Result := 'In this run both dogs held the door open for the snowman all winter. The orange dog cannot see that somebody stands still. The blue dog can, and he has met people who stop, but that did not help him.'
   else
-    Result := 'A network repeats what was right while it learned. The orange dog cannot see that somebody stands still, and he never met anybody who does. So he does not notice that his answer is wrong now. ' +
-      'The blue dog can see it, and he has met people who stop. Whether one of the two would be enough, this program does not test.';
+    Result := 'A network repeats what was right while it learned. The orange dog cannot see that somebody stands still, and he never met anybody who does. So he does not notice his mistake. ' +
+      'The blue dog can see it, and he has met people who stop. Which of the two helped him, this program does not test.';
 end;
 
 procedure KeepForPage();
@@ -193,7 +193,7 @@ begin
   WriteLn('The problem'); Say('  ', PROBLEM); WriteLn;
 
   IsBlue := false; WriteLn('The dog in the orange coat');
-  Say('  ', 'He sees one thing: how far away somebody is. A small neural network decides for him. It learns from ' + Count(LESSONS) + ' people, who all keep moving: they come in, walk past or turn round.');
+  Say('  ', 'He sees one thing: how far away somebody is. Twice a second a small neural network decides for him. It learns from ' + Count(LESSONS) + ' people, who all keep moving: they come in, walk past or turn round.');
   Say('  ', 'He gets +1 point for a guest who comes in, -1 for a guest who finds the door shut, and -0.05 for every second that the door is open.');
   Learn(Seed); TestWithPeople(); ShowPoints(); TestWithSnowman(); KeepForPage(); Net.Free;
 
