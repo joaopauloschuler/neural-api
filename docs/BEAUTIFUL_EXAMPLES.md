@@ -37,7 +37,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [TiedElephant](../examples/TiedElephant): A calf is tied to a peg, and pulling only hurts, so it gives up. Then the rope is cut. Will it find out that it is free?
 - [TwoColdSleepers](../examples/TwoColdSleepers): A flamingo warms her ice-cold feet on the back of a bear. Should he stay or back away? Take his place.
 - [UnscrambleEgg](../examples/UnscrambleEgg): Nobody can unscramble an egg. But if it is as thick as honey, each turn of a whisk can be undone, if one knows the order. A network sees only the mess and tries it; then you stir.
-- [WhackTheMole](../examples/WhackTheMole): A mole comes up on a sliding lawn. Where do you hit? A network that grew up with lawns that stand still misses him.
+- [WhackTheMole](../examples/WhackTheMole): A mole shows himself for a moment, then the lawn in the picture moves. Did the camera shake, or did only the grass slide? You hit first, then two networks try the same mole.
 - [YouToo](../examples/YouToo): You are the waiter. "Enjoy your meal!" "You too!"
 
 ## You watch

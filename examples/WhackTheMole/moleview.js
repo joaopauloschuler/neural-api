@@ -1,14 +1,13 @@
-// Shows a mole on a sliding lawn, and who hits him: moleView.show(element, data) is the only entry.
-// data is what WhackTheMole.lpr writes. A round is the exam of that program, and the networks see it as its procedure Look shows it.
+// Shows a mole and a lawn that slides, and who hits him: moleView.show(element, data) is the only entry.
+// data is what WhackTheMole.lpr writes. The networks see a round as the procedure Look of that program shows it.
 var moleView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
-  var YOU = 0, GARDEN = 1, BOAT = 2;
-  var NAMES = ['You', 'Garden', 'Boat'], COLOURS = ['#ff7a33', '#4da3ff', '#14c9a4'];
-  var FIRST_MOLE = 24, MOLE_PLACES = 13, STOP_SPREAD = 3;      // pixels of the strip; the lawn stops so far around the mole at most
+  var YOU = 0, BLUE = 1, GREEN = 2;
+  var NAMES = ['You', 'Blue', 'Green'], COLOURS = ['#ff7a33', '#4da3ff', '#14c9a4'];
+  var FIRST_MOLE = 24, MOLE_PLACES = 13, STOP_SPREAD = 3;      // points of the strip; the lawn stops so far around the mole at most
   var SWEEP = 0.65, REST = 0.3, UP = 0.2, ARRIVE = 0.6;        // seconds: one slide; the lawn rests; the mole shows; the lawn goes to its start
-  var WAIT = 3.5, WAIT_FOR_PLAYER = 7;                         // seconds until the networks hit without the visitor
-  var STRIKE = 0.12, LIFT = 0.45, LOOK = 1.8, BACK = 0.9, HOLD = 0.6, NEXT = 5.6, SKIP = 0.7;        // seconds after the blow
+  var STRIKE = 0.12, LIFT = 0.45, SEEN = 1.2, LOOK = 1.8, BACK = 0.9, HOLD = 0.6;                  // seconds after a blow
   var SCALE = 10, SURFACE = 206, TOP = 172, FRONT = 232, ROWS = [283, 320, 357];                   // places in the picture
 
   function placeX(pixel) { return SCALE * (pixel + 0.5); }
@@ -35,17 +34,26 @@ var moleView = (function () {
     return outputs.indexOf(Math.max.apply(null, outputs));
   }
 
-  // One mole: lawn is the middle of the lawn while he shows, stop where it comes to rest before the blow.
-  // moves: the slides of the lawn, one after the other. Times are seconds since the start of the round.
-  function makeRound(world, lawnBefore) {
-    var side = Math.random() < 0.5 ? -1 : 1, mole = FIRST_MOLE + random(MOLE_PLACES), sweeps = 2 + random(2), time = 0, end, n;
-    var round = { mole: mole, lawn: mole + side * world.travel / 2, stop: mole + random(2 * STOP_SPREAD + 1) - STOP_SPREAD, moves: [], blows: null, struck: Infinity };
+  // One mole: lawn is the middle of the lawn while he shows, stop where it comes to rest before the blow. Times are seconds since the start.
+  // step 'still': nothing moves. step 'slide': the last slide is never a short one. struck: when each mallet comes down.
+  function makeRound(world, lawnBefore, step) {
+    var side = Math.random() < 0.5 ? -1 : 1, mole = FIRST_MOLE + random(MOLE_PLACES), sweeps = 2 + random(2), time = 0, end = lawnBefore, n;
+    var round = { mole: mole, moves: [], first: lawnBefore, blows: null, struck: [Infinity, Infinity, Infinity] };
     function move(to, seconds) {
       round.moves.push({ from: end, to: to, start: time, seconds: seconds });
       time += seconds;
       end = to;
     }
-    end = lawnBefore;
+    if (step === 'still') {
+      round.lawn = round.stop = lawnBefore;
+      round.slide = 0;
+      round.shows = 0.9;
+      round.asks = round.shows + UP + 0.4;
+      return round;
+    }
+    round.lawn = mole + side * world.travel / 2;
+    round.stop = step === 'slide' ? mole - side * random(STOP_SPREAD + 1) : mole + random(2 * STOP_SPREAD + 1) - STOP_SPREAD;
+    round.slide = round.stop - round.lawn;
     move(round.lawn - (sweeps % 2 ? side * world.travel : 0), ARRIVE);
     for (n = sweeps; n > 0; n--) {
       time += REST;
@@ -53,15 +61,14 @@ var moleView = (function () {
     }
     round.shows = time + (REST - UP) / 2;
     time += REST;
-    round.slide = round.stop - round.lawn;
     move(round.stop, SWEEP * Math.abs(round.slide) / world.travel + 0.1);
     round.asks = time;
     return round;
   }
 
-  // After the blow the lawn slides back and forward once more, slowly, and the mole stays.
+  // After the blows of the networks the lawn slides back and forward once more, slowly, and the mole stays.
   function lawnAt(round, time) {
-    var after = time - round.struck, middle = round.moves[0].from;
+    var after = time - round.struck[BLUE], middle = round.first;
     if (after > LOOK) return round.stop - round.slide * (smooth((after - LOOK) / BACK) - smooth((after - LOOK - BACK - HOLD) / BACK));
     round.moves.forEach(function (move) {
       if (time >= move.start) middle = move.from + (move.to - move.from) * smooth((time - move.start) / move.seconds);
@@ -142,22 +149,19 @@ var moleView = (function () {
       return { box: row, line: svg(row, 'path', { stroke: COLOURS[who], 'stroke-width': 8 }), dot: svg(row, 'circle', { cy: y, r: 11, fill: COLOURS[who], stroke: '#fff', 'stroke-width': 2.5 }) };
     });
     truth = svg(box, 'path', { 'class': 'mole-truth' });
-    return function (round, part) {
-      box.setAttribute('visibility', part > 0 ? 'visible' : 'hidden');
-      if (!(part > 0)) return;
+    return function (round, time) {
+      box.setAttribute('visibility', time > round.struck[YOU] + LIFT ? 'visible' : 'hidden');
       truth.setAttribute('d', 'M' + placeX(round.mole) + ' 252V374');
       rows.forEach(function (row, who) {
-        var hit = round.blows[who], x;
-        row.box.setAttribute('visibility', hit === null ? 'hidden' : 'inherit');
-        if (hit === null) return;
-        x = placeX(round.mole + (hit - round.mole) * smooth(part));
+        var part = (time - round.struck[who] - LIFT) / 0.5, x;
+        row.box.setAttribute('visibility', part > 0 ? 'inherit' : 'hidden');
+        if (!(part > 0)) return;
+        x = placeX(round.mole + (round.blows[who] - round.mole) * smooth(part));
         row.dot.setAttribute('cx', x);
         row.line.setAttribute('d', 'M' + placeX(round.mole) + ' ' + ROWS[who] + 'H' + x);
       });
     };
   }
-
-  function percentText(part) { return Math.round(100 * part) + ' %'; }
 
   // A name, one line of explanation, the hits, and a bar for the average. Returns draw(score, average), with null for no blow yet.
   function makeRow(parent, who, name, rule) {
@@ -166,7 +170,7 @@ var moleView = (function () {
     html(row, 'i');
     words = html(row, 'span');
     html(words, 'b', '', name);
-    html(words, 'small', '', rule);
+    if (rule) html(words, 'small', '', rule);
     result = html(row, 'strong');
     track = html(row, 'div', 'mole-track');
     bar = html(track, 'i', 'bar');
@@ -184,139 +188,205 @@ var moleView = (function () {
   function show(root, data) {
     var world = data.world, networks = data.networks.map(function (one) { return exampleNet.load(one.net); });
     var scores = NAMES.map(function () { return { off: 0, slid: 0, blows: 0, hits: 0 }; });
-    var round, time, early = null, aim = world.wide / 2, isAiming = false, hasPlayed = false;
-    var garden = data.networks[0], boat = data.networks[1];
-    var game, left, right, picture, lawn, drawMole, mallets, drawDistances, message, story, rows;
+    // The story: 'start', 'still' (nothing moves), 'slide' (the visitor hits), 'networks' (they hit the same mole), and 'free' (more moles).
+    var step = 'start', time = 0, round = makeRound(world, Math.floor(world.wide / 2), 'still');
+    var early = null, aim = round.first, isAiming = false, isByKey = false;
+    var panels, left, picture, lawn, drawMole, mallets, drawDistances, message, box, name, story, reason, next, right, rows, end, wake;
+
+    // ---- the rounds ----
 
     function average(who) { return scores[who].slid ? scores[who].off / scores[who].slid : null; }
-    function startRound(lawnBefore) {
-      round = makeRound(world, lawnBefore);
+    function isHit(who) { return Math.abs(round.blows[who] - round.mole) <= world.near; }
+    function isAlong(who) { return !isHit(who) && (round.blows[who] - round.mole) * round.slide > 0; }
+    function isStruck(who) { return time >= round.struck[who]; }
+    function isAsking() { return step !== 'start' && time >= round.asks && !isStruck(YOU); }
+    function lastBlow() { return Math.max.apply(null, round.struck.filter(function (when) { return when < Infinity; })); }
+    // True when the visitor has seen the result, or before the first round.
+    function isReady() { return step === 'start' || isStruck(YOU) && time > lastBlow() + SEEN; }
+    function isMoving() {
+      if (step === 'start') return false;
+      if (!isStruck(YOU)) return time < round.asks;
+      return time < lastBlow() + (isStruck(BLUE) && round.slide ? LOOK + 2 * BACK + HOLD : SEEN) + 0.1;
+    }
+
+    function startRound(newStep) {
+      var lawnBefore = lawnAt(round, time);
+      step = newStep;
+      round = makeRound(world, lawnBefore, step);
       time = 0;
       early = null;
-      isAiming = false;
+      isAiming = isByKey = false;
+      setText(reason, '');
+      if (step === 'still') tell('First, nothing moves', 'The mole comes up for a moment. Then hit the place where you saw him: tap, click, or use the arrow keys and the space bar.');
+      else if (step === 'slide') tell('Now only the grass slides', 'The mole sits in the ground below and stays where he is. When the grass has stopped, hit the place where you saw him.');
+      else tell('More moles', 'When the grass has stopped, hit the place where you saw him.');
+      picture.scrollIntoView({ block: 'nearest' });
     }
-    // place is where the visitor hit, or null.
     function strike(place) {
       var seen = look(world, round);
-      round.struck = time;
       round.blows = [place].concat(networks.map(function (network) { return blow(network, seen); }));
-      round.blows.forEach(function (hit, who) {
-        if (hit === null) return;
+      round.struck = step === 'slide' ? [time, Infinity, Infinity] : [time, time, time];
+      if (round.slide) round.blows.forEach(function (hit, who) {
         scores[who].off += (hit - round.mole) * Math.sign(round.slide);
         scores[who].slid += Math.abs(round.slide);
         scores[who].blows++;
         if (isHit(who)) scores[who].hits++;
       });
-      hasPlayed = place !== null;
-      setText(story, storyText());
+      if (step === 'still') tell('Nothing moved', yourText() + ' The blue and the green mallet belong to two small neural networks. ' + stillText());
+      else if (step === 'slide') tell('Only the grass moved', yourText() + (isHit(YOU) ? ' Not everybody does: a moving lawn misleads the eye.' : isAlong(YOU) ? ' A moving lawn misleads the eye.' : ''));
+      else tell('More moles', yourText() + ' ' + networksText());
     }
-    function isHit(who) { return Math.abs(round.blows[who] - round.mole) <= world.near; }
-    function whereText(who) {
-      if (isHit(who)) return 'hit him';
-      return 'hit beside him, ' + ((round.blows[who] - round.mole) * round.slide > 0 ? 'the way the grass slid' : 'against the way of the grass');
+    function letNetworksStrike() {
+      step = 'networks';
+      round.struck[BLUE] = round.struck[GREEN] = time;
+      tell('The same mole for the two networks', networksText());
+      setText(reason, (isAlong(BLUE) && isHit(GREEN) ? 'Why? ' : '') + 'The blue network has practised only with shaking cameras: there the mole’s place always moves with the lawn. ' +
+        'The green network has practised only with sliding lawns: there it never moves. Both saw the same picture, and it does not tell what moved.');
+      picture.scrollIntoView({ block: 'nearest' });
     }
-    function storyText() {
-      var text = 'The garden network ' + whereText(GARDEN) + '. The boat network ' + whereText(BOAT) + '.', mine;
-      if (round.blows[YOU] === null) return text;
-      text = 'You ' + whereText(YOU) + '. ' + text;
-      mine = average(YOU);
-      if (scores[YOU].blows < 3) return text;
-      return text + ' On average you are closer to the ' + (Math.abs(mine - average(GARDEN)) < Math.abs(mine - average(BOAT)) ? 'garden' : 'boat') + ' network.';
-    }
-    function messageText() {
-      var after = time - round.struck;
-      if (!game.isPlaying()) return 'Press Play';
-      if (after > LOOK) return 'Again, slowly: only the grass moves';
-      if (after > STRIKE) return round.blows[YOU] === null ? 'Here he was' : isHit(YOU) ? 'You hit him!' : 'He was here';
-      return time < round.asks ? 'Watch for the mole' : 'Where was he? Hit that spot!';
+    function goOn() {
+      if (!isReady()) return;
+      if (step === 'start') startRound('still');
+      else if (step === 'still') startRound('slide');
+      else if (step === 'slide') letNetworksStrike();
+      else {
+        right.hidden = end.hidden = false;
+        startRound('free');
+      }
+      draw();
     }
 
+    // ---- the words ----
+
+    function tell(title, text) { setText(name, title); setText(story, text); }
+    function yourText() {
+      if (isHit(YOU)) return 'You hit him.';
+      if (!round.slide) return 'You missed him.';
+      return 'You missed him, ' + (isAlong(YOU) ? 'in' : 'against') + ' the direction in which the grass last slid.';
+    }
+    function stillText() {
+      if (isHit(BLUE) && isHit(GREEN)) return isHit(YOU) ? 'They hit him, too.' : 'They hit him.';
+      return networksText();
+    }
+    function networksText() {
+      return [BLUE, GREEN].map(function (who) {
+        return 'The ' + NAMES[who].toLowerCase() + ' network ' + (isHit(who) ? 'hit him.' : isAlong(who) ? 'missed him: it moved its blow along with the grass.' : 'missed him.');
+      }).join(' ');
+    }
+    function messageText() {
+      if (step === 'start') return 'This is the mole';
+      if (round.slide && time - round.struck[BLUE] > LOOK) return 'Again, slowly: only the grass moves';
+      if (time - round.struck[YOU] > STRIKE) return isHit(YOU) ? 'You hit him!' : 'He was here';
+      return time < round.asks ? 'Watch for the mole' : 'Where was he? Hit that place!';
+    }
+    function nextText() {
+      return { start: 'Start the easy round', still: 'Now let the grass slide', slide: 'Let the two networks try it', networks: 'Play more rounds', free: 'Next mole' }[step];
+    }
+
+    // ---- the mallet of the visitor ----
+
     function placeOf(event) {
-      var box = picture.getBoundingClientRect();
-      return limit(Math.floor((event.clientX - box.left) / box.width * world.wide), 0, world.wide - 1);
+      var frame = picture.getBoundingClientRect();
+      return limit(Math.floor((event.clientX - frame.left) / frame.width * world.wide), 0, world.wide - 1);
     }
     // A blow while the lawn still slides counts as soon as it has stopped.
     function press(place) {
-      if (!game.isPlaying()) return;
-      if (time - round.struck > SKIP) startRound(lawnAt(round, time));
-      else if (time >= round.asks && time < round.struck) strike(place);
-      else if (time > round.shows && time < round.asks) early = place;
-      game.draw();
-    }
-    function advance(seconds) {
-      time += seconds;
-      if (time < round.asks) return;
-      if (round.struck === Infinity) {
-        if (early !== null) strike(early);
-        else if (time > round.asks + (hasPlayed || isAiming ? WAIT_FOR_PLAYER : WAIT)) strike(null);
-      } else if (time > round.struck + NEXT) startRound(lawnAt(round, time));
-    }
-    function draw() {
-      var after = time - round.struck, isAsking = time >= round.asks && round.struck === Infinity, isUp = time >= round.shows && time < round.shows + UP;
-      lawn.setAttribute('transform', 'translate(' + placeX(lawnAt(round, time)).toFixed(2) + ' 0)');
-      drawMole(placeX(round.mole), isUp ? 1 : smooth((after - STRIKE - 0.15) / 0.3));
-      mallets.forEach(function (mallet, who) {
-        var hit = round.blows && round.blows[who], lifted = smooth((after - LIFT) / 0.3);
-        if (who === YOU && isAsking && isAiming) mallet(placeX(aim), 1, 1);
-        else if (hit === null) mallet(0, 0, 0);
-        else mallet(placeX(hit), Math.max(1 - after / STRIKE, lifted), 1 - lifted);
-      });
-      drawDistances(round, (after - LIFT) / 0.5);
-      setText(message, messageText());
-      rows.forEach(function (row, who) { row(scores[who], average(who)); });
+      if (isAsking()) strike(place);
+      else if (step !== 'start' && time > round.shows && time < round.asks) early = place;
+      else if (step === 'free') { goOn(); return; }
+      draw();
     }
 
-    examplePage.heading(root, 'Can you hit this mole?', 'A mole shows himself for a moment on a sliding lawn. Hit the spot where he was, against two neural networks: one grew up in a garden, one on a boat.');
-    game = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
-    left = examplePage.panel(game.panels, 'var(--orange)', 'The lawn', 'Only the grass slides, the mole does not go with it. Hit the place in the picture where you saw him: tap, click, or use the arrow keys and the space bar.');
+    function advance(seconds) {
+      time += seconds;
+      if (early !== null && isAsking()) strike(early);
+      draw();
+    }
+    function draw() {
+      var isUp = step === 'start' || time >= round.shows && time < round.shows + UP, wasHidden = next.style.visibility === 'hidden';
+      lawn.setAttribute('transform', 'translate(' + placeX(lawnAt(round, time)).toFixed(2) + ' 0)');
+      drawMole(placeX(round.mole), isUp ? 1 : smooth((time - round.struck[YOU] - STRIKE - 0.15) / 0.3));
+      mallets.forEach(function (mallet, who) {
+        var after = time - round.struck[who], lifted = smooth((after - LIFT) / 0.3);
+        if (who === YOU && isAsking() && isAiming) mallet(placeX(aim), 1, 1);
+        else if (!isStruck(who)) mallet(0, 0, 0);
+        else mallet(placeX(round.blows[who]), Math.max(1 - after / STRIKE, lifted), 1 - lifted);
+      });
+      drawDistances(round, time);
+      setText(message, messageText());
+      rows.forEach(function (row, who) { row(scores[who], average(who)); });
+      setText(next, nextText());
+      next.style.visibility = isReady() ? '' : 'hidden';
+      if (wasHidden && isReady() && isByKey) next.focus({ preventScroll: true });
+      wake();
+    }
+
+    // ---- the page ----
+
+    examplePage.heading(root, data.title, data.problem, 'Try it yourself, and then see what two small neural networks do.');
+    panels = html(root, 'div', 'page-panels mole-panels');
+    left = html(panels, 'section', 'page-panel mole-lawn');
+    left.style.setProperty('--own', 'var(--orange)');
     picture = svg(left, 'svg', { 'class': 'mole-picture', viewBox: '0 0 600 380', role: 'button', tabindex: 0,
-      'aria-label': 'A lawn that slides, and a mole. Left and right arrow keys move the mallet, the space bar hits.' });
+      'aria-label': 'A lawn and a mole. Left and right arrow keys move your mallet, the space bar hits.' });
     makeGround(picture);
     lawn = makeLawn(picture, SCALE * (2 * world.half + 1));
     drawMole = makeMole(picture);
     drawDistances = makeDistances(picture);
     mallets = [];
-    [GARDEN, BOAT, YOU].forEach(function (who) { mallets[who] = makeMallet(picture, COLOURS[who]); });       // the visitor's mallet lies on top
+    [BLUE, GREEN, YOU].forEach(function (who) { mallets[who] = makeMallet(picture, COLOURS[who]); });       // the visitor's mallet lies on top
     picture.appendChild(message = svg(picture, 'text', { 'class': 'mole-message', x: 300, y: 42 }));
-    story = examplePage.lesson(left);
-    setText(story, 'If you only watch, the two networks hit without you.');
+    end = html(left, 'div');
+    end.hidden = true;
+    html(end, 'p', 'mole-moral', data.follows);
+    html(end, 'p', 'mole-note', data.tested);
 
-    right = examplePage.panel(game.panels, 'var(--blue)', 'Who hits the mole?', 'The number counts the hits. The bar shows how far the blows drift with the grass, on average.');
+    box = html(panels, 'section', 'page-panel mole-story');
+    box.style.setProperty('--own', '#ffd23e');
+    name = html(box, 'h2');
+    story = examplePage.lesson(box);
+    reason = html(box, 'p', 'mole-reason');
+    reason.setAttribute('aria-live', 'polite');
+    next = html(box, 'button', 'page-next');
+    next.onclick = goOn;
+    tell('Can you hit him?', 'In a moment he hides in the ground. First comes an easy round: neither the camera nor the grass moves.');
+
+    right = examplePage.panel(panels, 'var(--blue)', 'Who hits him on the sliding lawn?', 'The number counts the hits. The bar shows how far beside the mole the blows land on average, to the right with the grass, to the left against it. No bar is best.');
+    right.classList.add('mole-bars');
+    right.hidden = true;
     rows = [
-      makeRow(right, YOU, 'You', 'Your own eyes and hand.'),
-      makeRow(right, GARDEN, 'The garden network', 'In its world lawns lay still. When its head wobbled, grass and mole shifted together.'),
-      makeRow(right, BOAT, 'The boat network', 'In its world lawns slid about. The mole stayed where he was.')
+      makeRow(right, YOU, 'You', ''),
+      makeRow(right, BLUE, 'The blue network', 'practised with shaking cameras'),
+      makeRow(right, GREEN, 'The green network', 'practised with sliding lawns')
     ];
     (function (scale) {
-      ['the mole', 'as far as the grass slid'].forEach(function (text, part) { html(scale, 'span', '', text).style.left = trackPlace(part); });
+      ['on the mole', 'as far as the grass slid'].forEach(function (text, part) { html(scale, 'span', '', text).style.left = trackPlace(part); });
     }(html(right, 'div', 'mole-scale')));
-    if (garden.shift - boat.shift > 0.5) html(right, 'p', 'mole-moral', 'Both networks see the same pictures. What they grew up with decides where they see the mole.');
-    html(right, 'p', 'mole-note', 'In a test of ' + garden.blows.toLocaleString('en-US') + ' blows after the training, the garden network was off by ' + percentText(garden.shift) +
-      ' of the way that the grass slid, the boat network by ' + percentText(boat.shift) + '. In their own worlds they hit ' + garden.home.toFixed(1) + ' % and ' + boat.home.toFixed(1) + ' % of the moles.');
-    examplePage.reference(root, ['In people, a moving frame shifts what flashes inside it by about as much as the frame has moved: Özkan, Anstis, ’t Hart, Wexler and Cavanagh (2021), ',
+    examplePage.reference(root, ['In an experiment, two dots flashed at the same place inside a frame, one before and one after the frame moved. People saw them far apart, as if the frame had stood still: ' +
+      'Özkan, Anstis, ’t Hart, Wexler and Cavanagh (2021), ',
       ['Paradoxical stabilization of relative position in moving frames', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC8237653/'], ', PNAS.']);
 
-    picture.addEventListener('pointerdown', function (event) { if (event.button === 0) press(placeOf(event)); });
+    picture.addEventListener('pointerdown', function (event) { if (event.button === 0) { isByKey = false; press(placeOf(event)); } });
     picture.addEventListener('pointermove', function (event) {
       if (event.pointerType === 'touch') return;
       aim = placeOf(event);
       isAiming = true;
-      if (game.isPlaying()) game.draw();
+      if (isAsking()) draw();
     });
     picture.addEventListener('mousedown', function (event) { event.preventDefault(); });   // no focus frame after a click
-    // A button that was clicked gives the keys back to the mallet; a button reached with the Tab key keeps them.
-    root.addEventListener('click', function (event) { if (event.detail > 0 && document.activeElement) document.activeElement.blur(); });
     document.addEventListener('keydown', function (event) {
-      var step = { ArrowLeft: -1, ArrowRight: 1 }[event.key], isBlow = event.key === ' ' || event.key === 'Enter' && document.activeElement === picture;
-      if (document.activeElement !== picture && document.activeElement !== document.body || !step && !isBlow || event.ctrlKey || event.altKey || event.metaKey) return;
+      var move = { ArrowLeft: -1, ArrowRight: 1 }[event.key], isBlow = event.key === ' ' || event.key === 'Enter' && document.activeElement === picture;
+      // The hidden button may still have the focus.
+      var isElsewhere = [picture, document.body, next].indexOf(document.activeElement) < 0;
+      if (isElsewhere || !isAsking() || !move && !isBlow || event.ctrlKey || event.altKey || event.metaKey) return;
       event.preventDefault();
-      if (step) aim = limit(aim + step, 0, world.wide - 1);
-      else if (!event.repeat && (isAiming || round.struck < Infinity)) { press(aim); return; }
+      if (move) aim = limit(aim + move, 0, world.wide - 1);
+      else if (!event.repeat && isAiming) { isByKey = true; press(aim); return; }
       isAiming = true;
-      if (game.isPlaying()) game.draw();
+      draw();
     });
-    startRound(world.wide / 2);
-    game.draw();
+    wake = examplePage.frameLoop(isMoving, advance);
+    draw();
   }
 
   return { show: show };
