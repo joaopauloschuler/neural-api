@@ -1,5 +1,5 @@
 // Shows a piper who cannot see and the mice he leads out of hedge mazes: piperView.show(element, data) is the only entry.
-// data is what BlindPiper.lpr writes: the tunes before and after practice. The mazes and the steps of the mice are those of its class TTown.
+// data is what BlindPiper.lpr writes: the title, the problem and the tunes before and after practice. The mazes and the steps of the mice are those of its class TTown.
 var piperView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
@@ -163,13 +163,13 @@ var piperView = (function () {
 
   // toggle(number of the wall) is called when the visitor presses a hedge or a gap.
   function makeGarden(parent, toggle) {
-    var picture = svg(parent, 'svg', { 'class': 'piper-picture', viewBox: '0 0 620 390', role: 'group', 'aria-label': 'A hedge maze with nine rooms, mice, and a piper with covered eyes' });
+    var picture = svg(parent, 'svg', { 'class': 'piper-picture', viewBox: '0 10 620 366', role: 'group', 'aria-label': 'A hedge maze with nine rooms, mice, and a piper with covered eyes' });
     var RIGHT = LEFT + 3 * ROOM, BOTTOM = TOP + 3 * ROOM, floor = [], walls = [], mice = [], room, col, row, at, crowd, sign, arrow, bubble, says, drawIt;
     svg(picture, 'rect', { width: 620, height: 390, fill: '#8fc46b' });
     svg(picture, 'path', { d: 'M366 0H620V120Q560 96 490 112T366 100Z', fill: '#bfe3f2' });
     svg(picture, 'path', { d: 'M366 100Q420 70 490 100T620 92V150H366Z', fill: '#76b05b' });
     svg(picture, 'path', { d: 'M' + (RIGHT - 10) + ' 283Q440 286 620 296V390H400Q380 330 ' + (RIGHT - 10) + ' 327Z', fill: SAND });
-    [[380, 190], [402, 250], [596, 232], [448, 168], [604, 174], [388, 142]].forEach(function (place, n) {
+    [[380, 180], [466, 262], [596, 232], [448, 168], [604, 174], [388, 142]].forEach(function (place, n) {
       svg(picture, 'circle', { cx: place[0], cy: place[1], r: 4.5, fill: ['#fff', '#ffd84d', '#f48fb1'][n % 3] });
       svg(picture, 'circle', { cx: place[0], cy: place[1], r: 1.8, fill: '#a5661f' });
     });
@@ -197,6 +197,9 @@ var piperView = (function () {
     bushes(picture, [RIGHT, TOP], [RIGHT, BOTTOM - ROOM + 10]);
     bushes(picture, [LEFT, BOTTOM], [RIGHT, BOTTOM]);
     for (row = 1; row < 3; row++) for (col = 1; col < 3; col++) bushes(picture, [LEFT + col * ROOM - 3, TOP + row * ROOM], [LEFT + col * ROOM + 3, TOP + row * ROOM]);
+    svg(picture, 'path', { d: 'M400 256V290', stroke: '#6b4423', 'stroke-width': 7, 'stroke-linecap': 'round' });
+    svg(picture, 'path', { d: 'M364 226H430L446 241L430 256H364Z', fill: '#fdf3da', stroke: '#6b4423', 'stroke-width': 2.5, 'stroke-linejoin': 'round' });
+    svg(picture, 'text', { x: 402, y: 246, 'class': 'piper-exit' }).textContent = 'WAY OUT';
     crowd = svg(picture, 'g', { 'pointer-events': 'none' });
     ['#b9b3ad', '#8f7a68', '#f0ece4', '#77787f', '#d8b48a', '#a58d86', '#cfd3d8', '#5f5752'].forEach(function (fur) { mice.push(drawMouse(crowd, fur)); });
     drawIt = drawPiper(picture);
@@ -208,6 +211,7 @@ var piperView = (function () {
     says = svg(bubble, 'text', { x: 453, y: 40, 'class': 'piper-says' });
 
     return {
+      invite: function (isInviting) { picture.classList.toggle('piper-invites', isInviting); },
       setMaze: function (gaps) {
         var lived = homes(gaps);
         floor.forEach(function (tile, n) { tile.setAttribute('fill', n === WAY_OUT || lived.indexOf(n) >= 0 ? SAND : '#6f9f58'); });
@@ -232,7 +236,7 @@ var piperView = (function () {
           arrow.setAttribute('transform', 'rotate(' + TURNS[notes[k]] + ')');
         }
         bubble.setAttribute('visibility', isPlaying ? 'hidden' : 'visible');
-        setText(says, now < 0 ? 'I cannot see a thing!' : 'Are they all out?');
+        setText(says, now < 0 ? 'I cannot see!' : 'Are they all out?');
       }
     };
   }
@@ -287,11 +291,12 @@ var piperView = (function () {
   function show(root, data) {
     var town = makeTown(), tunes = [data.before, data.after].map(function (text) { return text.split('').map(function (name) { return NAMES.indexOf(name); }); });
     var results = tunes.map(town.play), length = tunes[AFTER].length, END = length + WALK, isStill = examplePage.prefersStillness();
-    var which = AFTER, gaps = WINDING, isOwn = false, now = isStill ? END : -LEAD_IN, walkers, shownRooms = null;
-    var player, left, right, garden, strip, signs, map, number, lesson, choice;
+    var which = BEFORE, gaps = WINDING, isOwn = false, isInviting = false, isSeen = [false, false], now = isStill ? END : -LEAD_IN, walkers, shownRooms = null;
+    var player, left, right, garden, strip, signs, map, number, lesson, go, choice;
 
     function leftBy(n) { return results[n].inside[length]; }
-    function leaves(n) { return n === 0 ? 'nobody' : count(n) + (n === 1 ? ' mouse' : ' mice'); }
+    function mice(n) { return count(n) + (n === 1 ? ' mouse' : ' mice'); }
+    function notesText() { return length + ' notes'; }
     // A step counts when the mice have made it.
     function played() { return limit(Math.floor(now + 1 - MOVING), 0, length); }
     function begin() {
@@ -300,6 +305,7 @@ var piperView = (function () {
       map.setMaze(gaps);
       signs.forEach(function (sign, k) { setText(sign, ARROWS[tunes[which][k]]); });
       now = isStill ? END : -LEAD_IN;
+      isInviting = false;
     }
     function start() {
       begin();
@@ -310,15 +316,42 @@ var piperView = (function () {
       isOwn = true;
       start();
     }
+    function invite() {
+      begin();
+      isInviting = true;
+      now = -LEAD_IN;
+      player.pause();
+    }
+    // The big button offers the next step: the tune after practice, the visitor's own maze, any maze.
+    function goOn() {
+      if (which === BEFORE) { which = AFTER; start(); }
+      else if (!isOwn && !isInviting) invite();
+      else build(town.mazes[Math.floor(Math.random() * town.mazes.length)]);
+    }
+    function goText() {
+      if (which === BEFORE) return 'Next: the tune after practice';
+      return isOwn || isInviting ? 'Try a random maze' : 'Your turn: build a maze that keeps a mouse in';
+    }
+    function mazeResult(kept) {
+      var all = walkers.length;
+      if (kept) return (all === 1 ? 'The only mouse is' : kept + ' of the ' + all + ' mice are').replace(/^1 of the (.*) are$/, '1 of the $1 is') + ' still inside this maze. ';
+      return (all === 1 ? 'The only mouse is' : all === 2 ? 'Both mice are' : 'All ' + all + ' mice are') + ' out of this maze';
+    }
     function lessonText() {
-      var kept = walkers.filter(function (mouse) { return mouse.outAt < 0; }).length, here;
-      if (!walkers.length) return 'No mouse lives in this maze, because it has no way out. Open a hedge of the room at the gate.';
-      if (now < length) return 'At every note, all mice take the same step. Where a hedge is in the way, a mouse stays where it is.';
-      here = kept ? 'This maze keeps ' + leaves(kept) + ' in. ' : '';
-      if (which === BEFORE) return here + 'Before practice, his tune leaves ' + leaves(leftBy(BEFORE)) + ' inside all mazes together. After practice, a tune of the same length leaves ' + leaves(leftBy(AFTER)) + '.';
-      if (leftBy(AFTER)) return here + 'In this run he found no tune for every maze: this one leaves ' + leaves(leftBy(AFTER)) + ' inside. The tune before practice leaves ' + leaves(leftBy(BEFORE)) + '.';
-      return (isOwn ? 'This maze could not keep them in, and no other maze that you can build here will. ' : 'One tune opens every maze. ') +
-        'He never saw a hedge: in practice he only heard how many mice were still inside.';
+      var kept = walkers.filter(function (mouse) { return mouse.outAt < 0; }).length, elsewhere;
+      if (isInviting) return 'Press a hedge to remove it, or a dotted line to plant one. The piper will play the same ' + notesText() + ' again.';
+      if (!walkers.length) return 'This maze has no way out, so there is no mouse in it. Remove a hedge beside the room at the way out.';
+      if (now < length) {
+        if (isOwn && walkers.length < 8) return 'A green room has no way out, so there is no mouse in it.';
+        return which === BEFORE ? 'At each note, every mouse takes one step. If a hedge is in the way, it stays where it is.' : 'Now the piper plays the tune that he found in practice.';
+      }
+      if (which === BEFORE) {
+        elsewhere = leftBy(BEFORE) - kept;
+        return mazeResult(kept) + (kept ? '' : elsewhere ? ', but ' + mice(elsewhere) + ' in other mazes ' + (elsewhere === 1 ? 'is not. ' : 'are not. ') : '. ') + 'The piper wrote this tune before he practised.';
+      }
+      if (leftBy(AFTER)) return mazeResult(kept) + (kept ? '' : '. ') + 'He found no tune for every maze: his best one leaves ' + mice(leftBy(AFTER)) + ' inside in all mazes together.';
+      if (isOwn) return mazeResult(0) + '. No maze of these rooms keeps a mouse in: the piper practised in all ' + count(town.mazes.length) + ', and this tune works in every one.';
+      return mazeResult(0) + ', and so are those in every other maze. One tune of ' + notesText() + ' is enough, so he does not need to see.';
     }
     function draw() {
       var k = played(), current = Math.floor(now);
@@ -329,29 +362,36 @@ var piperView = (function () {
         map.draw(shownRooms);
         setText(number, count(results[which].inside[k]));
       }
+      if (now >= END) isSeen[which] = true;
+      choice.results.forEach(function (result, n) { setText(result, isSeen[n] ? count(leftBy(n)) + ' inside' : '?'); });
+      garden.invite(isInviting);
       setText(lesson, lessonText());
+      setText(go, goText());
       examplePage.press(choice.buttons, which);
     }
 
-    examplePage.heading(root, 'The blind piper',
-      'His eyes are covered, and he plays the same tune for every maze. A small neural network wrote it. Can you build a maze that keeps a mouse in?');
+    examplePage.heading(root, data.title, data.problem,
+      'The piper is a small neural network. In practice he was told only how many mice were still inside, never where the hedges are.');
     player = examplePage.endlessPlayer(root, { speeds: [1, 3], speed: 1, draw: draw,
-      advance: function (seconds) { now = Math.min(END, now + seconds / NOTE_SECONDS); },
+      advance: function (seconds) { isInviting = false; now = Math.min(END, now + seconds / NOTE_SECONDS); },
       isOver: function () { return now >= END; }, restart: function () { now = -LEAD_IN; } });
     player.panels.classList.add('piper-panels');
-    left = examplePage.panel(player.panels, 'var(--orange)', 'Your maze', 'Press a hedge to take it away. Press a dotted line to plant one. A room with no way out has no mouse.');
-    right = examplePage.panel(player.panels, 'var(--green)', 'The same tune in all ' + count(town.mazes.length) + ' mazes', 'Yellow dots are mice. A maze turns green when they are all out. Press one to see it large.');
+    left = html(player.panels, 'section', 'page-panel piper-garden');
+    right = examplePage.panel(player.panels, 'var(--green)', 'The same tune in every maze', 'All ' + count(town.mazes.length) +
+      ' mazes with a way out. Each yellow dot is a mouse. A maze turns green when all its mice are out. Press one to see it large.');
     garden = makeGarden(left, function (wall) { build(gaps ^ 1 << wall); });
     strip = html(left, 'div', 'piper-tune');
     strip.setAttribute('aria-hidden', 'true');
     signs = tunes[AFTER].map(function () { return html(strip, 'span'); });
     lesson = examplePage.lesson(left);
+    go = html(left, 'button', 'piper-go');
+    go.onclick = goOn;
     map = makeMap(right, town, build);
     number = html(html(right, 'p', 'piper-number'), 'b');
-    number.parentNode.append('of ' + count(town.mice) + ' mice still inside');
+    number.parentNode.append('of ' + count(town.mice) + ' mice still inside (0 is the goal)');
     choice = examplePage.cards(right, 'Which tune', [
-      { name: 'His tune before practice', rule: 'Neither good nor bad among his first ' + data.first + ' tunes, cut to the same length.', colour: 'var(--orange)', result: count(leftBy(BEFORE)) + ' left' },
-      { name: 'His tune after practice', rule: 'After ' + count(data.tries) + ' tries.', colour: 'var(--green)', result: count(leftBy(AFTER)) + ' left' }
+      { name: 'Tune before practice', rule: 'An average one of his first ' + data.first + ', cut to ' + notesText() + '.', colour: 'var(--orange)', result: '?' },
+      { name: 'Tune after practice', rule: (leftBy(AFTER) ? 'The best of his last round, after ' : 'The shortest that works, after ') + count(data.tries) + ' tries.', colour: 'var(--green)', result: '?' }
     ], function (n) { which = n; start(); });
     examplePage.reference(root, ['The network practised with the method of ', ['Constructions in combinatorics via neural networks', 'https://arxiv.org/abs/2104.14516'],
       ' (Wagner, 2021). One sequence of steps for all mazes: ', ['The simultaneous maze solving problem', 'https://doi.org/10.1609/aaai.v31i1.10656'], ' (Funke, Nusser and Storandt, 2017).']);

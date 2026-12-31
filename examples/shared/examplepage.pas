@@ -98,7 +98,9 @@ end;
 procedure Say(const Indent, Text: string);
 var Lines: string;
 begin
-  Lines := WrapText(Text, LineEnding + Indent, [' '], 88 - Length(Indent));
+  Lines := StringReplace(Text, '''', #1, [rfReplaceAll]);       // WrapText does not break a line between two apostrophes
+  Lines := WrapText(Lines, LineEnding + Indent, [' '], 88 - Length(Indent));
+  Lines := StringReplace(Lines, #1, '''', [rfReplaceAll]);
   WriteLn(Indent, StringReplace(Lines, ' ' + LineEnding, LineEnding, [rfReplaceAll]));
 end;
 

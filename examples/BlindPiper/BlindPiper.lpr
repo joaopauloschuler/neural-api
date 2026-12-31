@@ -1,17 +1,18 @@
 program BlindPiper;
 (*
-BlindPiper: a small network writes tunes of four notes, up, down, left, right, until one of them leads every mouse out of every maze with nine
-rooms. It never sees a maze; it only hears how many mice are still inside when a tune is over.
+How do you lead mice out of a maze that you cannot see?
 
-- The mazes: 3 x 3 rooms with 12 inner walls, each there or not: 4,096 ways to build. The way out is the room at the bottom right. In 1,135 of them
-  a mouse can get there from the room at the top left. Counting every room a mouse may start in and get out from, there are 13,831 mice.
-- The rule: all mice hear the same note and take the same step. Where a wall is in the way, the mouse stays put. In the room at the bottom right it is out.
-- The network: its own last 12 notes and the number of the note as eight waves -> 32 tanh -> 32 tanh -> how likely each of the four notes comes
-  next; 3,012 weights. As 1x1 convolutions over a row of tunes, one Compute() writes the next note of 500 tunes.
-- The practice is the deep cross-entropy method (A. Z. Wagner, 2021): write 500 tunes, count the mice still inside after each, learn the best 50.
-  The best 25 stay in the race. As soon as a tune frees all mice, the tunes have to be one note shorter than that.
+- The problem: mice are stuck in a hedge maze. At each note of the piper's flute, every mouse takes one step up, down, left or right; where a hedge is in
+  the way, it stays where it is. The piper cannot see the maze, and a tune that works in one maze can fail in another. Is there one tune for every maze?
+- The mazes: 3 x 3 rooms with 12 places for a hedge between them. The way out is the room at the bottom right, and there is a mouse in every room from
+  which it can be reached. That makes 3,072 mazes with 13,831 mice.
+- The piper is a small network: its own last 12 notes and the number of the note as eight waves -> 32 tanh -> 32 tanh -> how likely each of the four notes
+  comes next; 3,012 weights. As 1x1 convolutions over a row of tunes, one Compute() writes the next note of 500 tunes.
+- The practice is the deep cross-entropy method (A. Z. Wagner, 2021): write 500 tunes, play each in every maze, count the mice still inside, learn the best
+  50. The best 25 stay in the race. As soon as a tune gets every mouse out, the tunes have to be one note shorter than that. He never sees a hedge.
+- The comparison: 1,000 random tunes, 1,000 with the same notes in another order and 1,000 of the network before practice, all of the same length.
 
-Afterwards it writes the page BlindPiper.html, on which the visitor builds mazes against the tune.
+The page: the program writes BlindPiper.html, where a tune from before and one from after practice play in all mazes and the visitor changes the hedges.
 
 Usage: BlindPiper [SEED [ROUNDS]]      (4 2400)
 
@@ -34,7 +35,11 @@ const
   WINDOW = 12; WAVES = 8; INPUTS = 4 * WINDOW + WAVES; HIDDEN = 32;
   RATE = 0.005;                                      // Adam
   STRAY = 0.01;                                      // a note at random, whatever the network says
-  TRIES = 1000;                                      // tunes for each control
+  TRIES = 1000;                                      // tunes for each comparison
+  EXAMPLE_MAZE = 2030; EXAMPLE_TUNE = 'DRDR';        // one bit for each of the 12 places, 1 is open; the tune works in this maze
+  TITLE = 'How do you lead mice out of a maze that you cannot see?';
+  PROBLEM = 'Mice are stuck in a hedge maze. At each note of the piper''s flute, every mouse takes one step up, down, left or right, unless a hedge ' +
+    'is in the way. But the piper''s eyes are covered: he cannot see the maze, and a tune that works in one maze can fail in another. Is there one tune for every maze?';
 
 type
   TTune = record Notes: array[0..LONGEST - 1] of byte; Inside: integer; end;
@@ -46,10 +51,10 @@ type
   private
     FLanes, FWords: integer;
     FTimes: array of integer;                        // how many mazes share the lane
-    FOpen: array[0..3] of array of QWord;            // rooms with no wall in this direction
+    FOpen: array[0..3] of array of QWord;            // rooms with no hedge in this direction
     FHome, FNow: array of QWord;
   public
-    Mice: integer;
+    Mice, Mazes: integer;                            // how many; only mazes with a mouse count
     constructor Create(First, Last: integer);        // the rooms the mice start in
     function Inside(const T: TTune; Len: integer): integer;
     function LastOut(const T: TTune; Len: integer): integer;
@@ -69,7 +74,7 @@ type
     procedure Learn(const T: TTunes; Count, Len: integer);
   end;
 
-function WallAt(Room, Note: integer): integer;       // 0..11, or -1 for the wall around the maze
+function WallAt(Room, Note: integer): integer;       // 0..11, or -1 for the hedge around the maze
 begin
   Result := -1;
   case Note of
@@ -80,15 +85,13 @@ begin
   end;
 end;
 
+function IsOpen(Gaps, Room, Note: integer): boolean;
+begin
+  Result := (WallAt(Room, Note) >= 0) and (Gaps and (1 shl WallAt(Room, Note)) <> 0);
+end;
+
 constructor TTown.Create(First, Last: integer);
-var
-  gaps, room, note, before, rooms, doors, i: integer; Lane: array[0..4095] of integer;
-
-  function Open(ARoom, ANote: integer): boolean;
-  begin
-    Result := (WallAt(ARoom, ANote) >= 0) and (gaps and (1 shl WallAt(ARoom, ANote)) <> 0);
-  end;
-
+var gaps, room, note, before, rooms, doors, i: integer; Lane: array[0..4095] of integer;
 begin
   inherited Create();
   for i := 0 to 4095 do Lane[i] := -1;
@@ -99,20 +102,20 @@ begin
     rooms := 1 shl WAY_OUT;                          // every room from which the way out can be reached
     repeat
       before := rooms;
-      for room := 0 to 8 do if rooms and (1 shl room) <> 0 then for note := 0 to 3 do if Open(room, note) then rooms := rooms or (1 shl (room + STEP[note]));
+      for room := 0 to 8 do if rooms and (1 shl room) <> 0 then for note := 0 to 3 do if IsOpen(gaps, room, note) then rooms := rooms or (1 shl (room + STEP[note]));
     until rooms = before;
     doors := 0;
-    for room := 0 to 8 do if rooms and (1 shl room) <> 0 then for note := 0 to 3 do if Open(room, note) then doors := doors or (1 shl WallAt(room, note));
+    for room := 0 to 8 do if rooms and (1 shl room) <> 0 then for note := 0 to 3 do if IsOpen(gaps, room, note) then doors := doors or (1 shl WallAt(room, note));
     rooms := rooms and not (1 shl WAY_OUT) and (2 shl Last - 1 shl First);
     if rooms = 0 then continue;
-    Mice := Mice + PopCnt(DWord(rooms));
+    Mice := Mice + PopCnt(DWord(rooms)); Inc(Mazes);
     i := Lane[doors];
     if i < 0 then
     begin
       i := FLanes; Inc(FLanes); Lane[doors] := i;
       FHome[i div 4] := FHome[i div 4] or (QWord(rooms) shl (16 * (i mod 4)));
       for note := 0 to 3 do for room := 0 to 7 do
-        if (WallAt(room, note) >= 0) and (doors and (1 shl WallAt(room, note)) <> 0) then FOpen[note][i div 4] := FOpen[note][i div 4] or (QWord(1) shl (16 * (i mod 4) + room));
+        if IsOpen(doors, room, note) then FOpen[note][i div 4] := FOpen[note][i div 4] or (QWord(1) shl (16 * (i mod 4) + room));
     end;
     Inc(FTimes[i]);
   end;
@@ -243,6 +246,13 @@ begin
   for i := 0 to Len - 1 do Result := Result + NAMES[T.Notes[i] + 1];
 end;
 
+function AsTune(const Song: string): TTune;
+var i: integer;
+begin
+  FillChar(Result, SizeOf(Result), 0);
+  for i := 1 to System.Length(Song) do Result.Notes[i - 1] := Pos(Song[i], NAMES) - 1;
+end;
+
 function CompareTunes(A, B: Pointer): integer;
 begin
   Result := TTune(A^).Inside - TTune(B^).Inside;
@@ -265,18 +275,19 @@ begin
   List.Free;
 end;
 
-// Returns the shortest tune that frees every mouse, or ''. First: the tunes of the untrained network. LastBest: the best tune of the last round.
-function Practise(Seed, Rounds: integer; out First: TTunes; out LastBest: string): string;
+// Returns the shortest tune that gets every mouse out, or ''. First: the tunes before practice. LastBest: the best tune of the last round.
+function Practise(Town: TTown; Seed, Rounds: integer; out First: TTunes; out LastBest: string): string;
 var
-  Town: TTown; Piper: TPiper; Pool, Fresh, Good: TTunes;
-  r, i, stay, count, len: integer; mean: double;
+  Piper: TPiper; Pool, Fresh, Good: TTunes;
+  r, i, stay, count, len, tried, least: integer; mean: double; isFirstSuccess: boolean;
 begin
   Result := ''; LastBest := ''; First := nil; RandSeed := Seed;
-  Town := TTown.Create(0, 7); Piper := TPiper.Create();
+  Piper := TPiper.Create();
   SetLength(Pool, TUNES + KEPT); SetLength(Fresh, TUNES); SetLength(Good, BEST);
   FillChar(Pool[0], System.Length(Pool) * SizeOf(TTune), 0); FillChar(Fresh[0], TUNES * SizeOf(TTune), 0);
   len := FIRST_LENGTH; stay := 0;
-  WriteLn(' round  notes   inside: best of all    mean');
+  WriteLn('           notes in    mice still inside after    shortest tune so far that');
+  WriteLn('   round    a tune     the best    the average    gets every mouse out');
   for r := 1 to Rounds do
   begin
     Piper.Write(Fresh, len); mean := 0;
@@ -288,13 +299,13 @@ begin
     end;
     for i := 0 to stay - 1 do Pool[TUNES + i] := Good[i];
     count := Choose(Pool, TUNES + stay, Good);
-    if (r in [1, 3, 10, 30, 100]) or (r mod 400 = 0) then WriteLn(r:6, len:7, Good[0].Inside:18, mean:12:1);
+    tried := len; isFirstSuccess := (Good[0].Inside = 0) and (Result = ''); least := Good[0].Inside;
     Piper.Learn(Good, count, len);
     stay := Min(KEPT, count);
     if Good[0].Inside = 0 then
     begin
       i := Town.LastOut(Good[0], len);
-      Result := AsText(Good[0], i); WriteLn(r:6, i:7, ' notes free every mouse: ', Result);
+      Result := AsText(Good[0], i);
       len := i - 1;
       for i := 0 to stay - 1 do                       // the notes cut off must not count when tunes are compared
       begin
@@ -302,105 +313,115 @@ begin
       end;
       for i := 0 to TUNES - 1 do FillChar(Fresh[i].Notes[len], LONGEST - len, 0);
     end;
-    Flush(Output);
+    if isFirstSuccess or (r in [1, 10, 30, 100]) or (r mod 400 = 0) or (r = Rounds) then
+    begin
+      Write(r:8, tried:10, least:13, mean:15:1);
+      if Result = '' then WriteLn('    none yet') else WriteLn('    ', System.Length(Result), ' notes');
+      Flush(Output);
+    end;
   end;
   if Rounds > 0 then LastBest := AsText(Good[0], len);
-  Piper.Free; Town.Free;
+  Piper.Free;
 end;
 
-procedure Test(const Towns: TTowns; const Song: string);
+// Plays three kinds of other tunes, all as long as Song, in every maze.
+procedure Compare(const Towns: TTowns; const Song: string);
 var
-  Piper: TPiper; Written: TTunes; T: TTune; len, i, k, j, all: integer; swap: byte; line: string;
-  Sum: array[boolean] of double; Least, Free: array[boolean] of integer;
+  Piper: TPiper; Written: TTunes; T: TTune; len, i, k, j, least, free, freeOfAll: integer; swap: byte; sum: double;
 
   procedure Clear();
   begin
-    Sum[false] := 0; Sum[true] := 0; Least[false] := MaxInt; Least[true] := MaxInt; Free[false] := 0; Free[true] := 0;
+    sum := 0; least := MaxInt; free := 0;
   end;
 
   procedure Add(const Tune: TTune);
-  var every: boolean; n: integer;
+  var n: integer;
   begin
-    for every := false to true do
-    begin
-      if every then n := Everybody(Towns, Tune, len) else n := Towns[0].Inside(Tune, len);
-      Sum[every] := Sum[every] + n; Least[every] := Min(Least[every], n); Inc(Free[every], Ord(n = 0));
-    end;
+    n := Everybody(Towns, Tune, len);
+    sum := sum + n; least := Min(least, n); Inc(free, Ord(n = 0));
   end;
 
   procedure Show(const Name: string);
   begin
-    WriteLn(Name, Sum[false] / TRIES:10:1, Least[false]:8, Free[false]:9, Sum[true] / TRIES:16:1, Least[true]:8, Free[true]:9);
-  end;
-
-  procedure ReadSong();
-  var n: integer;
-  begin
-    for n := 0 to len - 1 do T.Notes[n] := Pos(Song[n + 1], NAMES) - 1;
+    WriteLn(Name, sum / TRIES:11:1, least:13, free:19); Inc(freeOfAll, free);
   end;
 
 begin
-  RandSeed := 1; len := System.Length(Song); all := 0;
-  for i := 0 to 7 do Inc(all, Towns[i].Mice);
-  FillChar(T, SizeOf(T), 0); ReadSong();
-  WriteLn(len, ' notes. Still inside after the tune: ', Towns[0].Inside(T, len), ' of the ', Towns[0].Mice, ' mice that start at the top left, ', Everybody(Towns, T, len), ' of all ', all);
-  line := ''; for k := 0 to len do line := line + ' ' + IntToStr(Towns[0].Inside(T, k)); WriteLn('Note by note, top left:', line);
-  line := ''; for k := 0 to len do line := line + ' ' + IntToStr(Everybody(Towns, T, k)); WriteLn('Note by note, all:', line);
-  WriteLn('Still inside after ', TRIES, ' other tunes of ', len, ' notes');
-  WriteLn('                          top left: mean   least  all out       all: mean   least  all out');
-  Clear();
+  RandSeed := 1; len := System.Length(Song); freeOfAll := 0;
+  WriteLn('Is it hard to find such a tune?');
+  Say('  ', Format('For comparison: %d other tunes of each kind, also %d notes long, in the same mazes.', [TRIES, len]));
+  WriteLn('                                  mice still inside after    tunes that get');
+  WriteLn('                                the average     the best    every mouse out');
+  Clear(); FillChar(T, SizeOf(T), 0);
   for i := 1 to TRIES do begin for k := 0 to len - 1 do T.Notes[k] := Random(4); Add(T); end;
-  Show('random notes              ');
-  Clear(); ReadSong();
+  Show('    random notes                ');
+  Clear(); T := AsTune(Song);
   for i := 1 to TRIES do
   begin
     for k := len - 1 downto 1 do begin j := Random(k + 1); swap := T.Notes[k]; T.Notes[k] := T.Notes[j]; T.Notes[j] := swap; end;
     Add(T);
   end;
-  Show('the same notes, shuffled  ');
+  Show('    his notes in another order  ');
   Clear(); Piper := TPiper.Create(); SetLength(Written, TUNES);
   for i := 1 to TRIES div TUNES do begin Piper.Write(Written, len); for k := 0 to TUNES - 1 do Add(Written[k]); end;
-  Show('the untrained network     ');
+  Show('    a piper before practice     ');
   Piper.Free;
+  if freeOfAll = 0 then Say('  ', Format('None of these %d tunes gets every mouse out. Such a tune is rare.', [3 * TRIES]))
+  else Say('  ', Format('%d of these %d tunes get every mouse out.', [freeOfAll, 3 * TRIES]));
+  WriteLn;
 end;
 
-// One maze, drawn at random, and the walk of its mouse.
-procedure Show(const Song: string);
-var maze, room, k, row, col, note: integer; line, walls: string;
-
-  function Open(ARoom, ANote: integer): boolean;
-  begin
-    Result := (WallAt(ARoom, ANote) >= 0) and (maze and (1 shl WallAt(ARoom, ANote)) <> 0);
-  end;
-
-  function OutAt(): integer;
-  var i: integer;
-  begin
-    room := 0; line := '1';
-    for i := 1 to System.Length(Song) do
-    begin
-      note := Pos(Song[i], NAMES) - 1;
-      if Open(room, note) then begin room := room + STEP[note]; line := line + ' ' + Song[i] + ' ' + IntToStr(room + 1); end
-      else line := line + ' ' + LowerCase(Song[i]);
-      if room = WAY_OUT then Exit(i);
-    end;
-    Result := 0;
-  end;
-
+procedure DrawMaze(Gaps: integer);
+var row, col, room: integer; line, below: string;
 begin
-  line := '';
-  repeat maze := Random(4096); k := OutAt(); until k > 12;
-  WriteLn('One of the mazes, the way out is 9; the mouse at 1 is out after ', k, ' notes (a small letter: a wall was in the way)');
-  WriteLn('+---+---+---+');
+  WriteLn('    +---+---+---+');
   for row := 0 to 2 do
   begin
-    walls := '|';
-    for col := 0 to 2 do begin walls := walls + ' ' + IntToStr(3 * row + col + 1) + ' '; if (3 * row + col = WAY_OUT) or Open(3 * row + col, 3) then walls := walls + ' ' else walls := walls + '|'; end;
-    WriteLn(walls); walls := '+';
-    for col := 0 to 2 do if Open(3 * row + col, 1) then walls := walls + '   +' else walls := walls + '---+';
-    WriteLn(walls);
+    line := '    |'; below := '    +';
+    for col := 0 to 2 do
+    begin
+      room := 3 * row + col;
+      line := line + ' ' + IntToStr(room + 1) + ' ';
+      if IsOpen(Gaps, room, 3) then line := line + ' ' else if room = WAY_OUT then line := line + '  way out' else line := line + '|';
+      if IsOpen(Gaps, room, 1) then below := below + '   +' else below := below + '---+';
+    end;
+    WriteLn(line); WriteLn(below);
   end;
-  WriteLn(line);
+end;
+
+// The walk of the mouse in room 1 of the example maze, for a tune that gets every mouse out.
+procedure ShowWalk(const Song: string);
+var room, k, note: integer; line: string;
+begin
+  room := 0; k := 0; line := '1';
+  while (room <> WAY_OUT) and (k < System.Length(Song)) do
+  begin
+    Inc(k); note := Pos(Song[k], NAMES) - 1;
+    if IsOpen(EXAMPLE_MAZE, room, note) then begin room := room + STEP[note]; line := line + ' ' + Song[k] + ' ' + IntToStr(room + 1); end
+    else line := line + ' ' + LowerCase(Song[k]);
+  end;
+  Say('  ', Format('In the maze above, the mouse in room 1 is out after %d of these notes. Its way (a small letter means that a hedge was in the way):', [k]));
+  Say('    ', line);
+end;
+
+procedure ShowProblem(const Towns: TTowns; Mazes, Mice: integer);
+begin
+  WriteLn(TITLE); WriteLn;
+  WriteLn('The problem'); Say('  ', PROBLEM); WriteLn;
+  Say('  ', 'For example, in this maze the tune D R D R (down, right, down, right) leads the mouse in room 1 to the way out, room 9:');
+  DrawMaze(EXAMPLE_MAZE);
+  Say('  ', Format('But nine rooms can make %d mazes with a way out. With a mouse in every room that has a way out, these mazes hold %d mice, ' +
+    'and D R D R leaves %d of them inside.', [Mazes, Mice, Everybody(Towns, AsTune(EXAMPLE_TUNE), System.Length(EXAMPLE_TUNE))]));
+  WriteLn;
+end;
+
+procedure ShowPiper(Mazes, Rounds: integer);
+begin
+  WriteLn('The piper');
+  Say('  ', Format('The piper is a small neural network. He practises for %d rounds. In each round he writes %d tunes and plays each one in all %d mazes. ' +
+    'He is told only how many mice are still inside, never where the hedges are. He learns from the %d best tunes.', [Rounds, TUNES, Mazes, BEST]));
+  Say('  ', 'The goal is 0 mice inside. When a tune reaches it, the notes after the last mouse is out are cut off, and the next tunes must be shorter still.');
+  Say('  ', '(In this table, mice that meet in a room count as one.)');
 end;
 
 // Of the first tunes, cut to Len notes, the one in the middle when they are sorted by the mice they leave inside.
@@ -417,24 +438,45 @@ begin
 end;
 
 var
-  Song, LastBest: string;
+  Song, Shortest, LastBest: string;
   First: TTunes;
   Towns: TTowns;
-  Rounds, i: integer;
+  AllStarts: TTown;
+  Rounds, Mice, i: integer;
   Began: TDateTime;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
-  Began := Now();
+  Began := Now(); Mice := 0;
   Rounds := StrToIntDef(ParamStr(2), 2400);
-  Song := Practise(StrToIntDef(ParamStr(1), 4), Rounds, First, LastBest);
-  for i := 0 to 7 do Towns[i] := TTown.Create(i, i);
+  AllStarts := TTown.Create(0, 7);
+  for i := 0 to 7 do begin Towns[i] := TTown.Create(i, i); Inc(Mice, Towns[i].Mice); end;
+  ShowProblem(Towns, AllStarts.Mazes, Mice);
+  ShowPiper(AllStarts.Mazes, Rounds);
+  Shortest := Practise(AllStarts, StrToIntDef(ParamStr(1), 4), Rounds, First, LastBest);
   WriteLn;
-  if Song <> '' then begin Test(Towns, Song); WriteLn; Show(Song); end;
-  WriteLn; WriteLn((Now() - Began) * 24 * 60:0:1, ' minutes');
+  Song := Shortest;
   if Song = '' then Song := LastBest;
   if Song <> '' then
-    SavePage('BlindPiper.html', PageText('The blind piper', 'piperView', '{"before":' + JsonText(MiddleTune(Towns, First, System.Length(Song))) +
+  begin
+    WriteLn('The result');
+    if Shortest <> '' then Say('  ', Format('One tune of %d notes gets every mouse out of every maze. Mice still inside: %d of %d.', [System.Length(Song), Everybody(Towns, AsTune(Song), System.Length(Song)), Mice]))
+    else Say('  ', Format('He found no tune for every maze. The best tune of his last round has %d notes and leaves %d of %d mice inside.', [System.Length(Song), Everybody(Towns, AsTune(Song), System.Length(Song)), Mice]));
+    WriteLn('    ', Song);
+    if Shortest <> '' then ShowWalk(Song);
+    WriteLn;
+    if Shortest <> '' then
+    begin
+      Compare(Towns, Song);
+      WriteLn('What follows');
+      Say('  ', 'The piper does not need to see: a tune that works in every maze works in the one in front of him. To find it, he only had to hear how many mice were still inside. He practised in these same mazes: nine rooms cannot make any other with a way out.');
+      WriteLn;
+    end;
+    WriteLn('Time: ', (Now() - Began) * 24 * 60:0:1, ' minutes');
+    SavePage('BlindPiper.html', PageText(TITLE, 'piperView', '{"title":' + JsonText(TITLE) + ',"problem":' + JsonText(PROBLEM) +
+      ',"before":' + JsonText(MiddleTune(Towns, First, System.Length(Song))) +
       ',"after":' + JsonText(Song) + ',"first":' + IntToStr(TUNES) + ',"tries":' + IntToStr(Rounds * TUNES) + '}'));
+  end;
+  AllStarts.Free;
   for i := 0 to 7 do Towns[i].Free;
   Write('Press ENTER to quit'); ReadLn;
 end.
