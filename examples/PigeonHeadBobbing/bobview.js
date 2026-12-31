@@ -1,10 +1,10 @@
-// Shows a pigeon that walks over crumbs: bobView.show(element, data) is the only entry. data is what bobpage.pas writes.
+// Tells how a pigeon looks for crumbs, step by step: bobView.show(element, data) is the only entry. data is what bobpage.pas writes.
 // The bird, its neck and its eye are those of TBird and TEye in PigeonHeadBobbing.lpr.
 var bobView = (function () {
   'use strict';
   var html = examplePage.html, setText = examplePage.setText;
   var TICK = 0.00125, TICKS = 4, SHUTTER = 20, PUSH = 15, MUSCLE = 0.015, SPRING = 40, FRICTION = 5, REACH = 0.03;   // metres and seconds
-  var VIEW = 0.12, PIXEL = 0.0005, PX = 20, PY = 10, SIZE = 10, GRAIN = 0.5, SURE = 0.9, STILL = 0.1;
+  var VIEW = 0.12, PIXEL = 0.0005, PX = 20, PY = 10, SIZE = 10, GRAIN = 0.5, SURE = 0.9, STILL = 0.1, USUAL_SPEED = 0.4, BOBBING = 0.5;
   var OPEN = 0, CRUMB = 1, PEBBLE = 2;
 
   // ---- the simulation -----------------------------------------------------------------------------------------------
@@ -352,12 +352,8 @@ var bobView = (function () {
 
   function show(root, data) {
     var eye = exampleNet.load(data.eye), trained = exampleNet.load(data.trained), untrained = exampleNet.load(data.untrained), things = examplePage.singles(data.things);
-    var CHOICES = [
-      { name: 'After practice', network: trained, isTreadmill: false, test: data.walk, colour: 'var(--orange)' },
-      { name: 'Before practice', network: untrained, isTreadmill: false, test: data.before, colour: 'var(--blue)' },
-      { name: 'On a treadmill', network: trained, isTreadmill: true, test: data.treadmill, colour: 'var(--green)' }];
-    var chosen = 0, wantedSpeed = 0.4, bird, track, feet, belt, anchor, isStill, left, pan, clock, found, missed, mistakes, isSharp, isSlow = true;
-    var game, street, picture, cards, slider, speedText, seeing, number, words, lesson;
+    var wantedSpeed = USUAL_SPEED, scenes, scene = 0, bird, track, feet, belt, anchor, isStill, left, pan, clock, found, missed, mistakes, isSharp, isSlow = true;
+    var game, street, picture, name, title, texts, test, next, speedBox, slider, speedText, seeing, countLine, number, words;
 
     // Feet stand on the pavement or on the belt. from, stand and to are places on it, and the next step ends half a stride in front of the hip.
     function nextStride(from, stand) {
@@ -376,14 +372,15 @@ var bobView = (function () {
       if (track.length > (PAPER_SECONDS + 0.1) / TICK) track.shift();
     }
     function begin() {
-      do bird = newBird(chance, CHOICES[chosen].isTreadmill, wantedSpeed, 1); while (!bird.ground.some(isCrumb));
+      do bird = newBird(chance, !!scenes[scene].isTreadmill, wantedSpeed, 1); while (!bird.ground.some(isCrumb));
       track = [];
       belt = 0;
       feet = anchor = pan = null;
       isStill = false;
       nextStride(bird.body + HIP - 0.04, bird.body + HIP);
       left = bird.isTreadmill ? bird.body - 0.55 * street.metres() : -1;
-      clock = found = missed = mistakes = 0;
+      clock = 0;
+      resetCount();
       simulate(0.9);
       if (!bird.isTreadmill) left = bird.body - 0.4 * street.metres();
     }
@@ -393,7 +390,7 @@ var bobView = (function () {
       while (bird.time < clock) {
         bird.speed += Math.max(-0.004, Math.min(0.004, wantedSpeed - bird.speed));                          // the slider is no jerk
         if (!bird.isTreadmill) layGround(bird, bird.body + 1);
-        if (step(bird, CHOICES[chosen].network, remember)) {
+        if (step(bird, scenes[scene].network, remember)) {
           lookAround(bird, eye, things);
           isSharp = Math.abs(bird.gaze[SHUTTER - 1] - bird.gaze[0]) < stillSpeed(bird) * TICK * (SHUTTER - 1);
           picture.take(bird);
@@ -435,68 +432,133 @@ var bobView = (function () {
         belt: a.belt + part * (b.belt - a.belt), stride: Math.min(1, a.stride + part * TICK * stepsPerSecond(bird.speed)) });
     }
 
-    function lessonText() {
-      var walk = data.walk, before = data.before, hasLearned = walk.bobs >= 0.5 && walk.found >= before.found + 10;
-      if (chosen === 1) return before.bobs < 0.5 ? 'Before practice the network does not bob. The head goes along with the body, and that smears the picture' + (wantedSpeed < 0.2 ? ', though less in a slow walk.' : '.') : 'Before practice the network moves the neck, but not in a way that helps the eye much.';
-      if (!hasLearned) return 'In this run the network did not learn to see more crumbs by bobbing. It needs more practice.';
-      if (chosen === 2) return 'The legs walk, but the world stands still. The network does not feel its legs, and while its head is still, nothing slides in its picture. ' +
-        (data.treadmill.bobs < 0.5 ? 'So it all but stops bobbing, as real pigeons do on a treadmill.' : data.treadmill.bobs < walk.bobs ? 'So it bobs less often. Real pigeons on a treadmill stop.' : 'In this run it goes on bobbing all the same. Real pigeons stop.');
-      return 'It is not a nod. The head stands still, so that the picture is sharp, and then catches up with the body. Nobody told the network to do that: it was paid for crumbs.';
+    function resetCount() { found = missed = mistakes = 0; }
+
+    // Every scene after the first moves only after a click, also for a visitor who prefers reduced motion.
+    function goTo(n) {
+      var before = scenes[scene], now = scenes[n];
+      game.pause();
+      scene = n;
+      wantedSpeed = USUAL_SPEED;
+      slider.value = 100 * wantedSpeed;
+      if (now.network !== before.network || !now.isTreadmill !== !before.isTreadmill) begin();
+      game.setSpeed(now.isRealTime ? 1 : 0.1);
+      if (!now.isQuestion) game.play();
     }
+
+    function beforeLines() {
+      if (data.before.bobs >= BOBBING) return ['The network has not practised yet. It moves the head, but not in a way that helps the eye much.', 'What should the neck do?'];
+      return ['The network has not practised yet: the head goes along with the body.', 'So the picture is smeared. Is that a crumb or a pebble? The eye cannot tell.', 'What could the neck do?'];
+    }
+    function afterLines() {
+      if (!data.hasLearned) return ['The pigeon does not recognise many more crumbs than before.', 'It needs more practice.'];
+      return ['It bobs its head, and it recognises crumbs!', 'Nobody told the network to bob. It only got points for crumbs.', 'Why does the bob help?'];
+    }
+    function slowLines() {
+      if (!data.hasLearned) return ['In this run the head does not learn to stand still long enough to help the eye.'];
+      return ['The head stands still for a moment while the body walks on. Now the picture is sharp, and the eye can recognise a crumb.',
+        'Then the head jumps forward to catch up with the body, and the picture is smeared again.', 'That is the bob.'];
+    }
+    function treadmillLines() {
+      var there = data.treadmill.bobs, walking = data.walk.bobs, hasFewer = walking >= BOBBING && there < 0.7 * walking;
+      return [there < BOBBING ? (walking < BOBBING ? 'It does not bob here either.' : 'It almost stops bobbing.') : hasFewer ? 'It bobs less often than on the street.' : 'It goes on bobbing.',
+        hasFewer ? 'The pigeon stays in its place, so its picture hardly slides, and the head is still without a bob. The network does not feel that the legs walk.' :
+          'The pigeon stays in its place, so it needs no bob here.', data.realPigeons];
+    }
+
     function draw() {
-      var moment = momentNow();
+      var moment, current;
+      if (scenes[scene].isQuestion && game.isPlaying()) scene++;                     // Play answers the question as well
+      current = scenes[scene];
+      moment = momentNow();
       street.draw(moment, track, bird.ground, left, bird.isTreadmill);
       picture.draw();
-      examplePage.press(cards.buttons, chosen);
+      setText(name, current.isTreadmill ? 'The pigeon on a treadmill' : current.network === trained ? 'The pigeon after the practice' : 'The pigeon before the practice');
+      setText(title, current.title);
+      texts.forEach(function (line, n) { setText(line, current.lines[n] || ''); });
+      test.hidden = !current.isTest;
+      speedBox.hidden = !current.hasSpeed;
+      countLine.hidden = !!current.isTest;
+      setText(next, current.next);
       setText(speedText, Math.round(wantedSpeed * 100) + ' cm/s');
-      setText(seeing, !isSlow ? 'It sees 40 pictures in a second.' : isSharp ? 'The head stood still: a sharp picture.' : 'The head moved: a smeared picture.');
+      setText(seeing, !isSlow ? 'The eye takes 40 pictures in a second.' : isSharp ? 'The head stood still: a sharp picture.' : 'The head moved: a smeared picture.');
       setText(number, found);
-      setText(words, (found === 1 ? 'crumb' : 'crumbs') + ' recognised, ' + missed + ' missed' + (mistakes ? ', ' + mistakes + (mistakes === 1 ? ' pebble' : ' pebbles') + ' taken for a crumb' : ''));
-      setText(lesson, lessonText());
+      setText(words, (found === 1 ? 'crumb' : 'crumbs') + ' recognised on this walk, ' + missed + ' missed' + (mistakes ? ', ' + mistakes + (mistakes === 1 ? ' pebble' : ' pebbles') + ' taken for a crumb' : ''));
     }
 
     function addSlider(parent) {
-      var box = html(parent, 'label', 'page-clock');
-      html(box, 'span', '', 'Walking speed');
-      slider = html(box, 'input');
+      speedBox = html(parent, 'label', 'page-clock');
+      html(speedBox, 'span', '', 'Walking speed');
+      slider = html(speedBox, 'input');
       slider.type = 'range';
       slider.min = 10;
       slider.max = 60;
       slider.step = 5;
       slider.value = wantedSpeed * 100;
-      speedText = html(box, 'span', 'bob-speed');
+      speedText = html(speedBox, 'span', 'bob-speed');
       slider.oninput = function () {
         wantedSpeed = slider.value / 100;
-        found = missed = mistakes = 0;
+        resetCount();
         game.draw();
       };
     }
+    // Halves go up, as in the program.
+    function rounded(value, decimals) { var tens = Math.pow(10, decimals); return (Math.floor(value * tens + 0.5 + 1e-6) / tens).toFixed(decimals); }
+    function addTest(parent) {
+      var table = html(parent, 'table', 'bob-test'), row = html(table, 'tr');
+      ['', 'bobs a second', 'crumbs recognised'].forEach(function (text) { html(row, 'th', '', text); });
+      [['before the practice', data.before], ['after the practice', data.walk], ['after it, on a treadmill', data.treadmill]].forEach(function (one) {
+        row = html(table, 'tr');
+        html(row, 'th', '', one[0]);
+        html(row, 'td', '', rounded(one[1].bobs, 1));
+        html(row, 'td', '', rounded(one[1].found, 0) + ' %');
+      });
+      return table;
+    }
 
-    examplePage.heading(root, 'Why does a pigeon bob its head?', 'A small neural network moves the neck of this pigeon. It is paid for every crumb that the eye can tell from a pebble.');
+    scenes = [
+      { title: 'Before the practice', next: 'Let the network practise', network: untrained, lines: beforeLines() },
+      { title: 'The practice', next: 'Show me what it has learned', network: untrained,
+        lines: ['The network gets a point for every crumb that the eye recognises. It loses points for a pebble taken for a crumb, and for effort.', 'Nobody tells it what to do with the head.'] },
+      { title: 'After the practice', next: 'Show me in slow motion', network: trained, isRealTime: true, lines: afterLines() },
+      { title: 'After the practice, in slow motion', next: 'Put the pigeon on a treadmill', network: trained, lines: slowLines() },
+      { title: 'On a treadmill', next: 'Switch the treadmill on', network: trained, isTreadmill: true, isQuestion: true,
+        lines: ['Here the legs walk, but the pigeon stays in its place. The network has never practised this.', 'Will the pigeon bob its head?'] },
+      { title: 'On a treadmill', next: 'Let me choose the speed', network: trained, isTreadmill: true, lines: treadmillLines() },
+      { title: 'You choose the speed', next: 'Show me the test', network: trained, hasSpeed: true, lines: ['The pigeon is back on the street. Let it stroll or hurry, and watch its head.'] },
+      { title: 'The test: new walks at 40 cm/s', next: 'From the beginning', network: trained, isTest: true,
+        lines: ['Easy on the treadmill: always the same few crumbs.', data.follows] }];
+
+    examplePage.heading(root, data.title, data.problem, 'A small neural network moves the neck of this pigeon. How can it find the crumbs?');
     game = examplePage.endlessPlayer(root, { speeds: [0.1, 1], speed: 0.1, speedNames: ['Slow motion', 'Real time'], draw: draw, advance: function (seconds, realSeconds) {
       isSlow = seconds < 0.5 * realSeconds;
       simulate(seconds);
       moveCamera(realSeconds);
     } });
     (function () {
-      var panel = examplePage.panel(game.panels, 'var(--orange)', 'The pigeon', 'The dashed line marks where the head stopped.'), legend, side;
+      var panel = examplePage.panel(game.panels, 'var(--orange)', 'The pigeon', 'Ring: the eye says “crumb” (green: right, red: wrong). Dashed line: the head last stood still here.'), legend, side, story;
+      name = panel.firstChild;
       street = makeStreet(panel);
       legend = html(panel, 'p', 'bob-legend');
-      html(legend, 'span', 'bob-head', 'Path of the head');
+      html(legend, 'span', 'bob-head', 'Path of the head (upright: it stands still)');
       html(legend, 'span', 'bob-body', 'Path of the body');
-      addSlider(panel);
-      side = examplePage.panel(game.panels, 'var(--green)', 'What its eye sees', 'The middle of a picture that takes 0.025 seconds.');
+      side = examplePage.panel(game.panels, 'var(--green)', 'What its eye sees', 'A crumb or a pebble? “?” means that the eye is not sure.');
       picture = makeEyePicture(side, things);
       seeing = html(side, 'p', 'bob-seeing');
-      legend = html(side, 'p', 'bob-count');
-      number = html(legend, 'b');
-      words = html(legend, 'span');
-      cards = examplePage.cards(side, 'Which pigeon', CHOICES.map(function (choice) {
-        return { name: choice.name, rule: choice.test.bobs.toFixed(1) + ' bobs a second', colour: choice.colour, result: Math.round(choice.test.found) + ' %' };
-      }), function (n) { chosen = n; begin(); game.draw(); });
-      html(side, 'p', 'bob-note', 'Measured in a test at 40 cm/s: bobs, and how many of the crumbs were recognised.');
+      countLine = html(side, 'p', 'bob-count');
+      number = html(countLine, 'b');
+      words = html(countLine, 'span');
+      story = html(game.panels, 'section', 'page-panel bob-story');
+      story.style.setProperty('--own', '#ffd23e');
+      title = html(story, 'h2');
+      test = addTest(story);
+      texts = html(story, 'div', 'bob-texts');
+      texts.setAttribute('aria-live', 'polite');
+      texts = [0, 1, 2].map(function () { return html(texts, 'p'); });
+      addSlider(story);
+      next = html(story, 'button', 'page-next');
+      next.onclick = function () { goTo((scene + 1) % scenes.length); };
     }());
-    lesson = examplePage.lesson(root);
     examplePage.reference(root, ['The scientific paper about pigeons on a treadmill: Frost (1978), ', ['The Optokinetic Basis of Head-Bobbing in the Pigeon', 'https://doi.org/10.1242/jeb.74.1.187'],
       '. Only the neck and the eye are simulated here. The rest of the pigeon is drawn around them.']);
     addEventListener('resize', draw);

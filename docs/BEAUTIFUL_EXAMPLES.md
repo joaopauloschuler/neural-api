@@ -49,4 +49,4 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [FallingCat](../examples/FallingCat): A cat falls with its feet up and has nothing to push against. How can it turn over? And what happens with a buttered toast on its back?
 - [FirstFishAshore](../examples/FirstFishAshore): A pond dries out, and nobody can teach the fish to walk. The daughter who gets furthest becomes the next mother, until one reaches the new pond.
 - [NowPutItBack](../examples/NowPutItBack): To pull a tablecloth from under a laid table is a well-known trick. But how do you put it back, when a rabbit jumps across with the cloth and the dinner is in its way?
-- [PigeonHeadBobbing](../examples/PigeonHeadBobbing): The head of a walking pigeon stands still, so that its eye sees the crumbs.
+- [PigeonHeadBobbing](../examples/PigeonHeadBobbing): A pigeon looks for crumbs while it walks, but its picture is smeared, and a crumb looks like a pebble. If it stopped to look, it would get nowhere. What can its neck do?
