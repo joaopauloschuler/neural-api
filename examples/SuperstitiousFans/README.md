@@ -9,8 +9,8 @@ Football fans watch TV and always do one of six things: just sit, have a sock on
 **The page.** `SuperstitiousFans.html` works in any browser without a network connection. Five new fans learn in the browser by the rule below. First a wheel of luck gives the goals. Then you give them, only while Mia has the sock on her ear, so that the sock really brings goals. At the end stands the test with many fans, and you can choose how fast yours learn. On the page the fans choose every ten minutes of the match, not every minute.
 
 - **The network** of each fan has 3,336 weights and sees the screen, a gray picture with 22 players, the ball and the clock: two convolution layers with pooling, 16 units, six outputs. The softmax is written out in `TFan.Watch`. The last layer starts with small weights, so there is no favourite at first.
-- **The learning** is plain policy gradient, in one line of `TFan.Goal`: the target for `Backpropagate()` is the output plus (what was done minus how likely it was). The pay is 1 for a goal and 0 for every other minute, so only goals teach.
-- **The goals**: one minute in 90, 34 matches in a season.
+- **The learning** is plain policy gradient, in one line of `TFan.Goal`: the target for `Backpropagate()` is the output plus (what was done minus how likely it was). The pay is 1 for a goal and 0 for every other minute, so only goals teach. The learning rate is 0.01 for very slow learners, 0.03 for slow and 0.12 for fast ones.
+- **The goals**: one minute in 90, 34 matches in a season. The two tests have different lengths, so their numbers of habits cannot be compared. “Typically after” counts only fans who got a habit.
 
 ```
 Did the lucky sock help? How football fans get superstitious
@@ -35,36 +35,32 @@ How a habit begins: five fans who learn fast
        1   cap      83 %   one leg  52 %   sock     48 %   toilet   39 %   cat      43 %
        2   cap      99 %   one leg 100 %   sock    100 %   toilet  100 %   cat     100 %
        3   cap      99 %   one leg 100 %   sock    100 %   toilet  100 %   cat     100 %
-       4   cap      99 %   one leg 100 %   sock    100 %   toilet  100 %   cat     100 %
 
   All five kept to what they did at the first goal. The reason: who does one thing more
   often is more often doing it at the next goal, and then learns it again.
   (We picked these five because each of them begins with another thing.)
 
 The first test: goals by pure luck
-  150 fans for each line, about 100 goals each. Nothing helps, so every habit is a
+  Fast learners change much after each goal, very slow ones only a little. 150 fans of
+  each kind watch 3 seasons with about 100 goals. Nothing helps, so every habit is a
   superstition.
 
-    learners    learning rate   fans with a habit   typically after
-    very slow            0.01                14 %          80 goals
-    slow                 0.03               100 %          18 goals
-    quick                0.06               100 %           5 goals
-    fast                 0.12               100 %           2 goals
+    learners    fans with a habit   typically after
+    very slow                14 %          80 goals
+    slow                    100 %          18 goals
+    fast                    100 %           2 goals
 
-  Before their first goal, these fans did each of the six things 12 to 20 % of the time.
-  The habits of the fast learners: just sit 11 %, sock on the ear 21 %, one leg 14 %, cap
-  backwards 17 %, hold the cat 22 %, toilet 14 %.
+  Each of the six things makes up 11 to 22 % of the habits of the fast learners.
 
 The second test: the cat really helps
-  Now a goal is twice as likely while a fan holds the cat. Do the fans find that out? 75
-  fans for each line, 10 seasons. In the last column 100 % is best; with blind guessing it
-  would be 17 %.
+  Now a goal is twice as likely while a fan holds the cat. Do the fans find that out? This
+  test is longer: 75 fans of each kind watch 10 seasons with about 340 goals or more. How
+  many of their habits are the cat? With blind guessing it would be 17 %.
 
-    learners    learning rate   fans with a habit   the habit is the cat
-    very slow            0.01                99 %                   99 %
-    slow                 0.03               100 %                   63 %
-    quick                0.06               100 %                   48 %
-    fast                 0.12               100 %                   40 %
+    learners    fans with a habit   the habit is the cat
+    very slow                99 %                   99 %
+    slow                    100 %                   63 %
+    fast                    100 %                   40 %
 
 What follows
   Repeating what worked repeats pure luck, too.

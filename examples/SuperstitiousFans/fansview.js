@@ -331,7 +331,7 @@ var fansView = (function () {
 
   var STEP = 10, BEAT = 2.2, FASTEST = 1.1, STOP = 0.72, PARTY = 2.3, RUSH = 20;                            // minutes; seconds; part of a beat; seconds; times faster
   var SOCK_BEAT = 5, OTHER_BEAT = 0.9;                                                                    // seconds, when the visitor gives the goals: with and without Mia's sock
-  var LEARNERS = [{ name: 'fast', row: 3 }, { name: 'slow', row: 1 }, { name: 'very slow', row: 0 }];         // the rows of data.luck and data.cat
+  var LEARNERS = [{ name: 'fast', row: 2 }, { name: 'slow', row: 1 }, { name: 'very slow', row: 0 }];         // the rows of data.luck and data.cat
   var MIA = 2, LUCK = 0, WHY = 1, SOCKS = 2, TEST = 3, FREE = 4;                                            // the steps of the story
   var MOST = ['just sits', 'sock on the ear', 'on one leg', 'cap backwards', 'holds the cat', 'on the toilet'];
   var DOES = ['just sits there', 'has the sock on the ear', 'stands on one leg', 'wears the cap backwards', 'holds the cat', 'is on the toilet'];
@@ -350,9 +350,9 @@ var fansView = (function () {
       html(bar, 'strong', '', percent(catShare(learner.row)));
       html(html(bar, 'i'), 'i').style.width = 100 * catShare(learner.row) + '%';
     });
-    isSlowBetter = catShare(slow) > catShare(fast) && data.luck[fast].goals > 0 && data.luck[slow].goals > data.luck[fast].goals;
+    isSlowBetter = catShare(slow) > catShare(fast) && data.luck[fast].goals > 0 && (!data.luck[slow].goals || data.luck[slow].goals > data.luck[fast].goals);   // 0: none got a habit by luck
     html(parent, 'p', 'page-lesson', 'Repeating what worked repeats pure luck, too. ' + (isSlowBetter ?
-      'Fast learners have a habit after ' + plural(data.luck[fast].goals, 'lucky goal') + '. Very slow learners need more goals, but more of their habits are the right one.' :
+      'Fast learners typically have a habit after ' + plural(data.luck[fast].goals, 'lucky goal') + '. Very slow learners need more goals, but more of their habits are the right one.' :
       'In this test very slow learners did not find the cat more often than fast ones.'));
   }
 
@@ -464,7 +464,7 @@ var fansView = (function () {
     function wordsNow() {
       var best = oldest(), all = [], other, tested = data.luck[LEARNERS[learner].row], count = plural(goals, 'goal') + ': ' + habits() + ' of ' + FANS + ' have a habit.';
       if (step === WHY) return ['Why does the habit stay?', best ? nameOf(best) + ' ' + DOES[best.habit] + ' nearly all the time, so also at the next goal, and then learns it again.' : 'What a fan does more often is more often learned again.', best && best.goals.all ? evidence(best) : ''];
-      if (step === TEST) return ['Can fans find out what really helps?', '', 'We tested ' + data.catFans + ' fans of each kind, for ' + data.catSeasons + ' seasons. This time a goal was twice as likely while a fan held the cat. How many of their habits are the cat? With blind guessing it would be ' + percent(1 / THINGS) + '.'];
+      if (step === TEST) return ['Can fans find out what really helps?', '', 'We tested ' + data.catFans + ' fans of each kind, for ' + data.catSeasons + ' seasons with about ' + data.catGoals + ' goals or more. This time a goal was twice as likely while a fan held the cat. How many of their habits are the cat? With blind guessing it would be ' + percent(1 / THINGS) + '.'];
       if (step === SOCKS && family[MIA].habit === SOCK) {
         other = family.find(function (fan, n) { return n !== MIA && fan.habit >= 0; });
         return ['Now the sock really helps', 'Mia has a habit, and it really brings goals.', other ? habitText(other) + ', but that did nothing: a superstition. Both learned in the same way.' : 'She learned it in the same way as the five fans before her.'];
@@ -473,7 +473,7 @@ var fansView = (function () {
       if (step === SOCKS) return ['Now the sock really helps', goals ? 'Mia has the sock on her ear ' + percent(family[MIA].shares[SOCK]) + ' of the time.' : 'You give the goals now, but only while Mia has the sock on her ear.',
         goals ? 'Give her more goals.' : 'Five new fans; Mia is the girl in the middle. The wheel rests.'];
       if (phase === 'goal') return [step === FREE ? 'Now you' : 'Goals by pure luck', isSockRule ? 'Goal, because of Mia’s sock!' : 'Goal! It was pure luck.', 'All five learn to do more of what they were just doing: see the signs above their heads.'];
-      if (step === FREE) return ['Now you', goals ? count : 'No habits yet.', learner && !isSockRule ? 'Of ' + data.fans + ' ' + LEARNERS[learner].name + ' learners in our test, ' + percent(tested.habits / data.fans) + ' had a habit after about 100 lucky goals.' : best && best.goals.all && !isSockRule ? evidence(best) : ''];
+      if (step === FREE) return ['Now you', goals ? count : 'No habits yet.', learner && !isSockRule ? 'Of ' + data.fans + ' ' + LEARNERS[learner].name + ' learners in our test, ' + percent(tested.habits / data.fans) + ' had a habit after ' + data.luckSeasons + ' seasons with about 100 lucky goals.' : best && best.goals.all && !isSockRule ? evidence(best) : ''];
       family.forEach(function (fan) { all = all.concat(fan.shares); });
       return ['Goals by pure luck', goals ? count : 'No habits yet.', best ? habitText(best) + '. But the goals were pure luck!' :
         (goals ? '' : 'Each fan does each of six things ' + Math.round(100 * Math.min.apply(null, all)) + ' to ' + percent(Math.max.apply(null, all)) + ' of the time. ') + 'The wheel gives a goal when it stops on orange. It cannot see the fans.'];

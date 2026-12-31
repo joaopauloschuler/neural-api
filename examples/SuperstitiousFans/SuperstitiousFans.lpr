@@ -27,12 +27,13 @@ const
   MATCHES = 34; MINUTES = 90; SEASON = MATCHES * MINUTES;
   CHANCE = 1 / 90;                               // of a goal in any minute: one goal in a match, on average
   HABIT = 0.8;                                   // a habit: one thing, more than 80 % of the time
-  RATES: array[0..3] of double = (0.01, 0.03, 0.06, 0.12);
-  LEARNERS: array[0..High(RATES)] of string = ('very slow', 'slow', 'quick', 'fast');
-  NAMES: array[0..THINGS - 1] of string = ('just sit', 'sock on the ear', 'one leg', 'cap backwards', 'hold the cat', 'toilet');
+  RATES: array[0..2] of double = (0.01, 0.03, 0.12);
+  LEARNERS: array[0..High(RATES)] of string = ('very slow', 'slow', 'fast');
   SHORT_NAMES: array[0..THINGS - 1] of string = ('sit', 'sock', 'one leg', 'cap', 'cat', 'toilet');
+  LUCK_SEASONS = 3;                              // in the first test
   LUCKY = 4;                                     // the cat, in the second test
   CAT_FAMILIES = 15; CAT_SEASONS = 10;           // in the second test
+  CAT_GOALS = CAT_SEASONS * MATCHES;             // about so many without the cat's help, and more with it
   SHOWN_FAMILY = 37899;                          // searched for: each of these five gets another habit
   NEWBORNS = 40;                                 // untaught fans for the page
   TITLE = 'Did the lucky sock help? How football fans get superstitious';
@@ -64,7 +65,7 @@ type
   TTrial = class
     Families, Seasons: integer; Rate, Boost: double; Crowd: array of TFan; Test: array of TNNetVolume;
     Settled, Favourite: array of integer;        // after how many goals a habit was there, or -1; the thing done most in the end
-    Before, Shares: array of TChances;           // how often each thing is done: untaught, in the end
+    Shares: array of TChances;                   // how often each thing is done in the end
     constructor Create(AFamilies, ASeasons: integer; ARate, ABoost: double);
     destructor Destroy(); override;
     procedure Live(Index, Threads: integer);
@@ -179,7 +180,7 @@ constructor TTrial.Create(AFamilies, ASeasons: integer; ARate, ABoost: double);
 var k: integer; Dice: TDice; Threads: TNeuralThreadList;
 begin
   Families := AFamilies; Seasons := ASeasons; Rate := ARate; Boost := ABoost; k := Families * FANS;
-  SetLength(Crowd, k); SetLength(Settled, k); SetLength(Favourite, k); SetLength(Before, k); SetLength(Shares, k);
+  SetLength(Crowd, k); SetLength(Settled, k); SetLength(Favourite, k); SetLength(Shares, k);
   for k := 0 to High(Crowd) do Crowd[k] := TFan.Create(k + 1, Rate);
   SetLength(Test, MINUTES div 3); Dice.Start(5); for k := 0 to High(Test) do begin Test[k] := NewPicture(); Screen(Test[k], 3 * k + 2, Dice); end;
   Threads := TNeuralThreadList.Create(NeuralDefaultThreadCount()); Threads.StartProc(@Live); Threads.Free;
@@ -201,7 +202,7 @@ end;
 procedure TTrial.LiveOne(k: integer);
 var F: TFan; m, Did, Goals: integer; Luck: TDice; u: double; P: TChances;
 begin
-  F := Crowd[k]; Goals := 0; Settled[k] := -1; Before[k] := HowOften(F, Test);
+  F := Crowd[k]; Goals := 0; Settled[k] := -1;
   Luck := GoalDice(k div FANS);
   for m := 0 to Seasons * SEASON - 1 do
   begin
@@ -229,7 +230,7 @@ end;
 
 // Five fans who learn fast: what each of them does at the first goals, and how often after learning from it
 procedure Family(Which: integer; Rate: double);
-const GOALS_SHOWN = 4;
+const GOALS_SHOWN = 3;
 var F: array[0..FANS - 1] of TFan; First: array[0..FANS - 1] of integer; Test: array of TNNetVolume; Dice: TDice; P, Q: TChances; m, k, i, Goals, Did, Faithful, Different: integer; Line: string;
 begin
   for k := 0 to FANS - 1 do F[k] := TFan.Create(Which * FANS + k + 1, Rate);
@@ -256,37 +257,33 @@ begin
   end;
   WriteLn;
   Different := 0; for k := 0 to FANS - 1 do for i := 0 to k - 1 do Inc(Different, Ord(First[i] <> First[k]));
-  Say('  ', Format('%s kept to what they did at the first goal. The reason: who does one thing more often is more often doing it at the next goal, and then learns it again.',
-    [BoolToStr(PopCnt(DWord(Faithful)) = FANS, 'All five', Format('%d of the %d fans', [PopCnt(DWord(Faithful)), FANS]))]));
+  Say('  ', Format('%s kept to what they did at the first goal.', [BoolToStr(PopCnt(DWord(Faithful)) = FANS, 'All five', Format('%d of the %d fans', [PopCnt(DWord(Faithful)), FANS]))])
+    + BoolToStr(2 * PopCnt(DWord(Faithful)) > FANS, ' The reason: who does one thing more often is more often doing it at the next goal, and then learns it again.', ''));
   if (Which = SHOWN_FAMILY) and (Different = FANS * (FANS - 1) div 2) then Say('  ', '(We picked these five because each of them begins with another thing.)');
   for k := 0 to FANS - 1 do F[k].Free; for k := 0 to High(Test) do Test[k].Free;
 end;
 
 // Have: how many fans got a habit at each speed; Goals: after how many goals half of those who ever had one had it, or 0.
 procedure Habits(Families: integer; out Have, Goals: TCounts);
-var T: TTrial; r, a, k: integer; Low, High_: double; Count: array[0..THINGS - 1] of integer; After: array of double; Line: string;
+var T: TTrial; r, k: integer; Count: array[0..THINGS - 1] of integer; After: array of double;
 begin
   WriteLn(LineEnding, 'The first test: goals by pure luck');
-  Say('  ', Format('%d fans for each line, about 100 goals each. Nothing helps, so every habit is a superstition.', [Families * FANS]));
-  WriteLn(LineEnding, '    learners    learning rate   fans with a habit   typically after');
+  Say('  ', Format('Fast learners change much after each goal, very slow ones only a little. %d fans of each kind watch %d seasons with about 100 goals. Nothing helps, so every habit is a superstition.', [Families * FANS, LUCK_SEASONS]));
+  WriteLn(LineEnding, '    learners    fans with a habit   typically after');
   for r := 0 to High(RATES) do
   begin
-    T := TTrial.Create(Families, 3, RATES[r], 1); FillChar(Count, SizeOf(Count), 0); Have[r] := 0; Low := 1; High_ := 0; SetLength(After, 0);
+    T := TTrial.Create(Families, LUCK_SEASONS, RATES[r], 1); FillChar(Count, SizeOf(Count), 0); Have[r] := 0; SetLength(After, 0);
     for k := 0 to High(T.Crowd) do
     begin
       if T.Shares[k][T.Favourite[k]] > HABIT then begin Inc(Have[r]); Inc(Count[T.Favourite[k]]); end;
-      if T.Settled[k] > 0 then begin SetLength(After, Length(After) + 1); After[High(After)] := T.Settled[k]; end;
-      for a := 0 to THINGS - 1 do begin Low := Min(Low, T.Before[k][a]); High_ := Max(High_, T.Before[k][a]); end;
-    end;
+      if T.Settled[k] > 0 then begin SetLength(After, Length(After) + 1); After[High(After)] := T.Settled[k]; end;    end;
     if Length(After) = 0 then After := [0]; Sort(After); Goals[r] := Round(After[Length(After) div 2]);
-    WriteLn(Format('    %-9s %15.2f %17.0f %% %11d goals', [LEARNERS[r], RATES[r], 100 * Have[r] / Length(T.Crowd), Goals[r]]));
+    WriteLn(Format('    %-9s %17.0f %%', [LEARNERS[r], 100 * Have[r] / Length(T.Crowd)]), BoolToStr(Goals[r] > 0, Format(' %11d goals', [Goals[r]]), ''));
     T.Free;
   end;
-  WriteLn;
-  Say('  ', Format('Before their first goal, these fans did each of the six things %.0f to %.0f %% of the time.', [100 * Low, 100 * High_]));
   if Have[High(RATES)] = 0 then exit;
-  Line := ''; for a := 0 to THINGS - 1 do Line := Line + Format('%s %.0f %%%s', [NAMES[a], 100 * Count[a] / Have[High(RATES)], BoolToStr(a = THINGS - 1, '.', ', ')]);
-  Say('  ', 'The habits of the fast learners: ' + Line);
+  WriteLn;
+  Say('  ', Format('Each of the six things makes up %.0f to %.0f %% of the habits of the fast learners.', [100 * MinIntValue(Count) / Have[High(RATES)], 100 * MaxIntValue(Count) / Have[High(RATES)]]));
 end;
 
 // Have: how many fans got a habit at each speed; Found: how many of these habits are the cat.
@@ -294,14 +291,14 @@ procedure Luck(Families, Seasons: integer; out Have, Found: TCounts);
 var T: TTrial; r, k: integer;
 begin
   WriteLn(LineEnding, 'The second test: the cat really helps');
-  Say('  ', Format('Now a goal is twice as likely while a fan holds the cat. Do the fans find that out? %d fans for each line, %d seasons. In the last column 100 %% is best; with blind guessing it would be %.0f %%.',
-    [Families * FANS, Seasons, 100 / THINGS]));
-  WriteLn(LineEnding, '    learners    learning rate   fans with a habit   the habit is the cat');
+  Say('  ', Format('Now a goal is twice as likely while a fan holds the cat. Do the fans find that out? This test is longer: %d fans of each kind watch %d seasons with about %d goals or more. How many of their habits are the cat? With blind guessing it would be %.0f %%.',
+    [Families * FANS, Seasons, CAT_GOALS, 100 / THINGS]));
+  WriteLn(LineEnding, '    learners    fans with a habit   the habit is the cat');
   for r := 0 to High(RATES) do
   begin
     T := TTrial.Create(Families, Seasons, RATES[r], 2); Found[r] := 0; Have[r] := 0;
     for k := 0 to High(T.Crowd) do if T.Shares[k][T.Favourite[k]] > HABIT then begin Inc(Have[r]); Inc(Found[r], Ord(T.Favourite[k] = LUCKY)); end;
-    WriteLn(Format('    %-9s %15.2f %17.0f %% %20.0f %%', [LEARNERS[r], RATES[r], 100 * Have[r] / Length(T.Crowd), 100 * Found[r] / Max(1, Have[r])])); T.Free;
+    WriteLn(Format('    %-9s %17.0f %% %20.0f %%', [LEARNERS[r], 100 * Have[r] / Length(T.Crowd), 100 * Found[r] / Max(1, Have[r])])); T.Free;
   end;
 end;
 
@@ -311,12 +308,12 @@ begin
   Slow := Cats[0] / Max(1, CatHabits[0]); Fast := Cats[High(RATES)] / Max(1, CatHabits[High(RATES)]);
   WriteLn(LineEnding, 'What follows');
   Say('  ', 'Repeating what worked repeats pure luck, too.');
-  if (Slow > Fast) and (Goals[High(RATES)] > 0) and (Goals[0] > Goals[High(RATES)]) then
+  if (Slow > Fast) and (Goals[High(RATES)] > 0) and ((Goals[0] = 0) or (Goals[0] > Goals[High(RATES)])) then   // 0: none got a habit by luck
     Say('  ', Format('Fast learners typically have a habit after %d lucky goals; when the cat helps, %.0f %% of their habits are the cat. Very slow learners need more goals, but %.0f %% of their habits are the cat.',
       [Goals[High(RATES)], 100 * Fast, 100 * Slow]))
   else
     Say('  ', 'In this test very slow learners did not find the cat more often than fast ones.');
-  WriteLn(LineEnding, 'Give the goals yourself, only while Mia has the sock on her ear.');
+  WriteLn(LineEnding, 'On the page you give the goals yourself, only while the girl Mia has the sock on her ear.');
 end;
 
 // The page gets untaught fans, which are those of the first families above, and the results of both tests.
@@ -330,8 +327,8 @@ begin
     AddItem(HabitRows, Format('{"rate":%s,"habits":%d,"goals":%d}', [JsonNumber(RATES[k], 2), Have[k], Goals[k]]));
     AddItem(CatRows, Format('{"habits":%d,"cat":%d}', [CatHabits[k], Cats[k]]));
   end;
-  Result := Format('{"title":%s,"problem":%s,"wide":%d,"tall":%d,"minutes":%d,"chance":%s,"habit":%s,"fans":%d,"luck":[%s],"catFans":%d,"catSeasons":%d,"cat":[%s],"newborns":[%s]}',
-    [JsonText(TITLE), JsonText(PROBLEM), WIDE, TALL, MINUTES, JsonNumber(CHANCE, 9), JsonNumber(HABIT, 2), Families * FANS, HabitRows, CAT_FAMILIES * FANS, CAT_SEASONS, CatRows, Untaught]);
+  Result := Format('{"title":%s,"problem":%s,"wide":%d,"tall":%d,"minutes":%d,"chance":%s,"habit":%s,"fans":%d,"luckSeasons":%d,"luck":[%s],"catFans":%d,"catSeasons":%d,"catGoals":%d,"cat":[%s],"newborns":[%s]}',
+    [JsonText(TITLE), JsonText(PROBLEM), WIDE, TALL, MINUTES, JsonNumber(CHANCE, 9), JsonNumber(HABIT, 2), Families * FANS, LUCK_SEASONS, HabitRows, CAT_FAMILIES * FANS, CAT_SEASONS, CAT_GOALS, CatRows, Untaught]);
 end;
 
 var
