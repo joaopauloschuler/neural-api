@@ -276,7 +276,7 @@ var plateView = (function () {
     if (step === BLUE) {
       if (mine === its) return 'This time both jugglers kept ' + plateCount(its) + '.' + usual;
       if (mine > its) return 'This time the orange juggler kept ' + plateCount(mine) + ', and the blue juggler only ' + (its || 'none') + '.' + usual;
-      return 'The orange juggler tried to save every plate, and kept ' + (mine || 'none') + '. The blue juggler ' + (hasBlueLetFall ? 'let some fall, and ' : '') + 'kept ' + its + '.';
+      return 'The orange juggler tried to save all, and kept ' + (mine || 'none') + '. The blue juggler ' + (hasBlueLetFall ? 'let some fall, and ' : '') + 'kept ' + its + '.';
     }
     if (!isWholeMinute) return 'You have no plate left. The blue juggler has ' + (its || 'none') + '.' + (its ? tip : '');
     if (mine === its) return 'You and the blue juggler both kept ' + plateCount(its) + '.';

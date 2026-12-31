@@ -239,7 +239,7 @@ var Orange, Blue: TTable; k, Early: integer;
   var i: integer;
   begin Result := ''; for i := 0 to PLATES - 1 do if T.Lean[i] < FALL then Result := Result + ' O' else Result := Result + ' .'; end;
 begin
-  WriteLn('One game: both jugglers start with the same plates');
+  WriteLn('One more game, as an example: both jugglers start with the same plates');
   WriteLn('  O the plate spins    . the plate has fallen');
   WriteLn;
   WriteLn('  seconds     the orange juggler         the blue juggler');
@@ -254,13 +254,13 @@ begin
   if (Standing(Blue) = Early) and (Early < PLATES) and (Early > Standing(Orange)) then
     Say('  ', Format('The orange juggler tries to save every plate, and keeps %d. The blue juggler loses %d in the first 10 seconds, and keeps the other %d.',
       [Standing(Orange), PLATES - Early, Early]))
-  else Say('  ', Format('In this game the orange juggler keeps %d, and the blue juggler keeps %d.', [Standing(Orange), Standing(Blue)]));
+  else Say('  ', Format('In this one game the orange juggler keeps %d, and the blue juggler keeps %d.', [Standing(Orange), Standing(Blue)]));
 end;
 
 // What the test shows, for the terminal and the page. The results of the simple rules do not depend on the practice.
 function LessonText(Wobbly, Five, Network: double): string;
 begin
-  Result := Format('The juggler who tries to save every plate keeps %.1f of %d. A simple rule lets seven plates fall, looks after five neighbouring ones, and keeps %.1f. ',
+  Result := Format('On average, the juggler who tries to save every plate keeps %.1f of %d. A simple rule lets seven plates fall, looks after five neighbouring ones, and keeps %.1f. ',
     [Wobbly, PLATES, Five]);
   if Network <= Five then Result := Result + Format('This time the network did not find a better way: it keeps %.1f.', [Network])
   else if Five - Wobbly > (Network - Wobbly) / 2 then
@@ -297,7 +297,7 @@ begin
   Say('  ', 'The blue juggler is led by a small neural network. It sees how fast each plate spins, how much it wobbles, how far away it is and what spins near it. ' +
     'It gives each plate a score, and he goes to the highest.');
   WriteLn;
-  WriteLn('The practice of the network (some minutes)');
+  WriteLn('The practice of the network (up to about five minutes)');
   Say('  ', 'It learns by trial and error: small random changes make new versions, and it moves towards those that keep more plates. Nobody tells it to let plates fall.');
 end;
 
@@ -330,7 +330,7 @@ begin
   ShowGame(Training.Best);
   Lesson := LessonText(Wobbly, Five, Trained);
   WriteLn;
-  WriteLn('What follows');
+  WriteLn(Format('What follows from the %d games', [GAMES]));
   Say('  ', Lesson);
   WriteLn;
   WriteLn('Now take the place of the orange juggler. How many plates do you keep?');

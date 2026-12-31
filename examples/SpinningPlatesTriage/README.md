@@ -31,7 +31,7 @@ The two jugglers
   how much it wobbles, how far away it is and what spins near it. It gives each plate a
   score, and he goes to the highest.
 
-The practice of the network (some minutes)
+The practice of the network (up to about five minutes)
   It learns by trial and error: small random changes make new versions, and it moves
   towards those that keep more plates. Nobody tells it to let plates fall.
   192,000 games of one minute .......... done.
@@ -47,7 +47,7 @@ The test: 300 new games of one minute
     the plate that the network chose before its practice            1.1
     the plate that the network chooses now (the blue juggler)       5.9
 
-One game: both jugglers start with the same plates
+One more game, as an example: both jugglers start with the same plates
   O the plate spins    . the plate has fallen
 
   seconds     the orange juggler         the blue juggler
@@ -62,11 +62,11 @@ One game: both jugglers start with the same plates
   The orange juggler tries to save every plate, and keeps 2. The blue juggler loses 6 in
   the first 10 seconds, and keeps the other 6.
 
-What follows
-  The juggler who tries to save every plate keeps 2.6 of 12. A simple rule lets seven
-  plates fall, looks after five neighbouring ones, and keeps 4.9. So most of the gain
-  comes from letting plates fall, not from the network. The network keeps a little more,
-  5.9, and nobody told it to let plates fall.
+What follows from the 300 games
+  On average, the juggler who tries to save every plate keeps 2.6 of 12. A simple rule
+  lets seven plates fall, looks after five neighbouring ones, and keeps 4.9. So most of
+  the gain comes from letting plates fall, not from the network. The network keeps a
+  little more, 5.9, and nobody told it to let plates fall.
 ```
 
 In four trainings the network kept 5.9, 5.9, 5.8 and 5.7 plates.
