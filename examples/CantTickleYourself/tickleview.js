@@ -528,7 +528,7 @@ var tickleView = (function () {
     html(right, 'p', 'tickle-scale', 'Surprise 0 %: every touch comes as expected.');
     html(right, 'p', 'tickle-scale', 'Surprise 100 %: as if it had not expected to be touched at all.');
     lesson = examplePage.lesson(right);
-    next = html(right, 'button', 'tickle-next');
+    next = html(right, 'button', 'page-next page-next-fixed');
     next.onclick = function () { nextStep().act(); };
     cards = examplePage.cards(right, 'Who strokes the belly?', [
       { name: 'Its own hand', rule: 'The hippo knows what it will do.' },

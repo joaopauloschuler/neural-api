@@ -619,7 +619,7 @@ var cameraView = (function () {
     right.style.setProperty('--own', 'var(--orange)');
     title = html(right, 'h2');
     story = examplePage.lesson(right);
-    next = html(right, 'button', 'camera-act camera-next');
+    next = html(right, 'button', 'page-next page-next-fixed');
     next.onclick = goOn;
     send = html(right, 'button', 'camera-act');
     send.onclick = sendCamera;

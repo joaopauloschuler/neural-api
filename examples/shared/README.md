@@ -148,3 +148,6 @@ with `examplePage.picture`.
 Colours: `--orange`, `--blue`, `--green` for the things to compare; `--ink` and `--soft` for text; `--page`, `--panel`, `--edge`,
 `--line`, `--hover` for surfaces and borders; `--focus` for links and the focus frame. Up to a width of 820 pixels the panels
 stand in one column.
+
+`page-next` is the class of the big yellow button that offers the next step of the story: `html(panel, 'button', 'page-next')`. With
+`page-next page-next-fixed` it stays at the lower edge of a small screen. [CatchThisFly](../CatchThisFly) uses it.

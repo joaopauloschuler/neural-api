@@ -458,7 +458,7 @@ var flyView = (function () {
       game.draw();
     });
     rules = cards.buttons.map(function (button) { return button.querySelector('small'); });
-    next = html(right, 'button', 'fly-next');
+    next = html(right, 'button', 'page-next page-next-fixed');
     next.onclick = function () { nextStep().act(); game.draw(); };
     choice = html(right, 'div', 'fly-choice');
     flyButtons = examplePage.buttons(choice, 'The fly practised against', FLIES, showFly);

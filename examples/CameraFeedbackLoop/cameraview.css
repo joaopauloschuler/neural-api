@@ -15,9 +15,7 @@
 .camera-panels [hidden]{display:none!important}
 .camera-panels .page-lesson{white-space:pre-line;font-size:17px;min-height:196px;margin-top:6px}
 .page-view .camera-act{display:block;width:100%;min-height:48px;margin-top:8px}
-.page-view .camera-next{min-height:56px;font-size:20px;font-weight:700;background:var(--ink);color:var(--page)}
-.page-view .camera-next:hover{background:var(--soft)}
-.page-view .camera-act[aria-disabled=true]{opacity:.4;cursor:default}
+.camera-panels button[aria-disabled=true]{opacity:.4;cursor:default}
 .page-view .camera-title{font-size:16px;margin:12px 0 0}
 .camera-bar{display:grid;grid-template-columns:1fr auto;gap:2px 12px;align-items:baseline;margin-top:4px}
 .camera-bar strong{font-size:19px;font-variant-numeric:tabular-nums}
@@ -27,5 +25,4 @@
 .page-view .camera-note{margin-top:10px;font-size:15px;color:var(--soft)}
 .page-view .camera-lesson{margin-top:10px;font-size:18px}
 @media(max-width:820px){.page-view .camera-panels{grid-template-columns:minmax(0,1fr)}.page-view .page-intro,.page-bar{margin-bottom:10px}
- .page-view .page-panel{padding:10px 12px 12px}.camera-legend{font-size:13px}.camera-panels .page-lesson{min-height:0}
- .page-view{padding-bottom:84px}.page-view .camera-next{position:fixed;z-index:1;left:14px;right:14px;bottom:10px;width:auto;margin:0;box-shadow:0 0 0 10px var(--page)}}
+ .page-view .page-panel{padding:10px 12px 12px}.camera-legend{font-size:13px}.camera-panels .page-lesson{min-height:0}}
