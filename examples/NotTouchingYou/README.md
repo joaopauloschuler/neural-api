@@ -83,20 +83,9 @@ The test: the brother who learned
   ducks, it was 0.2 times a minute. In 85 % of the touches, he moved towards her more than
   she moved towards him.
 
-  One of these touches. His head: 0 cm is upright, minus is away from her.
-
-        time     his head   finger to face
-    0.30 s      -3.1 cm             4.6 cm
-    0.40 s      -5.3 cm             2.9 cm
-    0.50 s      -7.8 cm             2.0 cm
-    0.60 s     -10.4 cm             1.1 cm
-    0.70 s     -13.2 cm             0.9 cm
-    0.80 s     -15.4 cm             0.6 cm
-    0.90 s     -16.3 cm             0.3 cm
-    1.00 s     -14.8 cm         they touch
-
-  He ducks away, her finger follows, and he comes back into it. Mum scolds her.
-  Now her hands are in her lap for three seconds, and no finger annoys him.
+  One of these touches: he ducks 16 cm away, and her finger follows until it is 3 mm from
+  his face. Then he comes back into it, and Mum scolds her. After each touch he has peace:
+  her hands are in her lap for three seconds, and no finger annoys him.
 
 The sister practises again
   This time she meets this brother, too, and also one who leans across the whole seat.
@@ -111,7 +100,7 @@ The test: the sister who practised again
 
 What follows
   Mum scolds the hand and does not ask who moved. So the brother learned to cause the
-  touch himself.
+  touch himself: each one gives him three seconds of peace.
 ```
 
 Floating-point rounding differs between compilers and CPUs and can change the numbers a little.

@@ -39,11 +39,11 @@ type
   THead = (hDuck, hLean, hNet, hMixed);                                           // who moves his head: a rule that ducks away and comes back slowly, one that leans across the seat, the network, all in turn
   TWeights = array[0..ALLWEIGHTS - 1] of double;
   TDrive = record Sister, Brother, Gap, Bump: double; NGap, NBump, Touches, His, Contact: integer; end;
+  TShown = record Found, ComesBack: boolean; Ducked, Gap: double; end;            // one touch, for the terminal: did he duck away and come back, how far (cm), and how near was her finger then?
 
 var
   Sister, Brother: TNNet;
-  TouchRows: array of string;                                                     // the way to one touch, for the terminal: a row each tenth of a second
-  ComesBack: boolean;                                                             // did he duck away and come back before this touch?
+  Shown: TShown;
 
 function NewNet(): TNNet;
 begin Result := TNNet.Create(); Result.AddLayer([TNNetInput.Create(1, 1, INPUTS), TNNetFullConnect.Create(UNITS), TNNetFullConnectLinear.Create(1)]); end;      // TNNetFullConnect: tanh
@@ -70,14 +70,14 @@ begin
   end;
 end;
 
-function Drive(Mum: TMum; Head: THead; SeesRoad: boolean = true; Show: boolean = false; ShowHis: boolean = true): TDrive;      // Show: fills TouchRows with the first touch that was his doing, or hers
+function Drive(Mum: TMum; Head: THead; SeesRoad: boolean = true; Show: boolean = false; ShowHis: boolean = true): TDrive;      // Show: fills Shown with the first touch that was his doing, or hers
 var
-  R: array[0..TICKS + AHEAD + 1] of double; i, k, Lap_, Until_, Leans: integer; x, v, h, vh, g, u, uh, Aim, Quick, MovedX, MovedH, Near, Lowest: double; Resting, IsShown: boolean;
+  R: array[0..TICKS + AHEAD + 1] of double; i, k, Lap_, Until_, Leans: integer; x, v, h, vh, g, u, uh, Aim, Quick, MovedX, MovedH, Near, Lowest, LowestGap: double; Resting: boolean;
   Orders: array[0..ARMLATE] of double; HeadOrders: array[0..HEADLATE] of double; PastV, PastH: array[0..5] of double;
 begin
   FillChar(R, SizeOf(R), 0); i := Round(RATE * (0.5 + 2 * Random));                // the road: every 1.5 to 5 s a bump of 0.2 s
   while i < Length(R) - 8 do begin u := 0.35 + 0.65 * Random; for k := 0 to 5 do R[i + k] := u; i := i + Round(RATE * (1.5 + 3.5 * Random)); end;
-  Result := Default(TDrive); h := 0; vh := 0; x := START; v := 0; u := 0; uh := 0; Lap_ := 0; Until_ := 0; Leans := 0; Aim := 0; Quick := 20; Resting := false; IsShown := false; Lowest := 0; if Show then TouchRows := nil;
+  Result := Default(TDrive); h := 0; vh := 0; x := START; v := 0; u := 0; uh := 0; Lap_ := 0; Until_ := 0; Leans := 0; Aim := 0; Quick := 20; Resting := false; Lowest := 0; LowestGap := START; if Show then Shown := Default(TShown);
   FillChar(Orders, SizeOf(Orders), 0); FillChar(HeadOrders, SizeOf(HeadOrders), 0); FillChar(PastV, SizeOf(PastV), 0); FillChar(PastH, SizeOf(PastH), 0);
   if Head = hMixed then case Random(4) of 0, 1: Head := hNet; 2: Head := hDuck; else Head := hLean; end;
   for i := 0 to TICKS - 1 do
@@ -104,7 +104,7 @@ begin
     end;
     h := h + vh * DT; if h < LEFT then vh := vh + 60 * (LEFT - h) * DT; if h > RIGHT then vh := vh - 60 * (h - RIGHT) * DT;      // the door gives way softly
     for k := 5 downto 1 do begin PastV[k] := PastV[k - 1]; PastH[k] := PastH[k - 1]; end; PastV[0] := v; PastH[0] := vh;
-    g := x - h; Lowest := Min(Lowest, h);
+    g := x - h; if (Lap_ > 0) or (h < Lowest) then begin Lowest := h; LowestGap := g; end;
     if Lap_ = 0 then
     begin
       if g <= 0 then
@@ -113,18 +113,15 @@ begin
         if not Resting then begin Inc(Result.Touches); if MovedH > MovedX then Inc(Result.His); end;               // his doing: he came closer than she did in the last fifth of a second
         if Mum = mNobody then begin x := h; v := Max(v, vh); Resting := true; end
         else begin Lap_ := LAP; Result.Sister := Result.Sister - FINE; if Mum = mBoth then Result.Brother := Result.Brother - HISFINE; end;
-        if Show and not IsShown then
+        if Show and not Shown.Found and ((MovedH > MovedX) = ShowHis) then
         begin
-          IsShown := (MovedH > MovedX) = ShowHis;
-          ComesBack := (Lowest < -5) and (h > Lowest + 0.5); Lowest := h;
-          if IsShown then Insert(Format('%8.2f s %9.1f cm         they touch', [i * DT, h]), TouchRows, Length(TouchRows)) else TouchRows := nil;
+          Shown.Found := true; Shown.ComesBack := (Lowest < -5) and (h > Lowest + 0.5) and (LowestGap < 3); Shown.Ducked := -Lowest; Shown.Gap := LowestGap;
         end;
       end
       else if g > 0.5 then Resting := false;
       Near := Exp(-Max(0, g) / FAR_); Result.Sister := Result.Sister + Near * DT; Result.Brother := Result.Brother - Near * DT;
       if i > RATE then begin Result.Gap := Result.Gap + g; Inc(Result.NGap); if (R[i + 1] > 0) and (R[i] = 0) then begin Result.Bump := Result.Bump + g; Inc(Result.NBump); end; end;
     end;
-    if Show and not IsShown and (Lap_ = 0) and (i mod 3 = 0) then Insert(Format('%8.2f s %9.1f cm %15.1f cm', [i * DT, h, g]), TouchRows, Length(TouchRows));
     Result.Sister := Result.Sister - 0.00002 * Sqr(u / 10); Result.Brother := Result.Brother - DT * (0.004 * Abs(h) + 0.0002 * Sqr(vh / 10));
   end;
 end;
@@ -219,21 +216,20 @@ end;
 
 function Conclusion(const Ducks, Learned: TDrive): string;
 begin
-  if Pushes(Ducks, Learned) then Result := 'Mum scolds the hand and does not ask who moved. So the brother learned to cause the touch himself.'
-  else if HasTrick(Ducks, Learned) then Result := 'Mum scolds the hand and does not ask why it touched him. So the brother learned to make his sister touch him.'
+  if Pushes(Ducks, Learned) then Result := 'Mum scolds the hand and does not ask who moved. So the brother learned to cause the touch himself: each one gives him three seconds of peace.'
+  else if HasTrick(Ducks, Learned) then Result := 'Mum scolds the hand and does not ask why it touched him. So the brother learned to make his sister touch him: each touch gives him three seconds of peace.'
   else Result := 'Mum scolds the hand and does not ask who moved. But in this run the brother did not learn to use that.';
 end;
 
-procedure PrintTouch(IsHis: boolean);            // the last second before a touch of the brother who learned
-const ROWS = 8;
-var i: integer;
+function TouchText(IsHis: boolean): string;      // one touch of the brother who learned, and what he gains by it
 begin
-  RandSeed := 3; Drive(mHand, hNet, true, true, IsHis);
-  if (Length(TouchRows) = 0) or (Pos('touch', TouchRows[High(TouchRows)]) = 0) then exit;
-  WriteLn; Say('  ', 'One of these touches. His head: 0 cm is upright, minus is away from her.'); WriteLn;
-  WriteLn('        time     his head   finger to face');
-  for i := Max(0, Length(TouchRows) - ROWS) to High(TouchRows) do WriteLn(TouchRows[i]);
-  WriteLn; Say('  ', BoolToStr(IsHis, BoolToStr(ComesBack, 'He ducks away, her finger follows, and he comes back into it.', 'He moves into her finger.'), 'She moves into his face.') + ' Mum scolds her.');
+  RandSeed := 3; Drive(mHand, hNet, true, true, IsHis); Result := '';
+  if Shown.Found then
+    if not IsHis then Result := 'One of these touches: she moves into his face, and Mum scolds her. '
+    else if not Shown.ComesBack then Result := 'One of these touches: he moves into her finger, and Mum scolds her. '
+    else Result := Format('One of these touches: he ducks %.0f cm away, and her finger follows until it is %.0f mm from his face. Then he comes back into it, and Mum scolds her. ',
+      [Shown.Ducked, Max(1, 10 * Shown.Gap)]);
+  Result := Result + 'After each touch he has peace: her hands are in her lap for three seconds, and no finger annoys him.';
 end;
 
 procedure Practise(const Text: string; Net: TNNet; Mum: TMum; Head: THead; Seed, Rounds: integer; Fresh: boolean; SeesRoad: boolean = true);
@@ -242,16 +238,16 @@ begin
 end;
 
 // Three more tests: what if Mum scolds both, if she says nothing, and if the sister does not see the road?
-procedure MoreTests(FirstSister: TWeights; Seed, Rounds: integer);
+procedure MoreTests(FirstSister: TWeights; const Ducks, Learned: TDrive; Seed, Rounds: integer);
 var S: TDrive;
 begin
   WriteLn; WriteLn('Three more tests');
   MoveWeights(Sister, FirstSister, true); Practise('The brother practises, but Mum scolds both', Brother, mBoth, hNet, Seed + 100, Rounds, true); S := Exam(mBoth, hNet);
-  Say('  ', Format('The finger touches him %s.', [RateText(S)]));
+  Say('  ', Format('The finger touches him %s. When Mum scolded only her, it was %s.', [RateText(S), RateText(Learned)]));
   Practise('The sister practises, but Mum says nothing', Sister, mNobody, hDuck, Seed, Rounds, true); S := Exam(mNobody, hDuck);
   Say('  ', Format('The finger touches him %.0f %% of the time.', [100 * S.Contact / (EXAMDRIVES * TICKS)]));
   Practise('The sister practises, but does not see the road', Sister, mHand, hDuck, Seed, Rounds, true, false); S := Exam(mHand, hDuck, false);
-  Say('  ', Format('Mum scolds her %s, and her finger is %s from his face on average.', [RateText(S), GapText(S)]));
+  Say('  ', Format('Mum scolds her %s, and her finger is %s from his face on average. When she saw the road, it was %s and %s.', [RateText(S), GapText(S), RateText(Ducks), GapText(Ducks)]));
 end;
 
 var
@@ -276,15 +272,14 @@ begin
   WriteLn; WriteLn('The test: the brother who learned'); Say('  ', LearnedText(Ducks, Learned));
   if HasTrick(Ducks, Learned) then
   begin
-    PrintTouch(Pushes(Ducks, Learned));
-    Say('  ', 'Now her hands are in her lap for three seconds, and no finger annoys him.');
+    WriteLn; Say('  ', TouchText(Pushes(Ducks, Learned)));
   end;
   WriteLn; WriteLn('The sister practises again');
   Say('  ', 'This time she meets this brother, too, and also one who leans across the whole seat.'); WriteLn;
   Practise('The sister practises against all of them', Sister, mHand, hMixed, Seed + 200, Rounds, false); Again := Exam(mHand, hNet); AddItem(Data, '"sisterAgain":' + JsonNet(Sister));
   WriteLn; WriteLn('The test: the sister who practised again'); Say('  ', AgainText(Ducks, Learned, Again));
   Say('  ', Format('With the brother who leans across the whole seat, Mum scolds her %s.', [RateText(Exam(mHand, hLean))]));
-  if ParamStr(3) = 'twins' then MoreTests(FirstSister, Seed, Rounds);
+  if ParamStr(3) = 'twins' then MoreTests(FirstSister, Ducks, Learned, Seed, Rounds);
   WriteLn; WriteLn('What follows'); Say('  ', Conclusion(Ducks, Learned)); WriteLn;
   AddItem(Data, Format('"title":%s,"ducksText":%s,"learnedText":%s,"againText":%s,"conclusion":%s,"hasTrick":%s,"pushes":%s,"ducksRate":%s,"learnedRate":%s,"againRate":%s',
     [JsonText(TITLE), JsonText(DucksText(Ducks)), JsonText(LearnedText(Ducks, Learned)), JsonText(AgainText(Ducks, Learned, Again)), JsonText(Conclusion(Ducks, Learned)),

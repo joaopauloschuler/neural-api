@@ -430,7 +430,7 @@ var backseatView = (function () {
         if (!touches) return ['Can you get her into trouble?', 'Press in the picture and slide, or hold an arrow key. Duck to the left until you are at the door, then come back to the right at once.'];
         return [last.isHis ? 'You pushed your face into her finger, and Mum scolds her!' : 'She moved into your face, and Mum scolds her.', 'Mum does not see who moved. Your head is as slow as his: at most ' + HEADFAST + ' cm in a second.'];
       }
-      if (hasPushed) return ['He pushed his face into her finger, and Mum scolds her!', 'Mum sees the hand, and not who moved. After each touch her hands are in her lap for three seconds, and no finger annoys him. Nobody told him this trick. ' + data.learnedText];
+      if (hasPushed) return ['He pushed his face into her finger, and Mum scolds her!', 'Mum sees the hand, and not who moved. After each touch he has peace: her hands are in her lap for three seconds, and no finger annoys him. Nobody told him this trick. ' + data.learnedText];
       if (touches) return ['She moved into his face, and Mum scolds her.', data.pushes ? 'Watch who moves at the next touch.' : data.learnedText];
       return ['Now the brother has learned, too. Watch his face.', 'A second small network moves his head. He loses points while her finger is near his face. ' + (secondsPlayed() > FAIR_SECONDS ? data.learnedText : 'He practised against her, and nobody told him what to do.')];
     }
@@ -467,7 +467,7 @@ var backseatView = (function () {
 
     examplePage.heading(root, data.title,
       'On the back seat of a car, a sister holds her finger as close to her brother’s face as she can. If it touches him, Mum scolds her, and only her: Mum sees the hand, and not who moved.',
-      'A small neural network moves her finger. It practised: the nearer to his face, the more points. Each touch costs a point, and three seconds with her hands in her lap.');
+      'A small neural network learned to move her finger: the nearer, the more points. A touch costs a point, and her hands stay in her lap for three seconds.');
     player = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
     player.panels.classList.add('seat-panels');
     root.appendChild(player.panels.previousSibling);                                                     // Pause is less important than the story: below it
