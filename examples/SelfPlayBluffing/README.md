@@ -2,8 +2,8 @@
 
 ![A robot behind a card table has bet with the 1, the worst card, and the other player has given up the 2](SelfPlayBluffing.png)
 
-If you bet only on good cards, the others notice and give up when you bet: your good cards win nothing extra. If you bet on every
-card, they pay, and you lose. How often should you bluff, that is, bet on a bad card?
+If you bet only on good cards, the others notice and give up: nobody pays your bet, and it wins you nothing extra. If you bet on
+every card, they pay, and you lose. How often should you bluff, that is, bet on a bad card?
 
 Here a robot finds its own answer. A small neural network decides for it. It plays 5,000,000 hands against itself and is told only
 how many candies it won or lost. In the end it bets with the worst card in about one hand in three, which is the best possible
@@ -11,30 +11,35 @@ rate. Nobody told it to bluff.
 
 ## How it works
 
-- **The game**: cards 1, 2 and 3; the higher card wins. Each of the two players puts in one candy and gets one card. One player may
-  bet one more candy. Then the other one pays one candy, too, or gives up and loses the first one. This is Kuhn poker after its first
-  player has checked.
-- **The best play**: bet on the 1 in one hand in three, never on the 2, always on the 3, and pay with the 2 in one hand in three. Whoever bluffs
-  more often is caught, because the others always pay with the 2. Whoever bluffs less often wins nothing extra with the 3, because the others
-  always give up the 2.
+- **The game**: there are three cards: 1, 2 and 3. Each of the two players puts in one candy and gets one card, which only he sees. One
+  player may bet one more candy. Then the other one pays one more, too, or gives up and loses the first one. If nobody gives up, the
+  higher card takes all candies. This is Kuhn poker after its first player has checked.
+- **The best play**: bet on the 1 in one hand in three, never on the 2, always on the 3, and pay with the 2 in one hand in three. The
+  robot ends at 0 of 100 hands for betting on the 2 and at 34 for paying with it.
 - **The network**: the card and the seat in, two layers of 32 ReLU units, the choice out; 1,248 weights.
 - **The training**: policy gradient with an average result for each situation, and Adam. Plain self-play runs in circles around the best
   play, so a second pull draws the network towards its own slowly moving average self. That pull knows nothing about the game.
 - **The second robot** starts with the same weights and gets the same cards, but its opponent always pays. A bluff can never win there.
 
 ```
-  In how many of 100 hands with this card does the robot bet or pay?
+  In how many of 100 hands with the 1, and with the 3, does the robot bet? And how many
+  candies would a perfect player, who knows its habits but not its card, win from it in
+  100 hands? Fewer candies: the robot plays better.
 
-      after     bets on   bets on   bets on     pays     a perfect player
-    so many       the 1     the 2     the 3     with     would win from it
-      hands     (bluff)                        the 2     in 100 hands (low is good)
-          0        47        44        41       38         41.0 candies
-     50,000         8        18        73       17          8.2 candies
-    150,000        44         7        87       48          4.9 candies
-    250,000        17         1        88       31          1.9 candies
-    500,000        34         0        97       25          1.8 candies
-  5,000,000        32         0       100       34          0.2 candies
-  best play        33         0       100       33          0.0 candies
+      hands   bets on the 1   bets on the 3     the perfect
+     played       (a bluff)                     player wins
+          0              47              41     41.0 candies
+     50,000               8              73      8.2 candies
+    150,000              44              87      4.9 candies
+    500,000              34              97      1.8 candies
+  5,000,000              32             100      0.2 candies
+  best play              33             100      0.0 candies
+
+Why one hand in three?
+  With the worst card, the best rate is one bluff in three hands. If you bluff more often,
+  the others pay whenever they have the 2, and catch you. If you bluff less often, they
+  always give up the 2, and your 3 wins nothing extra. At one in three, paying and giving
+  up are equally good for them.
 
 The test
   3,000 new hands, in which the robot may bet. The other player decides like the robot.
@@ -42,7 +47,7 @@ The test
 
   A good card:
     The robot has the 3 and bets. The other player has the 2 and gives up. The robot wins
-    one candy, and would have won one without its bet, too.
+    one candy, as it would have without its bet.
 
   A bluff:
     The robot has the 1 and bets. The other player has the 2 and gives up. The robot wins
@@ -53,11 +58,7 @@ The test
 
 What follows
   With the worst card the robot bets in about one hand in three. Nobody told it to bluff.
-  The best rate is one hand in three. Whoever bluffs more often is caught: the others
-  always pay with the 2. Whoever bluffs less often wins nothing extra with the 3: the
-  others always give up the 2.
-  A bluff can win only against somebody who may give up. The second robot never met such a
-  player, and it almost never bluffs.
+  The second robot, whose opponent never gave up, almost never bluffs.
 ```
 
 | after 20 trainings | robot | second robot |

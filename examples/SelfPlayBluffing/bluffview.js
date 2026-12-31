@@ -241,7 +241,7 @@ var bluffView = (function () {
     }
     if (hand.won === null) return hand.bet ? ['The robot bets on the ' + card + '.', 'The other player has the 2. Pay, or give up?'] : ['The robot does not bet.', 'The higher card takes the two candies.'];
     if (isGood) {
-      return hand.bet ? ['The good card wins, but nothing extra.', 'The other player gave up the 2. The robot wins one candy. Without its bet it would have won one candy, too.'] :
+      return hand.bet ? ['The good card wins, but nothing extra.', 'The other player gave up the 2 and did not pay a second candy. So the robot wins only the first one, as it would have without its bet.'] :
         ['The good card wins one candy.', 'The robot bets on the 3 in only ' + percent(data.bets[2]) + ' of 100 hands.'];
     }
     return hand.bet ? ['A bluff! The worst card wins.', 'The robot had only the 1 and bet all the same. The other player could not see that, and gave up the better card. Nobody told the robot to bluff: in ' +

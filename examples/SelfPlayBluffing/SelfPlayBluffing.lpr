@@ -6,7 +6,7 @@ learns by playing against itself, told only how many candies it won or lost (pol
 starts with the same weights and gets the same cards, but its opponent always pays.
 
 The game. Cards 1, 2, 3; the higher card wins. Each player puts in one candy and gets one card. One player may bet one
-more candy. Then the other pays one candy, too, or gives up and loses the first one. This is Kuhn poker after its first
+more candy. Then the other pays one more, too, or gives up and loses the first one. This is Kuhn poker after its first
 player has checked. The best play bets on the 1 (a bluff) in 1/3 of the hands and pays with the 2 in 1/3.
 
 At the end it writes SelfPlayBluffing.html: a page that tells this story and then lets the visitor play against the
@@ -27,17 +27,17 @@ const
   PULL = 0.2; DRIFT = 0.002;            // the pull towards its own slowly moving average self
   PLAYED = 3000;                        // hands of the test
   BETTOR = 0; PAYER = 1;                // the seats
-  SHOWN_UPDATES: array[0..4] of integer = (0, 200, 600, 1000, 2000);   // these print a line
+  SHOWN_UPDATES: array[0..3] of integer = (0, 200, 600, 2000);   // these print a line
   RARE = 0.05;                          // a robot that bluffs less often almost never bluffs
   NEAR = 0.05;                          // this close to the best rate is "about one hand in three"
   TITLE = 'Why bet on a losing card?';
-  PROBLEM = 'If you bet only on good cards, the others notice and give up when you bet: your good cards win nothing extra. ' +
+  PROBLEM = 'If you bet only on good cards, the others notice and give up: nobody pays your bet, and it wins you nothing extra. ' +
     'If you bet on every card, they pay, and you lose. How often should you bluff, that is, bet on a bad card?';
-  RULES: array[0..3] of string = ('There are three cards: 1, 2 and 3. The higher card wins.',
-    'Each of the two players puts in one candy and gets one card.', 'One player may bet: put in one more candy.',
-    'Then the other one pays one candy, too, or gives up and loses the first one.');
-  REASON = 'The best rate is one hand in three. Whoever bluffs more often is caught: the others always pay with the 2. ' +
-    'Whoever bluffs less often wins nothing extra with the 3: the others always give up the 2.';
+  RULES: array[0..3] of string = ('There are three cards: 1, 2 and 3. Each of the two players puts in one candy and gets one card, which only he sees.',
+    'One player may bet: put in one more candy.', 'Then the other one pays one more candy, too, or gives up and loses the first one.',
+    'If nobody gives up, the higher card takes all candies.');
+  REASON = 'With the worst card, the best rate is one bluff in three hands. If you bluff more often, the others pay whenever they have the 2, ' +
+    'and catch you. If you bluff less often, they always give up the 2, and your 3 wins nothing extra. At one in three, paying and giving up are equally good for them.';
 
 type
   TBySpot = array[0..1, 1..3] of double;       // seat, card
@@ -185,17 +185,16 @@ begin
   Say('  ', Format('A small neural network decides for a robot. The robot plays %.0n hands against itself and is told only how many candies it won ' +
     'or lost. Nobody tells it to bluff.', [1.0 * Hands]));
   WriteLn;
-  WriteLn('  In how many of 100 hands with this card does the robot bet or pay?');
+  Say('  ', 'In how many of 100 hands with the 1, and with the 3, does the robot bet? And how many candies would a perfect player, who knows ' +
+    'its habits but not its card, win from it in 100 hands? Fewer candies: the robot plays better.');
   WriteLn;
-  WriteLn('      after     bets on   bets on   bets on     pays     a perfect player');
-  WriteLn('    so many       the 1     the 2     the 3     with     would win from it');
-  WriteLn('      hands     (bluff)                        the 2     in 100 hands (low is good)');
+  WriteLn('      hands   bets on the 1   bets on the 3     the perfect');
+  WriteLn('     played       (a bluff)                     player wins');
 end;
 
 procedure PrintRates(const Name: string; const Put: TBySpot);
 begin
-  WriteLn('  ', Name:9, 100 * Put[BETTOR, 1]:10:0, 100 * Put[BETTOR, 2]:10:0, 100 * Put[BETTOR, 3]:10:0, 100 * Put[PAYER, 2]:9:0,
-    50 * Exploitability(Put):13:1, ' candies');       // Exploitability counts two hands, one in each seat
+  WriteLn('  ', Name:9, 100 * Put[BETTOR, 1]:16:0, 100 * Put[BETTOR, 3]:16:0, 50 * Exploitability(Put):9:1, ' candies');       // Exploitability counts two hands, one in each seat
 end;
 
 // The chances of one seat with the cards 1, 2 and 3.
@@ -228,17 +227,15 @@ begin
   WriteLn;
   WriteLn('  ', Name);
   Say('    ', Format('The robot has the %d and bets. The other player has the %d and gives up. The robot wins one candy%s.',
-    [Hand.a, Hand.b, IfThen(Hand.a > Hand.b, ', and would have won one without its bet, too', ' with the lower card')]));
+    [Hand.a, Hand.b, IfThen(Hand.a > Hand.b, ', as it would have without its bet', ' with the lower card')]));
 end;
 
 procedure PrintConclusion(const Robot, Second: TBySpot);
 begin
   WriteLn;
   WriteLn('What follows');
-  Say('  ', HabitText(Robot) + IfThen(IsBluffing(Robot), ' Nobody told it to bluff.'));
-  Say('  ', REASON);
-  if IsBluffing(Robot) and HasLearned(Second) and not IsBluffing(Second) then
-    Say('  ', 'A bluff can win only against somebody who may give up. The second robot never met such a player, and it almost never bluffs.');
+  Say('  ', HabitText(Robot) + IfThen(IsBluffing(Robot), ' Nobody told it to bluff.') +
+    IfThen(IsBluffing(Robot) and HasLearned(Second) and not IsBluffing(Second), ' The second robot, whose opponent never gave up, almost never bluffs.'));
   WriteLn;
 end;
 
@@ -285,6 +282,9 @@ begin
     for k := 0 to 1 do Learn(P[k], H[k], k = 1);
   end;
   PrintRates('best play', BEST_PLAY);
+  WriteLn;
+  WriteLn('Why one hand in three?');
+  Say('  ', REASON);
   RandSeed := 9000 + Seed; Ones := 0;
   FillChar(GivenUp, SizeOf(GivenUp), 0);
   for i := 1 to PLAYED do
