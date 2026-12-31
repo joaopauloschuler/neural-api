@@ -1,19 +1,20 @@
 program DogWithoutAClock;
 (*
-DogWithoutAClock: how does he know when you come home? A dog sits down at the door shortly before she comes, every day. He has no clock and no memory of
-the hours before. He smells her, coffee and the neighbour's soup, he sees the light in the window, and he is paid when she comes and he is at the door.
-A small network finds out that one of the four is a clock: her smell, which fades all day. "When this little is left, she comes."
+How does your dog know when you come home? He wants to meet you at the door, but he has no clock. If he waits there all day, he gets no sleep. If he sleeps on, he misses you.
 
-Then two things go wrong, and both show what he has learned:
-- Somebody leaves her T-shirt on the sofa at noon: the smell is strong again, and he sleeps through her homecoming.
-- She is away for days. The smell is weaker than ever. To him that means: any moment now, and he waits at the door all the time.
+A small network plays the dog. It gets four numbers: your smell, coffee, the neighbour's soup and the daylight. It gets points when you come and it is at the door, and loses points for
+waiting there. By itself it finds out that one of the four works as a clock: your smell, which fades while you are away. It goes to the door when little of it is left.
 
-- The world: she leaves at 8:00 and comes back at about 17:00, on 15 % of the days up to three hours later. A choice every five minutes, sofa or door.
-- The pay: 10 when she comes and he is at the door; every five minutes at the door cost 0.4. His choice does not change when she comes, so there is
-  nothing to look ahead for, and the value of a place is the pay of the moment.
+Then two things are new, and both show what the dog has learned:
+- Your T-shirt lies on the sofa from noon on: the smell is strong again, and he misses you.
+- You stay away for days: the smell is weaker than ever. To him that means that you come soon, and he waits at the door all the time.
+
+- The days: you leave at 8:00 and come back at about 17:00, on 15 % of the days up to three hours later. A choice every five minutes, sofa or door.
+- The points: 10 when you come and he is at the door; every five minutes at the door cost 0.4. His choice does not change when you come, so there is
+  nothing to look ahead for, and the value of a place is the points of the moment.
 - The network: 4 numbers -> 24 tanh units -> what the sofa and the door are worth now.
 - The learning: Adam on the squared error, only for the place he has chosen, from the last 220 days.
-- The control: a dog that never had a nose for her.
+- The comparison: a second dog, who cannot smell you.
 
 Usage: DogWithoutAClock [SEED]
 
@@ -27,19 +28,26 @@ uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolum
 
 const
   TICK = 1 / 12;                   // hours; one choice
-  SENSES = 4; HIDDEN = 24;         // her smell, coffee, soup, light
+  SENSES = 4; HIDDEN = 24;         // your smell, coffee, soup, light
   FADES = 4.0; COFFEE = 1.5;       // hours after which 37 % of a smell is left
   PAYS = 10; COST = 0.4;
-  DAYS = 1000;                     // of childhood; after every ten he learns
+  DAYS = 1000;                     // of practice; after every ten he learns
   STEPS = 200; BATCH = 256; RATE = 0.002;
   KEPT = 24000;                    // the moments he learns from
   NEW_DAYS = 1000;                 // for every number of the table
-  SHIRT_SMELL = 0.6;               // of her T-shirt when it comes to the sofa
+  SHIRT_SMELL = 0.6;               // of your T-shirt when it comes to the sofa
+  SHIRT_AT = 4;                    // hours after you left: noon
+  TITLE = 'How does your dog know when you come home?';
+  PROBLEM = 'Your dog wants to meet you at the door, but he has no clock. If he waits there all day, he gets no sleep. If he sleeps on, he misses you.';
 
 type
   TPlace = (pSofa, pDoor);
   TSmells = array[0..SENSES - 1] of single;
-  TDay = record Her, Coffee, Soup, SoupAt, Light, Cloud, Comes, Shirt: double; Blinds: boolean; end;       // Comes: hours after she left
+  TDay = record Yours, Coffee, Soup, SoupAt, Light, Cloud, Comes, Shirt: double; Blinds: boolean; end;       // Comes: hours after you left
+
+  TScore = record AtDoor: integer; Hours: double; end;             // days on which he was at the door when you came; hours there on a day
+  TAwayDays = array[0..3] of double;                              // percent of the 24 hours that he spends at the door
+  TDiary = array[0..18] of record Stars, Place: string; end;       // every half hour
 
   TDog = class
   private
@@ -55,7 +63,7 @@ type
     function Sense(const Day: TDay; T: double): TSmells;
     procedure Compute(const S: TSmells; out Sofa, Door: single);
     function Choose(const S: TSmells): TPlace;
-    procedure GrowUp();
+    procedure Practise();
   end;
 
 function Gauss(): double;
@@ -67,7 +75,7 @@ function NewDay(): TDay;
 begin
   with Result do
   begin
-    Her := 0.93 + 0.14 * Random; Coffee := 0.3 + 0.7 * Random;
+    Yours := 0.93 + 0.14 * Random; Coffee := 0.3 + 0.7 * Random;
     if Random < 0.5 then Soup := 0.5 + 0.5 * Random else Soup := 0; SoupAt := 6 + 5 * Random;      // the neighbour cooks every second day
     Light := 8 + 8 * Random; Cloud := 0.2 + 0.8 * Random;                                         // hours of daylight, and how clear it is
     if Random < 0.85 then Comes := 9 + 0.17 * Gauss() else Comes := 9 + 3 * Random;
@@ -97,12 +105,12 @@ begin
   inherited Destroy();
 end;
 
-// What he gets T hours after she left, each with a small error.
+// What he gets T hours after you left, each with a small error.
 function TDog.Sense(const Day: TDay; T: double): TSmells;
 var hour, x: double;
 begin
-  Result[0] := Day.Her * Exp(-T / FADES);
-  if (Day.Shirt > 0) and (T >= 4) then Result[0] := Result[0] + Day.Shirt * Exp(-(T - 4) / FADES);
+  Result[0] := Day.Yours * Exp(-T / FADES);
+  if (Day.Shirt > 0) and (T >= SHIRT_AT) then Result[0] := Result[0] + Day.Shirt * Exp(-(T - SHIRT_AT) / FADES);
   Result[0] := Result[0] * (1 + 0.02 * Gauss()) + 0.001 * Gauss();
   if not HasNose then Result[0] := 0;
   Result[1] := Day.Coffee * Exp(-T / COFFEE) + 0.03 * Gauss();
@@ -143,9 +151,10 @@ begin
   end;
 end;
 
-procedure TDog.GrowUp();
+procedure TDog.Practise();
 var d: integer; t, tries: double; day: TDay; s: TSmells; p: TPlace;
 begin
+  Write('  Days done:');
   for d := 0 to DAYS - 1 do
   begin
     day := NewDay(); t := TICK; tries := Max(0.05, 1 - 2 * d / DAYS);                            // first he tries everything, later hardly anything
@@ -160,13 +169,14 @@ begin
       Inc(FKnown);
     until t >= day.Comes;
     if (d + 1) mod 10 = 0 then Learn();
+    if (d + 1) mod (DAYS div 10) = 0 then begin Write(' ', d + 1); Flush(Output); end;
   end;
+  WriteLn();
 end;
 
 // ---- the tests ----------------------------------------------------------------------------------------------------------------------
 
-// Returns on how many of the new days he was at the door when she came.
-function Row(Dog: TDog; const Name: string; Blinds: boolean; Shirt: double): integer;
+function Test(Dog: TDog; Blinds: boolean; Shirt: double): TScore;
 var d, there, at: integer; t: double; day: TDay; p: TPlace; luck: integer;
 begin
   luck := Random(MaxInt); RandSeed := 777000; there := 0; at := 0;
@@ -176,49 +186,123 @@ begin
     repeat p := Dog.Choose(Dog.Sense(day, t)); at := at + Ord(p); t := t + TICK; until t >= day.Comes;
     there := there + Ord(p);
   end;
-  WriteLn(Format('%-36s%10.1f %%%14.1f', [Name, 100 * there / NEW_DAYS, at * TICK / NEW_DAYS])); Flush(Output); RandSeed := luck; Result := there;
+  RandSeed := luck; Result.AtDoor := there; Result.Hours := at * TICK / NEW_DAYS;
 end;
 
-procedure Away(Dog: TDog);
+function Percent(const Score: TScore): double;
+begin Result := 100 * Score.AtDoor / NEW_DAYS; end;
+
+procedure PrintHeads();
+  procedure Head(const First, Second: string); begin WriteLn(First:50, Second:23); end;
+begin Head('at the door', 'hours at the door'); Head('when you come', 'per day'); Head('(100 % is best)', '(fewer: more sleep)'); end;
+
+procedure PrintScore(const Name: string; const Score: TScore);
+begin WriteLn(Format('  %-34s%12.1f %%%23.1f', [Name, Percent(Score), Score.Hours])); end;
+
+// You stay away for four days.
+function StayAway(Dog: TDog): TAwayDays;
 var d, i, at: integer; day: TDay;
 begin
-  day := NewDay(); Write('She is away. At the door on day 1, 2, 3, 4: ');
-  for d := 0 to 3 do begin at := 0; for i := 1 to 288 do at := at + Ord(Dog.Choose(Dog.Sense(day, 24 * d + i * TICK))); Write(Format('%5.0f %%', [100 * at / 288])); end;
-  WriteLn; WriteLn;
+  day := NewDay();
+  for d := 0 to 3 do begin at := 0; for i := 1 to 288 do at := at + Ord(Dog.Choose(Dog.Sense(day, 24 * d + i * TICK))); Result[d] := 100 * at / 288; end;
 end;
 
-procedure Diary(Dog: TDog; Shirt: double; const Name: string);
-var i: integer; day: TDay; s: TSmells; sofa, door: single;
+function Diary(Dog: TDog; Shirt: double): TDiary;
+var i: integer; day: TDay; s: TSmells;
 begin
-  day := NewDay(); day.Comes := 9; day.Shirt := Shirt; WriteLn(Name);
-  for i := 0 to 18 do
+  day := NewDay(); day.Comes := 9; day.Shirt := Shirt;
+  for i := 0 to High(Result) do
   begin
-    s := Dog.Sense(day, 0.5 * i + 0.01); Dog.Compute(s, sofa, door);
-    WriteLn(Format('%5s  %-22s door %5.2f  %s', [Format('%d:%.2d', [8 + i div 2, 30 * (i mod 2)]), StringOfChar('*', Max(0, Round(20 * s[0]))), door, Copy('sofa DOOR', 1 + 5 * Ord(door > sofa), 4)]));
+    s := Dog.Sense(day, 0.5 * i + 0.01);
+    Result[i].Stars := StringOfChar('*', Max(0, Round(20 * s[0]))); if Dog.Choose(s) = pDoor then Result[i].Place := 'DOOR' else Result[i].Place := 'sofa';
   end;
-  WriteLn;
 end;
 
-// The dog and his tests for the page. NoNose: the normal days of the dog that never could smell her.
-function PageData(const Net: string; Normal, Blinds, Shirt, NoNose: integer): string;
+// Every hour, and every half hour from 16:00 on.
+procedure PrintDiaries(const Normal, Shirted: TDiary);
+var i: integer;
 begin
-  Result := Format('{"tick":%s,"fades":%s,"coffee":%s,"shirt":%s,"days":%d,"pays":%d,"cost":%s,"tested":%d,"atDoor":{"normal":%d,"blinds":%d,"shirt":%d,"noNose":%d},"net":%s}',
-    [JsonNumber(TICK, 12), JsonNumber(FADES, 2), JsonNumber(COFFEE, 2), JsonNumber(SHIRT_SMELL, 2), DAYS, PAYS, JsonNumber(COST, 1), NEW_DAYS, Normal, Blinds, Shirt, NoNose, Net]);
+  WriteLn(); WriteLn('Two of his days, hour by hour'); Say('  ', 'Stars: your smell. 20 stars are about as much as when you left. You come at 17:00.'); WriteLn();
+  WriteLn('         A normal day                    Your T-shirt on the sofa at noon');
+  WriteLn('   time  your smell            he is at  your smell            he is at');
+  for i := 0 to High(Normal) do if (i mod 2 = 0) or (i > 16) then
+    WriteLn(Format('  %5s  %-22s%-10s%-22s%s', [Format('%d:%.2d', [8 + i div 2, 30 * (i mod 2)]), Normal[i].Stars, Normal[i].Place, Shirted[i].Stars, Shirted[i].Place]));
 end;
 
-var Dog: TDog; Seed: integer; Began: TDateTime; nose: boolean; Net: string; Normal: array[boolean] of integer; Dark, Shirted, d: integer;
+function UsesSmell(const Normal, Shirted: TScore): boolean;
+begin Result := (Percent(Normal) > 80) and (Percent(Shirted) < 50); end;
+
+procedure PrintAway(const Away: TAwayDays; IsSmellDog: boolean);
 begin
-  DefaultFormatSettings.DecimalSeparator := '.';
-  Seed := StrToIntDef(ParamStr(1), 2); Began := Now();
-  for nose := true downto false do
-  begin
-    RandSeed := Seed; Dog := TDog.Create(); Dog.HasNose := nose; Dog.GrowUp();
-    if nose then WriteLn(Format('%-36s%12s%14s', ['He smells her', 'at the door', 'hours there'])) else WriteLn(Format('%-36s%12s%14s', ['He never could smell her', 'when she comes', 'a day']));
-    Normal[nose] := Row(Dog, 'a normal day', false, 0); d := Row(Dog, 'blinds down', true, 0);
-    if nose then begin Dark := d; Net := JsonNet(Dog.FNet); Shirted := Row(Dog, 'her T-shirt on the sofa at noon', false, SHIRT_SMELL); Away(Dog); Diary(Dog, 0, 'A day (stars: her smell; what the door is worth to him; where he is)'); Diary(Dog, SHIRT_SMELL, 'The day with the T-shirt'); end;
-    Dog.Free;
-  end;
-  WriteLn((Now() - Began) * 24 * 3600:0:0, ' seconds');
-  SavePage('DogWithoutAClock.html', PageText('A dog without a clock', 'dogView', PageData(Net, Normal[true], Dark, Shirted, Normal[false]), 'exampleNet'));
+  WriteLn(); WriteLn('You stay away for four days'); Say('  ', 'The part of each day, all 24 hours, that he spends at the door:');
+  WriteLn(Format('  day 1: %.0f %%   day 2: %.0f %%   day 3: %.0f %%   day 4: %.0f %%', [Away[0], Away[1], Away[2], Away[3]]));
+  if Away[3] < 90 then exit;
+  if IsSmellDog then Say('  ', 'Little smell means to him that you come soon. Now there is almost none, so he keeps waiting.');
+  Say('  ', 'In his practice you were always back by 20:00.');
+end;
+
+// What follows from the test, for the terminal and the page
+function Conclusion(const Normal, Shirted: TScore): string;
+begin
+  if UsesSmell(Normal, Shirted) then Result := 'Your dog has no clock, but he found one: your smell, which fades while you are away. Change the smell, and you change his time.'
+  else if Percent(Normal) < 50 then Result := 'This time the dog has not learned when you come: he misses you on most normal days.'
+  else Result := Format('This time it is not clear that your smell is his clock: he is at the door on %.1f %% of the normal days, and on %.1f %% of the days with your T-shirt on the sofa.', [Percent(Normal), Percent(Shirted)]);
+end;
+
+// The dog and his tests for the page. NoNose: the normal days of the second dog, who cannot smell you.
+function PageData(const Net: string; const Normal, Blinds, Shirted, NoNose: TScore): string;
+begin
+  Result := Format('{"title":%s,"problem":%s,"conclusion":%s,"usesSmell":%s,', [JsonText(TITLE), JsonText(PROBLEM), JsonText(Conclusion(Normal, Shirted)), LowerCase(BoolToStr(UsesSmell(Normal, Shirted), true))]) +
+    Format('"tick":%s,"fades":%s,"coffee":%s,"shirt":%s,"shirtAt":%d,"days":%d,"pays":%d,"cost":%s,"tested":%d,"atDoor":{"normal":%d,"blinds":%d,"shirt":%d,"noNose":%d},"net":%s}',
+    [JsonNumber(TICK, 12), JsonNumber(FADES, 2), JsonNumber(COFFEE, 2), JsonNumber(SHIRT_SMELL, 2), SHIRT_AT, DAYS, PAYS, JsonNumber(COST, 1), NEW_DAYS,
+     Normal.AtDoor, Blinds.AtDoor, Shirted.AtDoor, NoNose.AtDoor, Net]);
+end;
+
+procedure PrintBeginning();
+begin
+  WriteLn(TITLE); WriteLn(); WriteLn('The problem'); Say('  ', PROBLEM);
+  WriteLn(); WriteLn('Who plays the dog?');
+  Say('  ', 'A small neural network. Every five minutes it chooses the sofa or the door. It gets four numbers: your smell, coffee, the neighbour''s soup and the daylight. ' +
+    'You leave at 8:00 and come back at about 17:00, sometimes up to three hours later.');
+  WriteLn(); WriteLn(Format('The practice: %.0n days (less than a minute)', [double(DAYS)]));
+  Say('  ', Format('He gets %d points if he is at the door when you come, and loses %.1f for every five minutes there. Nobody tells him which of the four numbers matters.', [PAYS, COST]));
+end;
+
+procedure PrintFirstDog(const Normal, Blinds, Shirted: TScore);
+begin
+  WriteLn(); WriteLn(Format('The test: %.0n new days for each line', [double(NEW_DAYS)])); PrintHeads();
+  PrintScore('A normal day', Normal); PrintScore('Your T-shirt on the sofa at noon', Shirted); PrintScore('Blinds down, no daylight', Blinds);
+  if UsesSmell(Normal, Shirted) then Say('  ', 'The T-shirt makes your smell strong again: to him it is much too early.');
+  if (Percent(Normal) > 80) and (Percent(Blinds) > 80) then Say('  ', 'He does not need the daylight.');
+end;
+
+procedure PrintSecondDog(const Normal, Blinds: TScore);
+begin
+  PrintHeads(); PrintScore('A normal day', Normal); PrintScore('Blinds down, no daylight', Blinds);
+  if Percent(Normal) < 50 then Say('  ', 'Without your smell he misses you on most normal days.');
+  if (Percent(Blinds) > 80) and (Blinds.Hours > 4.5) then Say('  ', 'With the blinds down he is there, but he waits at the door for most of the day.');
+end;
+
+// The second dog begins with the same random numbers as the first; only his nose differs.
+function NewDog(Seed: integer; HasNose: boolean): TDog;
+begin
+  RandSeed := Seed; Result := TDog.Create(); Result.HasNose := HasNose; Result.Practise();
+end;
+
+var Dog: TDog; Seed: integer; Net: string; Normal, Blinds, Shirted, NoNose, NoNoseBlinds: TScore; NormalDay, ShirtDay: TDiary; Away: TAwayDays;
+begin
+  DefaultFormatSettings.DecimalSeparator := '.'; DefaultFormatSettings.ThousandSeparator := ',';
+  Seed := StrToIntDef(ParamStr(1), 2); PrintBeginning();
+  Dog := NewDog(Seed, true); Net := JsonNet(Dog.FNet);
+  Normal := Test(Dog, false, 0); Blinds := Test(Dog, true, 0); Shirted := Test(Dog, false, SHIRT_SMELL); PrintFirstDog(Normal, Blinds, Shirted);
+  Away := StayAway(Dog); NormalDay := Diary(Dog, 0); ShirtDay := Diary(Dog, SHIRT_SMELL); Dog.Free;
+  PrintDiaries(NormalDay, ShirtDay); PrintAway(Away, UsesSmell(Normal, Shirted));
+
+  WriteLn(); WriteLn('Is it really your smell?'); Say('  ', 'A second dog practises in the same way, but he cannot smell you.');
+  Dog := NewDog(Seed, false); NoNose := Test(Dog, false, 0); NoNoseBlinds := Test(Dog, true, 0); PrintSecondDog(NoNose, NoNoseBlinds); Dog.Free;
+
+  WriteLn(); WriteLn('What follows'); Say('  ', Conclusion(Normal, Shirted));
+  WriteLn(); WriteLn('Meet the dog, and try to fool him.');
+  SavePage('DogWithoutAClock.html', PageText(TITLE, 'dogView', PageData(Net, Normal, Blinds, Shirted, NoNose), 'exampleNet'));
   Write('Press ENTER to quit'); ReadLn;
 end.
