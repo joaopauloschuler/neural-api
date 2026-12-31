@@ -6,12 +6,12 @@ var eggView = (function () {
   var WHOLE = 8;                                   // turns are 0 to 7: whisk * 2 + 1 to the left, whisk * 2 to the right; "^ 1" undoes a turn
   var COS = [1, 0, -1, 0], SIN = [0, 1, 0, -1], PLACES = ['right', 'top', 'left', 'bottom'];          // of the whisks
   var MOST = 15;                                   // turns of the visitor; the test of the program goes as far
-  var LAZY = 10, LAZY_MORE = 5;                    // turns that the page makes for the visitor
+  var LAZY = 10, LAZY_MORE = 5;                    // turns that the page makes
   var STEPS = 128, STEP_CELLS = 256;               // a turn is so many small moves; the table of a move has fewer cells
   var MOVES = [8, 4, 2, 1];                        // small moves that one table makes at once
   var WIDE = 440, CHUNK = 4096, PASSES = 4;       // points across the picture; points traced at once
   var BUDGET = 8, START_BUDGET = 14, WAIT_BUDGET = 40;         // milliseconds of work in a frame: always; for the table; while all wait for it
-  var TURN = 1.2, QUICK = 0.7, LAZY_TURN = 0.55, LOOK = 1.1, GLANCE = 0.4;        // seconds
+  var SLOW = 1.8, TURN = 1.2, QUICK = 0.7, LAZY_TURN = 0.55, LOOK = 1.1, GLANCE = 0.4, WONDER = 4;        // seconds
   var HURRY = 0.5;                                 // part of these seconds, when the network needs more answers than there were turns
   var YOLK = [248, 163, 24], WHITE = [250, 246, 232];
 
@@ -206,7 +206,8 @@ var eggView = (function () {
 
   function turnsText(count) { return count + (count === 1 ? ' turn' : ' turns'); }
   function answersText(count) { return count + (count === 1 ? ' wrong answer' : ' wrong answers'); }
-  function percentText(part) { return Math.round(100 * part) + ' %'; }
+  function percentText(part) { return part < 0.005 ? 'less than 1 %' : Math.round(100 * part) + ' %'; }
+  function sideText(turn) { return turn & 1 ? 'left' : 'right'; }
   function smooth(part) { return part * part * (3 - 2 * part); }
 
   function show(root, data) {
@@ -214,14 +215,16 @@ var eggView = (function () {
     var network = exampleNet.load(data.net);
     var points = makePoints(WIDE), xs = new Float32Array(points.count), ys = new Float32Array(points.count), look = makeEye(data, table), seen;
     var turns = [], pictures = [makePicture(data, table, points, [])];      // pictures[n]: the egg after the first n turns
-    var isDemo = !examplePage.prefersStillness(), move = null, helper = null, ended = null;
-    var waiting = isDemo ? [{ turn: 1, seconds: 1.8 }, { turn: 0, seconds: 1.8 }] : [];      // the turns to come
-    var bar, main, lazy, fresh, left, right, message, count, countName, stage, egg, tools, sight, label, lesson, wake;
+    // The story: 'start', 'once' (one turn and back), 'many' (the page stirs), 'network', and 'free' (the visitor stirs).
+    var step = 'start', move = null, helper = null, ended = null, tried = '', lots = '', isPageStirring = false;
+    var waiting = [];                              // the turns to come
+    var story, name, words, reason, next, others, stop, lazy, fresh, message, count, countName, stage, egg, tools, sight, label, test, wake;
 
     // ---- one turn ----
 
     function start(turn, seconds) {
       var isBack = turns.length > 0 && turns[turns.length - 1] === (turn ^ 1);
+      tried = step !== 'many' || isPageStirring || helper ? '' : isBack ? 'Yes, that was the last turn. It is undone.' : 'No, that was not the last turn. Now there is one more.';
       move = { turn: turn, seconds: seconds, time: 0, steps: 0, picture: pictures[turns.length - (isBack ? 1 : 0)].share };
       xs.set(points.x);
       ys.set(points.y);
@@ -277,13 +280,16 @@ var eggView = (function () {
         chances = ask(network, seen);
         helper.answer = drawAnswer(chances);
         helper.sure = chances[helper.answer];
+        helper.isLucky = helper.sure < Math.max.apply(null, chances);
+        helper.isWonder = helper.isLucky && !lots;        // the visitor needs time to read why
+        if (helper.isWonder) lots = lotsText(helper.sure);
         helper.isRight = null;
         helper.looks++;
         helper.time = 0;
       }
       helper.time += seconds;
       pace = helper.looks > helper.turns ? HURRY : 1;
-      if (helper.time < (helper.looks < 3 || helper.answer === WHOLE ? LOOK : GLANCE * pace)) return;
+      if (helper.time < (helper.isWonder ? WONDER : helper.looks < 3 || helper.answer === WHOLE ? LOOK : GLANCE * pace)) return;
       if (helper.answer === WHOLE) return end(turns.length ? 'mistaken' : 'whole');
       helper.isRight = helper.answer === turns[turns.length - 1];
       if (!helper.isRight) helper.wrong++;
@@ -298,39 +304,61 @@ var eggView = (function () {
 
     // ---- the words ----
 
+    function lotsText(sure) {
+      return 'Only ' + percentText(sure) + ' sure, and still it says so? It draws lots: such an answer comes ' + (sure < 0.005 ? 'less than once' : sure < 0.015 ? 'once' : Math.round(100 * sure) + ' times') +
+        ' in 100. If it always gave its surest answer, it would meet the same picture again after a mistake, and make the same mistake again.';
+    }
+    // What happens in the pan now.
     function messageText() {
       var answer;
       if (move && move.time >= move.seconds) return 'One moment. The page works out how the egg flows.';
-      if (isDemo) return waiting.length ? 'One turn to the left ...' : '... and the same turn back.';
       if (helper) {
         answer = helper.answer === null ? helper.shown : helper.answer;
-        if (answer === WHOLE) return 'It says: the egg is whole. ' + percentText(helper.sure) + ' sure.';
-        return 'It says: the ' + PLACES[answer >> 1] + ' whisk was last, to the ' + (answer & 1 ? 'left' : 'right') + '.' +
-          (helper.isRight === null ? '' : helper.isRight ? ' Correct.' : ' Wrong: one turn more.');
+        if (answer === undefined) return '';
+        if (answer === WHOLE) return 'The network says: the egg is whole.';
+        return 'The network says: the ' + PLACES[answer >> 1] + ' whisk was last, to the ' + sideText(answer) + '.' + (helper.isRight === null ? '' : helper.isRight ? ' Correct.' : ' Wrong. That adds a turn.');
       }
-      if (ended && ended.how === 'whole') return 'The egg is whole again.';
-      if (ended) return ended.how === 'lost' ? 'Still no whole egg after ' + 4 * ended.turns + ' answers.' : 'It says that the egg is whole. It is not.';
-      if (!turns.length) return 'Tap an arrow to turn a whisk.';
-      return turns.length >= MOST ? 'That is enough. Now let the network try.' : 'Stir on, or let the network try.';
+      if (move) return isPageStirring && step !== 'once' ? 'The page stirs ...' : 'The ' + PLACES[move.turn >> 1] + ' whisk turns to the ' + sideText(move.turn) + ' ...';
+      if (tried) return tried;
+      if (!turns.length) return 'The egg is whole.';
+      return turns.length >= MOST ? MOST + ' turns are the most.' : 'The egg is scrambled.';
     }
-    function lessonText() {
-      if (!ended) return 'Can a whole mess be undone with one small question?';
-      if (ended.how === 'mistaken') return 'It stopped too early. Let it try again, or take a new egg.';
-      if (ended.how === 'lost') return 'This time it got lost. Each wrong answer adds a turn. Let it try again, or take a new egg.';
-      return turnsText(ended.turns) + ' undone' + (ended.wrong ? ', after ' + answersText(ended.wrong) + ' on the way. ' : '. ') +
-        (ended.turns < 4 ? 'That was easy. Stir more.' : 'A big mess can be undone by asking only for the last step.');
+    // The step of the story: its name, its text, and the yellow button that leads on with what it does.
+    function storyParts() {
+      var look = ['Let the network look', askNetwork];
+      if (helper) return ['The network looks', 'It did not watch the stirring. It sees only the mess and says which whisk turned last, and which way. The page turns that whisk back, and the network looks again.'].concat(look);
+      if (ended && ended.how === 'whole') return ['The egg is whole again', turnsText(ended.turns) + ' undone, with ' + (ended.wrong ? answersText(ended.wrong) : 'no wrong answer') + ' on the way. The network never learned to unscramble an egg. It only names the last turn. Once that is undone, the turn before it is the last one.',
+        step === 'free' ? 'Stir a new egg' : 'Now stir it yourself', newEgg];
+      if (ended) return [ended.how === 'lost' ? 'The network got lost' : 'It stopped too early', (ended.how === 'lost' ? 'After ' + 4 * ended.turns + ' answers the egg is still not whole. Each wrong answer adds a turn.' :
+        'It says that the egg is whole, but ' + (turns.length === 1 ? 'one turn is' : turns.length + ' turns are') + ' still in it.'), 'Let it look again', askNetwork];
+      if (step === 'start') return ['One turn, and back', 'This egg is as thick as honey. What happens if one whisk turns, and then turns back?', 'Turn it, and turn it back', turnOnce];
+      if (step === 'once') return ['One turn, and back', isMoving() ? 'Watch the yolk.' : 'The yolk is round again! In an egg this thick, turning back undoes a turn.', 'Now stir ' + LAZY + ' turns', stirMany];
+      if (step === 'many' && isPageStirring) return ['A real mess', LAZY + ' turns, one after the other. Try to remember them.'].concat(look);
+      if (step === 'many' && !turns.length) return ['You did it', 'All turns are undone, and the yolk is round again.', 'Stir ' + LAZY + ' new turns', stirMany];
+      if (step === 'many') return ['A real mess', 'These turns can be undone, too: the last one first, then the one before it. Do you still know them? Try it if you like: tap an arrow, and that whisk turns.'].concat(look);
+      return ['Your egg', 'Tap the arrows and stir as you like, up to ' + MOST + ' turns. Then let the network look.'].concat(look);
     }
     function drawPage() {
-      var guess = helper && (helper.answer === null ? helper.shown : helper.answer), isFull = turns.length + waiting.length >= MOST;
+      var guess = helper && (helper.answer === null ? helper.shown : helper.answer), isFull = turns.length + waiting.length >= MOST, parts = storyParts();
+      setText(name, parts[0]);
+      setText(words, parts[1]);
+      setText(next, parts[2]);
+      next.onclick = function () { if (next.getAttribute('aria-disabled') !== 'true') parts[3](); };
+      next.setAttribute('aria-disabled', isMoving() || parts[3] === askNetwork && !turns.length);
+      setText(reason, lots);
+      reason.hidden = !lots;
       setText(message, messageText());
       setText(count, turns.length);
       setText(countName, (turns.length === 1 ? 'turn' : 'turns') + ' in the egg');
-      setText(main, helper ? '■ Stop' : 'Unscramble it');
-      main.disabled = !helper && !turns.length;
-      lazy.disabled = !!helper || isFull;
-      fresh.disabled = !turns.length && !helper;
+      others.hidden = !helper && !ended && step !== 'free';
+      stop.hidden = !helper;
+      lazy.hidden = !!helper || step !== 'free' || !!ended && ended.how === 'whole';
+      fresh.hidden = !!helper || !!ended && ended.how === 'whole';
+      lazy.disabled = isPageStirring || isFull;
+      fresh.disabled = !turns.length && !isMoving();
+      if (ended) test.hidden = false;
       tools.arrows.forEach(function (arrow, turn) {
-        arrow.button.disabled = !!helper || isFull && (turns[turns.length - 1] ^ 1) !== turn;
+        arrow.button.disabled = !!helper || isPageStirring || step === 'start' || step === 'once' || isFull && (turns[turns.length - 1] ^ 1) !== turn;
         arrow.mark.setAttribute('class', 'egg-arrow' + (guess === turn ? helper.isRight === null ? ' is-guess' : helper.isRight ? ' is-right' : ' is-wrong' :
           move && move.turn === turn && !helper ? ' is-turning' : arrow.button.disabled ? ' is-off' : ''));
       });
@@ -340,7 +368,6 @@ var eggView = (function () {
         label.style.left = (whiskX(guess >> 1, data.place) / 2.24 + 0.5) * 100 + '%';
         label.style.top = ((whiskY(guess >> 1, data.place) + (guess >> 1 === 1 ? -0.33 : 0.33)) / 2.24 + 0.5) * 100 + '%';
       }
-      setText(lesson, lessonText());
       wake();
     }
 
@@ -353,13 +380,23 @@ var eggView = (function () {
       else if (waiting.length) start(waiting[0].turn, waiting.shift().seconds);
       else if (helper) helpOn(seconds);
       else if (table.prepare(START_BUDGET) && pictures[turns.length].work(BUDGET)) showShare(egg, points, pictures[turns.length].share);
-      if (!isMoving()) isDemo = false;
+      if (!isMoving()) isPageStirring = false;
       drawPage();
     }
     function touch() {
-      if (isDemo) waiting = [];
-      isDemo = false;
+      if (ended) step = 'free';
       ended = null;
+      lots = tried = '';
+    }
+    function turnOnce() {
+      step = 'once';
+      isPageStirring = true;
+      waiting = [{ turn: 1, seconds: SLOW }, { turn: 0, seconds: SLOW }];
+      drawPage();
+    }
+    function stirMany() {
+      step = 'many';
+      stirAlone();
     }
     function turnBy(turn) {
       touch();
@@ -369,6 +406,7 @@ var eggView = (function () {
     function stirAlone() {
       var last, turn, planned, k;
       touch();
+      isPageStirring = true;
       planned = turns.length + waiting.length;
       last = waiting.length ? waiting[waiting.length - 1].turn : turns[turns.length - 1];
       for (k = planned < LAZY ? LAZY - planned : Math.min(LAZY_MORE, MOST - planned); k > 0; k--) {
@@ -378,15 +416,22 @@ var eggView = (function () {
       }
       drawPage();
     }
-    function unscramble() {
-      var wasHelped = !!helper;
-      touch();
-      waiting = [];
-      helper = wasHelped ? null : { turns: turns.length, looks: 0, wrong: 0, answer: null };
+    function askNetwork() {
+      ended = null;
+      lots = tried = '';
+      if (step !== 'free') step = 'network';
+      helper = { turns: turns.length, looks: 0, wrong: 0, answer: null };
+      drawPage();
+    }
+    function stopNetwork() {
+      helper = null;
+      step = 'free';
       drawPage();
     }
     function newEgg() {
       touch();
+      step = 'free';
+      isPageStirring = false;
       waiting = [];
       helper = move = null;
       turns = [];
@@ -395,51 +440,56 @@ var eggView = (function () {
       drawPage();
     }
 
-    examplePage.heading(root, 'Unscramble this egg', 'The egg is as thick as honey. Stir it with the four whisks, then let a small neural network try to undo it, turn by turn.');
-    bar = html(root, 'div', 'page-bar egg-bar');
-    main = html(bar, 'button', 'page-play');
-    lazy = html(bar, 'button', '', 'Stir for me');
-    fresh = html(bar, 'button', '', 'New egg');
-    main.onclick = unscramble;
-    lazy.onclick = stirAlone;
-    fresh.onclick = newEgg;
-
-    var panels = html(root, 'div', 'page-panels egg-panels'), head, words, small, tests;
-    left = examplePage.panel(panels, 'var(--orange)', '', '');
-    left.textContent = '';
-    head = html(left, 'div', 'egg-head');
-    words = html(head, 'div');
-    html(words, 'h2', '', 'The pan');
-    message = html(words, 'p');
-    words = html(head, 'div', 'egg-count');
-    count = html(words, 'b');
-    countName = html(words, 'span');
-    stage = html(left, 'div', 'egg-stage');
+    examplePage.heading(root, data.title, data.problem, 'A small neural network will try it. It sees only the mess.');
+    var panels = html(root, 'div', 'page-panels egg-panels'), pan = html(panels, 'section', 'page-panel egg-pan'), head = html(pan, 'div', 'egg-head'), box, eye;
+    pan.style.setProperty('--own', 'var(--orange)');
+    message = html(head, 'p');
+    box = html(head, 'div', 'egg-count');
+    count = html(box, 'b');
+    countName = html(box, 'span');
+    stage = html(pan, 'div', 'egg-stage');
     egg = makeCanvas(stage, WIDE, 'The egg, seen from above');
     tools = makeTools(stage, data, turnBy);
     label = html(stage, 'span', 'egg-label');
-    lesson = examplePage.lesson(left);
 
-    right = examplePage.panel(panels, 'var(--blue)', 'The network', 'It sees only the small picture and answers one question: which was the last turn? The page then turns that whisk back.');
-    small = html(right, 'div', 'egg-small');
-    words = html(small, 'div', 'egg-sight');
-    sight = makeCanvas(words, data.sight, 'The egg as the network sees it');
+    story = html(panels, 'section', 'page-panel egg-story');
+    story.style.setProperty('--own', '#ffd23e');
+    name = html(story, 'h2');
+    words = examplePage.lesson(story);
+    next = html(story, 'button', 'page-next');
+    others = html(story, 'div', 'egg-others');
+    stop = html(others, 'button', '', 'Stop');
+    lazy = html(others, 'button', '', 'Stir for me');
+    fresh = html(others, 'button', '', 'New egg');
+    stop.onclick = stopNetwork;
+    lazy.onclick = stirAlone;
+    fresh.onclick = newEgg;
+    reason = html(story, 'p', 'egg-lots');
+
+    eye = html(panels, 'section', 'page-panel egg-eye');
+    eye.style.setProperty('--own', 'var(--blue)');
+    sight = makeCanvas(eye, data.sight, 'The egg as the network sees it');
     sight.pan = { at: [], count: 0 };
     makePoints(data.sight).at.forEach(function (at) { sight.pan.at[sight.pan.count++] = at; });
-    html(words, 'span', '', 'What the network sees');
-    words = html(small, 'div');
+    box = html(eye, 'div');
+    html(box, 'h2', '', 'What the network sees');
+    html(box, 'p', '', data.sight + ' x ' + data.sight + ' points, and nothing else. Nobody tells it whether its answer was correct.');
     pictures[0].work(Infinity);                    // no turn, so it needs no table
     moveTables.forEach(function (one) { one.prepare(Infinity); });
-    showShare(makeCanvas(words, WIDE, 'The whole egg'), points, pictures[0].share);
-    html(words, 'span', '', 'The egg at the start');
-    html(right, 'p', 'egg-note', 'It practised with up to ' + data.practised + ' turns. Then it was tested with ' + data.eggs + ' new eggs for each number of turns. It got back:');
-    tests = html(right, 'div', 'egg-tests');
-    data.tested.forEach(function (test) {
-      var box = html(tests, 'div');
-      html(box, 'b', '', String(test[1]));
-      html(box, 'span', '', turnsText(test[0]));
+
+    test = html(root, 'section', 'page-panel egg-test');
+    test.style.setProperty('--own', 'var(--green)');
+    test.hidden = true;
+    html(test, 'h2', '', 'The test: ' + data.eggs + ' new eggs for each number of turns');
+    html(test, 'p', '', 'So many of the ' + data.eggs + ' became whole again:');
+    box = html(test, 'div', 'egg-tests');
+    data.tested.forEach(function (one) {
+      var part = html(box, 'div');
+      html(part, 'b', '', String(one[1]));
+      html(part, 'span', '', 'after ' + turnsText(one[0]) + (one[0] > data.practised ? ', more than it practised' : ''));
     });
-    html(right, 'p', 'egg-note', 'An answer that it is 70 % sure of is taken 7 times out of 10, not always. So it does not repeat one mistake for ever.');
+    html(test, 'p', '', data.before);
+    html(test, 'p', '', data.follows);
     examplePage.reference(root, ['The egg flows like the blinking rotlet of Meleshko and Aref (1996), ',
       ['A blinking rotlet model for chaotic advection', 'https://doi.org/10.1063/1.869128'],
       '. Asking only for the last step is known from the Rubik’s cube: Takano (2021), ', ['Self-Supervision is All You Need for Solving Rubik’s Cube', 'https://arxiv.org/abs/2106.03157'], '.']);
