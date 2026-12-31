@@ -51,6 +51,7 @@ const
   PRACTISED: array[0..5] of double = (0.18, 0.5, 1.2, 2.5, 5, 15);
   TESTED: array[0..8] of double = (0.18, 0.3, 0.5, 0.85, 1.2, 1.5, 2.5, 5, 15);
   NAMES: array[0..8] of string = ('pencil', 'ruler', 'branch', 'walking stick', 'broom', 'hiking staff', 'javelin', 'vaulting pole', 'tree');
+  PRINTED = [0, 2, 3, 4, 7, 8];    // the rods in the printed table; the page shows all
   PENCIL = 0; TREE = High(TESTED);
   HELD_SHARE = 0.9;                // of the attempts in the test, to say that somebody can hold a rod
   TITLE = 'Which is easier to balance: a pencil or a tree?';
@@ -338,7 +339,7 @@ var i: integer; Began, Leans, Sees, TreeLeans, Seconds: double;
 
 begin
   Say('  ', 'Why? Here is one attempt of the orange person with the pencil and one with the tree: how many degrees does the rod lean, ' +
-    'and what does the orange person see at that moment? 0 is upright; at 45 the rod has fallen.');
+    'and what does the orange person see at that moment? 0 is upright, a minus is a lean to the other side, and at 45 the rod has fallen.');
   WriteLn;
   WriteLn('                  pencil              tree');
   WriteLn('     time     leans    sees      leans    sees');
@@ -456,7 +457,7 @@ begin
       Balancer.Load(Minds[d]);
       Held[d][i] := Balancer.Held(TESTED[i], TEST_RIDE, TEST_SEED, TESTS);
     end;
-    WriteLn(Format('    %-14s %5.2f m %8d %9d %10d', [NAMES[i], TESTED[i], Held[1][i], Held[0][i], Held[2][i]]));
+    if i in PRINTED then WriteLn(Format('    %-14s %5.2f m %8d %9d %10d', [NAMES[i], TESTED[i], Held[1][i], Held[0][i], Held[2][i]]));
   end;
   WriteLn;
   Balancer.Delay := LATE; Balancer.Load(Minds[0]);

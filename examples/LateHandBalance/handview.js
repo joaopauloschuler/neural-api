@@ -263,7 +263,7 @@ var handView = (function () {
   // The picture of one person. Returns take(number of the rod), advance(seconds) for the camera, and draw(holder).
   function makeScene(parent, label, id, shirt, data) {
     var picture = svg(parent, 'svg', { 'class': 'hand-scene', role: 'img', 'aria-label': label, preserveAspectRatio: 'xMidYMid slice' });
-    var wall = drawPlace(picture, id), ghost = svg(picture, 'g', { opacity: 0.38 }), person = svg(picture, 'g', {}), poseOf = drawPerson(person, shirt), rod = svg(picture, 'g', {});
+    var wall = drawPlace(picture, id), ghost = svg(picture, 'g', { opacity: 0.5 }), person = svg(picture, 'g', {}), poseOf = drawPerson(person, shirt), rod = svg(picture, 'g', {});
     var target = 1, shown = 0, eye = 0;
     function place(g, x, height, lean) {
       g.setAttribute('transform', 'translate(' + (x * 100).toFixed(2) + ' ' + ((FINGER - height) * 100).toFixed(2) + ') rotate(' + (lean / RAD).toFixed(3) + ')');
@@ -349,10 +349,12 @@ var handView = (function () {
 
   // What the visitor sees in a step of the story. falls: how often each person has dropped the rod. isSeen: whether the visitor has seen what happens.
   function storyText(data, step, falls, isSeen) {
-    var name = data.names[step.rod], late = lateText(data.hands[ORANGE]), held = data.hands[ORANGE].held[step.rod], text;
+    var name = data.names[step.rod], late = lateText(data.hands[ORANGE]), held = data.hands[ORANGE].held[step.rod], tree = data.lengths.length - 1, text;
     if (step.isWhy) {
+      if (!isSeen) return 'Watch the orange person: a pale ' + name + ' stays behind the real one. It is what this person sees: the ' + name + ' as it was ' + late + ' ago.';
       return 'The pale ' + name + ' is what the orange person sees: the ' + name + ' as it was ' + late + ' ago.' +
-        (isSeen && falls[ORANGE] ? ' It still stands when the real one is already falling. So the hand moves too late.' : '');
+        (falls[ORANGE] ? ' It still stands when the real one is already falling. So the hand moves too late.' : '') +
+        (shortestHeld(data, data.hands[ORANGE]) < 0 ? ' In this run the orange person did not learn to hold a longer rod reliably.' : '');
     }
     if (step.rod === 0) {
       if (!isSeen) return 'Both begin with a ' + name + ' of ' + lengthText(data.lengths[0]) + '.';
@@ -362,7 +364,8 @@ var handView = (function () {
     if (!isSeen) return (step.isLonger ? 'Now both get a ' : 'And a ') + name + ' of ' + lengthText(data.lengths[step.rod]) + (step.isLonger ? '. The orange person still sees everything ' + late + ' late.' : '?');
     text = falls[ORANGE] ? 'The orange person dropped it this time, but held it in ' + held + ' of ' + data.tests + ' attempts.' : 'The orange person holds it!';
     if (step.isLonger) text += ' ' + aloneText(data, step.rod) + ', the ' + data.names[0] + ' in ' + secondsText(fallSeconds(data.lengths[0])) + '. A long rod falls slowly: that leaves time to catch it.';
-    if (step.rod === data.lengths.length - 1) text += ' So for somebody who sees late, a tree is easier to balance than a pencil.';
+    if (!canHold(data, data.hands[ORANGE], tree)) text += ' But in this run the orange person held the ' + data.names[tree] + ' in only ' + data.hands[ORANGE].held[tree] + ' of ' + data.tests + ' attempts.';
+    if (step.rod === tree) text += ' So for somebody who sees late, a tree is easier to balance than a pencil.';
     return text;
   }
 
@@ -443,7 +446,7 @@ var handView = (function () {
       return { holder: holder, scene: scene, clock: html(line, 'b'), falls: html(line, 'span') };
     }
 
-    examplePage.heading(root, data.title, data.problem, 'Two simulated people try it. Both practised equally long, with the pencil, too. The only difference: the green person sees the rod almost at once, ' +
+    examplePage.heading(root, data.title, data.problem, 'Two simulated people try it. Both practised equally long, also with the pencil. The only difference: the green person sees the rod almost at once, ' +
       'the orange person sees it ' + lateText(data.hands[ORANGE]) + ' late.');
     box = html(root, 'div', 'hand-story');
     lesson = examplePage.lesson(box);

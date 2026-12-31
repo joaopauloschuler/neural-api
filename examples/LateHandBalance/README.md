@@ -6,7 +6,7 @@ Hold a pencil upright on your fingertip: it falls before your hand can follow. A
 short rod falls quickly, a long one slowly.
 
 Here two simulated people practise with rods from 18 cm to 15 m. Only the delay differs. The green person sees the rod almost at once (0.06 s late)
-and holds all of them. The orange person sees it 0.4 s late: the pencil falls every time, however long the practice, but the tree stays up.
+and holds all of them. The orange person sees it 0.4 s late: the pencil falls every time, also after more practice, but the tree stays up.
 
 - **The rod** is thin and uniform and stands on a hand that moves sideways, with the true equation of motion for any lean. Its weight cancels out.
   Small gusts push it; at 45 degrees it has fallen. An attempt starts up to 3 degrees from upright.
@@ -34,18 +34,15 @@ The test
                               green    orange   orange person
     rod             length   person    person   without practice
     pencil          0.18 m      240         0          0
-    ruler           0.30 m      240         0          0
     branch          0.50 m      240         0          0
     walking stick   0.85 m      240         0          0
     broom           1.20 m      240       237          0
-    hiking staff    1.50 m      240       238          0
-    javelin         2.50 m      240       240          0
     vaulting pole   5.00 m      240       240          0
     tree           15.00 m      240       239          0
 
   Why? Here is one attempt of the orange person with the pencil and one with the tree: how
   many degrees does the rod lean, and what does the orange person see at that moment? 0 is
-  upright; at 45 the rod has fallen.
+  upright, a minus is a lean to the other side, and at 45 the rod has fallen.
 
                   pencil              tree
      time     leans    sees      leans    sees
