@@ -101,6 +101,7 @@ The last argument of `PageText` puts `examplenet.js` into the page; pages withou
 
 - `PageText(Title, ScriptName, Data, ExtraScript)`: the whole page as text. `ExtraScript` is optional.
 - `SavePage(FileName, Page)`: writes the file and prints where it is, or why it could not be written.
+- `Say(Indent, Text)`: prints a text in short lines, each with `Indent` before it.
 - `AddItem(List, Item)`: adds an item to a comma separated list. Put `[ ]` around the finished list.
 - `JsonNumber(Value, Decimals)`: a number with a decimal point in every locale.
 - `JsonText(Text)`: a text in quotes.

@@ -6,7 +6,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 ## You take part
 
 - [AfterYou](../examples/AfterYou): An open door freezes the hotel, a shut door freezes the guests. A dog learned when to hold it open, and then a snowman stands still in front of it.
-- [BicycleCountersteer](../examples/BicycleCountersteer): Order a turn: the network steers the other way first, because that tips the bicycle.
+- [BicycleCountersteer](../examples/BicycleCountersteer): A bicycle must lean left to turn left, but this rider has only the handlebar. Order a turn and watch which way it steers first.
 - [BlindPiper](../examples/BlindPiper): One tune leads every mouse out of every maze. Try to build a maze that keeps one in.
 - [BlindSpotWallpaper](../examples/BlindSpotWallpaper): Drag a doll's head into the hole of an eye, and it turns into wallpaper. Then find the hole in your own eye.
 - [CameraFeedbackLoop](../examples/CameraFeedbackLoop): Two streets have equally many raccoons, but one camera makes the network sure that they all live in one.

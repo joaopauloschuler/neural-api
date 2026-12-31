@@ -27,6 +27,8 @@ function JsonSingles(const Values: array of single): string;
 // The script and its styles are the resources <ScriptName>_JS and <ScriptName>_CSS of the program.
 // ExtraScript names one more script resource, such as 'exampleNet'.
 function PageText(const Title, ScriptName, Data: string; const ExtraScript: string = ''): string;
+// Prints a text in lines of about 90 characters at most, each with Indent before it.
+procedure Say(const Indent, Text: string);
 // Writes the page and prints where it is. If that fails it prints the reason and sets ExitCode to 1.
 procedure SavePage(const FileName, Page: string);
 
@@ -91,6 +93,13 @@ begin
     '<style>' + LineEnding + ResourceText('examplepage_css') + ResourceText(ScriptName + '_css') + '</style></head>' + LineEnding +
     '<body><script>' + LineEnding + Scripts + ResourceText(ScriptName + '_js') +
     ScriptName + '.show(document.body, ' + Data + ');' + LineEnding + '</script></body></html>' + LineEnding;
+end;
+
+procedure Say(const Indent, Text: string);
+var Lines: string;
+begin
+  Lines := WrapText(Text, LineEnding + Indent, [' '], 88 - Length(Indent));
+  WriteLn(Indent, StringReplace(Lines, ' ' + LineEnding, LineEnding, [rfReplaceAll]));
 end;
 
 procedure SavePage(const FileName, Page: string);

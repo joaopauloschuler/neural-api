@@ -1,4 +1,4 @@
-// Shows a bicycle that steers right to turn left: bicycleView.show(element, data) is the only entry.
+// Shows how a bicycle turns left without falling over: bicycleView.show(element, data) is the only entry.
 // data is what BicycleCountersteer.lpr writes. The bicycle and its numbers are those of TBike in that program.
 var bicycleView = (function () {
   'use strict';
@@ -9,8 +9,8 @@ var bicycleView = (function () {
   var FACING = 15 * RAD, FACING_SECONDS = 1, GIVE_UP_SECONDS = 8;        // a turn is done after riding the new way for this time
   var SETTLE_SECONDS = 1.5;                                              // straight on before an order, as in the program
   var SLOWER = 6, SLOW_UNTIL = 0.65, SPEED_UP = 1.2;                     // times; seconds after the order; more speed per second
-  var IDLE_SECONDS = 6, FIRST_IDLE_SECONDS = 2, LYING_SECONDS = 2.2, FLAT = 78 * RAD;            // seconds of the visitor
-  var CLEAR_MOVE = 2 * RAD, CLEAR_LEAN = 0.5 * RAD, TRACK_STEPS = 1400, TILE = 2, WHEEL = 0.33;  // metres
+  var LYING_SECONDS = 2.2, FLAT = 78 * RAD;                              // seconds of the visitor
+  var CLEAR_MOVE = 2 * RAD, CLEAR_LEAN = 0.5 * RAD, SHOWN_LEAN = 1.5 * RAD, TRACK_STEPS = 1400, TILE = 2, WHEEL = 0.33;  // metres
   var ORANGE = '#ff7a33', GREEN = '#14c9a4', WHITE = '#f8f9fa', STRAIGHT = 0, AWAY = 1, TOWARDS = 2;
   var TRACK_COLOURS = ['rgba(248,249,250,.5)', ORANGE, GREEN], FREE = 0, BLOCKED = 1;
 
@@ -299,28 +299,29 @@ var bicycleView = (function () {
     context.fillText(text, x, y);
   }
 
-  function orderText(ride, wanted) {
-    if (!ride.turn) return 'Next: ' + sideName(wanted);
-    return 'Order: ' + sideName(ride.turn.side) + (wanted ? ', next: ' + sideName(wanted) : '');
-  }
-
-  function handlebarText(ride, bar) {
-    var turn = ride.turn, side = bar > 0 ? LEFT : RIGHT;
-    if (ride.bike.isDown) return 'It fell';
-    if (!turn) return '';
-    if (Math.abs(bar) < RAD) return 'Handlebar straight';
-    return 'Handlebar ' + sideName(side);
+  // What the handlebar and the bicycle do now, in the corner of the picture: [text, colour, size].
+  function readout(ride, pose, wanted, isPlaying) {
+    var turn = ride.turn, bar = pose.bar, lines;
+    if (!isPlaying) return [['Press Play', WHITE, 1.3]];
+    if (ride.bike.isDown) return [['It fell', WHITE, 1.5]];
+    if (!turn) return wanted ? [['Next order: ' + sideName(wanted), WHITE, 1]] : [];
+    lines = [['Order: ' + sideName(turn.side) + (wanted ? ', next: ' + sideName(wanted) : ''), WHITE, 1]];
+    lines.push(['Handlebar: ' + (Math.abs(bar) < RAD ? 'straight' : sideName(bar)), barColour(ride, bar), 1.3]);
+    lines.push(['Lean: ' + (Math.abs(pose.lean) < SHOWN_LEAN ? 'none' : sideName(pose.lean)), WHITE, 1.3]);
+    return lines;
   }
 
   function drawRide(context, width, height, ride, pose, heading, wanted, isPlaying) {
-    var view = viewFromBehind(pose, heading, width, height), colour = barColour(ride, pose.bar), size = Math.max(15, height / 19);
+    var view = viewFromBehind(pose, heading, width, height), size = Math.max(14, height / 19), y = 8;
     drawHorizon(context, view, heading, width, height);
     drawTiles(context, view, pose.x, pose.y, 24);
     drawTrack(context, view, ride);
-    drawBicycle(context, view, pose, colour);
-    if (ride.turn || wanted) write(context, orderText(ride, wanted), 12, size + 8, size, WHITE, 'left');
+    drawBicycle(context, view, pose, barColour(ride, pose.bar));
+    readout(ride, pose, wanted, isPlaying).forEach(function (line) {
+      y += 1.25 * size * line[2];
+      write(context, line[0], 12, y, size * line[2], line[1], 'left');
+    });
     if (isPlaying && ride.pace() < 0.9 && !ride.bike.isDown) write(context, 'slow motion', width - 12, size + 8, size * 0.8, WHITE, 'right');
-    write(context, isPlaying ? handlebarText(ride, pose.bar) : 'Press Play', width / 2, view.horizon + size * 2.4, size * 1.35, ride.bike.isDown || !isPlaying ? WHITE : colour, 'center');
   }
 
   // out: 0 close to the bicycle, 1 so far away that the whole turn is visible.
@@ -357,51 +358,57 @@ var bicycleView = (function () {
     context.globalAlpha = 1;
   }
 
-  function lessonText(ride) {
+  // What happens in this turn and why, chosen from the ride.
+  function storyText(ride, wanted) {
     var turn = ride.turn || ride.last, side, other, isAwayFirst;
-    if (!turn) return 'Give an order, and keep your eyes on the handlebar.';
+    if (!turn || (!ride.turn && wanted)) return wanted ? 'Watch the handlebar.' : 'It rides straight on. Which way will the handlebar go first?';
     side = sideName(turn.side);
     other = sideName(-turn.side);
     isAwayFirst = !turn.isBlocked && turn.first === AWAY && turn.away >= CLEAR_MOVE;
     if (!turn.result) {
-      if (isAwayFirst) return 'The order was ' + side + ', and the handlebar goes ' + other + ' first. That tips the bicycle to the ' + side + '.';
-      return turn.isBlocked ? 'The order was ' + side + '. The handlebar is blocked on the ' + other + ' side.' : 'The order was ' + side + '. Watch the handlebar.';
+      if (turn.isBlocked) return 'The order is ' + side + ', but the handlebar cannot go ' + other + ' first.';
+      if (!isAwayFirst) return 'The order is ' + side + '. Watch the handlebar.';
+      if (ride.bike.isFirstHalf() && turn.side * ride.bike.bar < RAD) return 'The order is ' + side + ', but the handlebar goes ' + other + ' first. That makes the bicycle lean ' + side + '.';
+      return turn.side * ride.bike.lean > 0 ? 'Now the bicycle leans ' + side + ', and the handlebar can go ' + side + '.' : 'Now the handlebar goes ' + side + '.';
     }
     if (turn.isBlocked) {
       if (turn.result === 'done') return turn.lean > CLEAR_LEAN ? 'It got round: the bicycle already leaned a little to the ' + side + ' when the order came.' : 'It got round this time, without the first move.';
-      if (turn.result === 'fell' && !turn.fellOut) return 'It fell to the inside of the turn. The handlebar was blocked on the ' + other + ' side.';
-      return (turn.result === 'fell' ? 'It fell to the outside of the turn' : 'It did not get round') + '. The handlebar could not go ' + other + ' first, and so it could not tip the bicycle to the ' + side + '.';
+      if (turn.result === 'fell' && !turn.fellOut) return 'It fell over to the ' + side + ', to the inside of the turn. The first move was blocked.';
+      return (turn.result === 'fell' ? 'It fell over to the ' + other : 'It did not get round') + '. The handlebar could not go ' + other + ' first, so it could not make the bicycle lean ' + side + '.';
     }
     if (turn.result !== 'done') return turn.result === 'fell' ? 'It fell. That happens to this rider too.' : 'It did not get round this time.';
     if (!isAwayFirst) return 'It turned ' + side + '. This time it did not clearly steer ' + other + ' first.';
-    return 'To turn ' + side + ', it steered ' + other + ' first: by ' + Math.round(turn.away / RAD) + '° for ' + turn.awaySeconds.toFixed(1) + ' s. Nobody told the network to do this.';
+    return 'To turn ' + side + ', it steered ' + other + ' first: by ' + Math.round(turn.away / RAD) + '° for ' + turn.awaySeconds.toFixed(1) + ' s. Then it could lean ' + side + ' and get round without falling.';
   }
 
   function show(root, data) {
-    var ride = makeRide(exampleNet.load(data.net)), wanted = 0, idle = IDLE_SECONDS - FIRST_IDLE_SECONDS, nextSide = LEFT, eye = 0, up = 0, out = 0;
-    var game, left, right, scene, map, orders, lesson, choice;
+    var ride = makeRide(exampleNet.load(data.net)), wanted = 0, eye = 0, up = 0, out = 0, isSeen = [false, false];
+    var game, left, right, scene, map, orderBox, orders, story, go, question, lesson, choice, note;
 
     // An order during a turn waits; the same order once more is an impatient press and changes nothing.
     function order(side) {
-      wanted = ride.turn && ride.turn.side === side ? 0 : side;
-      idle = 0;
-      game.draw();
+      var turn = ride.turn;
+      wanted = turn && turn.side === side && turn.isBlocked === (ride.setting === BLOCKED) ? 0 : side;
+      if (game.isPlaying()) game.draw(); else game.play();
     }
     function choose(setting) {
       ride.setting = setting;
-      idle = 0;
-      game.draw();
+      order(LEFT);
+    }
+    // The next step of the story: block the first move once the bicycle got round, and free the handlebar when that failed.
+    function nextSetting() { return ride.last && ride.last.result === 'done' ? BLOCKED : FREE; }
+    function goText() {
+      var last = ride.last, next = nextSetting();
+      if ((ride.turn || wanted) && ride.setting === next) return 'Watch the handlebar …';
+      if (!last) return '◀ Turn left';
+      if (next === BLOCKED) return last.isBlocked ? 'Once more with the first move blocked' : 'Next: block the first move';
+      return last.isBlocked ? 'Again with a free handlebar' : '◀ Turn left once more';
     }
     function advance(seconds) {
       var pace = ride.pace(), far = ride.turn && ride.turn.seconds > SLOW_UNTIL ? 1 : 0;
-      if (ride.isReady()) {
-        idle += seconds;
-        if (!wanted && idle > IDLE_SECONDS) wanted = nextSide;
-        if (wanted) {
-          ride.order(wanted);
-          nextSide = -wanted;
-          wanted = idle = 0;
-        }
+      if (wanted && ride.isReady()) {
+        ride.order(wanted);
+        wanted = 0;
       }
       ride.advance(seconds);
       eye += (ride.now.heading - eye) * Math.min(1, 2.5 * seconds * pace);
@@ -409,32 +416,46 @@ var bicycleView = (function () {
       out += (far - out) * Math.min(1, 3 * seconds);
     }
     function draw() {
-      var pose = ride.pose(), isPlaying = game.isPlaying(), side = ride.turn ? ride.turn.side : wanted;
+      var pose = ride.pose(), isPlaying = game.isPlaying(), side = ride.turn ? ride.turn.side : wanted, isAllSeen;
+      if (ride.last) isSeen[+ride.last.isBlocked] = true;
+      isAllSeen = isSeen[FREE] && isSeen[BLOCKED];
       scene.paint(function (context, width, height) { drawRide(context, width, height, ride, pose, eye, wanted, isPlaying); });
       map.paint(function (context, width, height) { drawMap(context, width, height, ride, pose, up, out); });
+      orderBox.hidden = question.hidden = !ride.last;
       examplePage.press(orders, side === LEFT ? 0 : side === RIGHT ? 1 : -1);
-      setText(orders[0], ride.turn && wanted === LEFT ? '◀ Left next' : '◀ Turn left');
-      setText(orders[1], ride.turn && wanted === RIGHT ? 'Right next ▶' : 'Turn right ▶');
       examplePage.press(choice.buttons, ride.setting);
-      setText(lesson, lessonText(ride));
+      choice.results.forEach(function (result, n) { setText(result, isSeen[n] ? data.done[n] + ' completed' : '?'); });
+      setText(story, storyText(ride, wanted));
+      setText(go, goText());
+      setText(lesson, isAllSeen ? data.conclusion : isSeen[FREE] ? 'Now block the first move. Does the bicycle still get round?' : 'Now watch a turn with the free handlebar.');
+      note.hidden = !isAllSeen;
     }
 
-    examplePage.heading(root, 'To turn left, steer right first', 'A small neural network rides this bicycle. Tell it to turn, and watch which way the handlebar goes first.');
+    examplePage.heading(root, 'How does a bicycle turn left without falling over?', data.problem,
+      'A small neural network moves the handlebar. It practised by trial and error, and nobody told it how to turn.');
     game = examplePage.endlessPlayer(root, { advance: advance, draw: draw });
-    left = examplePage.panel(game.panels, 'var(--orange)', 'The ride', 'Press a button, or the arrow keys.');
+    game.panels.classList.add('bicycle-panels');
+    orderBox = html(root.querySelector('.page-bar'), 'div', 'bicycle-orders');
+    orders = examplePage.buttons(orderBox, 'Order a turn, also with the arrow keys:', ['◀ Left', 'Right ▶'], function (n) { order(n === 0 ? LEFT : RIGHT); });
+    left = html(game.panels, 'section', 'page-panel');
     scene = makeCanvas(left, 'bicycle-ride', 'A robot on a bicycle, seen from behind');
-    orders = examplePage.buttons(html(left, 'div', 'bicycle-orders'), 'Turn', ['', ''], function (n) { order(n === 0 ? LEFT : RIGHT); });
-    right = examplePage.panel(game.panels, 'var(--green)', 'The same moment from above', 'Orange: the handlebar points away from the turn. Green: towards it.');
+    story = examplePage.lesson(left);
+    go = html(left, 'button', 'bicycle-go');
+    go.onclick = function () { choose(nextSetting()); };
+    right = examplePage.panel(game.panels, 'var(--soft)', 'The same moment from above', 'Orange: the handlebar points away from the turn. Green: into it.');
     map = makeCanvas(right, 'bicycle-map', 'The bicycle and its track, seen from above');
-    lesson = examplePage.lesson(right);
-    choice = examplePage.cards(right, 'The first move', [
-      { name: 'Free handlebar', rule: data.free.away + ' of ' + data.tests + ' test turns began the wrong way.', colour: 'var(--green)', result: data.free.done + ' of ' + data.tests },
-      { name: 'First move blocked', rule: 'The handlebar cannot go the wrong way.', colour: '#e73c3c', result: data.blocked.done + ' of ' + data.tests }
+    question = html(right, 'div', '');
+    html(question, 'h2', '', 'Is the first move needed?');
+    html(question, 'p', 'page-rule', data.tests + ' test turns each. Completed: still up, riding the ordered way.');
+    choice = examplePage.cards(question, 'The handlebar', [
+      { name: 'Free handlebar', rule: 'It can always point both ways.', colour: 'var(--blue)' },
+      { name: 'First move blocked', rule: 'It cannot point away from the turn in the first half of the turn.', colour: '#e73c3c' }
     ], choose);
-    html(right, 'p', 'bicycle-note', 'The numbers: test turns that succeeded. A second network practised with the block from the beginning: ' +
-      data.practisedBlocked.done + ' of ' + data.tests + '.');
+    lesson = examplePage.lesson(question);
+    note = html(question, 'p', 'bicycle-note', 'With the free handlebar, ' + data.away + ' of the ' + data.tests + ' test turns began with a move away from the turn. The network practised for ' +
+      data.rounds + ' rounds: each time it got ' + data.copies + ' copies with small changes, and the best one went on. Points were given for staying up, facing the ordered way and steering gently.');
     examplePage.reference(root, ['The bicycle follows the model of Åström, Klein and Lennartsson (2005), ',
-      ['Bicycle dynamics and control', 'https://doi.org/10.1109/MCS.2005.1499389'], '. Why the first move goes the wrong way: Fajans (2000), ',
+      ['Bicycle dynamics and control', 'https://doi.org/10.1109/MCS.2005.1499389'], '. More about the first move: Fajans (2000), ',
       ['Steering in bicycles and motorcycles', 'https://doi.org/10.1119/1.19504'], '.']);
 
     document.addEventListener('keydown', function (event) {
