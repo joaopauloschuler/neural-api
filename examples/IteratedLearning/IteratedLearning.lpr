@@ -22,6 +22,7 @@ uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, StrUtils, Math, neuralnetwork, n
 const
   WHO: array[0..3] of string = ('pig', 'bear', 'fish', 'snail');
   WHAT: array[0..3] of string = ('sleeps', 'dances', 'flies', 'cycles');
+  HEIGHTS: array[0..4] of string = ('down', 'low', 'level', 'high', 'up');
   CARDS = 16;                                    // card = 4 * who + what
   ARMS = 2; PLACES = 5; HIDDEN = 64;
   SHOWN = 10;                                    // so many of the sixteen signs a child gets to see
@@ -34,7 +35,7 @@ const
   TITLE = 'How can a child know a sign that nobody showed it?';
   PROBLEM = 'A child has seen the signs for "pig sleeps", "bear sleeps" and "pig flies". Now it must sign "bear flies", which nobody showed it. ' +
     'If the signs follow a rule, it can work the sign out. If not, it can only guess, and the next child may learn the wrong guess.';
-  EXAMPLE = 6;                                   // the card "bear flies"
+  EXAMPLE_CARD = 6;                                   // the card "bear flies"
 
 type
   // The height of the left and of the right glove, from 0 (down) to 4 (up)
@@ -240,12 +241,6 @@ begin
   end;
 end;
 
-function Dealt(const T: TLanguage): TLanguage;   // the same signs, dealt to the cards anew
-var c: integer; Deck: TDeck;
-begin
-  Deck := Shuffled(); for c := 0 to CARDS - 1 do Result[c] := T[Deck[c]];
-end;
-
 // ---- the page -----------------------------------------------------------------------------------------------------
 
 // Signs are written as two digits for each card, and what a child has seen as 1 or 0 for each card.
@@ -280,7 +275,7 @@ end;
 function Conclusion(const Outcomes: TOutcomes): string;
 begin
   if not Easier(Outcomes) then
-    Result := Format('In this run it made no clear difference whether the children saw %d signs or all %d. Another run can end differently.', [SHOWN, CARDS])
+    Result := Format('In this run the signs did not become clearly easier to guess where the children saw only %d of them. Another run can end differently.', [SHOWN])
   else if Outcomes[coGaps].Rules - Outcomes[coAll].Rules >= 3 then
     Result := 'A sign that follows a rule can be guessed right, so it can stay. A sign that follows no rule is often guessed wrong, and then it may be lost. ' +
       'So the signs got a rule because the children did not see them all. Nobody taught them one.'
@@ -298,56 +293,65 @@ begin
   WriteLn(TITLE); WriteLn;
   WriteLn('The problem'); Say('  ', PROBLEM); WriteLn;
   WriteLn('The practice: ', GENERATIONS, ' children, one after the other', IfThen(Chains >= 8, ' (one to two minutes)', ''));
-  Say('  ', Format('There are %d signs, for 4 animals that do 4 things. A sign is a height for each of two gloves. Two players make up the first signs in a game: ' +
-    'one makes a sign, the other picks the card. Then the children come. Each is shown %d signs of the child before it and has to guess the other %d. It plays the game with a new partner, and then ' +
-    'it shows its signs to the next child. Every player and every child is a new neural network.', [CARDS, SHOWN, CARDS - SHOWN]));
-  Say('  ', Format('We do all this %s%s. Then we do it again with children who see all %d signs, and without children.', [Times(Chains), IfThen(Chains > 1, ', each time with new first players', ''), CARDS]));
+  Say('  ', Format('There are %d signs, for 4 animals that do 4 things. A sign is a height for each of two gloves: down, low, level, high or up.', [CARDS])); WriteLn;
+  WriteLn('  1. Two players make up the first signs in a game: one signs, the other picks the card.');
+  WriteLn('  2. Child 1 is shown ', SHOWN, ' of the signs and has to guess the other ', CARDS - SHOWN, '. Then it plays, too.');
+  WriteLn('  3. Child 2 learns from child 1 in the same way, and so on, up to child ', GENERATIONS, '.'); WriteLn;
+  Say('  ', Format('Every player and every child is a new neural network. We do this %s%s. To compare, we do it again with children who see all %d signs, and with no children: the first players just play on.',
+    [Times(Chains), IfThen(Chains > 1, ', each time with new first players', ''), CARDS])); WriteLn;
   Write('  Done:'); Flush(Output);
 end;
 
-procedure PrintTest(const Outcomes: TOutcomes; Chains: integer; Mixed: double);
+procedure PrintTest(const Outcomes: TOutcomes; Chains: integer);
 var Condition: TCondition; k: integer;
 begin
   WriteLn('The test: can somebody new guess the signs?');
   Say('  ', Format('New learners see %d of the signs and guess the other %d. The table shows how many they guess right, in %%. More is better; blind luck gives %d %%.',
     [SHOWN, CARDS - SHOWN, 100 div Sqr(PLACES)])); WriteLn;
   WriteLn('':28, 'first', 'after child':17); Write('':26, 'players'); for k := 1 to High(TESTED) do Write(TESTED[k]:7); WriteLn;
-  for Condition := coGaps to coAll do
+  for Condition := Low(TCondition) to High(TCondition) do
   begin
     Write('  ', CONDITIONS[Condition], '':24 - Length(CONDITIONS[Condition])); for k := 0 to High(TESTED) do Write(Outcomes[Condition].Right[k]:7:1); WriteLn;
   end;
   WriteLn;
-  WriteLn('  After child ', GENERATIONS, ':', '':10, 'a partner picks', 'all signs':21); WriteLn('':26, 'the right card for', 'follow one rule':21);
-  for Condition := coGaps to coAll do with Outcomes[Condition] do
-    WriteLn('  ', CONDITIONS[Condition], '':24 - Length(CONDITIONS[Condition]), Understood:5:1, ' of ', CARDS, ' signs', Rules:9, ' of ', Chains, ' times');
+  WriteLn('  After child ', GENERATIONS, ':', '':10, 'the other player', 'all signs':20); WriteLn('':26, 'picks the right card', 'follow one rule':21);
+  for Condition := Low(TCondition) to High(TCondition) do with Outcomes[Condition] do
+    WriteLn('  ', CONDITIONS[Condition], '':24 - Length(CONDITIONS[Condition]), Understood:5:1, ' of ', CARDS, ' signs', Rules:11, ' of ', Chains, ' times');
   WriteLn;
-  Say('  ', Format('Two checks. New learners guess %.1f %% right if the first players just play on, without children, and %.1f %% if the last signs of the first line are shuffled among the cards.',
-    [Outcomes[coPair].Right[High(TESTED)], Mixed])); WriteLn;
 end;
 
 function SignName(const Sign: TSign): string;
 begin
-  Result := Format('%d-%d', [Sign[0] + 1, Sign[1] + 1]);
+  Result := HEIGHTS[Sign[0]] + ', ' + HEIGHTS[Sign[1]];
+end;
+
+procedure PrintLanguage(const Heading: string; const Signs: TLanguage);
+var c: integer;
+begin
+  WriteLn('  ', Heading); Write('':7); for c := 0 to 3 do Write('  ', WHAT[c]:12); WriteLn;
+  for c := 0 to CARDS - 1 do
+  begin
+    if c mod 4 = 0 then Write('  ', WHO[c div 4], '':5 - Length(WHO[c div 4]));
+    Write('  ', SignName(Signs[c]):12); if c mod 4 = 3 then WriteLn;
+  end;
+  WriteLn;
 end;
 
 procedure PrintSigns(const Chain: TChainRecord; Rules, Chains: integer);
-const EDGES: array[boolean] of string = ('begins', 'ends');
-var c, k, Teller: integer; Name: string; First, Last: TLanguage;
+const SIDES: array[0..1] of string = ('left', 'right');
+var Teller: integer; First, Last: TLanguage; Example: string;
 begin
-  First := Chain.Signs[0]; Last := Chain.Signs[GENERATIONS]; Teller := WhoGlove(Last); Name := WHO[EXAMPLE div 4] + ' ' + WHAT[EXAMPLE mod 4];
+  First := Chain.Signs[0]; Last := Chain.Signs[GENERATIONS]; Teller := WhoGlove(Last); Example := WHO[EXAMPLE_CARD div 4] + ' ' + WHAT[EXAMPLE_CARD mod 4];
   WriteLn('Before and after the ', GENERATIONS, ' children');
-  Say('  ', IfThen(Chains > 1, Format('This is the first of the %d times%s. ', [Chains, IfThen(Rules > 0, ' that ended with one rule for all signs', '')]), '') +
-    Format('A sign is two numbers: the height of the left glove, then of the right glove, from 1 (down) to %d (up).', [PLACES])); WriteLn;
-  WriteLn('':10, 'of the first players', '':14, 'of child ', GENERATIONS);
-  Write('':7); for c := 0 to 7 do begin if c = 4 then Write('':2); Write(WHAT[c mod 4]:8); end; WriteLn;
-  for c := 0 to 3 do
-  begin
-    Write('  ', WHO[c], '':5 - Length(WHO[c])); for k := 0 to 3 do Write(SignName(First[4 * c + k]):8); Write('':2); for k := 0 to 3 do Write(SignName(Last[4 * c + k]):8); WriteLn;
-  end;
-  WriteLn;
+  if Rules > 1 then Say('  ', Format('This is the first of the %d times that ended with one rule for all signs.', [Rules]))
+  else if (Rules = 1) and (Chains > 1) then Say('  ', 'This is the only time that ended with one rule for all signs.')
+  else if Chains > 1 then Say('  ', Format('This is the first of the %d times.', [Chains]));
+  Say('  ', 'Each sign is the height of the left glove, then of the right glove.'); WriteLn;
+  PrintLanguage('Signs of the first players', First); PrintLanguage(Format('Signs of child %d', [GENERATIONS]), Last);
   if Teller < 0 then Say('  ', Format('No rule fits all %d signs of child %d.', [CARDS, GENERATIONS]))
-  else Say('  ', Format('For child %d, one glove tells the animal and the other one tells what it does. "%s" was %s and is now %s: every sign for the %s %s with %d, and every sign for "%s" %s with %d.',
-    [GENERATIONS, Name, SignName(First[EXAMPLE]), SignName(Last[EXAMPLE]), WHO[EXAMPLE div 4], EDGES[Teller = 1], Last[EXAMPLE][Teller] + 1, WHAT[EXAMPLE mod 4], EDGES[Teller = 0], Last[EXAMPLE][1 - Teller] + 1]));
+  else Say('  ', Format('For child %d, the %s glove tells the animal and the %s glove tells what it does. "%s" was "%s" and is now "%s": %s for the %s, %s for "%s".',
+    [GENERATIONS, SIDES[Teller], SIDES[1 - Teller], Example, SignName(First[EXAMPLE_CARD]), SignName(Last[EXAMPLE_CARD]),
+     HEIGHTS[Last[EXAMPLE_CARD][Teller]], WHO[EXAMPLE_CARD div 4], HEIGHTS[Last[EXAMPLE_CARD][1 - Teller]], WHAT[EXAMPLE_CARD mod 4]]));
   WriteLn;
 end;
 
@@ -360,17 +364,17 @@ begin
     AddItem(Rows, Format('{"seenByChild":%d,"rules":%d,"right":%s,"understood":%s,%s}', [SEEN[Condition], Rules, JsonNumber(Right[High(TESTED)], 1), JsonNumber(Understood, 1), JsonChain(Shown, SEEN[Condition])]));
   end;
   SavePage('IteratedLearning.html', PageText(TITLE, 'signsView', Format('{"title":%s,"problem":%s,"conclusion":%s,"example":%d,"chains":%d,"places":%d,"conditions":[%s]}',
-    [JsonText(TITLE), JsonText(PROBLEM), JsonText(Conclusion(Outcomes)), EXAMPLE, Chains, PLACES, Rows])));
+    [JsonText(TITLE), JsonText(PROBLEM), JsonText(Conclusion(Outcomes)), EXAMPLE_CARD, Chains, PLACES, Rows])));
 end;
 
 // ---- the practice and the test ------------------------------------------------------------------------------------
 
 procedure Run(Seed, Chains: integer);
 var
-  Condition: TCondition; Chain, g, k, Done: integer; Speaker, Listener: TNNet; T, Parent: TLanguage; Mixed: double; HasRule: boolean;
+  Condition: TCondition; Chain, g, k, Done: integer; Speaker, Listener: TNNet; T, Parent: TLanguage; HasRule: boolean;
   Deck: TDeck; Watched: TChainRecord; Outcomes: TOutcomes; OnPage: integer;
 begin
-  OnPage := 1; Watched := Default(TChainRecord); Outcomes := Default(TOutcomes); T := Default(TLanguage); Mixed := 0; Done := 0;
+  OnPage := 1; Watched := Default(TChainRecord); Outcomes := Default(TOutcomes); T := Default(TLanguage); Done := 0;
   PrintProblem(Chains);
   for Condition := Low(TCondition) to High(TCondition) do with Outcomes[Condition] do
   begin
@@ -393,13 +397,12 @@ begin
       if (Condition = coGaps) and HasRule and (Rules = 0) then OnPage := Chain;
       if HasRule then Inc(Rules);
       if Chain = OnPage then Shown := Watched;
-      if Condition = coGaps then Mixed := Mixed + Guessed(Dealt(T)) / Chains;
       Speaker.Free; Listener.Free;
       Inc(Done); k := 10 * Done div (3 * Chains); if k > 10 * (Done - 1) div (3 * Chains) then Write(' ', 10 * k, ' %'); Flush(Output);
     end;
   end;
   WriteLn; WriteLn;
-  PrintTest(Outcomes, Chains, Mixed);
+  PrintTest(Outcomes, Chains);
   PrintSigns(Outcomes[coGaps].Shown, Outcomes[coGaps].Rules, Chains);
   WriteLn('What follows'); Say('  ', Conclusion(Outcomes)); WriteLn;
   WriteLn('Be the child yourself, and guess a sign.');

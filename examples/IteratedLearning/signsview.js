@@ -426,6 +426,8 @@ var signsView = (function () {
 
     function isOver() { return time >= ends[LAST]; }
     function chain() { return chains[chosen]; }
+    // The film ends with the question of the story, so the asked sign is covered then.
+    function isAskedNext(card) { return act === FILM && isOver() && !quiz && card === story.card; }
     function clues(card) { return [0, card & 12, card % 4]; }
 
     // The sign that the visitor guesses twice, with ten open signs, three of them in the corner of the table that shows the rule. It is one that
@@ -492,14 +494,17 @@ var signsView = (function () {
     }
 
     // The card of the visitor, or while he only watches the end one card after the other.
-    function askedCard() { return quiz ? quiz.card : Math.floor(clock / 1.8) * 5 % CARDS; }
+    function askedCard() {
+      var card = quiz ? quiz.card : Math.floor(clock / 1.8) * 5 % CARDS;
+      return isAskedNext(card) ? 0 : card;
+    }
     function quizView(now) {
       var people = {}, bubbles = [];
       people[now.known] = person(TEACHER, GROWN, !quiz || quiz.isDone ? chain().languages[now.known][askedCard()] : null);
       people.you = person(LEARNER, GROWN, quiz ? quiz.sign : null, { isTeacher: false, isGlad: !!quiz && quiz.isRight });
       if (!quiz) bubbles = [null, { x: LEARNER, y: 62, text: 'My turn?' }];
       else if (quiz.isRight) bubbles = [null, { x: LEARNER, y: 62, text: '✓', colour: '#12805a' }];
-      else if (quiz.isDone) bubbles = [null, { x: LEARNER, y: 62, card: quiz.picked }];
+      else if (quiz.isDone && !quiz.isSkipped) bubbles = [null, { x: LEARNER, y: 62, card: quiz.picked }];
       return { people: people, card: askedCard(), chalk: sentence(askedCard()), bubbles: bubbles, asks: quiz && !quiz.isDone ? quiz.sign : null };
     }
 
@@ -517,7 +522,7 @@ var signsView = (function () {
     }
     function firstPairText() {
       var signs = chain().languages[0], understood = range(CARDS).filter(function (card) { return chain().picked(0, signs[card]) === card; }).length, rule = chain().rules[0].count;
-      return 'Two players made up these signs in a game: one makes a sign, the other picks the card. It was right for ' + understood + ' of 16 signs.' + (rule < 8 ? ' But most signs follow no rule.' : '');
+      return 'Two players made up these signs in a game: one makes a sign, the other picks the card. The picked card was right for ' + understood + ' of 16 signs.' + (rule < 8 ? ' But most signs follow no rule.' : '');
     }
     // What the two gloves say, with the card as the example.
     function ruleText(card) {
@@ -540,7 +545,7 @@ var signsView = (function () {
     }
     function answerText() {
       var text = quiz.isSkipped ? 'The teacher shows the sign. ' : quiz.isRight ? quiz.isGuessable ? 'Right! ' : 'Right, but that was luck! ' :
-        quiz.picked === quiz.card ? 'Not the same sign, but a partner would understand it. ' : 'Not right: a partner would think of "' + sentence(quiz.picked) + '". ';
+        quiz.picked === quiz.card ? 'Not the same sign, but it would be understood. ' : 'Not right: your sign would be taken for "' + sentence(quiz.picked) + '". ';
       if (act === FIRST_GUESS && !quiz.isGuessable) return text + 'Nobody could know this sign: those that you saw do not give it away. If a child guesses wrong, the next child may learn the wrong sign.';
       if (!quiz.isGuessable) text += 'The signs that you saw do not give it away.';
       else text += (quiz.isRight ? 'You never saw this sign, but the others gave it away. ' : 'The others give it away. ') + (hasRule() ? ruleText(quiz.card) : 'Look along its row and down its column.') + (hasRule() && act === SECOND_GUESS ? ' Nobody taught the children that.' : '');
@@ -549,7 +554,7 @@ var signsView = (function () {
     function endText() {
       var easy = chain().rules[LAST].count;
       if (act === FILM) return LAST + ' children have learned from each other. Can you guess "' + sentence(story.card) + '" now, from the same ten signs?';
-      if (chosen === ALL) return 'These children saw all 16 signs. After ' + LAST + ' of them ' + easy + ' of 16 signs can be guessed. Where each child saw only ten, it was ' + chains[GAPS].rules[LAST].count + ' of 16.';
+      if (chosen === ALL) return 'These children saw all 16 signs. After ' + LAST + ' children, ' + easy + ' of 16 signs can be guessed. Where each child saw only ten, it was ' + chains[GAPS].rules[LAST].count + ' of 16.';
       return 'After ' + LAST + ' children who saw ten signs each, ' + easy + ' of 16 signs can be guessed.' + (hasRule() ? ' All of them follow one rule.' : '');
     }
     function newsText(now) {
@@ -559,11 +564,11 @@ var signsView = (function () {
     }
     function legendText() {
       if (quiz && !quiz.isDone) return 'Each colour is a height. The white frame is the sign that you must guess.' + (act === RESULTS ? '' : ' Yellow frames may help you.');
-      if (act === FIRST_GUESS) return 'Each colour is a height.' + (quiz.isGuessable || fitsClues(quiz.card) ? '' : ' No rule fits the signs in the four frames: that would need one colour for each animal and one for each thing it does.');
+      if (act === FIRST_GUESS) return quiz.isGuessable || fitsClues(quiz.card) ? 'Each colour is a height.' : 'With a rule, each animal would keep one colour, and so would each thing that it does. In the four frames they do not.';
       return hasRule() && act > FILM ? 'Each row has its own colour on one side, each column on the other side: one rule for all 16 signs.' : 'Each colour is a height. A bright sign can be guessed from the others, a dark one cannot.';
     }
     function nextText() {
-      if (act === FIRST_GUESS) return quiz.isDone ? 'Watch ' + LAST + ' children' : 'I cannot know it. Show me!';
+      if (act === FIRST_GUESS) return quiz.isDone ? 'Watch ' + LAST + ' children' : 'I do not know. Show me!';
       if (act === SECOND_GUESS) return quiz.isDone ? 'What if a child sees all 16?' : 'Show me the sign';
       return !isOver() ? 'Skip to child ' + LAST : act === FILM ? 'Guess the sign again' : 'See all results';
     }
@@ -572,7 +577,7 @@ var signsView = (function () {
       var now = moment(), rule = chain().rules[now.known], isFirstLesson = !quiz && now.generation === 1 && now.known === 0, isAsking = !!quiz && !quiz.isDone, isStory = act === FIRST_GUESS || act === SECOND_GUESS, hidden;
       hidden = range(CARDS).map(function (card) {
         if (quiz) return quiz.visible.indexOf(card) < 0 && !(quiz.isDone && card === quiz.card);
-        return isFirstLesson && chain().seen[1].indexOf(card) < 0;
+        return isAskedNext(card) || isFirstLesson && chain().seen[1].indexOf(card) < 0;
       });
       drawClassroom(Object.assign({ clock: clock }, quiz || isOver() ? quizView(now) : now.generation ? childView(now) : firstPairView(now)));
       drawTable(chain().languages[now.known], isAsking || act === FIRST_GUESS ? range(CARDS).fill(true) : rule.guessable, hidden, quiz || isOver() ? askedCard() : isFirstLesson ? lessonNow(now).card : -1, quiz && isStory ? clues(quiz.card) : [], ease);
@@ -671,7 +676,7 @@ var signsView = (function () {
     function noteText() {
       var gaps = data.conditions[GAPS], all = data.conditions[ALL], understood = [gaps.understood.toFixed(1), all.understood.toFixed(1)];
       return 'A test after child ' + LAST + ': new learners saw ten signs and guessed the other six. They got ' + Math.round(gaps.right) + ' % right where every child had seen ten, and ' + Math.round(all.right) +
-        ' % where every child had seen all 16. Both kinds of signs work in the game: the partner of child ' + LAST + ' picks the right card for ' + understood[0] + (understood[0] === understood[1] ? '' : ' and ' + understood[1]) + ' of 16 signs. We helped a little: there are two gloves, and a child is told the animal and what it does separately. So a rule was possible, but nobody asked for one.';
+        ' % where every child had seen all 16. Both kinds of signs work in the game: the other player picks the right card for ' + understood[0] + (understood[0] === understood[1] ? '' : ' and ' + understood[1]) + ' of 16 signs. We made a rule possible: there are two gloves, and a child is told the animal and what it does separately. But nobody asked for one.';
     }
 
     examplePage.heading(root, data.title, data.problem, 'There are 16 signs, but a child is shown only ten of them. Every child here is a new neural network. Be the first child yourself!');
