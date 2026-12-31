@@ -280,7 +280,7 @@ var cameraView = (function () {
       box(front, -118, 12, 236, 82, '#f7f3e6', 8);
       words(front, 0, 36, 'camera-small', 'Network expects');
       number = words(front, 0, 83, 'camera-guess');
-      box(front, -112, 102, 224, 34, '#101820', 8);
+      box(front, -118, 102, 236, 34, '#101820', 8);
       came = words(front, 0, 127, 'camera-came');
       return function (view, seen) {
         var isFast = view.nightSeconds < FLASHES, shake = isFast ? 0 : seen.presence > 0.03 && seen.presence < 0.97 ? 5 : seen.presence > 0.5 && !seen.isAsleep ? 1.2 : 0;
@@ -294,7 +294,7 @@ var cameraView = (function () {
         move(call, street ? 108 : -108, 236);
         reveal(stamp, seen.isStamped);
         setText(number, Math.round(100 * limit(seen.guess, 0, 1)) + ' %');
-        setText(came, 'Came so far: ' + seen.came);
+        setText(came, 'Raccoons came: ' + seen.came);
       };
     };
   }
@@ -384,12 +384,13 @@ var cameraView = (function () {
   // ---- the page
 
   var SIDES = ['left', 'right'], SLOW = 3.6, FAST = 0.45, READINGS = 50, READING = 3, DAWN = 1.5;       // seconds, except READINGS
-  var FIRST = 6, LATER = 40, AFTER = 30;                          // nights of the first step, nights until the correction, nights after it
+  var FIRST = 6, LATER = 40, LATEST = 70, AFTER = 30;             // nights of the first step, nights until the correction (LATEST without a catch in the dark street), nights after it
   var WRITE = 0.55, WRITTEN = 0.72;                               // the part of a night in which the notebook gets its lines
   var ALMOST_EMPTY = 0.2, CLEARLY = 0.15;                         // below this chance a street counts as almost empty; a clear change of a chance
 
   function percent(share) { return Math.round(100 * limit(share, 0, 1)) + '\xa0%'; }
   function plural(count, word) { return count + ' ' + word + (count === 1 ? '' : 's'); }
+  function catches(count) { return count ? count + (count === 1 ? ' catch' : ' catches') : 'no catch'; }
 
   // Bars for chances, with a white mark at the true one. Returns the function that shows new values.
   function makeBars(parent, title, names, truth) {
@@ -419,11 +420,11 @@ var cameraView = (function () {
     makeBars(parent, 'Wrong notebook: also “nothing caught” where nobody looked', names, data.dry)([wrong.watched, wrong.other]);
     html(parent, 'p', 'camera-note', 'Does it matter? ' + (far > near ? 'Yes. ' : '') + 'In ' + data.towns + ' more towns the right street had twice as many raccoons, but the camera began in the left one. In the last ' + data.nights / 2 +
       ' nights it still watched mostly the left street in ' + far + ' towns with the wrong notebook, and in ' + near + ' with the correct one.');
-    html(parent, 'p', 'camera-lesson', '“Nobody looked” is not “nothing there”.' + (wrong.other < correct.other - CLEARLY ? ' A network that learns from such lines hardly looks there again, and stays wrong.' : ''));
+    html(parent, 'p', 'camera-lesson', data.lesson);
   }
 
   function show(root, data) {
-    var town, step, phase, part, goal, nightSeconds, cleaned, readings, clock = 0, towns = 0, shown, scene, player;
+    var town, step, phase, part, goal, isWaiting, nightSeconds, cleaned, readings, clock = 0, towns = 0, shown, scene, player;
     var dark, before, looksBefore, nightsBefore;                    // the street in the dark, and what was true just before the correction
     var left, right, row, noLine, title, story, next, send, ownTown, ownBars, otherTowns;
 
@@ -437,11 +438,16 @@ var cameraView = (function () {
     function runNights(newStep, count) {
       step = newStep;
       goal = Math.min(data.nights, town.history.length + count);
+      isWaiting = step === 2;
       startNight();
     }
+    // The street that the camera watched less.
+    function lessWatched() { return town.looks[0] === town.looks[1] ? dark : town.looks[1] < town.looks[0] ? 1 : 0; }
+    // Without a catch in the dark street the true lines say nothing about its raccoons: the story then waits for one.
+    function isTooEarly() { return isWaiting && town.caught[lessWatched()] === 0 && town.history.length < Math.min(LATEST, data.nights); }
     function startNight(wish) {
       part = 0;
-      if (town.history.length >= goal) { rest(); return; }
+      if (town.history.length >= goal && !isTooEarly()) { rest(); return; }
       phase = 'night';
       nightSeconds = step === 1 || wish !== undefined ? SLOW : FAST;
       town.start(wish);
@@ -450,7 +456,7 @@ var cameraView = (function () {
     function rest() {
       phase = 'rest';
       if (step === 1) dark = 1 - town.tonight.side;
-      if (step === 2) dark = town.looks[0] === town.looks[1] ? dark : town.looks[1] < town.looks[0] ? 1 : 0;
+      if (step === 2) dark = lessWatched();
     }
     function nightsLeft() { return Math.min(AFTER, data.nights - town.history.length); }
     function isRunning() { return phase === 'reading' || phase === 'night' && step > 1; }
@@ -482,6 +488,7 @@ var cameraView = (function () {
     function sendCamera() {
       if (!canSend()) return;
       goal = town.history.length + 1;
+      isWaiting = false;
       startNight(dark);
       player.play();
     }
@@ -536,10 +543,10 @@ var cameraView = (function () {
       if (step === 1) return (phase === 'rest' ? 'So far ' + plural(town.unseen[0] + town.unseen[1], 'raccoon') + ' ate in the dark, and the camera saw none of them.' : town.caught[0] + town.caught[1] === 0 ? 'No catch yet, so a coin sends the camera.' : night.isCoin ? 'Tonight a coin sends the camera, as in one night of ten.' :
         percent(night.guesses[0]) === percent(night.guesses[1]) ? 'The network expects almost the same in both streets, and a little more in the ' + SIDES[night.side] + ' one.' :
           'The camera goes where the network expects more: to the ' + SIDES[night.side] + ' street.') +
-        '\nWatch the notebook below the dark street. Nobody looked there, but the notebook says “nothing caught”. The network believes every line.';
+        '\nOnly you can see the dark street. Nobody in the town looked there, but its notebook says “nothing caught”, and the network believes every line.';
       if (step === 2) {
         if (phase === 'night') return 'The nights pass quickly now. After each one the network reads the whole notebook and learns from it.';
-        return 'The camera looked in ' + street + ' on ' + looks + ' of ' + town.history.length + ' nights. ' + plural(town.unseen[dark], 'raccoon') + ' ate there unseen. Only you know.' +
+        return 'The camera looked in ' + street + ' on ' + looks + ' of ' + town.history.length + ' nights: ' + catches(town.caught[dark]) + '. Only you saw the ' + plural(town.unseen[dark], 'raccoon') + ' that came on other nights.' +
           '\nThe notebook has ' + plural(wrongLines(dark), 'wrong line') + ' about this street: “nothing caught”, but nobody looked. ' +
           (hope < ALMOST_EMPTY ? 'So the network believes that the street is almost empty: on a dry night it expects a catch with a chance of ' + percent(hope) + '.' :
             hope < data.dry - CLEARLY ? 'So the network expects too little there: a chance of ' + percent(hope) + ' on a dry night.' : 'This time the network still expects ' + percent(hope) + ' there on a dry night.') +
@@ -547,18 +554,19 @@ var cameraView = (function () {
       }
       if (step === 3) {
         if (phase === 'reading') return 'You remove every wrong line. Only what the camera saw stays in the notebook, and the network reads it again, ' + READINGS + ' times.';
-        return (hope < before + CLEARLY ? 'That changed little.' : before < ALMOST_EMPTY ? 'The network no longer believes that ' + street + ' is empty.' : 'The network now expects more in ' + street + '.') +
-          ' The notebook has ' + (looks ? plural(looks, 'line') : 'no line') + ' about this street now, ' + (looks === 1 ? 'a true one' : looks ? 'all true' : 'so the network can only guess') + '.' +
+        return (hope < before + CLEARLY ? 'That changed little.' : before < ALMOST_EMPTY && hope >= ALMOST_EMPTY ? 'The network no longer believes that ' + street + ' is almost empty.' : 'The network now expects more in ' + street + '.') +
+          ' The notebook still has ' + (looks ? plural(looks, 'true line') : 'no true line') + ' about this street' + (looks ? ', with ' + catches(town.caught[dark]) : '') + '.' +
+          (hope < before + CLEARLY && !town.caught[dark] ? ' Without a catch there, nothing in it tells the network that raccoons come. The camera must look there more often.' : '') +
           (nightsLeft() ? '\nBut where will the camera go?' : '');
       }
       if (step === 4) {
         nights = town.history.length - nightsBefore;
         if (phase === 'night') return 'From now on the notebook gets a line only for the street that the camera watched.';
         share = (looks - looksBefore) / nights;
-        return (hope > before + CLEARLY ? 'Better: the network expects ' + percent(hope) + ' in ' + street + ', no longer ' + percent(before) + '.' : 'The network expects ' + percent(hope) + ' in ' + street + ', before the correction ' + percent(before) + '.') +
+        return (hope > before + CLEARLY ? 'Better: the network expects ' + percent(hope) + ' in ' + street + ', no longer ' + percent(before) + '.' : 'The network expects ' + percent(hope) + ' in ' + street + ', before the correction ' + percent(before) + '. One town proves little: look at the ' + data.towns + ' others.') +
           '\n' + (share < 0.4 ? (share > looksBefore / nightsBefore + 0.1 ? 'But' : 'Not better:') + ' the camera still prefers the other street. It' : share > 0.6 ? 'The camera now prefers ' + street + '. It' : 'The camera now watches both streets. It') +
           ' looked in ' + street + ' on ' + (looks - looksBefore) + ' of these ' + nights + ' nights, before on ' + looksBefore + ' of ' + nightsBefore + '. ' +
-          (share < 0.4 || share > 0.6 ? 'It goes where the network expects more, even if it is only a little more. Here that does no harm: both streets have equally many raccoons.' : '');
+          (share < 0.4 || share > 0.6 ? 'It goes where the network expects more, even if only a little more. Here that does no harm: both streets have equally many raccoons.' : '');
       }
       return 'The program watched ' + data.towns + ' other towns for ' + data.nights + ' nights each. What does the network expect there in the end, on a dry night? The white mark is the truth, ' + percent(data.dry) + ' in both streets: nearer is better.';
     }
@@ -567,9 +575,9 @@ var cameraView = (function () {
       return ['', 'The first nights', '', 'The corrected notebook', 'After the correction', 'The same in ' + data.towns + ' other towns'][step];
     }
     function nextText() {
-      if (isRunning() && phase === 'night') return town.tonight.isWish ? 'Skip this night' : 'Skip to night ' + goal;
+      if (isRunning() && phase === 'night') return town.tonight.isWish ? 'Skip this night' : 'Skip these nights';
       if (step === 3 && nightsLeft()) return 'Next: ' + plural(nightsLeft(), 'more night');
-      return ['', 'Next: on to night ' + Math.min(LATER, data.nights), 'Next: remove the wrong lines', 'Next: ' + data.towns + ' other towns', 'Next: ' + data.towns + ' other towns', 'Again, in a new town'][step];
+      return ['', 'Next: some weeks later', 'Next: remove the wrong lines', 'Next: ' + data.towns + ' other towns', 'Next: ' + data.towns + ' other towns', 'Again, in a new town'][step];
     }
 
     function draw() {

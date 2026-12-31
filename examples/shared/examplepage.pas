@@ -27,7 +27,7 @@ function JsonSingles(const Values: array of single): string;
 // The script and its styles are the resources <ScriptName>_JS and <ScriptName>_CSS of the program.
 // ExtraScript names one more script resource, such as 'exampleNet'.
 function PageText(const Title, ScriptName, Data: string; const ExtraScript: string = ''): string;
-// Prints a text in lines of about 90 characters at most, each with Indent before it.
+// Prints a text in lines of at most 90 characters, each with Indent before it.
 procedure Say(const Indent, Text: string);
 // Writes the page and prints where it is. If that fails it prints the reason and sets ExitCode to 1.
 procedure SavePage(const FileName, Page: string);
@@ -95,13 +95,23 @@ begin
     ScriptName + '.show(document.body, ' + Data + ');' + LineEnding + '</script></body></html>' + LineEnding;
 end;
 
+// WrapText of SysUtils breaks a line only after the limit, and never between two quotation marks.
 procedure Say(const Indent, Text: string);
-var Lines: string;
+const LINE_WIDTH = 90;
+var Line, NextWord, Rest: string; Cut: integer;
 begin
-  Lines := StringReplace(Text, '''', #1, [rfReplaceAll]);       // WrapText does not break a line between two apostrophes
-  Lines := WrapText(Lines, LineEnding + Indent, [' '], 88 - Length(Indent));
-  Lines := StringReplace(Lines, #1, '''', [rfReplaceAll]);
-  WriteLn(Indent, StringReplace(Lines, ' ' + LineEnding, LineEnding, [rfReplaceAll]));
+  Line := Indent;
+  Rest := Text + ' ';
+  while Rest <> '' do
+  begin
+    Cut := Pos(' ', Rest);
+    NextWord := Copy(Rest, 1, Cut - 1);
+    Delete(Rest, 1, Cut);
+    if (Line <> Indent) and (Length(Line) + 1 + Length(NextWord) > LINE_WIDTH) then begin WriteLn(Line); Line := Indent; end;
+    if Line <> Indent then Line := Line + ' ';
+    Line := Line + NextWord;
+  end;
+  WriteLn(Line);
 end;
 
 procedure SavePage(const FileName, Page: string);

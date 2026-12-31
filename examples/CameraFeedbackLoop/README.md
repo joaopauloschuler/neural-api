@@ -11,8 +11,10 @@ notebook has only what the camera saw, the network expects raccoons in both stre
 
 **The page.** `CameraFeedbackLoop.html` works in any browser without a network connection. It tells the story in another town,
 where the network learns in the browser by the same rules: the first nights, in which the wrong lines are written; what the network
-believes on night 40; the notebook without the wrong lines; and the nights after that. You can also send the camera to the dark
-street. When the wrong lines are gone, the network reads the notebook 50 times, a step that the program does not have.
+believes some weeks later; the notebook without the wrong lines; and the nights after that. You can also send the camera to the dark
+street. The page takes out the wrong lines on night 40, or later (at most night 70) if the camera has not yet caught a raccoon in the
+dark street: without a catch, the true lines say nothing about the raccoons there. Then the network reads the notebook 50 times, a step
+that the program does not have.
 
 - **A night**: a raccoon raids the bins of a street with chance 0.8, or 0.3 when it rains, in both streets alike and
   independently. Only the watched street can yield a catch.

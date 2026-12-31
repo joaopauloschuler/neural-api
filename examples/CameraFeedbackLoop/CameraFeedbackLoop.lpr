@@ -164,6 +164,20 @@ begin
   NN.Free;
 end;
 
+function WrongLinesMatter(): boolean;
+begin
+  Result := Hopes[correct, 1] - Hopes[wrong, 1] >= CLEARLY;
+end;
+
+// What follows from the results, for the terminal and for the page.
+function Lesson(): string;
+begin
+  Result := '"Nobody looked" is not "nothing there".';
+  if WrongLinesMatter() then
+    Result := Result + ' If the notebook mixes them up, the network expects too little in the street where the camera looks less. ' +
+      'So the camera seldom goes there, and the mistake stays.';
+end;
+
 // The results of all cameras, and the untrained networks of this seed and the next ones for the towns of the page.
 function PageData(): string;
 var Cameras, Nets: string; Arm: TArm; i: integer;
@@ -178,8 +192,8 @@ begin
     AddItem(Nets, JsonNet(NN));
     NN.Free;
   end;
-  Result := Format('{"title":%s,"problem":%s,"nights":%d,"dry":%s,"wet":%s,"rain":%s,"lookaround":%s,"rate":%s,"lessons":%d,"towns":%d,"cameras":{%s},"newborns":[%s]}',
-    [JsonText(TITLE), JsonText(PROBLEM), NIGHTS, JsonNumber(DRY, 4), JsonNumber(WET, 4), JsonNumber(RAIN, 4), JsonNumber(LOOKAROUND, 4), JsonNumber(RATE, 6), LESSONS, TOWNS, Cameras, Nets]);
+  Result := Format('{"title":%s,"problem":%s,"lesson":%s,"nights":%d,"dry":%s,"wet":%s,"rain":%s,"lookaround":%s,"rate":%s,"lessons":%d,"towns":%d,"cameras":{%s},"newborns":[%s]}',
+    [JsonText(TITLE), JsonText(PROBLEM), JsonText(Lesson()), NIGHTS, JsonNumber(DRY, 4), JsonNumber(WET, 4), JsonNumber(RAIN, 4), JsonNumber(LOOKAROUND, 4), JsonNumber(RATE, 6), LESSONS, TOWNS, Cameras, Nets]);
 end;
 
 procedure SayProblem();
@@ -218,62 +232,53 @@ end;
 procedure SayBeliefs();
   procedure Row(const Name: string; Arm: TArm);
   begin
-    WriteLn(Format('    %-16s %19.0f %% %17.0f %%', [Name, 100 * Max(0, Hopes[Arm, 0]), 100 * Max(0, Hopes[Arm, 1])]));
+    WriteLn(Format('    %-16s %17.0f %% %19.0f %%', [Name, 100 * Max(0, Hopes[Arm, 0]), 100 * Max(0, Hopes[Arm, 1])]));
   end;
-var Lost: double;
 begin
   WriteLn('What does the network believe after ', NIGHTS, ' nights?');
-  Say('  ', Format('The chance of a catch that it expects on a dry night, average of %d towns. The truth is %.0f %% in both streets, so nearer to %.0f %% is better.',
-    [TOWNS, 100 * DRY, 100 * DRY]));
-  WriteLn('                       street the camera');
-  WriteLn('                            watched more        other street');
+  Say('  ', Format('The chance of a catch that it expects on a dry night, average of %d towns. The truth is %.0f %% in both streets: nearer is better.',
+    [TOWNS, 100 * DRY]));
+  WriteLn('                      street watched more   street watched less');
   Row('correct notebook', correct);
   Row('wrong notebook', wrong);
-  Lost := Hopes[correct, 1] - Hopes[wrong, 1];
-  if Lost < CLEARLY then Say('  ', 'This time the wrong lines make no clear difference in the other street.')
-  else if Hopes[wrong, 1] < ALMOST_EMPTY then Say('  ', 'With the wrong notebook the network believes that the other street is almost empty.')
-  else Say('  ', 'With the wrong notebook the network expects too little in the other street.');
+  if not WrongLinesMatter() then Say('  ', 'This time the wrong lines make no clear difference in the street watched less.')
+  else if Hopes[wrong, 1] < ALMOST_EMPTY then Say('  ', 'With the wrong notebook it believes that the street watched less is almost empty.')
+  else Say('  ', 'With the wrong notebook the network expects too little in the street watched less.');
   WriteLn;
 end;
 
 procedure SayFavourites();
-  procedure Row(const Name: string; Arm: TArm);
+  function Favourites(Arm: TArm): integer;
   begin
-    WriteLn(Format('    %-46s%4d of %d', [Name, Won[Arm, 0] + Won[Arm, 1], TOWNS]));
+    Result := Won[Arm, 0] + Won[Arm, 1];
   end;
 begin
-  WriteLn('Does the camera still prefer one street?');
-  WriteLn('  Towns where one street brings at least four of five catches:');
-  Row('correct notebook', correct);
-  Row('wrong notebook', wrong);
-  Row('wrong notebook, counting instead of a network', counter);
-  Row('no notebook, a coin decides every night', coin);
-  if Won[correct, 0] + Won[correct, 1] > 0 then
-    Say('  ', 'Also with the correct notebook the camera can prefer one street. Here that does no harm, because both streets have equally many raccoons.');
-  if 5 * (Won[counter, 0] + Won[counter, 1]) >= 4 * TOWNS then
-    Say('  ', 'It needs no network: simple counting with the wrong notebook does it, too.');
+  WriteLn('Where does the camera go?');
+  Say('  ', Format('With the wrong notebook, one street brings at least four of five catches in %d of %d towns. With the correct notebook ' +
+    'that happens in %d. That does no harm here, because both streets have equally many raccoons.', [Favourites(wrong), TOWNS, Favourites(correct)]));
+  Say('  ', Format('For comparison: simple counting with the wrong notebook, without a network: %d. A coin every night: %d.',
+    [Favourites(counter), Favourites(coin)]));
   WriteLn;
 end;
 
 procedure SayHarm();
+var Fewer: integer;
 begin
-  WriteLn('Does the wrong notebook do harm?');
-  Say('  ', Format('Now the right street has twice as many raccoons, but the camera begins in the left one and stays there until its ' +
-    'first catch. Towns where it still watches mostly the left street in the last %d nights (fewer is better):', [NIGHTS div 2]));
-  WriteLn('    correct notebook', Late[correctUnequal]:34, ' of ', TOWNS);
-  WriteLn('    wrong notebook  ', Late[wrongUnequal]:34, ' of ', TOWNS);
-  if Late[wrongUnequal] > Late[correctUnequal] then
-    Say('  ', 'Yes: with the wrong notebook the camera stays in the street with fewer raccoons in more towns.')
-  else Say('  ', 'Not in this run.');
+  WriteLn('When does the wrong notebook do harm?');
+  Say('  ', Format('Now the right street has twice as many raccoons. But the camera begins in the left one, and stays there until its ' +
+    'first catch. In how many towns does it still watch mostly the left street in the last %d nights? Fewer is better.', [NIGHTS div 2]));
+  WriteLn('    correct notebook', Late[correctUnequal]:6, ' of ', TOWNS);
+  WriteLn('    wrong notebook  ', Late[wrongUnequal]:6, ' of ', TOWNS);
+  Fewer := Late[wrongUnequal] - Late[correctUnequal];
+  if Fewer > 0 then Say('  ', Format('The wrong notebook keeps the camera away from the better street in %d more of the towns.', [Fewer]))
+  else Say('  ', 'In this run the wrong notebook did no harm.');
   WriteLn;
 end;
 
 procedure SayWhatFollows();
 begin
   WriteLn('What follows');
-  Say('  ', '"Nobody looked" is not "nothing there".');
-  if Hopes[correct, 1] - Hopes[wrong, 1] >= CLEARLY then
-    Say('  ', 'A network that learns from such lines hardly looks there again, and stays wrong.');
+  Say('  ', Lesson());
   WriteLn;
 end;
 
