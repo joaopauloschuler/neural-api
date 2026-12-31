@@ -1,11 +1,12 @@
-# How can a robot get stuck in front of a TV?
+# Will a curious robot see the whole house?
 
 ![The page at the end: the orange robot sits in front of its flickering TV, the blue robot has seen the whole house](CuriousRobot.png)
 
 A robot must explore a house that it does not know, and nobody can tell it where to go. So it gets a reward for surprise: the
-worse its guess of what it will see next, the higher the reward. That should drive it on to new rooms, until it finds a
-flickering TV. Nobody can guess flicker, so the TV brings a reward for ever, and the robot may never leave. This is the
-"noisy TV problem" of curiosity-driven learning. The TV stands near the start on purpose.
+worse it guesses what it will see next, the higher the reward. What it knows brings hardly any, so it should go on to new
+rooms, until it finds a flickering TV. Nobody can guess flicker, so every look at the TV brings a high reward again. In half of
+ten runs the robot never got to the farthest room; in the other half it did, but still spent 25 to 52 % of its time in front of
+the TV. This is the "noisy TV problem" of curiosity-driven learning. The TV stands near the start on purpose.
 
 | robot | what it has near the start |
 |---|---|
@@ -28,8 +29,7 @@ saw, its reward, and how much of its time it spent in front of the TV.
 ## Ten runs
 
 In 5 of 10 runs the robot with the flickering TV did not reach the farthest room in its 4,000 steps. With the still picture it always did.
-In the other five runs the orange robot saw the farthest room, but still spent 25 to 52 % of its time in front of the TV. The
-robot that walks at random was faster than the green one in 4 of the 10 runs.
+The robot that walks at random was faster than the green one in 4 of the 10 runs.
 
 "Farthest room" is the step at which the robot reached it. "Time at the TV" is the share of all steps.
 
@@ -57,13 +57,13 @@ CuriousRobot [SEED [STEPS]]      # about 35 seconds on one core, no data needed
 It prints:
 
 ```
-How can a robot get stuck in front of a TV?
+Will a curious robot see the whole house?
 
 The problem
   A robot must explore a house that it does not know, and nobody can tell it where to go.
-  So it gets a reward for surprise, whenever it guesses wrongly what it will see next.
-  That should drive it on to new rooms. But what if it finds a flickering TV, which nobody
-  can guess?
+  So it gets a reward for surprise: the worse it guesses what it will see next, the higher
+  the reward. What it knows brings hardly any, so it should go on to new rooms. But what
+  if it finds a flickering TV, which nobody can guess?
 
 The practice (about half a minute)
   The house has 40 squares in 6 rooms, one behind the other. Each square has its own
@@ -81,21 +81,24 @@ The practice (about half a minute)
   A fourth robot walks 4000 steps at random, without a TV ...
 
 The test
-  Who has explored the house after 4000 steps, and who sat in front of the TV? A reward of
-  0 is for a perfect guess. About 100 is for a plain grey guess, from a robot that has no
-  idea.
+  Who has explored the house after 4000 steps, and who sat in front of the TV?
 
-             squares    farthest room    time in front   reward for looking at the TV
-    robot    seen       reached at       of the TV       first look   last 10 looks
-    green    40 of 40   step 879         -               -
-    orange   7 of 40    never            90 %            109          99
-    blue     40 of 40   step 762         2 %             109          2
-    random   40 of 40   step 3368        -               -
+             squares    farthest room    time in front
+    robot    seen       reached at       of the TV
+    green    40 of 40   step 879         -
+    orange   7 of 40    never            90 %
+    blue     40 of 40   step 762         2 %
+    random   40 of 40   step 3368        -
 
   Without a TV, the green robot reached the farthest room at step 879. The robot that
   walks at random reached it at step 3368. How soon they get there depends much on luck.
 
-  Why the orange robot stays at the TV: nobody can guess flicker, so each look brings a
+  The reward for a look at the TV (0 is for a perfect guess, about 100 for a plain grey
+  one, from a robot that has no idea):
+    orange   109 at its first look, 99 on average at its last 10 looks
+    blue     109 at its first look, 2 on average at its last 10 looks
+
+  Why the orange robot sat there so long: nobody can guess flicker, so each look brings a
   high reward again. The blue robot learned its still picture, so the TV brings it hardly
   any reward any more.
 

@@ -76,9 +76,9 @@ const
   NAMES: array[TRobot] of string = ('green', 'orange', 'blue', 'random');
   FARTHEST_ROOM = 6;
   LAST_LOOKS = 10;        // the last looks at the TV, for an average of their rewards
-  TITLE = 'How can a robot get stuck in front of a TV?';
-  PROBLEM = 'A robot must explore a house that it does not know, and nobody can tell it where to go. So it gets a reward for ' +
-    'surprise, whenever it guesses wrongly what it will see next. That should drive it on to new rooms. ' +
+  TITLE = 'Will a curious robot see the whole house?';
+  PROBLEM = 'A robot must explore a house that it does not know, and nobody can tell it where to go. So it gets a reward for surprise: ' +
+    'the worse it guesses what it will see next, the higher the reward. What it knows brings hardly any, so it should go on to new rooms. ' +
     'But what if it finds a flickering TV, which nobody can guess?';
 
 var
@@ -329,29 +329,32 @@ begin
 end;
 
 procedure TellResults();
-var Robot: TRobot; Farthest, Time, Rewards: string;
+var Robot: TRobot; Farthest, Time: string;
 begin
   WriteLn(LineEnding, 'The test');
-  Say('  ', Format('Who has explored the house after %d steps, and who sat in front of the TV? A reward of 0 is for a perfect guess. ' +
-    'About 100 is for a plain grey guess, from a robot that has no idea.', [Steps]));
+  Say('  ', Format('Who has explored the house after %d steps, and who sat in front of the TV?', [Steps]));
   WriteLn;
-  WriteLn('             squares    farthest room    time in front   reward for looking at the TV');
-  WriteLn('    robot    seen       reached at       of the TV       first look   last ', LAST_LOOKS, ' looks');
+  WriteLn('             squares    farthest room    time in front');
+  WriteLn('    robot    seen       reached at       of the TV');
   for Robot in TRobot do with Results[Robot] do
   begin
-    Farthest := 'never'; Time := '-'; Rewards := '-';
+    Farthest := 'never'; Time := '-';
     if FarthestAt > 0 then Farthest := 'step ' + IntToStr(FarthestAt);
     if Robot in [orange, blue] then Time := Format('%.0f %%', [100 * TimeAtTV]);
-    if (Robot in [orange, blue]) and (TimeAtTV > 0) then Rewards := Format('%-13s%s', [Format('%.0f', [FirstLook]), Format('%.0f', [LastLooks])]);
-    WriteLn(Format('    %-9s%-11s%-17s%-16s%s', [NAMES[Robot], Format('%d of %d', [Found, SQUARES]), Farthest, Time, Rewards]));
+    WriteLn(Format('    %-9s%-11s%-17s%s', [NAMES[Robot], Format('%d of %d', [Found, SQUARES]), Farthest, Time]));
   end;
   WriteLn;
   Say('  ', 'Without a TV, the green robot ' + ArrivalText(Results[green], 'the farthest room') + '. The robot that walks at random ' + ArrivalText(Results[walker], 'it') +
     '. How soon they get there depends much on luck.');
+  WriteLn;
+  Say('  ', 'The reward for a look at the TV (0 is for a perfect guess, about 100 for a plain grey one, from a robot that has no idea):');
+  for Robot := orange to blue do with Results[Robot] do
+    if TimeAtTV = 0 then WriteLn(Format('    %-9sit never looked', [NAMES[Robot]]))
+    else WriteLn(Format('    %-9s%.0f at its first look, %.0f on average at its last %d looks', [NAMES[Robot], FirstLook, LastLooks, Min(LAST_LOOKS, Round(TimeAtTV * Steps))]));
   if IsHeld() and (Results[orange].LastLooks > 50) and (Results[blue].LastLooks < 30) then
   begin
     WriteLn;
-    Say('  ', 'Why the orange robot stays at the TV: nobody can guess flicker, so each look brings a high reward again. ' +
+    Say('  ', 'Why the orange robot sat there so long: nobody can guess flicker, so each look brings a high reward again. ' +
       'The blue robot learned its still picture, so the TV brings it hardly any reward any more.');
   end;
   WriteLn(LineEnding, 'What follows');

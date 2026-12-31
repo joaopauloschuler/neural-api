@@ -366,7 +366,7 @@ var robotView = (function () {
     var step = Math.floor(now.step), facts = summary(panel.walk, house, step), reward = averageReward(panel.walk, step, Math.max(1, Math.round(now.rate / 4)));
     drawScene(panel, house, now, facts, Math.min(1, reward / 100));
     if (step > 0) drawLook(panel, house, walls, Math.max(1, lookStep));
-    if (panel.hasTV) setText(panel.share, percentText(facts.share));
+    if (panel.hasTV) setText(panel.share, percentText(facts.share).replace('less than', '<'));
     setText(panel.squares, facts.seen);
     setText(panel.arrival, panel.walk.farthestAt <= step ? 'Farthest room: reached at step ' + numberText(panel.walk.farthestAt) : 'Farthest room: not reached yet');
     panel.meter.style.width = Math.min(100, 100 * reward / FULL_METER) + '%';
@@ -493,7 +493,7 @@ var robotView = (function () {
         text: 'The TV of the orange robot flickers: a new picture at every look. The TV of the blue robot shows a still picture. Everything else is the same for both.',
         results: tvTexts(walks.orange, walks.blue, house, tvStop, longLook < Infinity) }
     ];
-    if (tvStop < total) steps.push({ title: 'Who gets to the farthest room?', next: 'From the beginning', replay: makeReplay(tvStop, total, momentsOf(['orange', 'blue'])),
+    if (tvStop < total) steps.push({ title: Math.max(walks.orange.farthestAt, walks.blue.farthestAt) > tvStop ? 'Who gets to the farthest room?' : 'Where do they spend their time?', next: 'From the beginning', replay: makeReplay(tvStop, total, momentsOf(['orange', 'blue'])),
       text: 'You see all ' + numberText(total) + ' steps, faster and faster. The colour on the floor is strongest where a robot spends most of its time.', results: endTexts(walks, house, total, data) });
     else steps[1].results = endTexts(walks, house, total, data);
 
