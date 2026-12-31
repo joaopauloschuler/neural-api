@@ -1,16 +1,17 @@
 // Shows two jugglers with twelve spinning plates each: plateView.show(element, data) is the only entry.
-// data is what SpinningPlatesTriage.lpr writes. The plates, the hands and the players are those of its procedure Step.
+// data is what SpinningPlatesTriage.lpr writes. The plates and the jugglers are those of its procedure Step.
 var plateView = (function () {
   'use strict';
   var html = examplePage.html, svg = examplePage.svg, setText = examplePage.setText;
   var PLATES = 12, GAP = 0.25, HZ = 20, SECONDS = 60;                     // the poles stand 25 cm apart; steps in a second
   var FRESH = 3, FRICTION = 0.45, CRITICAL = 1.5, GROWTH = 2.7, CALM = 2.5, FALL = 35;   // turns a second; degrees
   var SPIN_STEPS = 6, SPEED = 0.9;                                        // steps; m/s
-  var WOBBLY = 1, FIVE = 3;                                               // places in data.rules
   var TOP = -150, TURN = 2 * Math.PI;                                     // a pole ends 150 cm above the floor
   var REST = 1500;                                                        // milliseconds without a new game, for taps that come too late
-  var RULES = ['To any plate, by chance', 'Always to the worst wobble', 'To the plate that falls soonest, but near ones first',
-    'Picks five neighbours, lets the others fall'];
+  var ORANGE = 0, BLUE = 1, YOU = 2, TEST = 3;                            // the steps of the story
+  var CALM_AFTER = 15, FASTER = 4;                                        // seconds until the page shortens a game that one only watches; how much
+  var WAYS = [['Goes to any plate, by chance', 'var(--line)'], ['The orange juggler: goes to the plate that wobbles most', 'var(--orange)'],
+    ['Goes to the plate that falls soonest, but prefers near ones', 'var(--line)'], ['Looks after five neighbouring plates, lets the others fall', 'var(--line)']];
   var COLOURS = ['#ffd34d', '#7fd6c2', '#f59ab5', '#9cc4ff'];
 
   // The numbers of the program: every game has its own luck, so both jugglers meet the same.
@@ -45,10 +46,10 @@ var plateView = (function () {
     return chosen;
   }
 
-  // The simple way: always to the plate that wobbles most. While none wobbles: to the slowest.
+  // The orange juggler: always to the plate that wobbles most. While none wobbles: to the slowest.
   function mostWobbly(table) { return best(table, function (i) { return 100 * table.lean[i] - table.spin[i]; }); }
 
-  // The network gives every plate a score, and the hands go to the highest.
+  // The network gives every plate a score, and the blue juggler goes to the highest.
   function networkPlayer(network) {
     return function (table) {
       var up = standing(table);
@@ -65,19 +66,15 @@ var plateView = (function () {
     };
   }
 
-  // The hands go to plate number chosen: every plate that wobbles more is passed over, until they go there.
+  // The juggler goes to plate number chosen: every plate that wobbles more is passed over, until he goes there.
   function setTarget(table, chosen) {
     table.target = chosen;
     if (chosen < 0) return;
     table.passedOver[chosen] = false;
     table.lean.forEach(function (lean, i) { if (isUp(table, i) && lean > table.lean[chosen]) table.passedOver[i] = true; });
   }
-  function isGivenUp(table, i) { return table.passedOver[i] && !isUp(table, i); }
-  function lost(table) {
-    var down = table.lean.map(function (lean, i) { return i; }).filter(function (i) { return !isUp(table, i); });
-    var givenUp = down.filter(function (i) { return isGivenUp(table, i); }).length;
-    return { givenUp: givenUp, tooLate: down.length - givenUp };
-  }
+  function isLetFall(table, i) { return table.passedOver[i] && !isUp(table, i); }
+  function hasLetFall(table) { return table.lean.some(function (lean, i) { return isLetFall(table, i); }); }
 
   // One step of the program. choose(table) names the plate to go to next, or -1 to wait.
   function advance(table, choose) {
@@ -109,7 +106,7 @@ var plateView = (function () {
     }
   }
 
-  // The visitor as a player: the hands go to the plate of the last tap. A tap on the way changes the way.
+  // The visitor as a player: the juggler goes to the plate of the last tap. A tap on the way changes the way.
   function makeVisitor() {
     var next = -1;
     function choose(table) {
@@ -124,7 +121,7 @@ var plateView = (function () {
       next = plate;
       if (table.busy === 0) table.target = -1;
     };
-    // direction -1, 0 or 1: the plate to the left, the plate where the hands are, the plate to the right.
+    // direction -1, 0 or 1: the plate to the left, the plate where the juggler is, the plate to the right.
     choose.sendAside = function (table, direction) {
       var from = next >= 0 ? next : table.target >= 0 ? table.target : nearest(table, table.hand / GAP), i = from + direction;
       while (i >= 0 && i < PLATES && !isUp(table, i)) i += direction || 1;
@@ -231,8 +228,8 @@ var plateView = (function () {
     };
   }
 
-  // One stage. Returns the picture, the text on it, advance(table, seconds) and draw(table, part of a step).
-  function makeScene(parent, label) {
+  // One stage; hasFlags: a white flag marks a plate that the juggler let fall. Returns the picture, the text on it, advance(table, seconds) and draw(table, part of a step).
+  function makeScene(parent, label, hasFlags) {
     var picture = svg(parent, 'svg', { 'class': 'plate-stage', viewBox: '-22 -186 319 212', role: 'img', 'aria-label': label });
     var pose, plates = [], flags = [], arrow, text, i, x, direction = 1, seconds = 0;
     drawStage(picture);
@@ -259,7 +256,7 @@ var plateView = (function () {
         pose(100 * (table.handBefore + (table.hand - table.handBefore) * part), direction, table.busy > 0 || table.target < 0, table.busy > 0 ? seconds : 0);
         plates.forEach(function (plate, n) {
           plate.draw(table.lean[n], isUp(table, n) ? -1 : (table.step + part - table.fellAt[n]) / HZ);
-          setVisible(flags[n], isGivenUp(table, n));
+          setVisible(flags[n], hasFlags && isLetFall(table, n));
         });
         setVisible(arrow, table.target >= 0);
         if (table.target >= 0) move(arrow, 100 * GAP * table.target, TOP - 14, 0);
@@ -269,141 +266,190 @@ var plateView = (function () {
 
   // ---- the page -----------------------------------------------------------------------------------------------------
 
-  function plateCount(n) { return n + (n === 1 ? ' plate' : ' plates'); }
+  function plateCount(n) { return (n || 'no') + (n === 1 ? ' plate' : ' plates'); }
 
-  // left, right: the tables of the visitor (or of the simple way) and of the network.
-  function lessonText(left, right, isVisitor, isOver) {
-    var mine = standing(left), its = standing(right), myLost = lost(left).givenUp, itsLost = lost(right).givenUp, who = isVisitor ? 'You' : 'The orange juggler';
-    if (isOver) {
-      if (mine === 0) return who + (isVisitor ? ' have' : ' has') + ' no plate left. The network has ' + its + '.';
-      if (mine > its) return who + ' kept ' + plateCount(mine) + ', the network only ' + its + '. ' + (isVisitor ? 'Well done!' : 'The test below shows what is usual.');
-      if (mine === its) return 'A draw: ' + plateCount(mine) + ' each.';
-      return who + ' kept ' + plateCount(mine) + ', the network ' + its + (itsLost > myLost ? '. It gave ' + itsLost + ' up: giving ' + (myLost ? 'more' : 'some') + ' up saved more.' : '. ' + who + ' gave ' + myLost + ' up, the network ' + itsLost + '.');
+  // What the page says about a finished game. mine, its: the plates of the orange and of the blue juggler.
+  function resultText(step, mine, its, hasBlueLetFall, isWholeMinute) {
+    var usual = ' The test at the end shows what is usual.', tip = ' A tip: choose a few neighbouring plates, and let the others fall.';
+    if (step === ORANGE) return 'The orange juggler always ran to the plate that wobbled most. ' + (mine < PLATES / 2 ? 'It sounds right, but ' : '') +
+      (PLATES - mine) + ' of his ' + PLATES + ' plates fell.';
+    if (step === BLUE) {
+      if (mine === its) return 'This time both jugglers kept ' + plateCount(its) + '.' + usual;
+      if (mine > its) return 'This time the orange juggler kept ' + plateCount(mine) + ', and the blue juggler only ' + (its || 'none') + '.' + usual;
+      return 'The orange juggler tried to save every plate, and kept ' + (mine || 'none') + '. The blue juggler ' + (hasBlueLetFall ? 'let some fall, and ' : '') + 'kept ' + its + '.';
     }
-    if (!right.lean.some(function (lean, i) { return isGivenUp(right, i); })) {
-      return isVisitor ? 'Tap a plate and your juggler runs there. The network has the same twelve plates and the same luck.' :
-        'Both jugglers have the same twelve plates and the same luck. The plates slow down, and soon they wobble.';
-    }
-    if (right.step < 9 * HZ) return 'White flag: given up. The network went to a plate that wobbled less, and let this one fall.';
-    if (isVisitor) return mine < its ? 'A tip: choose a few neighbours, and let the others fall.' : mine > its ? 'You are ahead of the network!' : 'You keep up with the network!';
-    return mine < its ? 'The network gave plates up and has ' + its + ' left. The orange juggler gives none up, and has ' + mine + '.' : 'The network gives plates up. The orange juggler gives none up.';
+    if (!isWholeMinute) return 'You have no plate left. The blue juggler has ' + (its || 'none') + '.' + (its ? tip : '');
+    if (mine === its) return 'You and the blue juggler both kept ' + plateCount(its) + '.';
+    return 'You kept ' + plateCount(mine) + ', and the blue juggler ' + (mine > its ? 'only ' : '') + (its || 'none') + '.' + (mine > its ? ' Well done!' : tip);
   }
 
-  // The last game of the visitor and the results of the test as bars, the best first. Returns show(plates of the visitor).
+  // The results of the test as bars, the best first, and the last game of the visitor. Returns { box, setMine(plates) }.
   function makeResults(root, data) {
-    var box = html(root, 'section', 'plate-results'), rules = data.rules, ways, mine, gain = '';
-    function row(name, colour) {
-      var bar, number;
-      html(box, 'span', '', name);
-      bar = html(html(box, 'div'), 'i');
+    var box = html(root, 'section', 'plate-results'), ways, mine, last;
+    function row(name, colour, plates, decimals) {
+      var parts = [html(box, 'span', '', name), html(box, 'div'), html(box, 'b', '', plates.toFixed(decimals))], bar = html(parts[1], 'i');
       bar.style.background = colour;
-      bar.style.width = 0;
-      number = html(box, 'b', '', '–');
-      return function (plates, decimals) {
-        bar.style.width = 100 * plates / PLATES + '%';
-        setText(number, plates.toFixed(decimals));
-      };
+      bar.style.width = 100 * plates / PLATES + '%';
+      return parts;
     }
-    html(box, 'h2', '', 'Plates still up after a minute');
-    mine = row('You, in your last game', 'var(--orange)');
-    html(box, 'p', '', 'And in the test, on average over ' + data.games + ' new games:');
-    ways = rules.map(function (plates, n) { return { name: RULES[n], plates: plates, colour: 'var(--line)' }; });
-    ways.push({ name: 'The network', plates: data.network, colour: 'var(--blue)' });
+    html(box, 'h2', '', 'How many of the ' + PLATES + ' plates still spin after a minute?');
+    html(box, 'p', '', 'Average of ' + data.games + ' new games. More is better.');
+    ways = data.rules.map(function (plates, n) { return { name: WAYS[n][0], colour: WAYS[n][1], plates: plates }; });
+    ways.push({ name: 'The blue juggler: the network chooses', plates: data.network, colour: 'var(--blue)' });
     ways.sort(function (a, b) { return b.plates - a.plates; });
-    ways.forEach(function (way) { row(way.name, way.colour)(way.plates, 1); });
-    if (rules[FIVE] - rules[WOBBLY] > (data.network - rules[WOBBLY]) / 2 && data.network > rules[FIVE]) gain = 'Most of the gain comes from giving up at all, not from the network. ';
-    html(box, 'p', '', gain + 'Picking five neighbours and letting the others fall keeps ' + rules[FIVE].toFixed(1) + ', without any network.');
-    return mine;
+    ways.forEach(function (way) { row(way.name, way.colour, way.plates, 1); });
+    last = html(box, 'p', 'plate-conclusion', data.lesson);
+    return { box: box, setMine: function (plates) {
+      if (mine) mine.forEach(function (part) { part.remove(); });
+      mine = row('You, in your last game', 'var(--ink)', plates, 0);
+      mine.forEach(function (part) { box.insertBefore(part, last); });
+    } };
   }
 
   function show(root, data) {
-    var visitor = makeVisitor(), players = [mostWobbly, networkPlayer(exampleNet.load(data.net))], isVisitor = false, waiting = 0, endedAt = 0;
-    var game, lesson, clock, left, sides, setMine;
+    var visitor = makeVisitor(), players = [mostWobbly, networkPlayer(exampleNet.load(data.net))], step = ORANGE, waiting = 0, endedAt = 0, dice;
+    var isRunning = !examplePage.prefersStillness(), hasExplained = false;       // the page stops once, at the first plate that the blue juggler lets fall
+    var story, words, next, panels, left, right, sides, results, wake;
 
-    function begin(isPlayedByVisitor) {
-      var dice = 1 + Math.floor(Math.random() * 0x7FFFFFFE);
-      isVisitor = isPlayedByVisitor;
-      players[0] = isVisitor ? visitor : mostWobbly;
+    function begin(isSameStart) {
+      if (!isSameStart) dice = 1 + Math.floor(Math.random() * 0x7FFFFFFE);
+      players[0] = step === YOU ? visitor : mostWobbly;
       sides.forEach(function (side) { side.table = newTable(dice); });
       waiting = 0;
-      setText(left.title, isVisitor ? 'You' : RULES[WOBBLY]);
-      setText(left.rule, isVisitor ? 'Tap a plate. Or use the arrow keys, and the space bar for the plate where you are.' : 'A simple way to play, until you take over.');
+      hasExplained = false;
     }
+    function isStarted() { return left.table.step > 0; }
     // Without any plate the visitor need not wait for the end: the game stops when the last one lies on the floor.
     function isOver() {
-      var table = sides[0].table;
-      return table.step >= SECONDS * HZ || isVisitor && standing(table) === 0 && table.step > HZ + Math.max.apply(null, table.fellAt);
+      var table = left.table;
+      return table.step >= SECONDS * HZ || step === YOU && standing(table) === 0 && table.step > HZ + Math.max.apply(null, table.fellAt);
     }
-    function isInGame() { return isVisitor && !isOver(); }
-    // The first order of the visitor starts a new game. While the page is paused, nothing happens.
-    function order(send) {
-      if (!game.isPlaying() || isVisitor && isOver() && performance.now() - endedAt < REST) return;
-      if (!isInGame()) begin(true);
-      send(sides[0].table);
-      game.draw();
+    function goTo(newStep) {
+      step = newStep;
+      begin(step === BLUE);                                               // the blue juggler gets the plates that the orange one had
+      isRunning = step === BLUE;
+      draw();
+      story.scrollIntoView({ block: innerWidth > 820 ? 'nearest' : 'start' });
     }
+    // One step of both games. Stops at the end, and a second after the first plate that the blue juggler lets fall.
+    function advanceBoth() {
+      var fell;
+      sides.forEach(function (side, n) { advance(side.table, players[n]); });
+      if (step === BLUE && !hasExplained && hasLetFall(right.table)) {
+        fell = right.table.fellAt.filter(function (at, i) { return isLetFall(right.table, i); });
+        if (right.table.step >= HZ + Math.min.apply(null, fell)) { hasExplained = true; isRunning = false; }
+      }
+      if (!isOver()) return;
+      isRunning = false;
+      waiting = 0;
+      endedAt = performance.now();
+      if (step === YOU) results.setMine(standing(left.table));
+    }
+    function isFaster() { return step !== YOU && left.table.step >= CALM_AFTER * HZ; }
     function advanceAll(seconds) {
-      for (waiting += seconds * HZ; waiting >= 1 && !isOver(); waiting--) {
-        sides.forEach(function (side, n) { advance(side.table, players[n]); });
-      }
+      if (isFaster()) seconds *= FASTER;
+      for (waiting += seconds * HZ; waiting >= 1 && isRunning; waiting--) advanceBoth();
       sides.forEach(function (side) { side.scene.advance(side.table, seconds); });
-      if (isOver()) {
-        waiting = 0;
-        endedAt = performance.now();
-        if (isVisitor) setMine(standing(sides[0].table), 0);
-      }
-    }
-    function draw() {
-      var secondsLeft = Math.ceil(SECONDS - sides[0].table.step / HZ);
-      sides.forEach(function (side) {
-        var gone = lost(side.table);
-        side.scene.draw(side.table, waiting);
-        setText(side.count, standing(side.table));
-        setText(side.lost, gone.givenUp + ' given up, ' + gone.tooLate + ' too late');
-      });
-      setText(clock, secondsLeft + ' s left');
-      setText(left.scene.text, !game.isPlaying() ? 'Press Play' : isOver() ? 'Tap a plate for a new game' : isVisitor ? '' : 'Tap a plate to play yourself');
-      setText(lesson, lessonText(sides[0].table, sides[1].table, isVisitor, isOver()));
-    }
-    function makeSide(colour, title, rule, label) {
-      var panel = examplePage.panel(game.panels, colour, title, rule), scene = makeScene(panel, label), line = html(panel, 'p', 'plate-count');
-      return { title: panel.querySelector('h2'), rule: panel.querySelector('.page-rule'), scene: scene, count: html(line, 'b'),
-        name: html(line, 'span', '', 'of ' + PLATES + ' up'), lost: html(line, 'span', 'plate-lost') };
+      draw();
     }
 
-    examplePage.heading(root, 'Keep the plates spinning!',
-      'Twelve plates slow down and fall, and a juggler can spin only one at a time. Tap a plate to send yours there. A small neural network plays the same game.');
-    game = examplePage.endlessPlayer(root, { advance: advanceAll, draw: draw, isOver: isOver, restart: function () { begin(isVisitor); } });
-    clock = html(root.querySelector('.page-bar'), 'b', 'plate-clock');
-    lesson = examplePage.lesson(root);
-    root.appendChild(game.panels);
-    left = makeSide('var(--orange)', 'You', ' ', 'Your juggler and twelve plates on poles. Tap a plate, or use the arrow keys and the space bar.');
-    sides = [left, makeSide('var(--blue)', 'The network', 'It learned from trial and error. Nobody told it to give plates up.', 'The juggler of the network, with the same twelve plates')];
-    html(root, 'p', 'plate-note', 'White flag: given up. The juggler went to a plate that wobbled less, and this one fell.');
-    setMine = makeResults(root, data);
+    function storyText() {
+      var mine = standing(left.table), its = standing(right.table);
+      if (step === TEST) return 'One game may be luck. So each way to choose the next plate played the same ' + data.games + ' new games.';
+      if (isOver()) return resultText(step, mine, its, hasLetFall(right.table), left.table.step >= SECONDS * HZ);
+      if (step === ORANGE) return 'Watch how many plates he keeps in one minute. The arrow shows the plate that he goes to.';
+      if (step === BLUE) {
+        if (!hasExplained) return 'The blue juggler starts with the same twelve plates. A small neural network leads him. It learned by trial and error.';
+        if (!isRunning) return 'A white flag marks a plate that the blue juggler let fall: he went to one that wobbled less. The fewer plates he looks after, the sooner he is back at each of them.';
+        return 'Can he keep the others until the minute is over?';
+      }
+      if (left.table.step < 9 * HZ) return 'Now you lead the orange juggler. Tap a plate, and he runs there and spins it.';
+      return mine < its ? 'A tip: choose a few neighbouring plates, and let the others fall.' : mine > its ? 'You have more plates than the blue juggler!' : 'You have as many plates as the blue juggler!';
+    }
+    function nextText() {
+      if (step === TEST) return 'Play again';
+      if (isOver()) return ['Next: can the blue juggler keep more?', 'Next: how many can you keep?', 'Next: what ' + data.games + ' games show'][step];
+      return isRunning ? 'Skip ahead' : isStarted() ? 'Go on' : 'Start';
+    }
+    function pressNext() {
+      if (step === TEST) goTo(YOU);
+      else if (isOver()) goTo(step + 1);
+      else if (isRunning) { while (isRunning) advanceBoth(); draw(); } else { isRunning = true; draw(); }
+    }
+    function sceneText() {
+      if (isOver()) return step === YOU ? 'Tap a plate for a new game' : 'The minute is over';
+      if (step === YOU && !isStarted()) return 'Tap a plate to start';
+      return Math.ceil(SECONDS - left.table.step / HZ) + ' s left' + (isRunning && isFaster() ? ' (' + FASTER + '× faster)' : '');
+    }
+    function draw() {
+      sides.forEach(function (side) {
+        var up = standing(side.table);
+        side.scene.draw(side.table, waiting);
+        setText(side.count, up);
+        setText(side.fallen, PLATES - up + ' fell');
+      });
+      setText(left.scene.text, sceneText());
+      setText(left.title, 'The orange juggler' + (step === YOU ? ': you' : ''));
+      setText(left.rule, step === YOU ? 'Or use the arrow keys, and the space bar to spin where he stands.' : 'He always runs to the plate that wobbles most.');
+      left.scene.picture.classList.toggle('mine', step === YOU);
+      if (step === YOU) left.scene.picture.setAttribute('tabindex', 0); else left.scene.picture.removeAttribute('tabindex');
+      root.classList.toggle('plate-alone', step === ORANGE);
+      root.classList.toggle('plate-you', step === YOU);
+      right.panel.hidden = step === ORANGE;
+      panels.hidden = step === TEST;
+      results.box.hidden = step !== TEST;
+      setText(words, storyText());
+      setText(next, nextText());
+      next.hidden = step === YOU && isRunning;
+      wake();
+    }
+    function makeSide(colour, title, rule, label, hasFlags) {
+      var panel = examplePage.panel(panels, colour, title, rule), scene = makeScene(panel, label, hasFlags), line = html(panel, 'p', 'plate-count');
+      return { panel: panel, title: panel.querySelector('h2'), rule: panel.querySelector('.page-rule'), scene: scene, count: html(line, 'b'),
+        name: html(line, 'span', '', 'of ' + PLATES + ' still spin'), fallen: html(line, 'span', 'plate-fallen') };
+    }
+    // The first order of the visitor starts the game, and later a new one.
+    function order(send) {
+      if (step !== YOU || isOver() && performance.now() - endedAt < REST) return;
+      if (isOver()) begin(false);
+      isRunning = true;
+      send(left.table);
+      draw();
+    }
+
+    examplePage.heading(root, data.title, data.problem, 'Which plate should he go to next?');
+    panels = html(root, 'div', 'plate-story');
+    story = html(panels, 'section', 'plate-step');
+    words = examplePage.lesson(story);
+    next = html(story, 'button', 'page-next page-next-fixed');
+    next.onclick = pressNext;
+    panels = html(panels, 'div', 'page-panels');
+    left = makeSide('var(--orange)', '', ' ', 'The orange juggler and twelve plates on poles', false);
+    right = makeSide('var(--blue)', 'The blue juggler', 'A small neural network chooses his next plate.', 'The blue juggler, with the same twelve plates', true);
+    sides = [left, right];
+    results = makeResults(root, data);
+    wake = examplePage.frameLoop(function () { return isRunning; }, advanceAll);
     examplePage.reference(root, ['The network was trained with an evolution strategy. The scientific paper about this method: Salimans, Ho, Chen, Sidor and Sutskever (2017), ',
       ['Evolution Strategies as a Scalable Alternative to Reinforcement Learning', 'https://arxiv.org/abs/1703.03864'], '.']);
 
-    left.scene.picture.setAttribute('tabindex', 0);
-    left.scene.picture.classList.add('mine');
     function sendTo(event) {
       var size = left.scene.picture.getBoundingClientRect(), x = -22 + 319 * (event.clientX - size.left) / size.width;
       if (event.button === 0) order(function (table) { visitor.send(table, x / (100 * GAP)); });
     }
     // In a game a touch counts at once. Only a full tap starts one, so a finger that scrolls the page does not.
-    left.scene.picture.addEventListener('pointerdown', function (event) { if (isInGame()) sendTo(event); });
-    left.scene.picture.addEventListener('click', function (event) { if (!isInGame()) sendTo(event); });
+    left.scene.picture.addEventListener('pointerdown', function (event) { if (isRunning) sendTo(event); });
+    left.scene.picture.addEventListener('click', function (event) { if (!isRunning) sendTo(event); });
     left.scene.picture.addEventListener('mousedown', function (event) { event.preventDefault(); });   // no focus frame after a click
     // A button that was clicked gives the keys back to the juggler; a button reached with the Tab key keeps them.
     root.addEventListener('click', function (event) { if (event.detail > 0 && document.activeElement) document.activeElement.blur(); });
     document.addEventListener('keydown', function (event) {
       var direction = { ArrowLeft: -1, ArrowRight: 1, ' ': 0 }[event.key], focused = document.activeElement;
-      if (direction === undefined || event.ctrlKey || event.altKey || event.metaKey || focused !== document.body && focused !== left.scene.picture) return;
+      if (step !== YOU || direction === undefined || event.ctrlKey || event.altKey || event.metaKey || focused !== document.body && focused !== left.scene.picture) return;
       event.preventDefault();
       if (!event.repeat) order(function (table) { visitor.sendAside(table, direction); });
     });
     begin(false);
-    game.draw();
+    draw();
   }
 
   return { show: show };

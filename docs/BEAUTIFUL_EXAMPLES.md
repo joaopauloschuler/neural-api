@@ -29,7 +29,7 @@ The program `examples/<name>` writes `<name>.html` into the current folder. A pi
 - [PhantomTrafficJam](../examples/PhantomTrafficJam): A traffic jam appears although nothing blocks the road, and a network in one single car makes all cars faster.
 - [SelfPlayBluffing](../examples/SelfPlayBluffing): Why bet on a losing card? Play for candies against a robot that found out by itself how often to bluff.
 - [SheepWithoutAClock](../examples/SheepWithoutAClock): While your eyes are shut, the sheep have a party, and no clock tells them when you will look. Count to ten, and try to catch them.
-- [SpinningPlatesTriage](../examples/SpinningPlatesTriage): Keep twelve plates spinning. The network does better, because it gives some up.
+- [SpinningPlatesTriage](../examples/SpinningPlatesTriage): One juggler cannot keep twelve plates spinning. A network learns to let some fall, and keeps more than a juggler who tries to save them all.
 - [StillWheelsThatTurn](../examples/StillWheelsThatTurn): These wheels stand still, but they may seem to turn. Choose four grays and fool a network that sees movement.
 - [StreetThatForgets](../examples/StreetThatForgets): Walk the dog away from your home and back: the network has forgotten the house and paints another one.
 - [SuperstitiousFans](../examples/SuperstitiousFans): You decide when a goal falls, and five football fans pick up odd habits.
