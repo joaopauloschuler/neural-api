@@ -40,27 +40,24 @@ The problem
   fish. Nobody tells it which side was poked, or when.
 
 The practice (some minutes)
-  There are two simulated blocks: a jelly, and a block of wood, which is 100 times
-  stiffer. Each one is made of 273 small weights, joined by 972 springs.
+  There are two simulated blocks: a jelly, and a block of wood, which is 100 times stiffer
+  and comes to rest sooner. Each one is made of 273 small weights, joined by 972 springs.
   A network with one layer moves the pen. It practises with each block: 200 pokes, each a
   little different. Only the network is trained, not the blocks.
 
-  The jelly: the finger pokes, the network learns, the pen draws.
-  The wood: the finger pokes, the network learns, the pen draws.
-  The wood with finer sensors: the network learns, the pen draws.
+  Practice with the jelly ... done.
+  Practice with the wood ... done.
 
 The test: 100 new pokes for each block
-  A drawing is good if the pen is on average less than 5 % of the drawing's width away
-  from the wanted animal, nearer to it than to the other one, and up or down at the right
-  moments.
+  In a good drawing the pen is on average less than 5 % of the drawing's width away from
+  the wanted animal. The README has the exact rule.
 
               good     nearer to the    average distance
-            drawings    right animal    (small is good)
+            drawings   wanted animal    (small is good)
   Wood       0 of 100       52 of 100          38.9 %
   Jelly     96 of 100      100 of 100           3.2 %
 
-  A pen that only guesses is nearer to the right animal about 50 times. With sensors that
-  feel even the tiny bends of the wood, 0 of 100 drawings were good.
+  A pen that only guesses is nearer to the wanted animal about 50 times.
 
   Wood, first poke on the left (wanted: a cat) and on the right (wanted: a fish)
                     #      #             |           #       ##
@@ -108,7 +105,7 @@ What follows
 A drawing is good if the pen is on average less than 5 % of the drawing's width away from the wanted animal, nearer to it than to the other one, and rightly down or up for
 95 % of the time. Four runs, each with 100 new pokes for each block:
 
-| run | jelly: good drawings | nearer to the right animal | average distance | wood: good drawings | nearer to the right animal | average distance | wood, finer sensors: good drawings | average distance |
+| run | jelly: good drawings | nearer to the wanted animal | average distance | wood: good drawings | nearer to the wanted animal | average distance | wood, finer sensors: good drawings | average distance |
 |---|---|---|---|---|---|---|---|---|
 | 1 | 96 of 100 | 100 | 3.2 % | 0 | 52 | 38.9 % | 0 | 42.4 % |
 | 2 | 94 | 100 | 3.3 % | 0 | 51 | 39.1 % | 0 | 64.1 % |

@@ -620,7 +620,7 @@ begin
   Say('  ', cTask);
   WriteLn;
   WriteLn('The practice', IfThen(TrainCount >= 100, ' (some minutes)', ''));
-  Say('  ', Format('There are two simulated blocks: a jelly, and a block of wood, which is 100 times stiffer. ' +
+  Say('  ', Format('There are two simulated blocks: a jelly, and a block of wood, which is 100 times stiffer and comes to rest sooner. ' +
     'Each one is made of %d small weights, joined by %d springs.', [cMasses, Length(Springs)]));
   Say('  ', Format('A network with one layer moves the pen. It practises with each block: %d %s, each a little different. ' +
     'Only the network is trained, not the blocks.', [TrainCount, IfThen(TrainCount = 1, 'poke', 'pokes')]));
@@ -661,16 +661,15 @@ procedure PrintTest(const Results: TResults);
 
 begin
   WriteLn(Format('The test: %d new pokes for each block', [cTestPokes]));
-  Say('  ', Format('A drawing is good if the pen is on average less than %.0f %% of the drawing''s width away from the wanted animal, ' +
-    'nearer to it than to the other one, and up or down at the right moments.', [100 * cGoodError]));
+  Say('  ', Format('In a good drawing the pen is on average less than %.0f %% of the drawing''s width away from the wanted animal. ' +
+    'The README has the exact rule.', [100 * cGoodError]));
   WriteLn;
   WriteLn('              good     nearer to the    average distance');
-  WriteLn('            drawings    right animal    (small is good)');
+  WriteLn('            drawings   wanted animal    (small is good)');
   PrintRow('Wood', Results[arWood]);
   PrintRow('Jelly', Results[arJelly]);
   WriteLn;
-  Say('  ', Format('A pen that only guesses is nearer to the right animal about %d times. With sensors that feel even the tiny bends of the wood, ' +
-    '%d of %d drawings were good.', [cTestPokes div 2, Results[arWoodFine].Good, cTestPokes]));
+  Say('  ', Format('A pen that only guesses is nearer to the wanted animal about %d times.', [cTestPokes div 2]));
   PrintScreens('Wood, first poke on the left (wanted: a cat) and on the right (wanted: a fish)', Results[arWood]);
   PrintScreens('Jelly, the same two pokes', Results[arJelly]);
   WriteLn;
@@ -679,7 +678,7 @@ end;
 procedure PrintConclusion(const Results: TResults);
 begin
   WriteLn('What follows');
-  if (Results[arJelly].Good >= 80) and (Results[arWood].Good <= 20) and (Results[arWoodFine].Good <= 20) then
+  if (Results[arJelly].Good >= 80) and (Results[arWood].Good <= 20) then
   begin
     Say('  ', 'The wood is still again almost at once. Then left and right, early and late all feel the same, so the pen cannot know what to draw.');
     Say('  ', 'The jelly goes on wobbling, and the wobble tells which side was poked, and how long ago. ' +
@@ -717,7 +716,7 @@ begin
   begin
     if Arm <> arWoodFine then                        // that one uses the wobbles of the wood again
     begin
-      Progress(IfThen(Arm = arJelly, '  The jelly: the finger pokes', '  The wood: the finger pokes'));
+      Progress(IfThen(Arm = arJelly, '  Practice with the jelly ...', '  Practice with the wood ...'));
       RandSeed := 1000 * seed + 1;                   // both blocks get exactly the same pokes
       Wobbler.Collect(trainCount, cMaterials[Arm], Pokes, Wobbles);
       Wobbler.Collect(cTestPokes, cMaterials[Arm], NewPokes, NewWobbles);
@@ -726,9 +725,7 @@ begin
     if Arm <> arWood then noise := cNoise * stretch;           // the plain wood has the jelly's sensors
     scale := 1 / Max(stretch, noise);                          // signals of about 1
     RandSeed := 1000 * seed + 2;
-    Progress(IfThen(Arm = arWoodFine, '  The wood with finer sensors: the network learns', ', the network learns'));
     Readout := FitReadout(Pokes, Wobbles, noise, scale);
-    Progress(', the pen draws');
     with Results[Arm] do
     begin
       for i := 0 to cTestPokes - 1 do
@@ -742,7 +739,7 @@ begin
         Error := Error + distance / cTestPokes;
       end;
     end;
-    WriteLn('.');
+    if Arm <> arWood then WriteLn(' done.');                   // the wood is done after its second chance
     if Arm = arWoodFine then FreeAndNil(Readout);              // on the page, the wood has the jelly's sensors
     AddItem(ArmsData, JsonArm(Readout, noise, scale, Results[Arm]));
     Readout.Free;

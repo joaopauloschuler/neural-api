@@ -533,8 +533,9 @@ var jellyView = (function () {
     }
     function verdictText() {
       if (!run) return 'The pen waits for a poke.';
-      if (!run.isDone) return run.reading < PRESS_READS ? 'The pen waits for the poke.' : 'The pen draws …' + (run.side === null ? '' : ' Below ' + 100 * GOOD_ERROR + ' % is good.');
-      if (run.side === null) return 'The network practised no animal for this poke.';
+      if (run.calming > 0) return 'The pen waits for the poke.';
+      if (!run.isDone) return run.reading < PRESS_READS ? 'The finger pokes …' : 'The pen draws …' + (run.side === null ? '' : ' Below ' + 100 * GOOD_ERROR + ' % is good.');
+      if (run.side === null) return 'Neither animal is right or wrong here.';
       if (run.result.isGood) return '✓ A good drawing';
       if (run.result.error >= RECOGNISED) return '✗ Not a ' + run.result.animal;
       return run.result.error >= GOOD_ERROR ? '✗ A ' + run.result.animal + ', but not within ' + 100 * GOOD_ERROR + ' %' : '✗ The pen was up or down at the wrong moments';
@@ -620,7 +621,7 @@ var jellyView = (function () {
       setForce(1);
       setText(stageTitle, n ? 'A block of wood' : 'A jelly');
       setText(stageRule, n ? 'Simulated: ' + block().x.length + ' small weights, joined by ' + block().rest.length + ' stiff springs.' :
-        'The same weights and springs, but 100 times softer. Bright springs are stretched, dark ones squashed.');
+        '100 times softer than the wood, and it wobbles longer. Bright springs are stretched, dark ones squashed.');
       setText(paperRule, 'A network with one layer moves it. It practised with ' + data.trainPokes + (data.trainPokes === 1 ? ' poke' : ' pokes') + '. Only this network was trained, not the ' + BLOCKS[n] + '.');
       examplePage.press(blockButtons, n);
       draw();
@@ -699,7 +700,7 @@ var jellyView = (function () {
       notes = html(parent, 'div');
       html(notes, 'p', 'jelly-note', 'The test: ' + data.testPokes + ' new pokes for each block. The pen made ' + data.arms[0].good + ' good drawings with the jelly and ' + data.arms[1].good +
         ' with the wood. With sensors that feel even the tiny bends of the wood it made ' + data.arms[2].good + '. A drawing is good if the pen is on average less than ' + 100 * GOOD_ERROR +
-        ' % of the drawing’s width away from the wanted animal, nearer to it than to the other one, and up or down at the right moments (' + 100 * GOOD_PEN + ' % of the time).');
+        ' % of the drawing’s width away from the wanted animal, and up or down at the right moments.');
       html(notes, 'p', 'jelly-note', 'The keys ← and → poke, too. No two pokes are quite the same, as in the practice, and every drawing begins with a block at rest. Slow motion is four times slower than real time.');
     }
 
